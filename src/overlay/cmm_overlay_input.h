@@ -296,7 +296,8 @@ private:
     // Previous-frame key states (used for edge detection)
     bool                         m_prevF5Down = false;
     bool                         m_prevToggleComboDown = false;
-    // 菜单开关绑定：键盘虚拟键码 + 修饰键 / Menu toggle binding: keyboard VK code + modifiers
+    // 菜单开关绑定：键盘虚拟键码 + 修饰键
+    // Menu toggle binding: keyboard VK code + modifiers
     std::atomic<std::uint32_t>   m_toggleKeyCode{VK_F5};
     std::atomic<std::uint32_t>   m_toggleKeyMods{0};
     // 菜单开关手柄组合键掩码（默认 LB + Back）

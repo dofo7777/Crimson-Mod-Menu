@@ -89,14 +89,31 @@ bool Overlay::Start(HMODULE selfModule) {
                 }
             }
         }
-        return IsOpen();
+        // 只要菜单打开或有已启用的游戏叠加层，就需要进入渲染管线
+        // Enter the render pipeline whenever the menu is open or any game overlay layer is enabled
+        return IsOpen() || ModRegistry::Instance().HasEnabledOverlayLayers();
     };
 
-    // 渲染回调：读取当前语言并委托渲染器绘制一帧
-    // Render callback: reads the active language and delegates frame drawing to the renderer
-    auto renderCb = [](ID2D1RenderTarget* dc, float width, float height) -> bool {
-        const std::string lang = I18nManager::Instance().GetActiveLanguage();
-        return OverlayRenderer::Instance().RenderFrame(dc, width, height, lang);
+    // 渲染回调：先绘制游戏叠加层（底层），若菜单打开则在上层绘制菜单 UI
+    // Render callback: first render game overlays (bottom); if menu is open, draw menu UI on top
+    auto renderCb = [this](ID2D1RenderTarget* dc, float width, float height) -> bool {
+        // 渲染已启用的第三方模组游戏画面叠加层
+        // Render enabled third-party mod game screen overlay layers
+        CrimsonOverlayRenderContext oCtx{};
+        oCtx.d2d1_render_target = dc;
+        oCtx.dwrite_factory = OverlayRenderer::Instance().GetDWriteFactory();
+        oCtx.width = width;
+        oCtx.height = height;
+        oCtx.menu_open = IsOpen() ? 1 : 0;
+        ModRegistry::Instance().RenderOverlayLayers(oCtx);
+
+        // 若菜单处于打开状态，在最上层绘制模组菜单 UI
+        // If the menu is open, render the Mod Menu UI on the topmost layer
+        if (IsOpen()) {
+            const std::string lang = I18nManager::Instance().GetActiveLanguage();
+            return OverlayRenderer::Instance().RenderFrame(dc, width, height, lang);
+        }
+        return true;
     };
 
     // 关闭请求回调：菜单请求关闭时执行

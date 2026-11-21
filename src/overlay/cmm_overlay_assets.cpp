@@ -228,6 +228,8 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
     // First 3: tiled 1:1 (1 CSS px = 1 texture px)
     // 后 3 个：预乘 tile（CPU multiply），256 噪点在 CSS 中平铺 128px（.common-decoline-noise 128px），故 scale 0.5
     // Last 3: premultiplied tiles (CPU-side multiply); the 256px noise is tiled at 128px in CSS (.common-decoline-noise 128px), hence scale 0.5
+    // 平铺槽位顺序：与 DrawTiled 内的 slot 映射一一对应
+    // Tile slot order: matches the slot mapping inside DrawTiled one to one
     const SpriteId tileIds[kTileSlotCount] = {
         SpriteId::Pattern_Noise01,
         SpriteId::Pattern_Diagonal01Alpha,
@@ -237,13 +239,24 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
         SpriteId::Tile_Band_Diag
     };
     // 严格对齐 CSS background-size：
+    // Strictly match the CSS background-size values:
     // - Pattern_Diagonal01Alpha (60px 源图): itemlist.css:40 background-size: 30px 30px (scale 0.5), tint #f1e9da
+    // - Pattern_Diagonal01Alpha (60px source): [GameCSS] itemlist.css:40 background-size: 30px 30px (scale 0.5), tint #f1e9da
     // - Pattern_Diagonal02 (60px 源图): itemlist.css:30 background-size: 64px 64px (scale 64/60), tint #f9d598
+    // - Pattern_Diagonal02 (60px source): [GameCSS] itemlist.css:30 background-size: 64px 64px (scale 64/60), tint #f9d598
     // - Tile_Noise_Dark / GaugeBack (256px 源图): 128px (scale 0.5)
+    // - Tile_Noise_Dark / GaugeBack (256px source): [GameCSS] CSS tile 128px (scale 0.5)
     // - Tile_Band_Diag (60px 源图): settingsview.css:77 background-size: 60px 60px (scale 1.0)
+    // - Tile_Band_Diag (60px source): [GameCSS] settingsview.css:77 background-size: 60px 60px (scale 1.0)
+    // 各平铺的缩放系数，与上方 CSS background-size 一一对应
+    // Per-tile scale factors, one-to-one with the CSS background-size values above
     const float tileScales[kTileSlotCount] = { 1.0f, 0.5f, 64.0f / 60.0f, 0.5f, 0.5f, 1.0f };
+    // 逐个生成平铺位图并创建对应的位图画刷
+    // Generate each tile bitmap and create its bitmap brush
     for (std::size_t i = 0; i < kTileSlotCount; ++i) {
         const SpriteInfo info = GetSpriteInfo(tileIds[i]);
+        // 斜纹图案按 CSS 主题色染色（正片叠底效果）
+        // Diagonal patterns are tinted with the CSS theme color (multiply-blend look)
         if (tileIds[i] == SpriteId::Pattern_Diagonal01Alpha) {
             m_tiles[i] = CreateTintedTileBitmap(dc, info.atlas, info.rect,
                                                 D2D1::ColorF(241.0f / 255.0f, 233.0f / 255.0f, 218.0f / 255.0f, 1.0f)); // #f1e9da
@@ -251,15 +264,21 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
             m_tiles[i] = CreateTintedTileBitmap(dc, info.atlas, info.rect,
                                                 D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 1.0f)); // #f9d598
         } else {
+            // 其余平铺原样裁剪，不做染色
+            // Other tiles are cropped as-is, without tinting
             m_tiles[i] = CreateTileBitmap(dc, info.atlas, info.rect);
         }
         if (m_tiles[i]) {
             m_tileBrushes[i] = nullptr;
             dc->CreateBitmapBrush(m_tiles[i], &m_tileBrushes[i]);
             if (m_tileBrushes[i]) {
+                // 画刷使用 WRAP 环绕平铺加线性插值
+                // Brush: WRAP extend mode for tiling plus linear interpolation
                 m_tileBrushes[i]->SetExtendModeX(D2D1_EXTEND_MODE_WRAP);
                 m_tileBrushes[i]->SetExtendModeY(D2D1_EXTEND_MODE_WRAP);
                 m_tileBrushes[i]->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                // scale 不为 1 时，通过画刷变换实现 background-size 缩放
+                // When scale != 1, apply the background-size scale through the brush transform
                 if (i < std::size(tileScales) && tileScales[i] != 1.0f) {
                     m_tileBrushes[i]->SetTransform(D2D1::Matrix3x2F::Scale(tileScales[i], tileScales[i]));
                 }
@@ -268,6 +287,7 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
     }
 
     // 预生成页签激活半圆斜纹暖金平铺画刷（tabbar.css: diagonal_01_alpha × #ffe7c4, background-size 35px）
+    // Pre-generate the warm-gold diagonal tiled brush for the active-tab half-circle glow ([GameCSS] tabbar.css: diagonal_01_alpha × #ffe7c4, background-size 35px)
     {
         const SpriteInfo dinfo = GetSpriteInfo(SpriteId::Pattern_Diagonal01Alpha);
         m_tabGlowTile = CreateTintedTileBitmap(dc, dinfo.atlas, dinfo.rect,
@@ -278,29 +298,41 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
                 m_tabGlowBrush->SetExtendModeX(D2D1_EXTEND_MODE_WRAP);
                 m_tabGlowBrush->SetExtendModeY(D2D1_EXTEND_MODE_WRAP);
                 m_tabGlowBrush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                // 按 CSS background-size 35px 计算画刷缩放
+                // Compute the brush scale from the CSS background-size of 35px
                 const float sc = 35.0f / std::max(1.0f, dinfo.rect.right - dinfo.rect.left);
                 m_tabGlowBrush->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc));
             }
         }
     }
 
+    // 标记初始化完成
+    // Mark initialization as complete
     m_initialized = true;
     return true;
 }
 
+// 从图集中裁剪子图并用 tint 染色（FillOpacityMask），生成可平铺的染色小图块
+// Crop a sub-rect from the atlas and tint it via FillOpacityMask, producing a tileable tinted bitmap
 ID2D1Bitmap* OverlayAssets::CreateTintedTileBitmap(ID2D1RenderTarget* dc, AtlasId atlas, const D2D1_RECT_F& src, D2D1_COLOR_F tint) {
     const auto idx = static_cast<std::size_t>(atlas);
     if (!dc || idx >= m_atlases.size() || !m_atlases[idx]) return nullptr;
     const float tw = src.right - src.left;
     const float th = src.bottom - src.top;
+    // 子图至少要有 1x1 像素
+    // The sub-rect must be at least 1x1 px
     if (tw < 1.0f || th < 1.0f) return nullptr;
 
+    // 创建与子图同尺寸的兼容渲染目标
+    // Create a compatible render target matching the sub-rect size
     ID2D1BitmapRenderTarget* rt = nullptr;
     const D2D1_SIZE_F desired = D2D1::SizeF(tw, th);
     if (FAILED(dc->CreateCompatibleRenderTarget(&desired, nullptr, nullptr,
                                                  D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &rt)) || !rt) {
         return nullptr;
     }
+    // 纯色刷用作遮罩填充的颜色
+    // The solid brush provides the fill color for the opacity mask
     ID2D1SolidColorBrush* brush = nullptr;
     rt->CreateSolidColorBrush(tint, &brush);
     rt->BeginDraw();
@@ -308,6 +340,8 @@ ID2D1Bitmap* OverlayAssets::CreateTintedTileBitmap(ID2D1RenderTarget* dc, AtlasI
     if (brush) {
         rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
         const D2D1_RECT_F dst = D2D1::RectF(0.0f, 0.0f, tw, th);
+        // 以图集的 alpha 通道作为遮罩，用 tint 颜色填充
+        // Use the atlas alpha channel as the mask and fill with the tint color
         rt->FillOpacityMask(m_atlases[idx], brush, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &dst, &src);
         brush->Release();
     }
@@ -318,6 +352,8 @@ ID2D1Bitmap* OverlayAssets::CreateTintedTileBitmap(ID2D1RenderTarget* dc, AtlasI
     return tile;
 }
 
+// 从图集中裁剪子图，生成可平铺小图块（不染色）
+// Crop a sub-rect from the atlas into a tileable bitmap (no tint)
 ID2D1Bitmap* OverlayAssets::CreateTileBitmap(ID2D1RenderTarget* dc, AtlasId atlas, const D2D1_RECT_F& src) {
     const auto idx = static_cast<std::size_t>(atlas);
     if (!dc || idx >= m_atlases.size() || !m_atlases[idx]) return nullptr;
@@ -326,6 +362,7 @@ ID2D1Bitmap* OverlayAssets::CreateTileBitmap(ID2D1RenderTarget* dc, AtlasId atla
     if (tw < 1.0f || th < 1.0f) return nullptr;
 
     // 创建同尺寸的兼容位图渲染目标，把图集子图画进去即得到平铺小图块
+    // Create a compatible render target the size of the sub-rect; drawing the atlas region into it yields the tile bitmap
     ID2D1BitmapRenderTarget* rt = nullptr;
     const D2D1_SIZE_F desired = D2D1::SizeF(tw, th);
     if (FAILED(dc->CreateCompatibleRenderTarget(&desired, nullptr, nullptr,
@@ -334,6 +371,8 @@ ID2D1Bitmap* OverlayAssets::CreateTileBitmap(ID2D1RenderTarget* dc, AtlasId atla
     }
     rt->BeginDraw();
     rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    // 只绘制源子图区域（src），目标铺满整个小图块
+    // Draw only the source sub-rect (src), filling the whole tile as dest
     rt->DrawBitmap(m_atlases[idx], D2D1::RectF(0.0f, 0.0f, tw, th), 1.0f,
                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
     rt->EndDraw();
@@ -343,7 +382,11 @@ ID2D1Bitmap* OverlayAssets::CreateTileBitmap(ID2D1RenderTarget* dc, AtlasId atla
     return tile;
 }
 
+// 释放全部图集位图、平铺画刷与 WIC 工厂，并复位初始化标志
+// Release all atlas bitmaps, tile brushes and the WIC factory, and reset the initialized flag
 void OverlayAssets::ReleaseResources() {
+    // 先释放图集位图
+    // Release the atlas bitmaps first
     for (ID2D1Bitmap*& bmp : m_atlases) {
         SafeRelease(&bmp);
     }
@@ -359,6 +402,8 @@ void OverlayAssets::ReleaseResources() {
     m_initialized = false;
 }
 
+// 把图集的指定子区域绘制到目标矩形
+// Draw a sub-rect of an atlas into the dest rect
 void OverlayAssets::DrawAtlasRegion(ID2D1RenderTarget* dc, AtlasId atlas, const D2D1_RECT_F& src, const D2D1_RECT_F& dest, float opacity) {
     if (!dc) return;
     const auto idx = static_cast<std::size_t>(atlas);
@@ -366,9 +411,13 @@ void OverlayAssets::DrawAtlasRegion(ID2D1RenderTarget* dc, AtlasId atlas, const 
     dc->DrawBitmap(m_atlases[idx], dest, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
 }
 
+// 用预生成的平铺画刷填充目标矩形
+// Fill the dest rect with the pre-generated tile brush
 void OverlayAssets::DrawTiled(ID2D1RenderTarget* dc, SpriteId tile, const D2D1_RECT_F& dest, float opacity) {
     if (!dc) return;
     int slot = -1;
+    // SpriteId 到平铺槽位的映射
+    // Map the SpriteId to its tile slot
     switch (tile) {
         case SpriteId::Pattern_Noise01:         slot = 0; break;
         case SpriteId::Pattern_Diagonal01Alpha: slot = 1; break;
@@ -381,12 +430,32 @@ void OverlayAssets::DrawTiled(ID2D1RenderTarget* dc, SpriteId tile, const D2D1_R
     if (slot < 0 || static_cast<std::size_t>(slot) >= kTileSlotCount) return;
     ID2D1BitmapBrush* brush = m_tileBrushes[slot];
     if (!brush) return;
+    // 临时把透明度叠加到画刷上，绘制后恢复，避免污染画刷状态
+    // Temporarily multiply the opacity into the brush, then restore it so the brush state is untouched
     const float old = brush->GetOpacity();
     brush->SetOpacity(old * opacity);
     dc->FillRectangle(dest, brush);
     brush->SetOpacity(old);
 }
 
+// 获取预创建平铺画刷（如 Pattern_Diagonal01Alpha 等）
+// Get pre-created tile brush (e.g. Pattern_Diagonal01Alpha)
+ID2D1BitmapBrush* OverlayAssets::GetTileBrush(SpriteId tile) const {
+    int slot = -1;
+    switch (tile) {
+        case SpriteId::Pattern_Noise01:         slot = 0; break;
+        case SpriteId::Pattern_Diagonal01Alpha: slot = 1; break;
+        case SpriteId::Pattern_Diagonal02:      slot = 2; break;
+        case SpriteId::Tile_Noise_Dark:         slot = 3; break;
+        case SpriteId::Tile_Noise_GaugeBack:    slot = 4; break;
+        case SpriteId::Tile_Band_Diag:          slot = 5; break;
+        default: return nullptr;
+    }
+    return (slot >= 0 && static_cast<std::size_t>(slot) < kTileSlotCount) ? m_tileBrushes[slot] : nullptr;
+}
+
+// 把图集中的单个精灵绘制到目标矩形
+// Draw a single sprite from an atlas into the dest rect
 void OverlayAssets::DrawSprite(ID2D1RenderTarget* dc, SpriteId id, const D2D1_RECT_F& dest, float opacity) {
     if (!dc || id == SpriteId::None) return;
     const SpriteInfo info = GetSpriteInfo(id);
@@ -402,17 +471,23 @@ void OverlayAssets::DrawSprite(ID2D1RenderTarget* dc, SpriteId id, const D2D1_RE
     );
 }
 
+// 用 tint 画刷以精灵 alpha 遮罩染色绘制
+// Draw a sprite tinted with the given brush through its alpha mask
 void OverlayAssets::DrawSpriteTinted(ID2D1RenderTarget* dc, SpriteId id, const D2D1_RECT_F& dest, ID2D1Brush* tint) {
     if (!dc || !tint || id == SpriteId::None) return;
     const SpriteInfo info = GetSpriteInfo(id);
     const auto idx = static_cast<std::size_t>(info.atlas);
     if (idx >= m_atlases.size() || !m_atlases[idx]) return;
     const D2D1_ANTIALIAS_MODE prev = dc->GetAntialiasMode();
-    dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED); // FillOpacityMask 要求非抗锯齿模式
+    // FillOpacityMask 要求非抗锯齿模式，绘制后恢复原模式
+    // FillOpacityMask requires non-antialiased mode; the previous mode is restored afterwards
+    dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
     dc->FillOpacityMask(m_atlases[idx], tint, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &dest, &info.rect);
     dc->SetAntialiasMode(prev);
 }
 
+// 绘制 5px 高的进度条：边框、噪点底、填充条与游标，严格对齐 gauge.css
+// Draw the 5px-high gauge: border, noise back, fill bar and cursor, strictly aligned with gauge.css
 void OverlayAssets::DrawGauge(
     ID2D1RenderTarget* dc,
     const D2D1_RECT_F& dest,
@@ -424,13 +499,17 @@ void OverlayAssets::DrawGauge(
     if (!dc) return;
     (void)fillBrush;
     (void)backBrush;
+    // 进度收敛到 [0,1]
+    // Clamp progress into [0, 1]
     progress = std::clamp(progress, 0.0f, 1.0f);
 
     const float w = dest.right - dest.left;
     if (w <= 0.0f) return;
 
     // 严格对齐 gauge.css：.common-gauge-bar-wrap height:5px; .common-gauge-bar-back border:1px solid #6c6c6c (border-box)
+    // [GameCSS] gauge.css: strictly align .common-gauge-bar-wrap height:5px; .common-gauge-bar-back border:1px solid #6c6c6c (border-box)
     // 像素对齐避免半像素模糊
+    // Pixel-align to avoid half-pixel blur
     const float left   = std::floor(dest.left);
     const float right  = std::floor(dest.right);
     const float top    = std::floor(dest.top);
@@ -441,7 +520,10 @@ void OverlayAssets::DrawGauge(
     DrawTiled(dc, SpriteId::Tile_Noise_GaugeBack, inner, 1.0f);
 
     // .common-gauge-bar-front：#f3f0e1 噪点填充
+    // [GameCSS] gauge.css: .common-gauge-bar-front fill #f3f0e1 with noise overlay
     if (progress > 0.0f) {
+        // 填充宽度按进度取整，避免半像素边缘
+        // Floor the fill width by progress to avoid half-pixel edges
         const float fillW = std::floor((inner.right - inner.left) * progress);
         if (fillW > 0.0f) {
             const D2D1_RECT_F front = D2D1::RectF(inner.left, inner.top, inner.left + fillW, inner.bottom);
@@ -451,6 +533,9 @@ void OverlayAssets::DrawGauge(
     }
 
     // .common-slider-gauge-bar-sub-tip：cd_common_slider_cursor00 11x19，垂直居中于 5px 轨
+    // [GameCSS] gauge.css: .common-slider-gauge-bar-sub-tip uses cd_common_slider_cursor00 11x19, vertically centered on the 5px track
+    // 游标水平位置跟随进度，垂直方向向上偏移 7px 以居中于 5px 轨道
+    // Cursor x follows progress; shifted up 7px to center on the 5px track
     const float cx = std::floor(left + (right - left) * progress);
     const float cursorTop = std::floor(top - 7.0f);
     DrawSprite(dc, SpriteId::Common00_SliderCursor, D2D1::RectF(cx - 5.0f, cursorTop, cx + 6.0f, cursorTop + 19.0f), 1.0f);

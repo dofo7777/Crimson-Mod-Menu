@@ -33,6 +33,19 @@ int g_activated_handler_count = 0;
 int g_dynamic_click_count = 0;
 CrimsonColorRGBA g_route_color = { 255, 210, 146, 255 };
 
+// 新生命周期回调计数器（全量保存快照、自绘行、第三层自绘页面与叠加层）
+// New lifecycle callback counters (bulk config save, custom row, 3rd page & overlay)
+int g_custom_row_enter_count = 0;
+int g_custom_row_exit_count = 0;
+int g_custom_row_render_count = 0;
+int g_custom_row_input_count = 0;
+int g_custom_page_enter_count = 0;
+int g_custom_page_exit_count = 0;
+int g_custom_page_render_count = 0;
+int g_custom_page_input_count = 0;
+int g_overlay_render_count = 0;
+int g_saved_entries_count = 0;
+
 // 填充虚假设置的状态缓存（按 key 保存，切换页签或语言时保持状态）
 // State cache for filler settings (keyed by setting key, persists across tab/language switches)
 struct FillerState {
@@ -324,13 +337,27 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
             zh ? "点击此按钮或切换上方开关时，将通过 CrimsonModMenu_SetItemTitle 实时更新此项标题。"
                : "Clicking this button or toggling above updates this title live via CrimsonModMenu_SetItemTitle."));
 
+        // 第三层自绘页面启动按钮与自绘配置行示例
+        // Third-level custom page open button and custom-row item demo
+        s_items.push_back(crimson::Button("General.OpenCustomPage",
+                                          zh ? "打开自绘三级页面" : "Open Custom Page",
+                                          zh ? "打开" : "Open",
+                                          zh ? "打开由本模组完全自绘的第三层全屏页面。"
+                                             : "Opens a third-level full-screen page completely custom-drawn by this mod."));
+
+        s_items.push_back(crimson::CustomRow("General.CustomWaveform",
+                                            zh ? "自绘波形条目" : "Custom Waveform Row",
+                                            80.0f,
+                                            zh ? "本条目高度由模组决定，内容完全由模组自绘。"
+                                               : "Height determined by mod, contents fully custom-rendered."));
+
         AppendFillerItems(s_items, s_pool, "General.Filler", "常规测试项", "General Filler", 90, zh);
 
-        // 切分为 3 个分区：10 个核心项加两批填充项（分区指针指向 s_items 内部）
-        // Split into 3 sections: 10 core items plus two filler batches (section pointers point into s_items)
-        s_sections.push_back({ "sec_core", zh ? "核心选项" : "Core Options", s_items.data(), 10 });
-        s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + 10, 45 });
-        s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90)" : "General Batch B (46-90)", s_items.data() + 55, 45 });
+        // 切分为 3 个分区：13 个核心项加两批填充项（分区指针指向 s_items 内部）
+        // Split into 3 sections: 13 core items plus two filler batches (section pointers point into s_items)
+        s_sections.push_back({ "sec_core", zh ? "核心选项" : "Core Options", s_items.data(), 13 });
+        s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + 13, 45 });
+        s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90)" : "General Batch B (46-90)", s_items.data() + 58, 45 });
     // 视觉页签：透明度、颜色主题与自定义颜色
     // Visuals tab: opacity, color theme and custom color
     } else if (std::strcmp(tab_key, "tab_visuals") == 0) {
@@ -439,8 +466,64 @@ void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingVa
     }
 }
 
-// 导出回调：按钮点击计数并刷新动态标题
-// Exported callback: count button clicks and refresh the dynamic title
+// 自绘行焦点进入回调
+// Custom row focus enter callback
+void SampleCustomRowEnter(const char*, const char*, void*) {
+    ++g_custom_row_enter_count;
+}
+
+// 自绘行焦点离开回调
+// Custom row focus exit callback
+void SampleCustomRowExit(const char*, const char*, void*) {
+    ++g_custom_row_exit_count;
+}
+
+// 自绘行绘制回调
+// Custom row render callback
+void SampleCustomRowRender(const char*, const char*, const CrimsonCustomRenderContext*, void*) {
+    ++g_custom_row_render_count;
+}
+
+// 自绘行输入分发回调
+// Custom row input dispatch callback
+int SampleCustomRowInput(const char*, const char*, const CrimsonCustomInputEvent*, void*) {
+    ++g_custom_row_input_count;
+    return 1;
+}
+
+// 第三层自绘页面进入回调
+// Third-level custom page enter callback
+void SampleCustomPageEnter(const char*, void*) {
+    ++g_custom_page_enter_count;
+}
+
+// 第三层自绘页面绘制回调
+// Third-level custom page render callback
+void SampleCustomPageRender(const char*, const CrimsonCustomRenderContext*, void*) {
+    ++g_custom_page_render_count;
+}
+
+// 第三层自绘页面输入分发回调
+// Third-level custom page input dispatch callback
+int SampleCustomPageInput(const char*, const CrimsonCustomInputEvent*, void*) {
+    ++g_custom_page_input_count;
+    return 1;
+}
+
+// 第三层自绘页面退出回调
+// Third-level custom page exit callback
+void SampleCustomPageExit(const char*, void*) {
+    ++g_custom_page_exit_count;
+}
+
+// 游戏画面叠加层绘制回调
+// Game screen overlay render callback
+void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext*, void*) {
+    ++g_overlay_render_count;
+}
+
+// 导出回调：按钮点击计数并刷新动态标题，或打开第三层完全自绘页面
+// Exported callback: count button clicks, refresh dynamic title, or open the third-level custom page
 void SampleOnButtonClicked(const char*, const char* key, void*) {
     if (!key) return;
     if (std::strcmp(key, "General.ResetAll") == 0) {
@@ -448,6 +531,13 @@ void SampleOnButtonClicked(const char*, const char* key, void*) {
     } else if (std::strcmp(key, "General.DynamicTitle") == 0) {
         ++g_dynamic_click_count;
         UpdateDynamicTitle();
+    } else if (std::strcmp(key, "General.OpenCustomPage") == 0) {
+        CrimsonModCustomPageCallbacks cbs{};
+        cbs.on_enter = &SampleCustomPageEnter;
+        cbs.on_render = &SampleCustomPageRender;
+        cbs.on_input = &SampleCustomPageInput;
+        cbs.on_exit = &SampleCustomPageExit;
+        crimson::OpenCustomPage("sample_nav_mod", "sample_custom_page", &cbs, nullptr);
     }
 }
 
@@ -483,10 +573,12 @@ void SampleResetDefaults(const char* tab_key, void*) {
     }
 }
 
-// 导出回调：保存设置（此处只计数，实际落盘由宿主负责）
-// Exported callback: save settings (count only here; the host persists to disk)
-void SampleSaveSettings(void*) {
+// 导出回调：批量接收全量配置项快照并落盘
+// Exported callback: receive bulk full config entries snapshot and persist
+void SampleOnSaveConfig(const CrimsonModConfigEntry* entries, std::uint32_t count, void*) {
     ++g_save_called_count;
+    g_saved_entries_count = static_cast<int>(count);
+    (void)entries;
 }
 
 // 注册线程的停止事件与线程句柄
@@ -513,7 +605,11 @@ DWORD WINAPI RegisterWorker(void*) {
     reg.on_setting_changed = &SampleOnSettingChanged;
     reg.on_button_clicked = &SampleOnButtonClicked;
     reg.reset_defaults = &SampleResetDefaults;
-    reg.save_settings = &SampleSaveSettings;
+    reg.on_save_config = &SampleOnSaveConfig;
+    reg.on_custom_row_enter = &SampleCustomRowEnter;
+    reg.on_custom_row_exit = &SampleCustomRowExit;
+    reg.on_custom_row_render = &SampleCustomRowRender;
+    reg.on_custom_row_input = &SampleCustomRowInput;
 
     // 最多重试 100 次，每次间隔 100ms
     // Retry up to 100 times with a 100ms interval
@@ -521,6 +617,7 @@ DWORD WINAPI RegisterWorker(void*) {
         if (crimson::Register(&reg)) {
             crimson::RegisterButton("sample_nav_mod", "General.ResetAll", &SampleRegisteredButtonCb);
             crimson::RegisterItemActivated("sample_nav_mod", "General.Enabled", &SampleRegisteredActivatedCb);
+            crimson::RegisterOverlayLayer("sample_nav_mod", "sample_route_overlay", "Route Overlay", 10, &SampleOverlayRender, nullptr);
             return 0;
         }
         // 收到停止信号（或等待出错）立即退出
@@ -549,6 +646,19 @@ __declspec(dllexport) int SampleMod_GetLastState(bool* out_enabled, float* out_o
 __declspec(dllexport) void SampleMod_GetExtraCounts(int* out_btn_handler, int* out_act_handler) {
     if (out_btn_handler) *out_btn_handler = g_button_handler_count;
     if (out_act_handler) *out_act_handler = g_activated_handler_count;
+}
+
+// 导出给测试进程：读取新生命周期回调计数（全量配置保存、自绘行、第三层自绘页面与叠加层）
+// Exported for the test harness: read new lifecycle callback hit counts (bulk config save, custom row, 3rd page & overlay)
+__declspec(dllexport) void SampleMod_GetLifecycleCounts(
+    int* out_saved_entries, int* out_custom_row_enter, int* out_custom_row_render,
+    int* out_custom_page_enter, int* out_custom_page_render, int* out_overlay_render) {
+    if (out_saved_entries) *out_saved_entries = g_saved_entries_count;
+    if (out_custom_row_enter) *out_custom_row_enter = g_custom_row_enter_count;
+    if (out_custom_row_render) *out_custom_row_render = g_custom_row_render_count;
+    if (out_custom_page_enter) *out_custom_page_enter = g_custom_page_enter_count;
+    if (out_custom_page_render) *out_custom_page_render = g_custom_page_render_count;
+    if (out_overlay_render) *out_overlay_render = g_overlay_render_count;
 }
 
 } // extern "C"

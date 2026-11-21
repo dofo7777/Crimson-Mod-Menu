@@ -26,10 +26,10 @@ std::string SafeStr(const char* s) {
     return s ? std::string(s) : std::string();
 }
 
-// 校验控件类型是否落在合法枚举区间 [TOGGLE, GAMEPAD_BIND]
-// Check the control type is within the valid enum range [TOGGLE, GAMEPAD_BIND]
+// 校验控件类型是否落在合法枚举区间 [TOGGLE, CUSTOM_ROW]
+// Check the control type is within the valid enum range [TOGGLE, CUSTOM_ROW]
 bool ValidControlType(CrimsonControlType t) noexcept {
-    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_GAMEPAD_BIND;
+    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_CUSTOM_ROW;
 }
 
 // 校验绑定字符串与控件类型是否匹配（键盘绑定不能含手柄键，手柄绑定反之）
@@ -128,17 +128,6 @@ void SafeInvokeResetDefaults(CrimsonModResetDefaultsFn fn, const char* tab_key, 
         fn(tab_key, user_data);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         LogError("Mod reset_defaults raised an exception");
-    }
-}
-
-// 安全调用 save_settings 回调
-// Safely invoke save_settings
-void SafeInvokeSaveSettings(CrimsonModSaveSettingsFn fn, void* user_data) noexcept {
-    if (!fn) return;
-    __try {
-        fn(user_data);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        LogError("Mod save_settings raised an exception");
     }
 }
 
@@ -341,8 +330,12 @@ bool ParseSections(const CrimsonModTabContent& content, std::vector<RegisteredSe
 
             // 总行数上限 512、key 必须是安全 INI 名称、禁止重复 key、控件类型必须合法，任一失败都拒绝整个页签内容
             // Row cap 512, key must be a safe INI name, duplicate keys rejected, control type must be valid; any failure rejects the whole tab content
-            if (++rows > 512 || !SafeIniName(item.key) || !keys.insert(item.key).second ||
-                !ValidControlType(item.control_type)) {
+            const bool safeName = SafeIniName(item.key);
+            const bool uniqueKey = keys.insert(item.key).second;
+            const bool validCtrl = ValidControlType(item.control_type);
+            if (++rows > 512 || !safeName || !uniqueKey || !validCtrl) {
+                LogWarn("ParseSections item check failed: rows=%zu safe=%d unique=%d validCtrl=%d type=%d key='%s'",
+                        rows, (int)safeName, (int)uniqueKey, (int)validCtrl, (int)item.control_type, item.key.c_str());
                 return false;
             }
             // 非法的格式化串直接清空，保证后续 snprintf 安全
@@ -810,8 +803,8 @@ bool ModRegistry::RegisterItemActivatedHandler(const std::string& mod_id, const 
     return false;
 }
 
-// 只读快照接口：返回 Mod 列表副本 / 数量 / 修订版本号（UI 轮询版本号判断是否需要重绘）
-// Read-only snapshot accessors: mods copy / count / revision (UI polls the revision to know when to repaint)
+// 只读快照接口：返回 Mod 列表副本、数量与修订版本号（UI 轮询版本号判断是否需要重绘）
+// Read-only snapshot accessors: mods copy, count and revision (UI polls the revision to know when to repaint)
 std::vector<RegisteredMod> ModRegistry::GetModsSnapshot() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_mods;
@@ -1165,10 +1158,9 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
     return true;
 }
 
-// 保存 Mod：优先走 on_save_config 批量导出配置条目，save_settings 作为兜底
-// Save the mod: prefer the bulk on_save_config export, with save_settings as fallback
+// 保存 Mod：通过 on_save_config 批量导出全量配置条目快照
+// Save the mod: bulk-export full config entry snapshots via on_save_config
 bool ModRegistry::SaveMod(std::size_t mod_index) {
-    CrimsonModSaveSettingsFn save_fn = nullptr;
     CrimsonModSaveConfigFn save_cfg_fn = nullptr;
     void* user_data = nullptr;
 
@@ -1183,11 +1175,10 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (mod_index >= m_mods.size()) return false;
         auto& mod = m_mods[mod_index];
-        save_fn = mod.save_settings;
         save_cfg_fn = mod.on_save_config;
         user_data = mod.user_data;
-        // 先清掉未保存标记，即使回调失败也不再提示
-        // Clear the unsaved flag first, even if the callbacks fail
+        // 先清掉未保存标记，即使回调失败也不再重复提示
+        // Clear the unsaved flag first so it doesn't repeatedly prompt even on callback failure
         mod.has_unsaved_changes = false;
 
         // 收集需要导出的配置条目快照（跳过主页/未加载页签）
@@ -1212,23 +1203,19 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
         }
     }
 
-    // 两个保存回调都没有时无事可做
-    // Nothing to do when neither save callback exists
-    if (!save_fn && !save_cfg_fn) return false;
+    // 没有配置保存回调时无事可做
+    // Nothing to do when the config-save callback is absent
+    if (!save_cfg_fn) return false;
+
     // 批量导出：把快照转换成 C 结构数组交给 Mod 持久化
     // Bulk export: convert the snapshot to a C array and hand it to the mod for persistence
-    if (save_cfg_fn) {
-        std::vector<CrimsonModConfigEntry> c_entries;
-        c_entries.reserve(snapshot.size());
-        for (const auto& e : snapshot) {
-            c_entries.push_back({ e.tab_key.c_str(), e.item_key.c_str(), e.val.ToC() });
-        }
-        SafeInvokeSaveConfig(save_cfg_fn, c_entries.empty() ? nullptr : c_entries.data(),
-                             static_cast<std::uint32_t>(c_entries.size()), user_data);
+    std::vector<CrimsonModConfigEntry> c_entries;
+    c_entries.reserve(snapshot.size());
+    for (const auto& e : snapshot) {
+        c_entries.push_back({ e.tab_key.c_str(), e.item_key.c_str(), e.val.ToC() });
     }
-    if (save_fn) {
-        SafeInvokeSaveSettings(save_fn, user_data);
-    }
+    SafeInvokeSaveConfig(save_cfg_fn, c_entries.empty() ? nullptr : c_entries.data(),
+                         static_cast<std::uint32_t>(c_entries.size()), user_data);
     return true;
 }
 

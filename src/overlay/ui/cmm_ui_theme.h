@@ -34,10 +34,13 @@ struct ViewportMetrics {
                              // Vertical offset of the render resolution (always 0; top/bottom aligned to the screen)
 
     // [GameCSS] settingsview.css:26,33,35 .setting-option-wrap (top:140px), .setting-container (left:100px, width:1000px, height:800px), .setting-desc-wrap (right:120px, width:455px)
+    // [GameCSS] settingsview.css:26,33,35 对应中文：设置项包裹 top:140px；设置容器 left:100px、宽1000px、高800px；右侧说明区 right:120px、宽455px
     // [GameCSS] settingsview.css:26,33,35 — .setting-option-wrap top:140px; .setting-container left:100px width:1000px height:800px; .setting-desc-wrap right:120px width:455px
     // [GameCSS] settingsview.css:12-13 #SettingDecoLineVer (top:127px, right:100px, height:780px), #SettingDecoLineHor (top:950px, right:110px, width:500px)
+    // [GameCSS] settingsview.css:12-13 对应中文：竖装饰线 top:127px、right:100px、高780px；横装饰线 top:950px、right:110px、宽500px
     // [GameCSS] settingsview.css:12-13 — #SettingDecoLineVer top:127px right:100px height:780px; #SettingDecoLineHor top:950px right:110px width:500px
     // [GameCSS] keyguide.css:402,404 .keyguide-horizontal-section.right-sticky (padding-bottom:48px, padding-right:87px)
+    // [GameCSS] keyguide.css:402,404 对应中文：右侧固定按键提示区 padding-bottom:48px、padding-right:87px
     // [GameCSS] keyguide.css:402,404 — .keyguide-horizontal-section.right-sticky padding-bottom:48px padding-right:87px
     float ListTop() const noexcept     { return 140.0f; }
     float ListBottom() const noexcept  { return 940.0f; }
@@ -135,6 +138,8 @@ namespace Layout {
     // Bottom keyguide bar (.keyguide-horizontal-section)
     constexpr float kKeyguideBarH    = 40.0f;
     constexpr float kKeyguideIconH   = 34.0f;
+    constexpr float kKeyguideY       = 952.0f;
+    constexpr float kDetailsRight    = 1820.0f;
 } // namespace Layout
 
 // 游戏原生配色与预创建 D2D/DWrite 主题资源（零逐帧分配）
@@ -190,6 +195,8 @@ public:
     ID2D1SolidColorBrush* FocusWash() const noexcept     { return m_focusWashBrush; }   // #f9d598 @ 10%
     ID2D1SolidColorBrush* White() const noexcept         { return m_whiteBrush; }       // #f6f0f0
     ID2D1SolidColorBrush* WhiteSoft() const noexcept     { return m_whiteSoftBrush; }   // #f6f0f0 @ 68%
+    ID2D1SolidColorBrush* WhiteDim() const noexcept      { return m_whiteSoftBrush; }   // 柔白画刷别名
+                                                                                        // Soft white brush alias
     ID2D1SolidColorBrush* PureWhite() const noexcept     { return m_pureWhiteBrush; }   // #ffffff
     ID2D1SolidColorBrush* Shadow() const noexcept        { return m_shadowBrush; }      // #181818 核心阴影
                                                                             // #181818 core shadow
@@ -224,6 +231,16 @@ public:
                                                                                 // #f1e9da hover diagonal tint
     ID2D1SolidColorBrush* PureBlack() const noexcept     { return m_pureBlackBrush; }    // #000000 分页点外框
                                                                                 // #000000 outline of the page dot
+    // 复用 swatch 调色画刷设置指定颜色（避免逐帧临时分配画刷）
+    // Reuse the swatch brush with the given color (avoids per-frame temporary allocations)
+    ID2D1SolidColorBrush* BrushByColor(const D2D1_COLOR_F& color) const noexcept {
+        if (m_swatchBrush) {
+            m_swatchBrush->SetColor(color);
+            return m_swatchBrush;
+        }
+        return m_backdropBrush;
+    }
+
     // 底部渐隐渐变画刷（按底部 Y 生成）
     // Bottom-fade gradient brush (generated for the given bottom Y)
     ID2D1LinearGradientBrush* BottomFadeBrush(float bottomY) const noexcept;
@@ -233,6 +250,9 @@ public:
     // 文本格式访问器
     // Text-format accessors
     IDWriteFactory*    DWriteFactory() const noexcept      { return m_dwriteFactory; }
+    // 获取 DWrite 工厂别名（兼容性访问）
+    // Get DWrite factory alias (compatibility accessor)
+    IDWriteFactory*    GetDWriteFactory() const noexcept   { return m_dwriteFactory; }
     IDWriteTextFormat* FormatTab() const noexcept          { return m_formatTab; }
     IDWriteTextFormat* FormatSection() const noexcept      { return m_formatSection; }
     IDWriteTextFormat* FormatItem() const noexcept         { return m_formatItem; }

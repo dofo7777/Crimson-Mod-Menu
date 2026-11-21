@@ -231,6 +231,78 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(registry.SaveMod(0));
     CMM_EXPECT(get_state(&enabled, &opacity, &style, &reset_cnt) == 1);
 
+    using GetLifecycleFn = void (*)(int*, int*, int*, int*, int*, int*);
+    auto get_lifecycle = reinterpret_cast<GetLifecycleFn>(GetProcAddress(sample_mod, "SampleMod_GetLifecycleCounts"));
+    CMM_EXPECT(get_lifecycle != nullptr);
+
+    int saved_entries = 0, row_enter = 0, row_render = 0, page_enter = 0, page_render = 0, overlay_render = 0;
+    get_lifecycle(&saved_entries, &row_enter, &row_render, &page_enter, &page_render, &overlay_render);
+    // 验证批量导出了全量配置条目快照
+    // Verify that the full config entries snapshot was bulk-exported
+    CMM_EXPECT(saved_entries > 0);
+
+    // 1. 测试自绘行高度调节、进入、渲染、输入分发与离开生命周期
+    // 1. Test custom row height setting, enter, render, input dispatch and exit lifecycle
+    CMM_EXPECT(registry.SetCustomRowHeight("sample_nav_mod", "tab_general", "General.CustomWaveform", 120.0f));
+    registry.NotifyCustomRowEnter("sample_nav_mod", "tab_general", "General.CustomWaveform");
+    CrimsonCustomRenderContext crCtx{};
+    registry.RenderCustomRow("sample_nav_mod", "tab_general", "General.CustomWaveform", crCtx);
+    CrimsonCustomInputEvent crEv{};
+    crEv.kind = CRIMSON_INPUT_ACTION;
+    crEv.action = CRIMSON_NAV_ACTIVATE;
+    CMM_EXPECT(registry.DispatchCustomRowInput("sample_nav_mod", "tab_general", "General.CustomWaveform", crEv));
+    registry.NotifyCustomRowExit("sample_nav_mod", "tab_general", "General.CustomWaveform");
+
+    get_lifecycle(&saved_entries, &row_enter, &row_render, &page_enter, &page_render, &overlay_render);
+    CMM_EXPECT(row_enter == 1);
+    CMM_EXPECT(row_render == 1);
+
+    // 2. 测试按钮打开第三层完全自绘页面、渲染、输入与退出生命周期
+    // 2. Test button opening third-level custom page, render, input and exit lifecycle
+    // item 11 是 General.OpenCustomPage 按钮
+    // item 11 is the General.OpenCustomPage button
+    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 11, 0));
+    CMM_EXPECT(registry.GetActiveCustomPage().active);
+    registry.RenderCustomPage(crCtx);
+    CMM_EXPECT(registry.DispatchCustomPageInput(crEv));
+    CMM_EXPECT(registry.CloseCustomPage("sample_nav_mod"));
+    CMM_EXPECT(!registry.GetActiveCustomPage().active);
+
+    get_lifecycle(&saved_entries, &row_enter, &row_render, &page_enter, &page_render, &overlay_render);
+    CMM_EXPECT(page_enter == 1);
+    CMM_EXPECT(page_render == 1);
+
+    // 3. 测试游戏画面叠加层：渲染调用、层级调整与启用/禁用
+    // 3. Test game screen overlay: render call, z-order adjustment and enable/disable
+    CMM_EXPECT(registry.HasEnabledOverlayLayers());
+    CrimsonOverlayRenderContext octx{};
+    octx.width = 1920.0f;
+    octx.height = 1080.0f;
+    registry.RenderOverlayLayers(octx);
+    get_lifecycle(&saved_entries, &row_enter, &row_render, &page_enter, &page_render, &overlay_render);
+    CMM_EXPECT(overlay_render == 1);
+
+    CMM_EXPECT(registry.SetOverlayLayerOrder("sample_nav_mod", "sample_route_overlay", 99));
+    CMM_EXPECT(registry.SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", false));
+    CMM_EXPECT(!registry.HasEnabledOverlayLayers());
+    CMM_EXPECT(registry.SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", true));
+    CMM_EXPECT(registry.HasEnabledOverlayLayers());
+
+    // 4. 测试屏幕可见项快照更新与查询接口
+    // 4. Test screen visible items snapshot update and query API
+    std::vector<cmm::VisibleItemRecord> visibleRecs;
+    visibleRecs.push_back({ "tab_general", "General.Enabled", 100.0f, 153.0f, true, false });
+    visibleRecs.push_back({ "tab_general", "General.Scale", 160.0f, 213.0f, false, false });
+    registry.UpdateVisibleItemsSnapshot("sample_nav_mod", std::move(visibleRecs));
+
+    CrimsonVisibleItemInfo queryItems[4]{};
+    uint32_t totalCount = 0;
+    const int queriedOk = CrimsonModMenu_GetVisibleItems("sample_nav_mod", queryItems, 4, &totalCount);
+    CMM_EXPECT(queriedOk == 1);
+    CMM_EXPECT(totalCount == 2);
+    CMM_EXPECT(std::strcmp(queryItems[0].item_key, "General.Enabled") == 0);
+    CMM_EXPECT(queryItems[0].is_focused == 1);
+
     FreeLibrary(sample_mod);
     CMM_EXPECT(cmm::ModRegistry::Instance().GetModCount() == 0);
     std::printf("[PASS] TestModDiscoveryUiAndCallbacks\n");

@@ -162,18 +162,38 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
         const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
         const float halfH = (row.bounds.bottom - row.bounds.top) * 0.5f * scaleY;
         const D2D1_RECT_F hRect = D2D1::RectF(row.bounds.left, cy - halfH, row.bounds.right, cy + halfH);
-        const D2D1_RECT_F tiledRect = D2D1::RectF(hRect.left, hRect.top + bgOffsetY, hRect.right, hRect.bottom + bgOffsetY);
-        ctx.dc->PushAxisAlignedClip(hRect, D2D1_ANTIALIAS_MODE_ALIASED);
-        assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, tiledRect, hAlpha);
-        ctx.dc->PopAxisAlignedClip();
+
+        // [GameCSS] itemlist.css:57 .list-item-hover-bg.slot-bg-setting-list-hover { mask-image: textureid(cd_slot_bg_text_list_mask); }
+        // [GameCSS] itemlist.css:57 .list-item-hover-bg.slot-bg-setting-list-hover { mask-image: textureid(cd_slot_bg_text_list_mask); }
+        // 使用 cd_slot_bg_text_list_mask 水墨边缘遮罩 + 30px x 30px #f1e9da 斜纹（正片叠底 multiply 着色）
+        // Use cd_slot_bg_text_list_mask ink edge mask + 30px x 30px #f1e9da diagonal pattern (multiply-blended tint)
+        const SpriteInfo maskInfo = GetSpriteInfo(SpriteId::CommonBg_SlotListMask);
+        ID2D1Bitmap* maskAtlas = assets.GetAtlas(maskInfo.atlas);
+        ID2D1BitmapBrush* hoverBrush = assets.GetTileBrush(SpriteId::Pattern_Diagonal01Alpha);
+        if (maskAtlas && hoverBrush) {
+            const float prevOp = hoverBrush->GetOpacity();
+            hoverBrush->SetOpacity(hAlpha);
+            hoverBrush->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, bgOffsetY));
+            const D2D1_ANTIALIAS_MODE prevAA = ctx.dc->GetAntialiasMode();
+            ctx.dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            ctx.dc->FillOpacityMask(maskAtlas, hoverBrush, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &hRect, &maskInfo.rect);
+            ctx.dc->SetAntialiasMode(prevAA);
+            hoverBrush->SetOpacity(prevOp);
+            hoverBrush->SetTransform(D2D1::Matrix3x2F::Identity());
+        } else {
+            const D2D1_RECT_F tiledRect = D2D1::RectF(hRect.left, hRect.top + bgOffsetY, hRect.right, hRect.bottom + bgOffsetY);
+            ctx.dc->PushAxisAlignedClip(hRect, D2D1_ANTIALIAS_MODE_ALIASED);
+            assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, tiledRect, hAlpha);
+            ctx.dc->PopAxisAlignedClip();
+        }
     }
 
-    // 4. 聚焦态（对齐 settingsview.html + itemlist.css:37 .color-long-bg：#eed6a6 向右 635.6px 渐隐，无 diagonal_02 叠加 + #f9d598 圆角外框）
-    // 4. Focused state (aligned with settingsview.html + itemlist.css:37 .color-long-bg: #eed6a6 fading right over 635.6px, no diagonal_02 overlay + #f9d598 rounded frame)
+    // 4. 聚焦态（对齐 settingsview.html + itemlist.css:37 .color-long-bg：#eed6a6 向右 635.6px 渐隐 + settingsview.css:36-39 #f9d598 4px 实线圆角外框）
+    // 4. Focused state (aligned with settingsview.html + itemlist.css:37 .color-long-bg: #eed6a6 fading right over 635.6px + settingsview.css:36-39 #f9d598 4px solid rounded frame)
     if (focused) {
         const float borderIn = std::max(0.45f, ctx.focusLineAlpha);
-        const D2D1_RECT_F inner = D2D1::RectF(std::floor(row.bounds.left) + 3.0f, std::floor(row.bounds.top) + 3.0f,
-                                              std::floor(row.bounds.right) - 3.0f, std::floor(row.bounds.bottom) - 3.0f);
+        const D2D1_RECT_F inner = D2D1::RectF(std::floor(row.bounds.left) + 4.0f, std::floor(row.bounds.top) + 4.0f,
+                                              std::floor(row.bounds.right) - 4.0f, std::floor(row.bounds.bottom) - 4.0f);
 
         if (ctx.theme->FocusInkMaskBrush()) {
             const float prevOp = ctx.theme->FocusInkMaskBrush()->GetOpacity();
@@ -184,15 +204,17 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
             ctx.dc->FillRectangle(inner, ctx.theme->FocusWash());
         }
 
-        // #f9d598 实线外框（border-radius: 3px，3px 锐利线宽）
-        // #f9d598 solid outer frame (border-radius: 3px, sharp 3px line width)
-        const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 1.5f, std::floor(row.bounds.top) + 1.5f,
-                                                   std::floor(row.bounds.right) - 1.5f, std::floor(row.bounds.bottom) - 1.5f);
+        // [GameCSS] settingsview.css:36-39: border-width: 4px; border-style: solid; border-color: #f9d598; border-radius: 3px;
+        // [GameCSS] settingsview.css:36-39: border-width: 4px; border-style: solid; border-color: #f9d598; border-radius: 3px;
+        // #f9d598 实线外框（border-radius: 3px，4px 锐利线宽）
+        // #f9d598 solid outer frame (border-radius: 3px, sharp 4px line width)
+        const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 2.0f, std::floor(row.bounds.top) + 2.0f,
+                                                   std::floor(row.bounds.right) - 2.0f, std::floor(row.bounds.bottom) - 2.0f);
         const D2D1_ROUNDED_RECT rounded = D2D1::RoundedRect(borderRect, 3.0f, 3.0f);
         if (ctx.theme->Gold()) {
             const float prevOp = ctx.theme->Gold()->GetOpacity();
             ctx.theme->Gold()->SetOpacity(borderIn);
-            ctx.dc->DrawRoundedRectangle(rounded, ctx.theme->Gold(), 3.0f);
+            ctx.dc->DrawRoundedRectangle(rounded, ctx.theme->Gold(), 4.0f);
             ctx.theme->Gold()->SetOpacity(prevOp);
         }
     }
@@ -364,7 +386,17 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     // [GameHTML] settingsview.html:315-321 SubCategoryItem #SubCategoryText -> css="font-text-main-yellow" (24px #ffd292) — subcategory title style
     // [GameCSS] settingsview.css:84-88 .setting-subcategory-item-wrap (height: 53px), #SubCategoryText (left: 15px) 分节包裹几何
     // [GameCSS] settingsview.css:84-88 .setting-subcategory-item-wrap (height: 53px), #SubCategoryText (left: 15px) — subcategory wrap geometry
+    // [GameCSS] settingsview.css:86-87 #SubCategoryDecoHorLine0 (50x2px), #SubCategoryDecoVerLine0 (2x30px) 角标装饰线
+    // [GameCSS] settingsview.css:86-87 #SubCategoryDecoHorLine0 (50x2px), #SubCategoryDecoVerLine0 (2x30px) — corner deco lines
     if (row.kind == RowKind::Section) {
+        // [GameCSS] settingsview.css:86-87 绘制左侧角标装饰线（水平 50x2px、垂直 2x30px，opacity: 0.05 #f6f0f0）
+        // [GameCSS] settingsview.css:86-87 draw left corner deco lines (hor 50x2px, ver 2x30px, opacity: 0.05 #f6f0f0)
+        const float decoLeft = row.bounds.left - 5.0f;
+        const float decoTop = row.bounds.top + 5.0f;
+        if (ctx.theme->DecoLine()) {
+            ctx.dc->FillRectangle(D2D1::RectF(decoLeft, decoTop, decoLeft + 50.0f, decoTop + 2.0f), ctx.theme->DecoLine());
+            ctx.dc->FillRectangle(D2D1::RectF(decoLeft, decoTop - 5.0f, decoLeft + 2.0f, decoTop + 25.0f), ctx.theme->DecoLine());
+        }
         const std::wstring title = Utf8ToWide(row.title_utf8);
         const D2D1_RECT_F tr = D2D1::RectF(row.bounds.left + 15.0f, row.bounds.top, row.bounds.right - 20.0f, row.bounds.bottom);
         ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatSection(), tr, ctx.theme->Yellow());
@@ -389,6 +421,29 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     const bool focused = (index == ctx.model->selectedRowIndex);
     const bool hovered = PointInRect(ctx.mouseX, ctx.mouseY, row.bounds);
     RenderRowBackground(ctx, row, focused, hovered);
+
+    // 自绘配置行：由 Mod 完全自绘行内内容，高度可动态改变
+    // Custom row: content is fully custom-rendered by the mod, with dynamically adjustable height
+    if (row.kind == RowKind::CustomRow) {
+        const std::string curTabKey = (ctx.model->activeTabIndex < ctx.model->tabs.size())
+            ? ctx.model->tabs[ctx.model->activeTabIndex].tab_key : "";
+        CrimsonCustomRenderContext crCtx{};
+        crCtx.d2d1_render_target = ctx.dc;
+        crCtx.dwrite_factory = ctx.theme->GetDWriteFactory();
+        crCtx.left = row.bounds.left + 16.0f;
+        crCtx.top = row.bounds.top + 4.0f;
+        crCtx.right = row.bounds.right - 16.0f;
+        crCtx.bottom = row.bounds.bottom - 4.0f;
+        crCtx.mouse_x = ctx.mouseX;
+        crCtx.mouse_y = ctx.mouseY;
+        crCtx.focused = focused ? 1 : 0;
+        crCtx.hovered = hovered ? 1 : 0;
+        crCtx.input_device = (ctx.device == InputDevice::Gamepad ? 1 : 0);
+        crCtx.lang_code = ctx.langCode.c_str();
+
+        ModRegistry::Instance().RenderCustomRow(row.mod_id, curTabKey, row.item.key, crCtx);
+        return;
+    }
 
     if (row.is_modified && ctx.theme->Gold()) {
         const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
@@ -884,6 +939,105 @@ void RenderKeyguideBar(const RenderContext& ctx) {
                                                  kg.bounds.right - 12.0f, kg.bounds.bottom);
         ctx.theme->DrawTextStroked(ctx.dc, kg.label, ctx.theme->FormatKeyguide(), textRect,
                                    hover ? ctx.theme->Gold() : ctx.theme->White(), true);
+    }
+}
+
+// 渲染第三层完全自绘页面（由 Mod 完全绘制画布，底部常驻显示返回按键提示）
+// Renders the third-level custom page (canvas fully drawn by the mod, with persistent Back keyguide at the bottom)
+void RenderCustomPage(const RenderContext& ctx) {
+    const auto cp = ModRegistry::Instance().GetActiveCustomPage();
+    if (!cp.active) return;
+
+    // [GameCSS] settingsview.css 页面背景微光遮罩
+    // [GameCSS] settingsview.css page background vignette overlay
+    OverlayAssets::Instance().DrawSprite(
+        ctx.dc, SpriteId::InkRow_Sheet,
+        D2D1::RectF(Layout::kListLeft, Layout::kTabbarTop + Layout::kTabbarHeight + 10.0f,
+                    Layout::kDetailsRight, Layout::kKeyguideY - 16.0f),
+        0.95f);
+
+    CrimsonCustomRenderContext crCtx{};
+    crCtx.d2d1_render_target = ctx.dc;
+    crCtx.dwrite_factory = ctx.theme->GetDWriteFactory();
+    crCtx.left = Layout::kListLeft + 20.0f;
+    crCtx.top = Layout::kTabbarTop + Layout::kTabbarHeight + 20.0f;
+    crCtx.right = Layout::kDetailsRight - 20.0f;
+    crCtx.bottom = Layout::kKeyguideY - 26.0f;
+    crCtx.mouse_x = ctx.mouseX;
+    crCtx.mouse_y = ctx.mouseY;
+    crCtx.focused = 1;
+    crCtx.hovered = 1;
+    crCtx.input_device = (ctx.device == InputDevice::Gamepad ? 1 : 0);
+    crCtx.lang_code = ctx.langCode.c_str();
+
+    ModRegistry::Instance().RenderCustomPage(crCtx);
+}
+
+// 渲染保存询问模态弹窗（模仿游戏原生模态对话框：全屏暗色遮罩、金边框底板与保存/不保存/取消三选按钮）
+// Renders the save-prompt modal (imitating game native modal dialog: dimmed backdrop, gold border panel and Save/Discard/Cancel buttons)
+void RenderSavePromptModal(const RenderContext& ctx) {
+    if (!ctx.model->savePrompt.active) return;
+
+    // [GameCSS] cdcommon.css:28 .npc-menu-modal-dimmed { background-color: #192021; opacity: 0.85; }
+    // [GameCSS] cdcommon.css:28 .npc-menu-modal-dimmed { background-color: #192021; opacity: 0.85; }
+    ID2D1SolidColorBrush* dimBrush = ctx.theme->BrushByColor(D2D1::ColorF(0x19 / 255.0f, 0x20 / 255.0f, 0x21 / 255.0f, 0.85f));
+    if (dimBrush) {
+        ctx.dc->FillRectangle(D2D1::RectF(0.0f, 0.0f, ctx.viewport.viewW, ctx.viewport.viewH), dimBrush);
+    }
+
+    const D2D1_RECT_F& pb = ctx.model->savePrompt.panelBounds;
+    // 弹窗底板
+    // Modal dialog panel base
+    OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, pb, 1.0f);
+
+    // 金色细边框与顶部光晕线
+    // Gold hairline border and top glow line
+    if (ctx.theme->Gold()) {
+        ctx.dc->DrawRectangle(D2D1::RectF(pb.left + 0.5f, pb.top + 0.5f, pb.right - 0.5f, pb.bottom - 0.5f),
+                              ctx.theme->Gold(), 1.5f);
+    }
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, pb.left + 20.0f, pb.top + 50.0f, pb.right - pb.left - 40.0f, 2.0f,
+                                      D2D1::ColorF(0.97f, 0.83f, 0.59f, 0.7f));
+
+    // 标题与提示文案
+    // Title and message text
+    const std::wstring title = Utf8ToWide(I18nManager::Instance().GetText("cmm_prompt_unsaved_title", "Unsaved Changes"));
+    const std::wstring msg = Utf8ToWide(I18nManager::Instance().GetText("cmm_prompt_unsaved_body",
+        "You have unsaved changes. Do you want to save them before leaving?"));
+
+    ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatSection(),
+                                D2D1::RectF(pb.left + 24.0f, pb.top + 16.0f, pb.right - 24.0f, pb.top + 48.0f),
+                                ctx.theme->Yellow());
+    ctx.theme->DrawTextShadowed(ctx.dc, msg, ctx.theme->FormatDescBody(),
+                                D2D1::RectF(pb.left + 24.0f, pb.top + 62.0f, pb.right - 24.0f, pb.top + 106.0f),
+                                ctx.theme->White());
+
+    // 绘制三个操作按钮：[0] 保存, [1] 不保存, [2] 取消
+    // Draw the three action buttons: [0] Save, [1] Discard, [2] Cancel
+    const std::wstring btnLabels[3] = {
+        Utf8ToWide(I18nManager::Instance().GetText("cmm_key_save", "Save")),
+        Utf8ToWide(I18nManager::Instance().GetText("cmm_prompt_discard", "Discard")),
+        Utf8ToWide(I18nManager::Instance().GetText("cmm_prompt_cancel", "Cancel"))
+    };
+
+    for (int i = 0; i < 3; ++i) {
+        const D2D1_RECT_F& bb = ctx.model->savePrompt.buttonBounds[i];
+        const bool selected = (ctx.model->savePrompt.selectedButton == i);
+        const bool hovered = PointInRect(ctx.mouseX, ctx.mouseY, bb);
+        const bool highlighted = selected || hovered;
+
+        // [GameCSS] selection.css:1 #ButtonBackBg 按钮底纹
+        // [GameCSS] selection.css:1 #ButtonBackBg button background wash
+        OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, bb, highlighted ? 0.95f : 0.65f);
+        if (highlighted && ctx.theme->Gold()) {
+            ctx.dc->DrawRectangle(D2D1::RectF(bb.left + 0.5f, bb.top + 0.5f, bb.right - 0.5f, bb.bottom - 0.5f),
+                                  ctx.theme->Gold(), 1.5f);
+        } else if (ctx.theme->WhiteSoft()) {
+            ctx.dc->DrawRectangle(D2D1::RectF(bb.left + 0.5f, bb.top + 0.5f, bb.right - 0.5f, bb.bottom - 0.5f),
+                                  ctx.theme->WhiteSoft(), 1.0f);
+        }
+        ctx.theme->DrawTextShadowed(ctx.dc, btnLabels[i], ctx.theme->FormatItem(), bb,
+                                    highlighted ? ctx.theme->Gold() : ctx.theme->White());
     }
 }
 

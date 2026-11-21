@@ -1,3 +1,5 @@
+// 模组注册中心的内部数据结构与线程安全注册表（ModRegistry 单例）声明
+// Internal data structures and the thread-safe mod registry (ModRegistry singleton) declarations
 #pragma once
 
 #include "crimson_mod_menu_api.h"
@@ -10,176 +12,433 @@
 
 namespace cmm {
 
-// 拥有字符串所有权的设置值
+// 拥有字符串所有权的设置值（C ABI 值结构的宿主侧持久化副本）
+// Owned setting value: host-side persistent copy of the C ABI value struct (owns its strings)
 struct OwnedSettingValue {
+    // 值类型标签
+    // Value type tag
     CrimsonSettingValueType type = CRIMSON_VALUE_NONE;
+    // 布尔值
+    // Boolean value
     bool                    bool_val = false;
+    // 32 位整数值
+    // 32-bit integer value
     std::int32_t            int_val = 0;
+    // 浮点值
+    // Float value
     float                   float_val = 0.0f;
+    // 字符串值（宿主持有所有权）
+    // String value (owned on the host side)
     std::string             str_val;
+    // RGBA 颜色值，默认不透明白
+    // RGBA color, opaque white by default
     CrimsonColorRGBA        color_val{255, 255, 255, 255};
 
+    // 从 C ABI 值深拷贝构造
+    // Deep-copy construct from a C ABI value
     static OwnedSettingValue FromC(const CrimsonSettingValue& v);
+    // 转换回 C ABI 值（str_val 指向内部字符串）
+    // Convert back to a C ABI value (str_val points at the internal string)
     CrimsonSettingValue ToC() const;
 };
 
+// 已注册的单个设置项（宿主侧持久化副本，含约束与可见性状态）
+// A registered setting item (host-side persistent copy, including constraints and visibility state)
 struct RegisteredItem {
+    // 唯一键
+    // Unique key
     std::string              key;
+    // 标题
+    // Title
     std::string              title;
+    // 说明
+    // Description
     std::string              description;
+    // 控件类型，默认开关
+    // Control type, toggle by default
     CrimsonControlType       control_type = CRIMSON_CONTROL_TOGGLE;
+    // 默认值
+    // Default value
     OwnedSettingValue        default_value;
+    // 当前值
+    // Current value
     OwnedSettingValue        current_value;
 
     // 控件约束
+    // Control constraints
+    // 最小值
+    // Minimum value
     float                    min_value = 0.0f;
+    // 最大值
+    // Maximum value
     float                    max_value = 1.0f;
+    // 步进
+    // Step
     float                    step = 1.0f;
+    // 是否整数模式
+    // Whether integer mode is on
     bool                     is_integer = false;
+    // 显示格式串，如 "%.2f"
+    // Display format string, e.g. "%.2f"
     std::string              value_format;
+    // 枚举选项
+    // Enum options
     std::vector<std::string> options;
+    // 文本最大长度，默认 64
+    // Max text length, default 64
     std::uint32_t            max_length = 64;
+    // 占位提示
+    // Placeholder text
     std::string              placeholder;
+    // 按钮文案
+    // Button text
     std::string              button_text;
+    // 自绘行高度，默认 64
+    // Custom row height, default 64
     float                    custom_height = 64.0f;
+    // 是否只读
+    // Whether read-only
     bool                     read_only = false;
+    // 是否隐藏
+    // Whether hidden
     bool                     hidden = false;
 };
 
+// 已注册的设置分组
+// A registered setting section
 struct RegisteredSection {
+    // 分组唯一键
+    // Section unique key
     std::string                 key;
+    // 分组标题
+    // Section title
     std::string                 title;
+    // 是否隐藏
+    // Whether hidden
     bool                        hidden = false;
+    // 分组内的设置项
+    // Items in this section
     std::vector<RegisteredItem> items;
 };
 
+// 已注册的页签（内容按需懒加载，并记录加载时的语言代码）
+// A registered tab (content lazy-loaded on demand, recording the lang_code it was loaded with)
 struct RegisteredTab {
+    // 页签唯一键
+    // Tab unique key
     std::string                    key;
+    // 页签标题
+    // Tab title
     std::string                    title;
+    // 是否为主页页签
+    // Whether this is the homepage tab
     bool                           is_homepage = false;
+    // 内容是否已加载
+    // Whether the content has been loaded
     bool                           content_loaded = false;
+    // 内容加载时使用的语言代码
+    // lang_code used when the content was loaded
     std::string                    loaded_lang_code;
+    // 页签内的分组
+    // Sections in this tab
     std::vector<RegisteredSection> sections;
 };
 
+// 已注册的模组主页信息（懒加载）
+// Registered mod homepage info (lazy-loaded)
 struct RegisteredHomepage {
+    // 是否已加载
+    // Whether loaded
     bool        loaded = false;
+    // 加载时使用的语言代码
+    // lang_code used when loaded
     std::string loaded_lang_code;
+    // 主页标题
+    // Homepage title
     std::string title;
+    // 主页正文
+    // Homepage body
     std::string summary;
+    // 作者覆盖
+    // Author override
     std::string author;
+    // 版本覆盖
+    // Version override
     std::string version;
 };
 
+// 按钮回调句柄（模组通过 API 独立注册）
+// Button callback handle (registered independently by the mod via the API)
 struct ButtonHandler {
+    // 回调函数
+    // Callback function
     CrimsonModButtonCallbackFn fn = nullptr;
+    // 透传用户指针
+    // Opaque user pointer passed through
     void*                      user_data = nullptr;
 };
 
+// 设置项激活回调句柄
+// Item activation callback handle
 struct ItemActivatedHandler {
+    // 回调函数
+    // Callback function
     CrimsonModItemActivatedFn fn = nullptr;
+    // 透传用户指针
+    // Opaque user pointer passed through
     void*                     user_data = nullptr;
 };
 
+// 已注册模组的完整宿主侧状态（信息与页签均懒加载，回调原样保存）
+// Full host-side state of a registered mod (info and tabs are lazy-loaded, callbacks kept as-is)
 struct RegisteredMod {
+    // 模组唯一 ID
+    // Unique mod ID
     std::string                  mod_id;
+    // 兜底名称
+    // Fallback name
     std::string                  fallback_name;
+    // 已加载的模组名称
+    // Loaded mod name
     std::string                  mod_name;
+    // 版本号
+    // Version string
     std::string                  mod_version;
+    // 作者
+    // Author
     std::string                  mod_author;
+    // 模组简介
+    // Mod description
     std::string                  mod_description;
+    // 是否提供主页
+    // Whether a homepage is provided
     bool                         has_homepage = false;
+    // 透传给回调的用户指针
+    // User pointer passed through to callbacks
     void*                        user_data = nullptr;
 
+    // 模组信息是否已加载
+    // Whether the mod info has been loaded
     bool                         info_loaded = false;
+    // 信息加载时的语言代码
+    // lang_code used when the info was loaded
     std::string                  info_lang_code;
+    // 页签列表是否已加载
+    // Whether the tab list has been loaded
     bool                         tabs_loaded = false;
+    // 页签加载时的语言代码
+    // lang_code used when the tabs were loaded
     std::string                  tabs_lang_code;
+    // 是否有未保存的修改
+    // Whether there are unsaved changes
     bool                         has_unsaved_changes = false;
+    // 主页信息
+    // Homepage info
     RegisteredHomepage           homepage;
 
+    // 页签列表
+    // Tab list
     std::vector<RegisteredTab>   tabs;
 
+    // —— 模组提供的回调 ——
+    // —— Callbacks provided by the mod ——
+    // 查询模组信息
+    // Query mod info
     CrimsonModGetInfoFn          get_mod_info = nullptr;
+    // 查询页签列表
+    // Query tab list
     CrimsonModGetTabsFn          get_tabs = nullptr;
+    // 查询页签内容
+    // Query tab content
     CrimsonModGetTabContentFn    get_tab_content = nullptr;
+    // 查询主页
+    // Query homepage
     CrimsonModGetHomepageFn      get_homepage = nullptr;
+    // 单项配置修改通知
+    // Single setting changed notification
     CrimsonModOnSettingChangedFn on_setting_changed = nullptr;
+    // 设置项激活事件
+    // Item activation event
     CrimsonModOnItemActivatedFn  on_item_activated = nullptr;
+    // 按钮点击事件
+    // Button click event
     CrimsonModOnButtonClickedFn  on_button_clicked = nullptr;
+    // 恢复默认
+    // Reset to defaults
     CrimsonModResetDefaultsFn    reset_defaults = nullptr;
+    // 兼容旧版的保存通知
+    // Legacy save notification kept for compatibility
+    CrimsonModSaveSettingsFn     save_settings = nullptr;
+    // 完整配置保存
+    // Full config save
     CrimsonModSaveConfigFn       on_save_config = nullptr;
+    // 自绘行进入
+    // Custom row enter
     CrimsonModCustomRowEnterFn   on_custom_row_enter = nullptr;
+    // 自绘行退出
+    // Custom row exit
     CrimsonModCustomRowExitFn    on_custom_row_exit = nullptr;
+    // 自绘行渲染
+    // Custom row render
     CrimsonModCustomRowRenderFn  on_custom_row_render = nullptr;
+    // 自绘行输入
+    // Custom row input
     CrimsonModCustomRowInputFn   on_custom_row_input = nullptr;
 
+    // 按设置项键索引的按钮回调
+    // Button callbacks indexed by item key
     std::unordered_map<std::string, ButtonHandler>        button_handlers;
+    // 按设置项键索引的激活回调
+    // Activation callbacks indexed by item key
     std::unordered_map<std::string, ItemActivatedHandler> activated_handlers;
 };
 
+// 当前激活的第三层自定义页面
+// The currently active third-level custom page
 struct ActiveCustomPage {
+    // 是否有激活的页面
+    // Whether a page is active
     bool                         active = false;
+    // 所属模组 ID
+    // Owning mod ID
     std::string                  mod_id;
+    // 页面 ID
+    // Page ID
     std::string                  page_id;
+    // 页面回调集合
+    // Page callback set
     CrimsonModCustomPageCallbacks callbacks{};
+    // 透传用户指针
+    // Opaque user pointer passed through
     void*                        user_data = nullptr;
+    // on_enter 是否已调用
+    // Whether on_enter has been called
     bool                         entered = false;
 };
 
+// 屏幕上一个可见配置项的记录（虚拟 1080p 坐标）
+// Record of one visible setting item on screen (virtual 1080p coordinates)
 struct VisibleItemRecord {
+    // 所属页签键
+    // Owning tab key
     std::string tab_key;
+    // 设置项键
+    // Item key
     std::string item_key;
+    // 屏幕顶部坐标
+    // Top edge on screen
     float       top = 0.0f;
+    // 屏幕底部坐标
+    // Bottom edge on screen
     float       bottom = 0.0f;
+    // 是否为焦点项
+    // Whether it is the focused item
     bool        is_focused = false;
+    // 是否被悬停
+    // Whether it is hovered
     bool        is_hovered = false;
 };
 
+// 已注册的游戏叠加层
+// A registered game overlay layer
 struct RegisteredOverlayLayer {
+    // 所属模组 ID
+    // Owning mod ID
     std::string               mod_id;
+    // 图层 ID
+    // Layer ID
     std::string               layer_id;
+    // 显示名称
+    // Display name
     std::string               display_name;
+    // z 序，越大越靠上
+    // z-order, larger draws on top
     std::int32_t              z_order = 0;
+    // 是否启用
+    // Whether enabled
     bool                      enabled = true;
+    // 每帧绘制回调
+    // Per-frame render callback
     CrimsonModOverlayRenderFn render_fn = nullptr;
+    // 透传用户指针
+    // Opaque user pointer passed through
     void*                     user_data = nullptr;
 };
 
-// 线程安全的模组注册与按需懒加载中心
+// 线程安全的模组注册与按需懒加载中心（单例）
+// Thread-safe mod registry and on-demand lazy-loading center (singleton)
 class ModRegistry {
 public:
+    // 获取全局单例
+    // Get the global singleton
     static ModRegistry& Instance();
 
+    // 清空所有已注册模组与叠加层
+    // Clear all registered mods and overlay layers
     void Clear();
 
+    // 注册（或更新）一个模组
+    // Register (or update) a mod
     bool RegisterMod(const CrimsonModRegistration* reg);
+    // 按 mod_id 注销模组
+    // Unregister a mod by mod_id
     bool UnregisterMod(const std::string& mod_id);
 
     // 按需懒加载接口（在 UI 打开/切换页签/切换语言时调用）
+    // Lazy-loading interface (called when the UI opens, switches tabs or changes language)
+    // 确保所有模组的列表信息已按指定语言加载
+    // Ensure every mod's list info is loaded for the given language
     void EnsureModListInfoLoaded(const std::string& lang_code);
+    // 确保指定模组的页签列表已加载
+    // Ensure the given mod's tab list is loaded
     void EnsureModTabsLoaded(std::size_t mod_index, const std::string& lang_code);
+    // 确保指定页签的内容已加载
+    // Ensure the given tab's content is loaded
     void EnsureTabContentLoaded(std::size_t mod_index, std::size_t tab_index, const std::string& lang_code);
 
     // 动态刷新与实时修改 API
+    // Dynamic refresh and runtime-modification API
+    // 立即刷新指定模组与页签
+    // Immediately refresh the given mod and tab
     bool RefreshTab(const std::string& mod_id, const std::string& tab_key);
+    // 立即刷新模组列表
+    // Immediately refresh the mod list
     void RefreshModList();
+    // 实时修改设置项标题
+    // Update a setting item's title at runtime
     bool SetItemTitle(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const std::string& new_title);
+    // 实时修改设置项说明
+    // Update a setting item's description at runtime
     bool SetItemDescription(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const std::string& new_desc);
+    // 实时更新设置项当前值
+    // Update a setting item's current value at runtime
     bool SetItemValue(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const OwnedSettingValue& new_value);
+    // 为按钮项注册回调
+    // Register a callback for a button item
     bool RegisterButtonHandler(const std::string& mod_id, const std::string& item_key, CrimsonModButtonCallbackFn fn, void* user_data);
+    // 为设置项注册激活回调
+    // Register an activation callback for a setting item
     bool RegisterItemActivatedHandler(const std::string& mod_id, const std::string& item_key, CrimsonModItemActivatedFn fn, void* user_data);
 
+    // 获取模组列表快照（加锁拷贝）
+    // Get a snapshot copy of the mod list (taken under lock)
     std::vector<RegisteredMod> GetModsSnapshot() const;
+    // 模组数量
+    // Mod count
     std::size_t GetModCount() const;
+    // 当前修订版本号
+    // Current revision number
     std::uint64_t GetRevision() const;
 
+    // 应用一次设置修改（写入当前值并触发 on_setting_changed）
+    // Apply a setting change (writes the current value and fires on_setting_changed)
     bool ApplySettingChange(const std::string& mod_id,
                             const std::string& tab_key,
                             const std::string& item_key,
                             const OwnedSettingValue& new_value);
 
     // 交互（delta_direction: 0 激活/确认, -1 减少/上一项, +1 增加/下一项）
+    // Interact with an item (delta_direction: 0 = activate/confirm, -1 = decrease/previous, +1 = increase/next)
     bool InteractWithItem(std::size_t mod_index,
                           std::size_t tab_index,
                           std::size_t section_index,
@@ -187,70 +446,154 @@ public:
                           int delta_direction,
                           OwnedSettingValue* out_new_value = nullptr);
 
-    // 触发设置项激活事件（F / Enter / 点击设置项）
+    // 触发设置项激活事件（F、Enter 或点击设置项）
+    // Fire a setting-item activation event (F, Enter or clicking the item)
     bool NotifyItemActivated(std::size_t mod_index,
                              std::size_t tab_index,
                              std::size_t section_index,
                              std::size_t item_index);
 
+    // 直接设置文本类设置项的值
+    // Set a text-like item's value directly
     bool SetItemTextValue(std::size_t mod_index,
                           std::size_t tab_index,
                           std::size_t section_index,
                           std::size_t item_index,
                           const std::string& new_text);
 
+    // 恢复默认（tab_index < 0 时恢复全部页签）
+    // Reset to defaults (tab_index < 0 resets all tabs)
     bool ResetToDefaults(std::size_t mod_index, int tab_index = -1);
+    // 保存模组配置（触发保存回调）
+    // Save the mod's config (fires the save callbacks)
     bool SaveMod(std::size_t mod_index);
+    // 放弃未保存的修改
+    // Discard unsaved changes
     bool DiscardModChanges(std::size_t mod_index);
+    // 是否有未保存的修改
+    // Whether there are unsaved changes
     bool HasUnsavedChanges(std::size_t mod_index) const;
 
     // 实时局部更新与可见性控制
+    // Real-time partial updates and visibility control
+    // 标记页签列表需要更新
+    // Mark the tab list as needing an update
     bool UpdateTabs(const std::string& mod_id);
+    // 实时替换指定页签的内容
+    // Replace the given tab's content at runtime
     bool UpdateTabContent(const std::string& mod_id, const std::string& tab_key, const CrimsonModTabContent* new_content);
+    // 设置配置项可见性
+    // Set a setting item's visibility
     bool SetItemVisible(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, bool visible);
+    // 设置分组可见性
+    // Set a section's visibility
     bool SetSectionVisible(const std::string& mod_id, const std::string& tab_key, const std::string& section_key, bool visible);
+    // 设置自绘行高度
+    // Set a custom row's height
     bool SetCustomRowHeight(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, float height);
 
     // 自绘配置行生命周期调用
+    // Custom-drawn row lifecycle dispatch
+    // 自绘行进入（获得焦点）
+    // Custom row entered (gained focus)
     void NotifyCustomRowEnter(const std::string& mod_id, const std::string& tab_key, const std::string& item_key);
+    // 自绘行退出（失去焦点）
+    // Custom row exited (lost focus)
     void NotifyCustomRowExit(const std::string& mod_id, const std::string& tab_key, const std::string& item_key);
+    // 自绘行渲染
+    // Custom row render
     void RenderCustomRow(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonCustomRenderContext& ctx);
+    // 自绘行输入分发
+    // Custom row input dispatch
     bool DispatchCustomRowInput(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonCustomInputEvent& ev);
 
     // 第三层自定义页面生命周期
+    // Third-level custom page lifecycle
+    // 打开自定义页面
+    // Open a custom page
     bool OpenCustomPage(const std::string& mod_id, const std::string& page_id, const CrimsonModCustomPageCallbacks* callbacks, void* user_data);
-    bool CloseCustomPage(const std::string& mod_id);
+    // 关闭当前模组的自定义页面（若为空字符串则无条件关闭）
+    // Close the current mod's custom page (unconditionally closed if mod_id is empty)
+    bool CloseCustomPage(const std::string& mod_id = "");
+    // 获取当前激活页面的快照
+    // Get a snapshot of the currently active page
     ActiveCustomPage GetActiveCustomPage() const;
+    // 若页面已激活但尚未进入，则调用其 on_enter
+    // Call on_enter if the page is active but not yet entered
     void EnsureCustomPageEntered();
+    // 渲染当前激活页面
+    // Render the currently active page
     void RenderCustomPage(const CrimsonCustomRenderContext& ctx);
+    // 向当前激活页面分发输入
+    // Dispatch input to the currently active page
     bool DispatchCustomPageInput(const CrimsonCustomInputEvent& ev);
 
     // 屏幕上可见配置项快照（由 UI 布局在菜单打开时更新，菜单关闭时清空）
+    // On-screen visible items snapshot (updated by the UI layout while the menu is open, cleared when closed)
+    // 更新可见项快照
+    // Update the visible-items snapshot
     void UpdateVisibleItemsSnapshot(const std::string& mod_id, std::vector<VisibleItemRecord> items);
+    // 清空可见项快照
+    // Clear the visible-items snapshot
     void ClearVisibleItemsSnapshot();
+    // 查询可见项（写入 out_items，返回是否成功）
+    // Query visible items (fills out_items, returns success)
     bool GetVisibleItems(const std::string& mod_id, CrimsonVisibleItemInfo* out_items, std::uint32_t max_count, std::uint32_t* out_total_count) const;
 
     // 游戏叠加层（按 z_order 排序，Mod Menu 自身始终在最顶层）
+    // Game overlay layers (sorted by z_order; the Mod Menu itself always stays on top)
+    // 注册叠加层
+    // Register an overlay layer
     bool RegisterOverlayLayer(const std::string& mod_id, const std::string& layer_id, const std::string& display_name,
                               std::int32_t z_order, CrimsonModOverlayRenderFn render_fn, void* user_data);
+    // 注销叠加层
+    // Unregister an overlay layer
     bool UnregisterOverlayLayer(const std::string& mod_id, const std::string& layer_id);
+    // 调整叠加层 z 序
+    // Change an overlay layer's z-order
     bool SetOverlayLayerOrder(const std::string& mod_id, const std::string& layer_id, std::int32_t z_order);
+    // 启用或禁用叠加层
+    // Enable or disable an overlay layer
     bool SetOverlayLayerEnabled(const std::string& mod_id, const std::string& layer_id, bool enabled);
+    // 获取叠加层快照（已按 z_order 排序）
+    // Get the overlay layer snapshot (sorted by z_order)
     std::vector<RegisteredOverlayLayer> GetOverlayLayersSnapshot() const;
+    // 是否存在已启用的叠加层
+    // Whether any overlay layer is enabled
     bool HasEnabledOverlayLayers() const;
+    // 渲染所有已启用的叠加层
+    // Render all enabled overlay layers
     void RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx);
 
+    // 把设置项当前值格式化为展示字符串
+    // Format an item's current value into a display string
     static std::string FormatItemValue(const RegisteredItem& item);
 
 private:
+    // 私有构造，单例模式
+    // Private constructor, singleton pattern
     ModRegistry() = default;
 
+    // 保护以下所有成员的互斥锁
+    // Mutex guarding all members below
     mutable std::mutex                  m_mutex;
+    // 已注册模组列表
+    // Registered mod list
     std::vector<RegisteredMod>          m_mods;
+    // 修订版本号，从 1 开始，每次结构性变更后递增
+    // Revision counter, starts at 1 and increments on every structural change
     std::uint64_t                       m_revision = 1;
+    // 当前激活的自定义页面
+    // Currently active custom page
     ActiveCustomPage                    m_custom_page;
+    // 可见项快照对应的模组 ID
+    // Mod ID the visible-items snapshot belongs to
     std::string                         m_visible_mod_id;
+    // 当前屏幕上可见的配置项
+    // Setting items currently visible on screen
     std::vector<VisibleItemRecord>      m_visible_items;
+    // 已注册的叠加层列表
+    // Registered overlay layers
     std::vector<RegisteredOverlayLayer> m_overlay_layers;
 };
 

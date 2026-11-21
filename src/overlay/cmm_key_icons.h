@@ -59,10 +59,10 @@ inline KeyIconRect KeyIconRectForVK(unsigned vk) {
         // 空格键
         // Space bar
         case 0x20: return { 245.0f, 157.0f, 120.0f, 72.0f, true };
-        // Page Up
+        // 上翻页键
         // Page Up
         case 0x21: return { 855.0f, 1.0f, 120.0f, 80.0f, true };
-        // Page Down
+        // 下翻页键
         // Page Down
         case 0x22: return { 733.0f, 1.0f, 120.0f, 80.0f, true };
         // End 键

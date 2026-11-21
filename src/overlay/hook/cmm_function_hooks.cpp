@@ -15,11 +15,14 @@
 namespace cmm::hook {
 namespace {
 
-// 安装/卸载事务的互斥锁 / Mutex serializing hook install/remove transactions
+// 安装/卸载事务的互斥锁
+// Mutex serializing hook install/remove transactions
 std::mutex g_functionHooksMutex;
-// 运行时 Hook 生命周期状态：0=活动，1=开始卸载，2=已卸载 / Runtime hook lifecycle state: 0=active, 1=teardown started, 2=torn down
+// 运行时 Hook 生命周期状态：0=活动，1=开始卸载，2=已卸载
+// Runtime hook lifecycle state: 0=active, 1=teardown started, 2=torn down
 std::atomic<int> g_runtimeHooksTornDown{kRuntimeHooksActive};
-// 当前在途（正在执行的）Hook 回调计数 / Count of in-flight (currently executing) hook callbacks
+// 当前在途（正在执行的）Hook 回调计数
+// Count of in-flight (currently executing) hook callbacks
 std::atomic<std::uint32_t> g_activeRuntimeHookCalls{0};
 
 // 解析地址所属模块的文件名（转 UTF-8），用于日志诊断；失败时返回占位串

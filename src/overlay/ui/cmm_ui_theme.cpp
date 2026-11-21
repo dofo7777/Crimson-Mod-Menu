@@ -1,3 +1,5 @@
+// 覆盖层 UI 主题：D2D 画刷与 DWrite 文本格式的创建/释放、游戏原版配色（溯源见 GameCSS 注释）、字体与抗锯齿设置、阴影文字与渐隐线绘制
+// Overlay UI theme: creation/release of D2D brushes and DWrite text formats, game-original palette (traced in GameCSS comments), font & antialiasing setup, shadowed text and fade-line drawing
 #include "cmm_ui_theme.h"
 #include "../cmm_font_loader.h"
 #include "../cmm_overlay_assets.h"
@@ -7,6 +9,8 @@
 namespace cmm::ui {
 namespace {
 
+// COM 指针安全释放模板（释放后置空）
+// Safe COM pointer release template (nulls the pointer after Release)
 template <typename T>
 void SafeRelease(T** pp) {
     if (pp && *pp) {
@@ -17,6 +21,8 @@ void SafeRelease(T** pp) {
 
 } // namespace
 
+// 释放全部画刷
+// Release all brushes
 void UiTheme::ReleaseBrushes() {
     SafeRelease(&m_goldBrush);
     SafeRelease(&m_yellowBrush);
@@ -59,6 +65,8 @@ void UiTheme::ReleaseBrushes() {
     SafeRelease(&m_focusInkMaskBrush);
 }
 
+// 释放全部文本格式
+// Release all text formats
 void UiTheme::ReleaseTextFormats() {
     SafeRelease(&m_formatTab);
     SafeRelease(&m_formatSection);
@@ -74,6 +82,8 @@ void UiTheme::ReleaseTextFormats() {
     SafeRelease(&m_formatEditMultiline);
 }
 
+// 释放主题持有的全部 D2D/DWrite 资源并复位缓存状态
+// Release every D2D/DWrite resource held by the theme and reset cached state
 void UiTheme::Release() {
     ReleaseBrushes();
     ReleaseTextFormats();
@@ -85,51 +95,81 @@ void UiTheme::Release() {
     m_lastFontCollection = nullptr;
 }
 
+// 按游戏原版 CSS 配色创建全部纯色画刷与 3 个渐变画刷
+// Create all solid brushes from the game-original CSS palette plus 3 gradient brushes
 void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     ReleaseBrushes();
     if (!dc) return;
 
-    // [GameCSS] settingsview.css:36-44, tabbar.css:73-91, cdcommon_font.css:6-67, selection.css:23-28, gauge.css:16-17, cdcommon.css:154-183
-    dc->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 1.0f), &m_goldBrush);         // [GameCSS] settingsview.css:36 #f9d598
-    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 210.0f / 255.0f, 146.0f / 255.0f, 1.0f), &m_yellowBrush);                  // [GameCSS] tabbar.css:91, cdcommon_font.css:12 #ffd292
-    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 216.0f / 255.0f, 113.0f / 255.0f, 1.0f), &m_tabUnderlineBrush);            // [GameCSS] tabbar.css:73 #ffd871
-    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 231.0f / 255.0f, 194.0f / 255.0f, 1.0f), &m_beigeBrush);                   // [GameCSS] cdcommon_font.css:11 #ffe7c2
+    // [GameCSS] settingsview.css:36-44, tabbar.css:73-91, cdcommon_font.css:6-67, selection.css:23-28, gauge.css:16-17, cdcommon.css:154-183 画刷配色溯源
+    // [GameCSS] settingsview.css:36-44, tabbar.css:73-91, cdcommon_font.css:6-67, selection.css:23-28, gauge.css:16-17, cdcommon.css:154-183 brush palette sources
+    dc->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 1.0f), &m_goldBrush);         // [GameCSS] settingsview.css:36 #f9d598 金色主色
+    // [GameCSS] settingsview.css:36 #f9d598 gold primary color
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 210.0f / 255.0f, 146.0f / 255.0f, 1.0f), &m_yellowBrush);                  // [GameCSS] tabbar.css:91, cdcommon_font.css:12 #ffd292 黄色强调
+    // [GameCSS] tabbar.css:91, cdcommon_font.css:12 #ffd292 yellow accent
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 216.0f / 255.0f, 113.0f / 255.0f, 1.0f), &m_tabUnderlineBrush);            // [GameCSS] tabbar.css:73 #ffd871 页签下划线
+    // [GameCSS] tabbar.css:73 #ffd871 tab underline
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 231.0f / 255.0f, 194.0f / 255.0f, 1.0f), &m_beigeBrush);                   // [GameCSS] cdcommon_font.css:11 #ffe7c2 米色
+    // [GameCSS] cdcommon_font.css:11 #ffe7c2 beige
     dc->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.45f), &m_goldDimBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.08f), &m_focusWashBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 1.0f), &m_whiteBrush);        // [GameCSS] cdcommon_font.css:62 #f6f0f0
-    dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.70f), &m_whiteSoftBrush);   // [GameCSS] tabbar.css:85 opacity: 0.7
-    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_pureWhiteBrush);                                     // [GameCSS] tabbar.css:75, cdcommon.css:157 #ffffff
-    // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818
+    dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 1.0f), &m_whiteBrush);        // [GameCSS] cdcommon_font.css:62 #f6f0f0 主白
+    // [GameCSS] cdcommon_font.css:62 #f6f0f0 main white
+    dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.70f), &m_whiteSoftBrush);   // [GameCSS] tabbar.css:85 opacity: 0.7 白色 70% 透明
+    // [GameCSS] tabbar.css:85 opacity: 0.7 white at 0.7 opacity
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_pureWhiteBrush);                                     // [GameCSS] tabbar.css:75, cdcommon.css:157 #ffffff 纯白
+    // [GameCSS] tabbar.css:75, cdcommon.css:157 #ffffff pure white
+    // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 文字阴影
+    // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 text shadow
     dc->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.85f), &m_shadowBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.145f), &m_shadowSoftBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f), &m_strokeBrush);                                       // [GameCSS] keyguide.css:27 #00000066
-    dc->CreateSolidColorBrush(D2D1::ColorF(172.0f / 255.0f, 172.0f / 255.0f, 172.0f / 255.0f, 1.0f), &m_textDimBrush);      // [GameCSS] settingsview.css:55 #acacac
-    dc->CreateSolidColorBrush(D2D1::ColorF(158.0f / 255.0f, 158.0f / 255.0f, 158.0f / 255.0f, 1.0f), &m_dotGrayBrush);      // [GameCSS] selection.css:23 #9e9e9e
-    dc->CreateSolidColorBrush(D2D1::ColorF(81.0f / 255.0f, 81.0f / 255.0f, 81.0f / 255.0f, 1.0f), &m_disabledBrush);        // [GameCSS] settingsview.css:44 #515151
-    dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.88f), &m_backdropBrush);       // [GameCSS] settingsview.css:57 #171717 (0.88 遮蔽底层游戏界面)
-    dc->CreateSolidColorBrush(D2D1::ColorF(37.0f / 255.0f, 36.0f / 255.0f, 35.0f / 255.0f, 0.65f), &m_slotBgBrush);         // #252423
+    dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f), &m_strokeBrush);                                       // [GameCSS] keyguide.css:27 #00000066 描边黑 40%
+    // [GameCSS] keyguide.css:27 #00000066 stroke black at 40% alpha
+    dc->CreateSolidColorBrush(D2D1::ColorF(172.0f / 255.0f, 172.0f / 255.0f, 172.0f / 255.0f, 1.0f), &m_textDimBrush);      // [GameCSS] settingsview.css:55 #acacac 次级文本灰
+    // [GameCSS] settingsview.css:55 #acacac secondary text gray
+    dc->CreateSolidColorBrush(D2D1::ColorF(158.0f / 255.0f, 158.0f / 255.0f, 158.0f / 255.0f, 1.0f), &m_dotGrayBrush);      // [GameCSS] selection.css:23 #9e9e9e 圆点灰
+    // [GameCSS] selection.css:23 #9e9e9e dot gray
+    dc->CreateSolidColorBrush(D2D1::ColorF(81.0f / 255.0f, 81.0f / 255.0f, 81.0f / 255.0f, 1.0f), &m_disabledBrush);        // [GameCSS] settingsview.css:44 #515151 禁用灰
+    // [GameCSS] settingsview.css:44 #515151 disabled gray
+    dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.88f), &m_backdropBrush);       // [GameCSS] settingsview.css:57 #171717 (0.88 遮蔽底层游戏界面) 背景遮罩
+    // [GameCSS] settingsview.css:57 #171717 (0.88 alpha dims the underlying game UI) backdrop overlay
+    dc->CreateSolidColorBrush(D2D1::ColorF(37.0f / 255.0f, 36.0f / 255.0f, 35.0f / 255.0f, 0.65f), &m_slotBgBrush);         // #252423 插槽背景
+    // #252423 slot background
     dc->CreateSolidColorBrush(D2D1::ColorF(26.0f / 255.0f, 25.0f / 255.0f, 24.0f / 255.0f, 0.88f), &m_trackBgBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.24f), &m_decoLineBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(229.0f / 255.0f, 210.0f / 255.0f, 201.0f / 255.0f, 0.20f), &m_scrollTrackBrush); // cdcommon.css vscroll-track
-    dc->CreateSolidColorBrush(D2D1::ColorF(108.0f / 255.0f, 108.0f / 255.0f, 108.0f / 255.0f, 1.0f), &m_gaugeBorderBrush);  // #6c6c6c (gauge.css)
-    dc->CreateSolidColorBrush(D2D1::ColorF(243.0f / 255.0f, 240.0f / 255.0f, 225.0f / 255.0f, 1.0f), &m_gaugeFillBrush);    // #f3f0e1 (gauge.css)
+    dc->CreateSolidColorBrush(D2D1::ColorF(229.0f / 255.0f, 210.0f / 255.0f, 201.0f / 255.0f, 0.20f), &m_scrollTrackBrush); // cdcommon.css vscroll-track 滚动条轨道
+    // cdcommon.css vscroll-track scrollbar track
+    dc->CreateSolidColorBrush(D2D1::ColorF(108.0f / 255.0f, 108.0f / 255.0f, 108.0f / 255.0f, 1.0f), &m_gaugeBorderBrush);  // #6c6c6c (gauge.css) 量规边框
+    // #6c6c6c (gauge.css) gauge border
+    dc->CreateSolidColorBrush(D2D1::ColorF(243.0f / 255.0f, 240.0f / 255.0f, 225.0f / 255.0f, 1.0f), &m_gaugeFillBrush);    // #f3f0e1 (gauge.css) 量规填充
+    // #f3f0e1 (gauge.css) gauge fill
     dc->CreateSolidColorBrush(D2D1::ColorF(16.0f / 255.0f, 16.0f / 255.0f, 16.0f / 255.0f, 1.0f), &m_gaugeBackBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(53.0f / 255.0f, 53.0f / 255.0f, 53.0f / 255.0f, 1.0f), &m_editBgBrush);          // #353535 (cdcommon.css)
-    dc->CreateSolidColorBrush(D2D1::ColorF(83.0f / 255.0f, 83.0f / 255.0f, 83.0f / 255.0f, 1.0f), &m_editBorderBrush);      // #535353 (cdcommon.css)
-    dc->CreateSolidColorBrush(D2D1::ColorF(200.0f / 255.0f, 200.0f / 255.0f, 200.0f / 255.0f, 1.0f), &m_editTextBrush);     // #c8c8c8 (cdcommon.css)
+    dc->CreateSolidColorBrush(D2D1::ColorF(53.0f / 255.0f, 53.0f / 255.0f, 53.0f / 255.0f, 1.0f), &m_editBgBrush);          // #353535 (cdcommon.css) 编辑框背景
+    // #353535 (cdcommon.css) edit box background
+    dc->CreateSolidColorBrush(D2D1::ColorF(83.0f / 255.0f, 83.0f / 255.0f, 83.0f / 255.0f, 1.0f), &m_editBorderBrush);      // #535353 (cdcommon.css) 编辑框边框
+    // #535353 (cdcommon.css) edit box border
+    dc->CreateSolidColorBrush(D2D1::ColorF(200.0f / 255.0f, 200.0f / 255.0f, 200.0f / 255.0f, 1.0f), &m_editTextBrush);     // #c8c8c8 (cdcommon.css) 编辑框文字
+    // #c8c8c8 (cdcommon.css) edit box text color
     dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 148.0f / 255.0f, 8.0f / 255.0f, 0.35f), &m_editSelBrush);       // 选区高亮
-    dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 148.0f / 255.0f, 8.0f / 255.0f, 1.0f), &m_orangeBrush);         // #f19408 (cdcommon.css)
+    // selection highlight
+    dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 148.0f / 255.0f, 8.0f / 255.0f, 1.0f), &m_orangeBrush);         // #f19408 (cdcommon.css) 橙色强调
+    // #f19408 (cdcommon.css) orange accent
     dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.65f), &m_dimOverlayBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_swatchBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(88.0f / 255.0f, 62.0f / 255.0f, 28.0f / 255.0f, 0.85f), &m_borderDarkBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 248.0f / 255.0f, 214.0f / 255.0f, 0.65f), &m_borderBrightBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 1.0f), &m_focusInkBrush); // #eed6a6
-    dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 233.0f / 255.0f, 218.0f / 255.0f, 1.0f), &m_hoverDiagTintBrush); // #f1e9da
+    dc->CreateSolidColorBrush(D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 1.0f), &m_focusInkBrush); // #eed6a6 聚焦墨色
+    // #eed6a6 focus ink
+    dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 233.0f / 255.0f, 218.0f / 255.0f, 1.0f), &m_hoverDiagTintBrush); // #f1e9da 悬停斜纹淡化色
+    // #f1e9da hover diagonal tint
     dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), &m_pureBlackBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_lineBrush);
 
     // 底部暗底渐变（起点/终点在绘制时随 viewH 动态对齐，零分配）
+    // Bottom dark fade gradient (start/end re-aligned to viewH at draw time, zero allocation)
     {
+        // 渐变断点：顶部全透明 -> 底部 0.88 暗色
+        // Gradient stops: fully transparent top -> 0.88-alpha dark bottom
         D2D1_GRADIENT_STOP stops[2] = {
             { 0.0f, D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.0f) },
             { 1.0f, D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.88f) }
@@ -144,7 +184,10 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     }
 
     // 对齐 SettingsView.css .setting-slider-list-back-color-wrap：start-point: 100px (1.0) -> width: 600px (0.30)
+    // Match SettingsView.css .setting-slider-list-back-color-wrap: start-point 100px (alpha 1.0) -> width 600px (alpha 0.30)
     {
+        // 白色 1.0 -> 0.30 的行内斜纹遮罩断点
+        // White alpha 1.0 -> 0.30 stops for the in-row diagonal mask
         D2D1_GRADIENT_STOP stops[2] = {
             { 0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) },
             { 1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.30f) }
@@ -161,7 +204,11 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
 
     // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg：
     // #eed6a6 从 x=1px 到 x=636.6px 向右渐隐（start-opacity: 0.5 -> end-opacity: 0.1），叠在 #3f3b36 行底上复刻实机暖金聚焦条
+    // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg: #eed6a6 fades rightward from x=1px to x=636.6px (start-opacity: 0.5 -> end-opacity: 0.1),
+    // layered over the #3f3b36 row base to reproduce the on-device warm-gold focus bar
     {
+        // 暖金聚焦遮罩断点：0.34 -> 0.08
+        // Warm-gold focus mask stops: alpha 0.34 -> 0.08
         D2D1_GRADIENT_STOP stops[2] = {
             { 0.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.34f) },
             { 1.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.08f) }
@@ -177,6 +224,8 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     }
 }
 
+// 按底边 Y 动态调整底部渐变画刷的起止点（145px 高的暗化带）
+// Re-align the bottom fade brush's start/end points to bottomY (a 145px-tall darkening band)
 ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float bottomY) const noexcept {
     if (m_bottomFadeBrush) {
         m_bottomFadeBrush->SetStartPoint(D2D1::Point2F(0.0f, bottomY - 145.0f));
@@ -185,6 +234,8 @@ ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float bottomY) const noexcept
     return m_bottomFadeBrush;
 }
 
+// 按语言解析字体并创建全部 DWrite 文本格式
+// Resolve the font for the language and create all DWrite text formats
 void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string& langCode) {
     ReleaseTextFormats();
     if (!dwriteFactory) return;
@@ -195,6 +246,8 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
     m_lastFontCollection = fontCol;
     m_lastLangCode = langCode;
 
+    // 自定义字体族在游戏字体集中存在时使用该字体集
+    // Use the game font collection when the custom family exists in it
     const wchar_t* fontName = m_currentFontFamily.c_str();
     IDWriteFontCollection* useCol = nullptr;
     if (fontCol) {
@@ -205,11 +258,15 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
         }
     }
 
+    // 有游戏字体时用常规字重；缺失则用粗体/半粗体补偿辨识度
+    // Normal weight with the game font; bold/semi-bold to compensate when it is missing
     const DWRITE_FONT_WEIGHT titleW = useCol ? DWRITE_FONT_WEIGHT_NORMAL : DWRITE_FONT_WEIGHT_BOLD;
     const DWRITE_FONT_WEIGHT semiW  = useCol ? DWRITE_FONT_WEIGHT_NORMAL : DWRITE_FONT_WEIGHT_SEMI_BOLD;
 
     // 严格对齐 CdCommon_Font.css 字号体系：24 / 21 / 19 / 18 / 17 / 15
+    // Strictly follow the CdCommon_Font.css size scale: 24 / 21 / 19 / 18 / 17 / 15
     // Tabbar.thtml #QuickSlotHeaderText 使用 font-text-sub-white (18px)
+    // Tabbar.thtml #QuickSlotHeaderText uses font-text-sub-white (18px)
     dwriteFactory->CreateTextFormat(fontName, useCol, semiW,  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatTab);
     dwriteFactory->CreateTextFormat(fontName, useCol, titleW, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 24.0f, L"", &m_formatSection);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatItem);
@@ -219,10 +276,13 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"", &m_formatDescBody);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatSmall);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatVersion);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatKeyguide); // keyguide.thtml:65 font-text-sub-white (18px)
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatKeyguide); // keyguide.thtml:65 font-text-sub-white (18px) 快捷键栏字号
+    // keyguide.thtml:65 font-text-sub-white (18px) keyguide bar font size
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatEdit);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatEditMultiline);
 
+    // 按各文本用途设置对齐与换行：页签/值居中，标题/正文左对齐，长文本允许换行
+    // Set alignment and wrapping per text role: tabs/values centered, titles/body leading, long text wraps
     if (m_formatTab)           { m_formatTab->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); m_formatTab->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); m_formatTab->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
     if (m_formatSection)       { m_formatSection->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatSection->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); }
     if (m_formatItem)          { m_formatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatItem->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); m_formatItem->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
@@ -237,14 +297,19 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
     if (m_formatEditMultiline) { m_formatEditMultiline->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatEditMultiline->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR); m_formatEditMultiline->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP); }
 }
 
+// 确保渲染资源就绪：渲染目标变化时重建画刷，语言/字体变化时重建文本格式
+// Ensure render resources are ready: recreate brushes when the render target changes, text formats when language/font changes
 void UiTheme::EnsureResources(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFactory,
                               HMODULE selfModule, const std::string& langCode) {
     if (!dc || !dwriteFactory) return;
     m_dwriteFactory = dwriteFactory;
 
     // 严格对齐 CrimsonDesert.exe 字形栅格化实证（0x1442a053d: FT_Load_Glyph(..., 0x8006 = FT_LOAD_NO_HINTING | FT_LOAD_NO_AUTOHINT | FT_LOAD_RENDER)）：
+    // Strictly matches CrimsonDesert.exe glyph rasterization evidence (0x1442a053d: FT_Load_Glyph(..., 0x8006 = FT_LOAD_NO_HINTING | FT_LOAD_NO_AUTOHINT | FT_LOAD_RENDER)):
     // 使用无微调纯轮廓抗锯齿（DWRITE_RENDERING_MODE_OUTLINE, enhancedContrast=0.0, clearTypeLevel=0.0），
+    // Use hinting-free outline antialiasing (DWRITE_RENDERING_MODE_OUTLINE, enhancedContrast=0.0, clearTypeLevel=0.0),
     // 消除 ClearType/网格对齐带来的笔画粗细跳变与锯齿，1:1 贴近游戏 FreeType 无微调灰阶覆盖率。
+    // eliminating ClearType/grid-fitting stroke-width jumps and jaggies, 1:1 matching the game FreeType no-hinting grayscale coverage.
     if (!m_textRenderingParams) {
         dwriteFactory->CreateCustomRenderingParams(
             1.8f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
@@ -252,29 +317,40 @@ void UiTheme::EnsureResources(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFacto
             &m_textRenderingParams);
     }
 
+    // 首次创建或渲染目标变化时：重建画刷并配置抗锯齿
+    // On first use or render-target change: recreate brushes and configure antialiasing
     if (m_dc != dc || !m_goldBrush) {
         m_dc = dc;
+        // 图元逐图元抗锯齿 + 灰阶文本抗锯齿（不用 ClearType 子像素）
+        // Per-primitive AA + grayscale text AA (no ClearType subpixel)
         dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         if (m_textRenderingParams) {
             dc->SetTextRenderingParams(m_textRenderingParams);
         }
+        // 加载覆盖层图集等资源
+        // Load overlay atlases and other resources
         OverlayAssets::Instance().LoadResources(dc, selfModule);
         CreateBrushes(dc);
     }
 
     const std::wstring family = FontLoader::Instance().ResolveFontFamilyForLanguage(langCode);
     IDWriteFontCollection* fontCol = FontLoader::Instance().GetFontCollection();
+    // 语言、字体族、字体集变化或文本格式缺失时重建
+    // Rebuild text formats when language, font family, or collection changes, or formats are missing
     if (m_lastLangCode != langCode || m_currentFontFamily != family || m_lastFontCollection != fontCol || !m_formatItem) {
         CreateTextFormats(dwriteFactory, langCode);
     }
 }
 
+// 带 2px 偏移阴影绘制文字（复刻游戏 CSS text-shadow，单次投影避免软件渲染卡顿）
+// Draw text with a 2px-offset shadow (mirrors the game's CSS text-shadow; a single pass avoids software-render stutter)
 void UiTheme::DrawTextShadowed(ID2D1RenderTarget* dc, const std::wstring& text,
                                IDWriteTextFormat* fmt, const D2D1_RECT_F& rect, ID2D1Brush* fg) const {
     if (!dc || !fmt || !fg || text.empty()) return;
     const auto len = static_cast<UINT32>(text.size());
     // 复刻 CdCommon_Font.css：text-shadow: 2px 2px 1px #181818（单次投影 + 主文字，避免软件目标每字 6 次 DrawText 卡顿）
+    // Mirrors CdCommon_Font.css text-shadow: 2px 2px 1px #181818 (single shadow pass + main text, avoiding 6 DrawText calls per glyph on software targets)
     if (m_shadowBrush) {
         dc->DrawText(text.c_str(), len, fmt,
                      D2D1::RectF(rect.left + 2.0f, rect.top + 2.0f, rect.right + 2.0f, rect.bottom + 2.0f),
@@ -283,6 +359,8 @@ void UiTheme::DrawTextShadowed(ID2D1RenderTarget* dc, const std::wstring& text,
     dc->DrawText(text.c_str(), len, fmt, rect, fg);
 }
 
+// 带偏移阴影/描边绘制文字；shadow3 为 true 时偏移 2px，否则 1px
+// Draw text with an offset shadow/stroke; offset is 2px when shadow3 else 1px
 void UiTheme::DrawTextStroked(ID2D1RenderTarget* dc, const std::wstring& text,
                               IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
                               ID2D1Brush* fg, bool shadow3) const {
@@ -297,10 +375,14 @@ void UiTheme::DrawTextStroked(ID2D1RenderTarget* dc, const std::wstring& text,
     dc->DrawText(text.c_str(), len, fmt, rect, fg);
 }
 
+// 用 DWrite 布局测量文本宽度；创建布局失败时按每字符 16px 估算
+// Measure text width with a DWrite layout; fall back to 16px per character when layout creation fails
 float UiTheme::MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt, float maxWidth) const {
     if (!m_dwriteFactory || !fmt || text.empty()) return 0.0f;
     IDWriteTextLayout* layout = nullptr;
     if (FAILED(m_dwriteFactory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt, maxWidth, 64.0f, &layout)) || !layout)
+        // 回退估算：16px/字符
+        // Fallback estimate: 16px per character
         return static_cast<float>(text.size()) * 16.0f;
     DWRITE_TEXT_METRICS metrics{};
     layout->GetMetrics(&metrics);
@@ -308,6 +390,8 @@ float UiTheme::MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt
     return metrics.widthIncludingTrailingWhitespace;
 }
 
+// 画水平渐隐线：两端各 18% 宽度降到 40% 透明度，中段保持原色
+// Draw a horizontal fade line: both end segments (18% of width each) drop to 40% alpha, middle keeps the center color
 void UiTheme::DrawHorizontalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
                                      float height, const D2D1_COLOR_F& centerColor) const {
     if (!dc || !m_lineBrush || width <= 1.0f || height <= 0.0f) return;
@@ -325,6 +409,8 @@ void UiTheme::DrawHorizontalFadeLine(ID2D1RenderTarget* dc, float x, float y, fl
     dc->FillRectangle(D2D1::RectF(sx + edgeW, sy, sx + width - edgeW, sy + height), m_lineBrush);
 }
 
+// 画竖直渐隐线：前 65% 保持原色，剩余尾段降到 35% 透明度
+// Draw a vertical fade line: the leading 65% keeps the top color, the remaining tail drops to 35% alpha
 void UiTheme::DrawVerticalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
                                    float height, const D2D1_COLOR_F& topColor) const {
     if (!dc || !m_lineBrush || height <= 1.0f || width <= 0.0f) return;

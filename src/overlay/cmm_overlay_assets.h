@@ -56,6 +56,10 @@ public:
     // Tab-active diagonal warm-gold brush (tabbar.css .sub-tabbar-header-focus-bg: diagonal_01_alpha × #ffe7c4, 35px)
     ID2D1BitmapBrush* GetTabGlowBrush() const { return m_tabGlowBrush; }
 
+    // 获取预创建平铺画刷（如 Pattern_Diagonal01Alpha 等）
+    // Get pre-created tile brush (e.g. Pattern_Diagonal01Alpha)
+    ID2D1BitmapBrush* GetTileBrush(SpriteId id) const;
+
 private:
     OverlayAssets() = default;
     ~OverlayAssets() { ReleaseResources(); }

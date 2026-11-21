@@ -1,3 +1,5 @@
+// 精灵图集目录：枚举从游戏提取的 UI 图集（atlas）与各精灵的 UV 矩形，供叠加层渲染使用
+// Sprite atlas catalog: enums of game-extracted UI atlases and each sprite's UV rect, used by the overlay renderer
 #pragma once
 
 #include <d2d1.h>
@@ -6,7 +8,10 @@
 namespace cmm {
 
 // 图集枚举（顺序必须与 OverlayAssets::LoadResources 的 resIds 一一对应）
+// Atlas enum (order must match the resIds array in OverlayAssets::LoadResources one-to-one)
 enum class AtlasId : std::uint8_t {
+    // 基础图集，名称即游戏资源文件名
+    // Base atlases, each named after its game resource file
     CommonBg00 = 0,
     Keyguide00,
     Keyguide01,
@@ -17,19 +22,30 @@ enum class AtlasId : std::uint8_t {
     CursorDefault,
     Common00,
 
-    // 预乘（CPU multiply 提前算好的平铺块）：与 CSS background-blend-mode multiply 等价
+    // 预乘平铺块（CPU 侧预先完成 multiply 混合）：等价于 CSS background-blend-mode: multiply
+    // Premultiplied tiles (multiply blend precomputed on CPU): equivalent to CSS background-blend-mode: multiply
     NoisePremultDark,      // noise_01 × #171717（设置页背景）
+                           // noise_01 × #171717 (settings page background)
     NoisePremultGaugeBack, // noise_01 × #626262（gauge 背）
+                           // noise_01 × #626262 (gauge background)
     DiagPremultBand,       // diagonal_03_1 × #3f3b36（滑条行右带）
+                           // diagonal_03_1 × #3f3b36 (right band of slider rows)
     InkRowPremult,         // cd_ink_bg_setting_list_mask × #252423 + 左渐隐（设置行背景，一次一张整行）
+                           // cd_ink_bg_setting_list_mask × #252423 + left fade (setting row background, one full row per draw)
+    // 图集数量哨兵（不加载为真实图集）
+    // Atlas count sentinel (not loaded as a real atlas)
     Count
 };
 
 // 精灵图标定义
+// Sprite icon definitions
 enum class SpriteId : std::uint16_t {
+    // 无精灵
+    // No sprite
     None = 0,
 
     // cd_common_bg_00
+    // common background atlas (cd_common_bg_00)
     CommonBg_Dimmed,
     CommonBg_SlotListMask,
     CommonBg_DecoGradientRight01,
@@ -40,6 +56,7 @@ enum class SpriteId : std::uint16_t {
     CommonBg_LineMask,
 
     // cd_icon_common_00
+    // common icons atlas (cd_icon_common_00)
     OptionButton_Left,
     OptionButton_Right,
     Checkbox_Check,
@@ -47,6 +64,7 @@ enum class SpriteId : std::uint16_t {
     Dropdown_Arrow,
 
     // cd_icon_keyguide_00 (手柄按键)
+    // cd_icon_keyguide_00 (gamepad buttons)
     Pad_A,
     Pad_B,
     Pad_X,
@@ -66,6 +84,7 @@ enum class SpriteId : std::uint16_t {
     Pad_Plus,
 
     // cd_icon_keyguide_01 (键鼠按键)
+    // cd_icon_keyguide_01 (keyboard and mouse keys)
     Key_F5,
     Key_Esc,
     Key_Enter,
@@ -82,9 +101,11 @@ enum class SpriteId : std::uint16_t {
     Mouse_Wheel,
 
     // cd_itemslot_00（设置列表水墨遮罩）
+    // cd_itemslot_00 (ink mask for the settings list)
     ItemSlot_InkSettingListMask,
 
-    // cd_common_pattern_00（噪点 / 斜纹平铺纹理）
+    // cd_common_pattern_00（噪点与斜纹平铺纹理）
+    // cd_common_pattern_00 (noise and diagonal tiling patterns)
     Pattern_Noise01,
     Pattern_Diagonal01,
     Pattern_Diagonal01Alpha,
@@ -94,31 +115,45 @@ enum class SpriteId : std::uint16_t {
     Pattern_SquareDot,
 
     // cd_commonimage_mainmenu_dimmed（主菜单暗角遮罩，整图拉伸）
+    // cd_commonimage_mainmenu_dimmed (main menu vignette, stretched as a whole)
     Dimmed_MainMenu,
 
     // cd_common_mouse_cursor_normal（游戏原生光标 32x32，热点 0,0）
+    // cd_common_mouse_cursor_normal (native game cursor 32x32, hotspot 0,0)
     Cursor_Default,
 
     // cd_common_00（滑条光标等通用件）
+    // cd_common_00 (slider cursor and other common widgets)
     Common00_SliderCursor,
 
     // 平铺 tile 新开（DrawTiled 专用，整图平铺）
+    // newly added tiles for DrawTiled (the whole image is tiled)
     Tile_Noise_Dark,
     Tile_Noise_GaugeBack,
     Tile_Band_Diag,
 
     // 预乘水墨行背景（整行一张，一次性绘制）
+    // premultiplied ink row background (one full row drawn at once)
     InkRow_Sheet
 };
 
+// 精灵信息：所属图集 + 图集内源矩形（虚拟 1080p 坐标）
+// Sprite info: owning atlas + source rect inside it (virtual 1080p coordinates)
 struct SpriteInfo {
+    // 所属图集
+    // Owning atlas
     AtlasId atlas = AtlasId::CommonBg00;
+    // 源矩形（left, top, right, bottom）
+    // Source rect (left, top, right, bottom)
     D2D1_RECT_F rect{0, 0, 0, 0};
 };
 
+// 查询精灵的图集与 UV 矩形；未知 id 落到 default 返回空矩形
+// Look up a sprite's atlas and UV rect; unknown ids hit default and return an empty rect
 inline SpriteInfo GetSpriteInfo(SpriteId id) {
     switch (id) {
         // cd_common_bg_00
+        // common background atlas (cd_common_bg_00)
         case SpriteId::CommonBg_Dimmed:
             return { AtlasId::CommonBg00, { 606.0f, 695.0f, 606.0f + 192.0f, 695.0f + 108.0f } };
         case SpriteId::CommonBg_SlotListMask:
@@ -136,7 +171,8 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
         case SpriteId::CommonBg_LineMask:
             return { AtlasId::CommonBg00, { 513.0f, 862.0f, 513.0f + 456.0f, 862.0f + 50.0f } };
 
-        // cd_icon_common_00（严格按 SettingsView.css：ArrowLeft 用 button_r，ArrowRight 用 button_l）
+        // cd_icon_common_00（严格按 [GameCSS] settingsview.css：ArrowLeft 用 button_r，ArrowRight 用 button_l）
+        // cd_icon_common_00 (strictly per [GameCSS] settingsview.css: ArrowLeft uses button_r, ArrowRight uses button_l)
         case SpriteId::OptionButton_Left:
             return { AtlasId::IconCommon00, { 761.0f, 155.0f, 761.0f + 45.0f, 155.0f + 62.0f } };
         case SpriteId::OptionButton_Right:
@@ -149,6 +185,7 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
             return { AtlasId::IconCommon00, { 774.0f, 961.0f, 774.0f + 60.0f, 961.0f + 60.0f } };
 
         // cd_icon_keyguide_00 (Gamepad)
+        // cd_icon_keyguide_00 (gamepad icons)
         case SpriteId::Pad_A:
             return { AtlasId::Keyguide00, { 493.0f, 247.0f, 493.0f + 80.0f, 247.0f + 80.0f } };
         case SpriteId::Pad_B:
@@ -185,6 +222,7 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
             return { AtlasId::Keyguide00, { 83.0f, 411.0f, 83.0f + 80.0f, 411.0f + 80.0f } };
 
         // cd_icon_keyguide_01 (PC)
+        // cd_icon_keyguide_01 (PC keyboard and mouse icons)
         case SpriteId::Key_F5:
             return { AtlasId::Keyguide01, { 411.0f, 395.0f, 411.0f + 80.0f, 395.0f + 80.0f } };
         case SpriteId::Key_Esc:
@@ -215,10 +253,12 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
             return { AtlasId::Keyguide01, { 247.0f, 559.0f, 247.0f + 80.0f, 559.0f + 80.0f } };
 
         // cd_itemslot_00：cd_ink_bg_setting_list_mask（设置列表行水墨背景，拉伸使用）
+        // cd_itemslot_00: cd_ink_bg_setting_list_mask (ink background of a settings list row, stretched)
         case SpriteId::ItemSlot_InkSettingListMask:
             return { AtlasId::ItemSlot00, { 1.0f, 162.0f, 1001.0f, 264.0f } };
 
         // cd_common_pattern_00（平铺小图块，GetRect 为 x,y,w,h）
+        // cd_common_pattern_00 (tiling blocks; the rect is x,y,w,h)
         case SpriteId::Pattern_Noise01:
             return { AtlasId::Pattern00, { 1.0f, 1.0f, 257.0f, 257.0f } };
         case SpriteId::Pattern_Diagonal01:
@@ -235,18 +275,22 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
             return { AtlasId::Pattern00, { 143.0f, 1016.0f, 155.0f, 1020.0f } };
 
         // cd_commonimage_mainmenu_dimmed（整图 1024x1024）
+        // cd_commonimage_mainmenu_dimmed (whole image 1024x1024)
         case SpriteId::Dimmed_MainMenu:
             return { AtlasId::MainMenuDimmed, { 0.0f, 0.0f, 1024.0f, 1024.0f } };
 
         // 游戏原生鼠标光标（32x32，热点 0,0）
+        // native game mouse cursor (32x32, hotspot 0,0)
         case SpriteId::Cursor_Default:
             return { AtlasId::CursorDefault, { 0.0f, 0.0f, 32.0f, 32.0f } };
 
         // cd_common_00（滑条光标等通用件）
+        // cd_common_00 (slider cursor and other common widgets)
         case SpriteId::Common00_SliderCursor:
             return { AtlasId::Common00, { 772.0f, 264.0f, 794.0f, 302.0f } };
 
         // 预乘平铺块（整图为 tile）
+        // premultiplied blocks (the whole image is the tile)
         case SpriteId::Tile_Noise_Dark:
             return { AtlasId::NoisePremultDark, { 0.0f, 0.0f, 256.0f, 256.0f } };
         case SpriteId::Tile_Noise_GaugeBack:
@@ -255,9 +299,12 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
             return { AtlasId::DiagPremultBand, { 0.0f, 0.0f, 60.0f, 60.0f } };
 
         // cd_ink_bg_setting_list_mask 实际材质（图集 y0..158 实心+噪点洗边）× #252423 + 左渐隐预乘
+        // cd_ink_bg_setting_list_mask actual texture (atlas y0..158 solid area + noise edges) × #252423 + left-fade premultiplied
         case SpriteId::InkRow_Sheet:
             return { AtlasId::InkRowPremult, { 0.0f, 0.0f, 1000.0f, 158.0f } };
 
+        // 未知精灵：返回空矩形
+        // Unknown sprite: return an empty rect
         default:
             return { AtlasId::CommonBg00, { 0.0f, 0.0f, 0.0f, 0.0f } };
     }

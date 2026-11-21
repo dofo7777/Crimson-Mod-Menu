@@ -40,8 +40,22 @@ void UiController::NotifyOpened() {
     m_model.isDraggingScrollbar = false;
 }
 
-// 从详情页返回模组列表：取消正在进行的文本编辑与按键录制，并恢复列表选中项与滚动位置
-// Return from the detail page to the mod list: cancel active text editing and keybind capture, and restore the list selection and scroll position
+// 强制直接从详情页返回模组列表（不触发弹窗，供保存/丢弃后调用）
+// Forcibly return from the detail page to the mod list directly (bypassing prompt, used after save/discard)
+void UiController::ReturnToModListDirect() {
+    CancelTextEdit();
+    if (m_model.capturingRowIndex != SIZE_MAX) {
+        OverlayInput::Instance().CancelKeybindCapture();
+        m_model.capturingRowIndex = SIZE_MAX;
+    }
+    m_model.inDetail = false;
+    m_model.selectedRowIndex = m_model.savedListIndex;
+    m_model.scrollOffset = 0.0f;
+    m_model.targetScrollOffset = 0.0f;
+}
+
+// 从详情页返回模组列表：若存在未保存修改且未开启自动保存，弹出保存询问模态框
+// Return from the detail page to the mod list: if unsaved changes exist without auto-save, trigger the save prompt modal
 void UiController::ReturnToModList() {
     CancelTextEdit();
     if (m_model.capturingRowIndex != SIZE_MAX) {
@@ -49,13 +63,17 @@ void UiController::ReturnToModList() {
         m_model.capturingRowIndex = SIZE_MAX;
     }
     if (m_model.inDetail) {
-        // 退出详情页前自动保存当前模组
-        // Auto-save the current mod before leaving the detail page
+        // 未保存修改拦截：弹出保存询问模态框
+        // Intercept unsaved changes: trigger save prompt modal
+        if (!HostConfigStore::Instance().GetSnapshot().auto_save &&
+            ModRegistry::Instance().HasUnsavedChanges(m_model.activeModIndex)) {
+            m_model.savePrompt.active = true;
+            m_model.savePrompt.exitTarget = SavePromptExitTarget::ReturnToModList;
+            m_model.savePrompt.selectedButton = 0;
+            return;
+        }
         AutoSaveActiveMod();
-        m_model.inDetail = false;
-        m_model.selectedRowIndex = m_model.savedListIndex;
-        m_model.scrollOffset = 0.0f;
-        m_model.targetScrollOffset = 0.0f;
+        ReturnToModListDirect();
     }
 }
 
@@ -441,6 +459,17 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
         return;
     }
 
+    if (row.kind == RowKind::CustomRow) {
+        // 自绘行按左右方向调整：转发为归一化导航输入动作
+        // Custom row adjusted left/right: forward as normalized navigation input action
+        const std::string tabKey = (row.tab_index < m_model.tabs.size()) ? m_model.tabs[row.tab_index].tab_key : std::string();
+        CrimsonCustomInputEvent ev{};
+        ev.kind = CRIMSON_INPUT_ACTION;
+        ev.action = (direction < 0 ? CRIMSON_NAV_LEFT : CRIMSON_NAV_RIGHT);
+        ModRegistry::Instance().DispatchCustomRowInput(row.mod_id, tabKey, row.item.key, ev);
+        return;
+    }
+
     if (row.kind == RowKind::Toggle || row.kind == RowKind::Slider || row.kind == RowKind::Number ||
         row.kind == RowKind::Dropdown) {
         ModRegistry::Instance().InteractWithItem(
@@ -532,6 +561,17 @@ void UiController::ActivateRow(DisplayRow& row) {
             m_model.capturingRowIndex = m_model.selectedRowIndex;
             OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::GamepadOnly);
             break;
+
+        case RowKind::CustomRow: {
+            // 自绘行激活：转发为归一化导航确认输入动作
+            // Custom row activated: forward as normalized navigation confirm input action
+            const std::string tabKey = (row.tab_index < m_model.tabs.size()) ? m_model.tabs[row.tab_index].tab_key : std::string();
+            CrimsonCustomInputEvent ev{};
+            ev.kind = CRIMSON_INPUT_ACTION;
+            ev.action = CRIMSON_NAV_ACTIVATE;
+            ModRegistry::Instance().DispatchCustomRowInput(row.mod_id, tabKey, row.item.key, ev);
+            break;
+        }
 
         case RowKind::ColorHeader: {
             ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
@@ -704,6 +744,70 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         }
     }
 
+    // 收集屏幕视口内可见设置项快照，供 Mod 通过 CrimsonModMenu_GetVisibleItems 实时查询
+    // Collect visible setting items within the viewport for mods querying via CrimsonModMenu_GetVisibleItems
+    {
+        std::vector<VisibleItemRecord> visibleRecs;
+        const std::string curTabKey = (m_model.activeTabIndex < m_model.tabs.size()) ? m_model.tabs[m_model.activeTabIndex].tab_key : "";
+        for (std::size_t i = 0; i < m_model.rows.size(); ++i) {
+            const auto& r = m_model.rows[i];
+            if (r.bounds.bottom > r.bounds.top && r.bounds.bottom >= listTop && r.bounds.top <= listBottom) {
+                visibleRecs.push_back({
+                    curTabKey,
+                    r.item.key,
+                    r.bounds.top,
+                    r.bounds.bottom,
+                    (i == m_model.selectedRowIndex),
+                    false
+                });
+            }
+        }
+        ModRegistry::Instance().UpdateVisibleItemsSnapshot(m_model.activeModId, std::move(visibleRecs));
+
+        // 跟踪自绘行焦点进入与离开生命周期事件
+        // Track custom-row focus enter and exit lifecycle events
+        std::string newFocusedModId;
+        std::string newFocusedTabKey;
+        std::string newFocusedItemKey;
+        if (m_model.selectedRowIndex < m_model.rows.size()) {
+            const auto& sr = m_model.rows[m_model.selectedRowIndex];
+            if (sr.kind == RowKind::CustomRow) {
+                newFocusedModId = sr.mod_id;
+                newFocusedTabKey = curTabKey;
+                newFocusedItemKey = sr.item.key;
+            }
+        }
+        if (m_model.focusedCustomRowItemKey != newFocusedItemKey || m_model.focusedCustomRowModId != newFocusedModId) {
+            if (!m_model.focusedCustomRowItemKey.empty()) {
+                ModRegistry::Instance().NotifyCustomRowExit(m_model.focusedCustomRowModId, m_model.focusedCustomRowTabKey, m_model.focusedCustomRowItemKey);
+            }
+            m_model.focusedCustomRowModId = newFocusedModId;
+            m_model.focusedCustomRowTabKey = newFocusedTabKey;
+            m_model.focusedCustomRowItemKey = newFocusedItemKey;
+            if (!m_model.focusedCustomRowItemKey.empty()) {
+                ModRegistry::Instance().NotifyCustomRowEnter(m_model.focusedCustomRowModId, m_model.focusedCustomRowTabKey, m_model.focusedCustomRowItemKey);
+            }
+        }
+    }
+
+    // 保存询问模态弹窗几何布局：屏幕中心面板与底部水平排列的三选按钮
+    // Save-prompt modal geometry layout: centered panel with horizontally arranged 3-choice buttons
+    if (m_model.savePrompt.active) {
+        const float cx = vp.viewW * 0.5f;
+        const float cy = vp.viewH * 0.5f;
+        m_model.savePrompt.panelBounds = D2D1::RectF(cx - 320.0f, cy - 130.0f, cx + 320.0f, cy + 130.0f);
+        const float btnW = 160.0f;
+        const float btnH = 46.0f;
+        const float btnGap = 24.0f;
+        const float totalW = 3.0f * btnW + 2.0f * btnGap;
+        const float startX = cx - totalW * 0.5f;
+        const float by = cy + 45.0f;
+        for (int i = 0; i < 3; ++i) {
+            const float bx = startX + i * (btnW + btnGap);
+            m_model.savePrompt.buttonBounds[i] = D2D1::RectF(bx, by, bx + btnW, by + btnH);
+        }
+    }
+
     // [GameCSS] cdcommon.css 滚动条几何：1px 轨道在 listRight+8，5px 滑块以轨道为中心（listRight+6 .. +11）
     // [GameCSS] cdcommon.css scrollbar geometry: 1px track at listRight+8, 5px thumb centered on the track (listRight+6 .. +11)
     if (m_model.totalContentHeight > listHeight) {
@@ -743,7 +847,12 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     const std::wstring lblBack    = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_back", "Back"));
     const std::wstring lblClose   = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_close", "Close"));
 
-    if (!m_model.inDetail) {
+    if (ModRegistry::Instance().GetActiveCustomPage().active) {
+        // 第三层页面始终常驻显示返回/ESC 按键提示与操作引导
+        // Third-level page always displays the Back/ESC keyguide persistently
+        const auto kBck = makeKey(VK_ESCAPE, 13);
+        m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
+    } else if (!m_model.inDetail) {
         // 对齐游戏 inputmap_common.xml：选择 = F / 手柄 X，关闭 = Esc / 手柄 B
         // Align with game inputmap_common.xml: Select = F / pad X, Close = Esc / pad B
         const auto kSel = makeKey('F', 14);
@@ -803,9 +912,151 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
         return true;
     }
 
+    // 优先处理保存确认模态弹窗输入（屏蔽底层一切交互）
+    // Prioritize save-prompt modal inputs (blocks all underlying interactions)
+    if (m_model.savePrompt.active) {
+        for (OverlayAction act : actions) {
+            switch (act) {
+                case OverlayAction::NavLeft:
+                    m_model.savePrompt.selectedButton = (m_model.savePrompt.selectedButton + 2) % 3;
+                    break;
+                case OverlayAction::NavRight:
+                    m_model.savePrompt.selectedButton = (m_model.savePrompt.selectedButton + 1) % 3;
+                    break;
+                case OverlayAction::BackOrClose:
+                    // 取消保存提示弹窗，保留在当前页
+                    // Cancel save prompt modal and stay on the current screen
+                    m_model.savePrompt.active = false;
+                    break;
+                case OverlayAction::Activate: {
+                    const int sel = m_model.savePrompt.selectedButton;
+                    const auto target = m_model.savePrompt.exitTarget;
+                    m_model.savePrompt.active = false;
+                    if (sel == 0) {
+                        // 保存并执行退出目标
+                        // Save and perform the exit target
+                        ModRegistry::Instance().SaveMod(m_model.activeModIndex);
+                        HostConfigStore::Instance().RequestAsyncSave();
+                        if (target == SavePromptExitTarget::CloseMenu) return false;
+                        ReturnToModListDirect();
+                    } else if (sel == 1) {
+                        // 丢弃未保存修改并执行退出目标
+                        // Discard unsaved changes and perform the exit target
+                        ModRegistry::Instance().DiscardModChanges(m_model.activeModIndex);
+                        if (target == SavePromptExitTarget::CloseMenu) return false;
+                        ReturnToModListDirect();
+                    }
+                    // sel == 2 为取消，保持原状
+                    // sel == 2 is cancel, stay in place
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        if (mouse.valid) {
+            for (int i = 0; i < 3; ++i) {
+                if (PointInRect(mouse.x, mouse.y, m_model.savePrompt.buttonBounds[i])) {
+                    m_model.savePrompt.selectedButton = i;
+                    if (mouse.leftClicked) {
+                        const auto target = m_model.savePrompt.exitTarget;
+                        m_model.savePrompt.active = false;
+                        if (i == 0) {
+                            ModRegistry::Instance().SaveMod(m_model.activeModIndex);
+                            HostConfigStore::Instance().RequestAsyncSave();
+                            if (target == SavePromptExitTarget::CloseMenu) return false;
+                            ReturnToModListDirect();
+                        } else if (i == 1) {
+                            ModRegistry::Instance().DiscardModChanges(m_model.activeModIndex);
+                            if (target == SavePromptExitTarget::CloseMenu) return false;
+                            ReturnToModListDirect();
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+        if (mouse.rightClicked) {
+            m_model.savePrompt.active = false;
+            return true;
+        }
+        return true;
+    }
+
+    // 第三层完全自绘页面输入转发：处理返回/关闭或将输入事件派发给 Mod
+    // Forward inputs to the third-level custom page: handle Back/close or dispatch input events to the mod
+    if (ModRegistry::Instance().GetActiveCustomPage().active) {
+        for (OverlayAction act : actions) {
+            if (act == OverlayAction::BackOrClose) {
+                ModRegistry::Instance().CloseCustomPage();
+                return true;
+            }
+            CrimsonCustomInputEvent ev{};
+            ev.kind = CRIMSON_INPUT_ACTION;
+            switch (act) {
+                case OverlayAction::NavUp: ev.action = CRIMSON_NAV_UP; break;
+                case OverlayAction::NavDown: ev.action = CRIMSON_NAV_DOWN; break;
+                case OverlayAction::NavLeft: ev.action = CRIMSON_NAV_LEFT; break;
+                case OverlayAction::NavRight: ev.action = CRIMSON_NAV_RIGHT; break;
+                case OverlayAction::Activate: ev.action = CRIMSON_NAV_ACTIVATE; break;
+                case OverlayAction::ResetDefault: ev.action = CRIMSON_NAV_RESET; break;
+                case OverlayAction::SaveSettings: ev.action = CRIMSON_NAV_SAVE; break;
+                case OverlayAction::PrevTab: ev.action = CRIMSON_NAV_PREV_TAB; break;
+                case OverlayAction::NextTab: ev.action = CRIMSON_NAV_NEXT_TAB; break;
+                default: break;
+            }
+            if (ev.action != CRIMSON_NAV_NONE) {
+                ModRegistry::Instance().DispatchCustomPageInput(ev);
+            }
+        }
+        if (mouse.valid) {
+            if (mouse.leftClicked) {
+                // 点击底部常驻返回提示直接退出第三层页面
+                // Clicking the persistent bottom Back keyguide exits the third-level page
+                for (const auto& kg : m_model.keyguides) {
+                    if (kg.action == OverlayAction::BackOrClose && PointInRect(mouse.x, mouse.y, kg.bounds)) {
+                        ModRegistry::Instance().CloseCustomPage();
+                        return true;
+                    }
+                }
+            }
+            if (mouse.rightClicked) {
+                ModRegistry::Instance().CloseCustomPage();
+                return true;
+            }
+            CrimsonCustomInputEvent ev{};
+            ev.mouse_x = mouse.x;
+            ev.mouse_y = mouse.y;
+            if (mouse.moved) {
+                ev.kind = CRIMSON_INPUT_MOUSE_MOVE;
+                ModRegistry::Instance().DispatchCustomPageInput(ev);
+            }
+            if (mouse.leftClicked) {
+                ev.kind = CRIMSON_INPUT_MOUSE_DOWN;
+                ev.mouse_button = 0;
+                ModRegistry::Instance().DispatchCustomPageInput(ev);
+            }
+            if (std::fabs(mouse.wheelDelta) > 0.01f) {
+                ev.kind = CRIMSON_INPUT_MOUSE_WHEEL;
+                ev.wheel_delta = mouse.wheelDelta;
+                ModRegistry::Instance().DispatchCustomPageInput(ev);
+            }
+        }
+        return true;
+    }
+
     for (OverlayAction act : actions) {
         switch (act) {
             case OverlayAction::ToggleOpen:
+                // 详情页若有未保存修改且未开启自动保存，弹出保存确认模态框
+                // If in details with unsaved changes and auto-save is off, trigger save prompt
+                if (m_model.inDetail && !HostConfigStore::Instance().GetSnapshot().auto_save &&
+                    ModRegistry::Instance().HasUnsavedChanges(m_model.activeModIndex)) {
+                    m_model.savePrompt.active = true;
+                    m_model.savePrompt.exitTarget = SavePromptExitTarget::CloseMenu;
+                    m_model.savePrompt.selectedButton = 0;
+                    return true;
+                }
                 // 收到开关菜单动作时请求关闭菜单
                 // The toggle action requests closing the menu
                 return false;
@@ -1243,11 +1494,26 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
 
     dc->SetTransform(D2D1::Matrix3x2F::Scale(vp.scale, vp.scale) *
                      D2D1::Matrix3x2F::Translation(vp.originX, vp.originY));
-    Widgets::RenderChromeAndTabbar(ctx);
-    Widgets::RenderSettingList(ctx);
-    Widgets::RenderDetailsPanel(ctx);
-    Widgets::RenderKeyguideBar(ctx);
-    Widgets::RenderCursor(ctx);
+    if (ModRegistry::Instance().GetActiveCustomPage().active) {
+        // 第三层页面处于激活状态：仅渲染自绘页面与底部按键提示
+        // Third-level page is active: render custom page and bottom keyguide only
+        Widgets::RenderCustomPage(ctx);
+        Widgets::RenderKeyguideBar(ctx);
+        Widgets::RenderCursor(ctx);
+    } else {
+        Widgets::RenderChromeAndTabbar(ctx);
+        Widgets::RenderSettingList(ctx);
+        Widgets::RenderDetailsPanel(ctx);
+        Widgets::RenderKeyguideBar(ctx);
+        Widgets::RenderCursor(ctx);
+    }
+
+    // 若保存提示弹窗激活，在最顶层绘制模态框
+    // If the save prompt modal is active, render it on the topmost layer
+    if (m_model.savePrompt.active) {
+        Widgets::RenderSavePromptModal(ctx);
+        Widgets::RenderCursor(ctx);
+    }
 
     if (useFadeLayer) {
         dc->SetTransform(D2D1::Matrix3x2F::Identity());

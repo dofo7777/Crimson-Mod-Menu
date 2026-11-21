@@ -1119,6 +1119,8 @@ bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain) {
     const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(m_width), static_cast<float>(m_height), 0.0f, 1.0f };
     const float bf[4]{ 0, 0, 0, 0 };
     m_d3d11Ctx->OMSetRenderTargets(1, &m_d3d11Rtvs[0], nullptr);
+    // 混合因子全 0，采样掩码 0xffffffff：HDR 用覆盖态，其余用预乘 alpha 混合态
+    // Blend factors all zero, sample mask 0xffffffff: overwrite state for HDR, premultiplied blend otherwise
     m_d3d11Ctx->OMSetBlendState(hdrPq ? m_d3d11Overwrite : m_d3d11Blend, bf, 0xffffffffu);
     m_d3d11Ctx->RSSetState(m_d3d11Raster);
     m_d3d11Ctx->RSSetViewports(1, &vp);
@@ -1130,13 +1132,19 @@ bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain) {
     ID3D11ShaderResourceView* srvs[2]{ m_d3d11OverlaySrv, m_d3d11SceneSrv };
     m_d3d11Ctx->PSSetShaderResources(0, 2, srvs);
     m_d3d11Ctx->PSSetSamplers(0, 1, &m_d3d11Sampler);
+    // 全屏三角形（3 顶点，无输入布局，顶点位置由 VS 的 SV_VertexID 生成）
+    // Fullscreen triangle (3 vertices, no input layout; positions generated from SV_VertexID in the VS)
     m_d3d11Ctx->Draw(3, 0);
+    // 绘制完成后解绑 SRV，避免后续渲染阶段仍引用这些纹理造成状态冲突
+    // Unbind the SRVs after drawing so later stages don't keep referencing these textures
     ID3D11ShaderResourceView* nullSrvs[2]{ nullptr, nullptr };
     m_d3d11Ctx->PSSetShaderResources(0, 2, nullSrvs);
     (void)swapChain;
     return true;
 }
 
+// 渲染一帧并提交：选定 D2D 目标（GPU 优先、回退软件 DIB）执行 UI 绘制，成功后走 D3D12/D3D11 合成提交
+// Render and submit one frame: pick the D2D target (GPU first, software DIB fallback), run the UI draw, then submit via D3D12/D3D11
 PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
     IDXGISwapChain* swapChain, ID3D12CommandQueue* perFrameQueue,
     HMODULE selfModule, const PresentRenderCallback& renderCb) {
@@ -1144,6 +1152,8 @@ PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
     if (!m_bound || !renderCb) return res;
 
     ID2D1RenderTarget* activeTarget = nullptr;
+    // D3D12 路径优先尝试硬件 GPU D2D 目标；失败或非 D3D12 时回退软件 DIB
+    // The D3D12 path tries the hardware GPU D2D target first; otherwise fall back to the software DIB
     if (m_isD3D12 && EnsureGpuD2dTarget(selfModule)) {
         activeTarget = m_gpuD2dTarget;
     } else {
@@ -1157,6 +1167,8 @@ PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
 
     if (!res.keepOpen) return res;
     if (FAILED(hr)) {
+        // D2DERR_RECREATE_TARGET：设备丢失等原因导致目标失效，标记重建并释放旧目标
+        // D2DERR_RECREATE_TARGET: the target was lost (e.g. device lost); flag a rebuild and release the old target
         if (hr == D2DERR_RECREATE_TARGET) {
             res.recreateTarget = true;
             if (m_gpuOverlayActive) {
@@ -1168,6 +1180,8 @@ PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
         return res;
     }
 
+    // GPU 路径下用 EVENT 查询等待 D3D11 绘制落地（最多轮询 2000 次并让出时间片），保证共享纹理已就绪再合成
+    // In the GPU path, wait for the D3D11 draw to land via an EVENT query (poll up to 2000 times, yielding the thread), so the shared texture is ready before compositing
     if (m_gpuOverlayActive && m_gpuD3d11Ctx) {
         if (m_gpuD3d11Query) m_gpuD3d11Ctx->End(m_gpuD3d11Query);
         m_gpuD3d11Ctx->Flush();
@@ -1180,8 +1194,12 @@ PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
         }
     }
 
+    // 按绑定路径分发提交：D3D12 走命令列表合成，D3D11 走立即上下文合成
+    // Dispatch the submit according to the bound path: D3D12 via command lists, D3D11 via the immediate context
     res.submitted = m_isD3D12 ? SubmitD3D12(swapChain, perFrameQueue) : SubmitD3D11(swapChain);
     return res;
 }
 
-} // namespace cmm::hook
+// cmm::hook 命名空间结束
+// End of namespace cmm::hook
+}

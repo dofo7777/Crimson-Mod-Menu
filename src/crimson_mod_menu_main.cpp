@@ -555,9 +555,9 @@ void SelfResetDefaults(const char* tab_key, void*) {
     }
 }
 
-// 宿主回调：请求把配置异步保存到磁盘
-// Host callback: request an async save of the config to disk
-void SelfSaveSettings(void*) {
+// 宿主回调：批量接收配置条目并请求异步写盘
+// Host callback: bulk-receive config entries and request async disk write
+void SelfSaveConfig(const CrimsonModConfigEntry*, std::uint32_t, void*) {
     cmm::HostConfigStore::Instance().RequestAsyncSave();
 }
 
@@ -586,7 +586,7 @@ void RegisterMenu() {
     reg.get_tab_content = &SelfGetTabContent;
     reg.on_setting_changed = &SelfOnSettingChanged;
     reg.reset_defaults = &SelfResetDefaults;
-    reg.save_settings = &SelfSaveSettings;
+    reg.on_save_config = &SelfSaveConfig;
     cmm::ModRegistry::Instance().RegisterMod(&reg);
 
     // 启动 DXGI Present 叠加层；失败只记录警告，不致命

@@ -37,13 +37,20 @@ public:
     // 菜单打开通知（记录打开动画起始节拍）
     // Menu-opened notification (records the open-animation start tick)
     void NotifyOpened();
-    // 从详情页返回模组列表
-    // Return from the detail page to the mod list
+    // 从详情页返回模组列表（若有未保存修改则触发保存提示弹窗）
+    // Return from the detail page to the mod list (triggers save prompt if unsaved changes exist)
     void ReturnToModList();
+    // 强制直接从详情页返回模组列表（不触发弹窗）
+    // Forcibly return from the detail page to the mod list directly (bypassing prompt)
+    void ReturnToModListDirect();
 
     bool IsInDetail() const noexcept { return m_model.inDetail; }
     std::size_t GetCurrentTabIndex() const noexcept { return m_model.activeTabIndex; }
     std::size_t GetSelectedRowIndex() const noexcept { return m_model.selectedRowIndex; }
+
+    // 主题访问器
+    // Theme accessor
+    const UiTheme& GetTheme() const noexcept { return m_theme; }
 
 private:
     // 按视口度量与设备计算本帧布局（1920x1080 设计坐标）

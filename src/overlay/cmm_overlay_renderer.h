@@ -50,6 +50,10 @@ public:
     // Menu-opened notification (used to trigger the open animation)
     void NotifyOpened() { m_controller.NotifyOpened(); }
 
+    // 获取 DWrite 工厂实例
+    // Get DWrite factory instance
+    IDWriteFactory* GetDWriteFactory() const noexcept { return m_controller.GetTheme().DWriteFactory(); }
+
 private:
     OverlayRenderer() = default;
     ~OverlayRenderer() { Release(); }

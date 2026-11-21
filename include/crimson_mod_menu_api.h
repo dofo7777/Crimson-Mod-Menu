@@ -173,16 +173,16 @@ typedef struct CrimsonSettingConstraints {
     const char* value_format;       // 可选格式，如 "%.2f" 或 "%d%%"
                                     // Optional format, e.g. "%.2f" or "%d%%"
 
-    // 枚举选项（用于 DROPDOWN / ENUM_BUTTON）
-    // Enum options (for DROPDOWN / ENUM_BUTTON)
+    // 枚举选项（用于 DROPDOWN 与 ENUM_BUTTON）
+    // Enum options (for DROPDOWN or ENUM_BUTTON)
     const char* const* options;     // 已按当前 lang_code 本地化的 UTF-8 选项数组
                                     // UTF-8 option array already localized for the current lang_code
     // 选项数量
     // Option count
     uint32_t           option_count;
 
-    // 文本约束（用于 TEXT / MULTILINE_TEXT）
-    // Text constraints (for TEXT / MULTILINE_TEXT)
+    // 文本约束（用于 TEXT 与 MULTILINE_TEXT）
+    // Text constraints (for TEXT or MULTILINE_TEXT)
     // 最大长度（字符数）
     // Max length in characters
     uint32_t    max_length;
@@ -190,8 +190,8 @@ typedef struct CrimsonSettingConstraints {
     // Placeholder text
     const char* placeholder;
 
-    // 按钮文案（用于 BUTTON / ENUM_BUTTON）
-    // Button text (for BUTTON / ENUM_BUTTON)
+    // 按钮文案（用于 BUTTON 与 ENUM_BUTTON）
+    // Button text (for BUTTON or ENUM_BUTTON)
     const char* button_text;
 
     // 自绘行初始高度（用于 CUSTOM_ROW，虚拟 1080p 像素，<=0 时默认 64）
@@ -343,6 +343,7 @@ typedef struct CrimsonCustomRenderContext {
     int         focused;
     // 当前是否被悬停
     // Whether currently hovered
+    int         hovered;
     int         input_device;               // 0 = KeyboardMouse, 1 = Gamepad
                                             // 0 = KeyboardMouse, 1 = Gamepad
     // 当前语言代码（如 "zh-CN"）
@@ -404,7 +405,7 @@ typedef enum CrimsonCustomNavAction {
     // Right
     CRIMSON_NAV_RIGHT    = 4,
     // 激活/确认
-    // Activate / confirm
+    // Activate or confirm
     CRIMSON_NAV_ACTIVATE = 5,
     // 返回
     // Back
@@ -516,15 +517,37 @@ typedef struct CrimsonOverlayRenderContext {
 typedef void (*CrimsonModOverlayRenderFn)(const char* layer_id, const CrimsonOverlayRenderContext* ctx, void* user_data);
 
 // 模组 -> 宿主 按需查询与事件回调（宿主会在回调返回前深拷贝所有字符串与结构体）
+// Mod -> host on-demand query and event callbacks (the host deep-copies all strings and structs before a callback returns)
+// 查询模组基础信息，返回非 0 表示成功
+// Query mod basic info; return non-zero on success
 typedef int  (*CrimsonModGetInfoFn)(const char* lang_code, CrimsonModInfo* out_info, void* user_data);
+// 查询页签列表，返回非 0 表示成功
+// Query the tab list; return non-zero on success
 typedef int  (*CrimsonModGetTabsFn)(const char* lang_code, CrimsonModTabList* out_tabs, void* user_data);
+// 查询指定页签的内容，返回非 0 表示成功
+// Query the given tab's content; return non-zero on success
 typedef int  (*CrimsonModGetTabContentFn)(const char* tab_key, const char* lang_code, CrimsonModTabContent* out_content, void* user_data);
+// 查询模组主页信息，返回非 0 表示成功
+// Query the mod homepage info; return non-zero on success
 typedef int  (*CrimsonModGetHomepageFn)(const char* lang_code, CrimsonModHomepage* out_homepage, void* user_data);
 
+// 单项配置被修改时通知模组
+// Notify the mod when a single setting changes
 typedef void (*CrimsonModOnSettingChangedFn)(const char* tab_key, const char* item_key, const CrimsonSettingValue* new_value, void* user_data);
+// 设置项被激活（如按下确认键）时通知模组
+// Notify the mod when a setting item is activated (e.g. confirm key pressed)
 typedef void (*CrimsonModOnItemActivatedFn)(const char* tab_key, const char* item_key, void* user_data);
+// 按钮被点击时通知模组
+// Notify the mod when a button is clicked
 typedef void (*CrimsonModOnButtonClickedFn)(const char* tab_key, const char* item_key, void* user_data);
+// 恢复默认设置时通知模组
+// Notify the mod when defaults are restored
 typedef void (*CrimsonModResetDefaultsFn)(const char* tab_key, void* user_data);
+// 兼容旧版的保存通知（用户请求保存时调用）
+// Legacy save notification kept for compatibility (called when the user requests a save)
+typedef void (*CrimsonModSaveSettingsFn)(void* user_data);
+// 完整配置保存回调（用户请求保存时下发全量配置条目）
+// Full config save callback (all config entries are sent when the user requests a save)
 typedef void (*CrimsonModSaveConfigFn)(const CrimsonModConfigEntry* entries, uint32_t entry_count, void* user_data);
 
 // 自绘配置行生命周期回调
@@ -552,38 +575,76 @@ typedef void (*CrimsonModButtonCallbackFn)(const char* mod_id, const char* item_
 typedef void (*CrimsonModItemActivatedFn)(const char* mod_id, const char* tab_key, const char* item_key, void* user_data);
 
 // 模组注册描述（调用 CrimsonModMenu_Register 传入，不预先加载所有设置项）
+// Mod registration descriptor (passed to CrimsonModMenu_Register; setting items are not all preloaded)
 typedef struct CrimsonModRegistration {
     uint32_t    abi_version;                // 必须等于 CRIMSON_MOD_SETTINGS_ABI_VERSION (1)
+                                            // Must equal CRIMSON_MOD_SETTINGS_ABI_VERSION (1)
     const char* mod_id;                     // 唯一模组 ID
+                                            // Unique mod ID
     const char* fallback_name;              // 兜底名称（当 get_mod_info 未提供时使用）
+                                            // Fallback name (used when get_mod_info is not provided)
     const char* mod_version;                // 版本号
+                                            // Version string
     const char* mod_author;                 // 作者
+                                            // Author
     uint8_t     has_homepage;               // 1 表示提供可选模组主页
+                                            // 1 = an optional mod homepage is provided
+    // 保留字节，用于结构体对齐
+    // Reserved bytes for struct alignment
     uint8_t     reserved[3];
     void*       user_data;                  // 透传给所有回调的用户指针
+                                            // User pointer passed through to all callbacks
 
+    // 查询模组基础信息的回调
+    // Callback to query mod basic info
     CrimsonModGetInfoFn          get_mod_info;
+    // 查询页签列表的回调
+    // Callback to query the tab list
     CrimsonModGetTabsFn          get_tabs;
+    // 查询页签内容的回调
+    // Callback to query tab content
     CrimsonModGetTabContentFn    get_tab_content;
     CrimsonModGetHomepageFn      get_homepage;       // has_homepage == 1 时有效
+                                                      // Valid only when has_homepage == 1
     CrimsonModOnSettingChangedFn on_setting_changed; // 可选：单项配置 x 被修改时通知
+                                                      // Optional: notified when a single setting changes
     CrimsonModOnItemActivatedFn  on_item_activated;  // 配置项激活事件
+                                                      // Item activation event
     CrimsonModOnButtonClickedFn  on_button_clicked;  // 按钮触发回调
+                                                      // Button click callback
+    // 恢复默认的回调
+    // Reset-to-defaults callback
     CrimsonModResetDefaultsFn    reset_defaults;
+    CrimsonModSaveSettingsFn     save_settings;      // 兼容旧版保存通知
+                                                      // Legacy save notification kept for compatibility
     CrimsonModSaveConfigFn       on_save_config;     // 完整配置列表保存回调（用户请求保存时下发全量配置）
+                                                      // Full config save callback (all entries sent when the user requests a save)
+    // 自绘行进入回调
+    // Custom row enter callback
     CrimsonModCustomRowEnterFn   on_custom_row_enter;
+    // 自绘行退出回调
+    // Custom row exit callback
     CrimsonModCustomRowExitFn    on_custom_row_exit;
+    // 自绘行渲染回调
+    // Custom row render callback
     CrimsonModCustomRowRenderFn  on_custom_row_render;
+    // 自绘行输入回调
+    // Custom row input callback
     CrimsonModCustomRowInputFn   on_custom_row_input;
 } CrimsonModRegistration;
 
 // 宿主导出接口
+// Host export interface
+// 编译宿主（CrimsonModMenu.asi）时定义 CRIMSON_MOD_MENU_HOST_EXPORTS，这些函数将以 dllexport 导出
+// Define CRIMSON_MOD_MENU_HOST_EXPORTS when building the host (CrimsonModMenu.asi) so these functions are exported via dllexport
 #ifdef CRIMSON_MOD_MENU_HOST_EXPORTS
 #define CRIMSON_HOST_API __declspec(dllexport)
 #else
 #define CRIMSON_HOST_API
 #endif
 
+// 宿主导出函数声明；模组端通过 GetProcAddress 解析这些符号（各函数用途见文件顶部列表）
+// Host export function declarations; the mod side resolves these symbols via GetProcAddress (see the file-top list for each function's purpose)
 CRIMSON_HOST_API int  CrimsonModMenu_Register(const CrimsonModRegistration* reg);
 CRIMSON_HOST_API int  CrimsonModMenu_Unregister(const char* mod_id);
 CRIMSON_HOST_API int  CrimsonModMenu_RefreshTab(const char* mod_id, const char* tab_key);
@@ -608,6 +669,8 @@ CRIMSON_HOST_API int  CrimsonModMenu_SetOverlayLayerOrder(const char* mod_id, co
 CRIMSON_HOST_API int  CrimsonModMenu_SetOverlayLayerEnabled(const char* mod_id, const char* layer_id, int enabled);
 CRIMSON_HOST_API void CrimsonModMenu_Shutdown(void);
 
+// 与上面各宿主导出函数一一对应的函数指针类型，供客户端封装层使用
+// Function pointer types mirroring each host export above, for use by the client wrapper layer
 typedef int  (*CrimsonModMenuRegisterFn)(const CrimsonModRegistration* reg);
 typedef int  (*CrimsonModMenuUnregisterFn)(const char* mod_id);
 typedef int  (*CrimsonModMenuRefreshTabFn)(const char* mod_id, const char* tab_key);
