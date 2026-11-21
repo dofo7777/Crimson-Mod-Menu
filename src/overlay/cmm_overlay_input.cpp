@@ -808,6 +808,13 @@ void OverlayInput::UpdateImeCandidatePositionOnWindowThread(HWND hwnd) {
     ImmSetCandidateWindow(imc, &cand);
     ImmReleaseContext(hwnd, imc);
     m_imePosDirty.store(false, std::memory_order_release);
+
+    HWND imeWnd = ImmGetDefaultIMEWnd(hwnd);
+    if (imeWnd && IsWindow(imeWnd)) {
+        // 强制把系统 IME 候选窗置于最顶层，防止在全屏/无边框游戏中被底层画面遮挡
+        // Force system IME candidate window to topmost to prevent it from being obscured in fullscreen/borderless mode
+        SetWindowPos(imeWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 }
 
 // 处理文本编辑态下的 IME 消息；返回 true 表示该消息已被消费

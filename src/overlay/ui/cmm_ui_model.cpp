@@ -554,9 +554,11 @@ void UiModel::ScrollFocusIntoView() {
     constexpr float kMargin = Layout::kRowHeight + Layout::kRowGap;
     const float listH = std::max(100.0f, visibleListHeight);
     if (bottom - top > listH) {
-        // [GameCSS] itemlist.css: 控件高度超出可视视口时，优先对齐顶部舒适边距，避免跳过开头内容
-        // [GameCSS] itemlist.css: When item height exceeds viewport, prioritize aligning to top margin to avoid skipping top content
-        targetScrollOffset = std::max(0.0f, top - kMargin);
+        // [GameCSS] itemlist.css: 控件高度超出可视视口时，若当前视口已在控件范围内则保持平滑滚动，否则对齐顶部舒适边距
+        // [GameCSS] itemlist.css: When item height exceeds viewport, keep smooth scroll if already within bounds; otherwise align to top margin
+        if (targetScrollOffset < top - kMargin || targetScrollOffset > bottom + kMargin - listH) {
+            targetScrollOffset = std::max(0.0f, top - kMargin);
+        }
     } else {
         if (top - kMargin < targetScrollOffset) {
             targetScrollOffset = std::max(0.0f, top - kMargin);

@@ -4,7 +4,10 @@
 
 #include <d2d1.h>
 #include <d2d1helper.h>
+#include <dwrite.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -502,10 +505,70 @@ void SampleCustomRowExit(const char*, const char*, void*) {
     ++g_custom_row_exit_count;
 }
 
-// 自绘行绘制回调
-// Custom row render callback
-void SampleCustomRowRender(const char*, const char*, const CrimsonCustomRenderContext*, void*) {
+// 自绘行绘制回调：使用 Direct2D 实时绘制动态音频频谱柱状图与状态文本
+// Custom row render callback: draws a live dynamic audio spectrum bar chart and status text via Direct2D
+void SampleCustomRowRender(const char*, const char*, const CrimsonCustomRenderContext* ctx, void*) {
     ++g_custom_row_render_count;
+    if (!ctx || !ctx->d2d1_render_target) return;
+    auto* rt = static_cast<ID2D1RenderTarget*>(ctx->d2d1_render_target);
+
+    // 绘制自绘区域半透明底板与聚焦外框
+    // Draw custom area semi-transparent background and focus frame
+    const D2D1_RECT_F bounds = D2D1::RectF(ctx->left, ctx->top, ctx->right, ctx->bottom);
+    ID2D1SolidColorBrush* bgBrush = nullptr;
+    ID2D1SolidColorBrush* barBrush = nullptr;
+    ID2D1SolidColorBrush* textBrush = nullptr;
+
+    rt->CreateSolidColorBrush(D2D1::ColorF(28.0f / 255.0f, 26.0f / 255.0f, 24.0f / 255.0f, 0.70f), &bgBrush);
+    rt->CreateSolidColorBrush(ctx->focused ? D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.95f)
+                                           : D2D1::ColorF(180.0f / 255.0f, 160.0f / 255.0f, 130.0f / 255.0f, 0.65f), &barBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.90f), &textBrush);
+
+    if (bgBrush) {
+        rt->FillRoundedRectangle(D2D1::RoundedRect(bounds, 3.0f, 3.0f), bgBrush);
+    }
+    if (barBrush && ctx->focused) {
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(bounds, 3.0f, 3.0f), barBrush, 1.5f);
+    }
+
+    // 绘制动态频谱柱状图
+    // Draw dynamic spectrum bars
+    if (barBrush) {
+        const float barStartY = bounds.top + 34.0f;
+        const float barMaxH = std::max(10.0f, (bounds.bottom - bounds.top) - 44.0f);
+        const float startX = bounds.left + 24.0f;
+        const float barW = 8.0f;
+        const float barGap = 6.0f;
+        const int numBars = std::clamp(static_cast<int>((bounds.right - bounds.left - 48.0f) / (barW + barGap)), 8, 48);
+        const ULONGLONG tick = GetTickCount64();
+
+        for (int i = 0; i < numBars; ++i) {
+            const float phase = static_cast<float>(i) * 0.35f + static_cast<float>(tick) * 0.005f;
+            const float hNorm = 0.25f + 0.70f * (0.5f + 0.5f * std::sin(phase));
+            const float bh = barMaxH * hNorm;
+            const float bx = startX + static_cast<float>(i) * (barW + barGap);
+            const D2D1_RECT_F barRect = D2D1::RectF(bx, barStartY + (barMaxH - bh), bx + barW, barStartY + barMaxH);
+            rt->FillRectangle(barRect, barBrush);
+        }
+    }
+
+    // 绘制标题文本提示
+    // Draw title text hint
+    if (textBrush && ctx->dwrite_factory) {
+        auto* dwrite = static_cast<IDWriteFactory*>(ctx->dwrite_factory);
+        IDWriteTextFormat* tf = nullptr;
+        if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &tf))) {
+            const wchar_t* msg = L"自绘波形条目（Direct2D 实时动态渲染） / Custom Waveform Row (Live Direct2D)";
+            rt->DrawTextW(msg, static_cast<UINT32>(wcslen(msg)), tf,
+                          D2D1::RectF(bounds.left + 24.0f, bounds.top + 8.0f, bounds.right - 24.0f, bounds.top + 30.0f), textBrush);
+            tf->Release();
+        }
+    }
+
+    if (bgBrush) bgBrush->Release();
+    if (barBrush) barBrush->Release();
+    if (textBrush) textBrush->Release();
 }
 
 // 自绘行输入分发回调

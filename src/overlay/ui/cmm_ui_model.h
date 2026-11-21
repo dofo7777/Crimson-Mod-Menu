@@ -219,6 +219,9 @@ struct UiModel {
     std::string                     imeComposition;
     int                             imeCursorPos = -1;
     bool                            imeActive = false;
+    // 多行输入框垂直滚动偏移
+    // Multiline edit box vertical scroll offset
+    mutable float                   multilineScrollY = 0.0f;
 
     // 平滑滚动与拖拽状态
     // Smooth-scroll and drag state

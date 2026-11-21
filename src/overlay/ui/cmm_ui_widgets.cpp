@@ -131,6 +131,12 @@ void DrawKeybindIcons(const RenderContext& ctx, const std::string& rawBinding,
 // 绘制设置行背景：水墨底纹 + 斜纹材质带 + 悬停态动画叠加 + 聚焦态金色外框 + 只读行变暗
 // Draws the setting-row background: ink base texture + diagonal tile band + hover animation overlay + focused gold frame + read-only dimming
 void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool focused, bool hovered) {
+    // 多行文本项不绘制背景与边框，仅保留透明占位
+    // Multiline text items do not draw background or border, keeping transparent placeholder
+    if (row.is_multiline_text) {
+        return;
+    }
+
     auto& assets = OverlayAssets::Instance();
 
     // [GameCSS] settingsview.css:74-77 #SliderBackBg (opacity:0.6 #252423) + .setting-slider-list-back-color (opacity:1.0 diagonal_03_1 × #3f3b36) 行/滑条背景配色
@@ -252,8 +258,39 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
                              ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
                              : (valUtf8.empty()
                                     ? static_cast<ID2D1Brush*>(ctx.theme->TextDim())
-                                    : static_cast<ID2D1Brush*>(ctx.theme->White()));
-        ctx.theme->DrawTextShadowed(ctx.dc, ws, fmt, tr, fg);
+                                    : (focused ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
+                                               : static_cast<ID2D1Brush*>(ctx.theme->White())));
+        if (multiline) {
+            const float layoutW = std::max(10.0f, tr.right - tr.left);
+            IDWriteTextLayout* viewLayout = nullptr;
+            if (ctx.theme->DWriteFactory()) {
+                ctx.theme->DWriteFactory()->CreateTextLayout(
+                    ws.c_str(), static_cast<UINT32>(ws.size()), fmt, layoutW, 20000.0f, &viewLayout);
+            }
+            if (viewLayout) {
+                DWRITE_TEXT_METRICS tm{};
+                if (SUCCEEDED(viewLayout->GetMetrics(&tm))) {
+                    const float boxH = std::max(10.0f, tr.bottom - tr.top);
+                    const float maxScroll = std::max(0.0f, tm.height - boxH);
+                    const float scrollY = std::clamp(ctx.model->multilineScrollY, 0.0f, maxScroll);
+                    if (ctx.theme->Shadow()) {
+                        ctx.dc->DrawTextLayout(D2D1::Point2F(tr.left + 2.0f, tr.top + 2.0f - scrollY), viewLayout, ctx.theme->Shadow());
+                    }
+                    ctx.dc->DrawTextLayout(D2D1::Point2F(tr.left, tr.top - scrollY), viewLayout, fg);
+                    if (maxScroll > 0.0f && ctx.theme->GoldDim()) {
+                        const float thumbRatio = std::clamp(boxH / tm.height, 0.15f, 1.0f);
+                        const float thumbH = std::max(12.0f, boxH * thumbRatio);
+                        const float thumbY = tr.top + (boxH - thumbH) * (scrollY / maxScroll);
+                        ctx.dc->FillRectangle(D2D1::RectF(tr.right - 3.0f, thumbY, tr.right, thumbY + thumbH), ctx.theme->GoldDim());
+                    }
+                }
+                viewLayout->Release();
+            } else {
+                ctx.theme->DrawTextShadowed(ctx.dc, ws, fmt, tr, fg);
+            }
+        } else {
+            ctx.theme->DrawTextShadowed(ctx.dc, ws, fmt, tr, fg);
+        }
         ctx.dc->PopAxisAlignedClip();
         return;
     }
@@ -278,12 +315,50 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
     const std::wstring wAll = wBefore + wComp + wAfter;
 
     const float layoutW = std::max(10.0f, tr.right - tr.left);
-    const float layoutH = std::max(16.0f, tr.bottom - tr.top);
+    const float layoutH = multiline ? 20000.0f : std::max(16.0f, tr.bottom - tr.top);
 
     IDWriteTextLayout* layout = nullptr;
     if (ctx.theme->DWriteFactory()) {
         ctx.theme->DWriteFactory()->CreateTextLayout(
             wAll.c_str(), static_cast<UINT32>(wAll.size()), editFmt, layoutW, layoutH, &layout);
+    }
+
+    // 3. 计算文本总高度与光标在排版中的精确局部坐标，驱动多行自动滚动
+    // 3. Compute total text height and caret layout position to drive automatic multiline scrolling
+    float caretX = tr.left;
+    float caretTop = tr.top + (multiline ? 2.0f : 10.0f);
+    float caretH = multiline ? 22.0f : 22.0f;
+    float multilineScrollY = 0.0f;
+
+    if (layout) {
+        const auto compStartU = static_cast<UINT32>(wBefore.size());
+        const auto compLenU = static_cast<UINT32>(wComp.size());
+        const UINT32 visualCaretU = compStartU +
+            ((ctx.model->imeActive && ctx.model->imeCursorPos >= 0)
+                 ? std::min<UINT32>(static_cast<UINT32>(ctx.model->imeCursorPos), compLenU)
+                 : compLenU);
+        float px = 0.0f, py = 0.0f;
+        DWRITE_HIT_TEST_METRICS cm{};
+        if (SUCCEEDED(layout->HitTestTextPosition(visualCaretU, FALSE, &px, &py, &cm))) {
+            caretX = tr.left + px;
+            caretTop = tr.top + py;
+            if (cm.height > 4.0f) caretH = cm.height;
+        }
+
+        if (multiline) {
+            DWRITE_TEXT_METRICS tm{};
+            if (SUCCEEDED(layout->GetMetrics(&tm))) {
+                const float boxH = std::max(10.0f, tr.bottom - tr.top);
+                const float maxScroll = std::max(0.0f, tm.height - boxH);
+                if (caretTop - tr.top < ctx.model->multilineScrollY) {
+                    ctx.model->multilineScrollY = std::max(0.0f, caretTop - tr.top);
+                } else if (caretTop + caretH - tr.top > ctx.model->multilineScrollY + boxH) {
+                    ctx.model->multilineScrollY = std::min(maxScroll, caretTop + caretH - tr.top - boxH);
+                }
+                ctx.model->multilineScrollY = std::clamp(ctx.model->multilineScrollY, 0.0f, maxScroll);
+                multilineScrollY = ctx.model->multilineScrollY;
+            }
+        }
     }
 
     // 1. 选区高亮（Shift+方向键 / Ctrl+A）
@@ -294,10 +369,10 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
         const auto u0 = static_cast<UINT32>(Utf8ToWide(ctx.model->editingBuffer.substr(0, s0Byte)).size());
         const auto u1 = static_cast<UINT32>(Utf8ToWide(ctx.model->editingBuffer.substr(0, s1Byte)).size());
         UINT32 hitCount = 0;
-        layout->HitTestTextRange(u0, u1 - u0, tr.left, tr.top, nullptr, 0, &hitCount);
+        layout->HitTestTextRange(u0, u1 - u0, tr.left, tr.top - multilineScrollY, nullptr, 0, &hitCount);
         if (hitCount > 0) {
             std::vector<DWRITE_HIT_TEST_METRICS> hits(hitCount);
-            if (SUCCEEDED(layout->HitTestTextRange(u0, u1 - u0, tr.left, tr.top, hits.data(), hitCount, &hitCount))) {
+            if (SUCCEEDED(layout->HitTestTextRange(u0, u1 - u0, tr.left, tr.top - multilineScrollY, hits.data(), hitCount, &hitCount))) {
                 for (UINT32 k = 0; k < hitCount; ++k) {
                     const auto& h = hits[k];
                     ctx.dc->FillRectangle(D2D1::RectF(h.left, h.top, h.left + h.width, h.top + h.height),
@@ -311,28 +386,24 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
     // 2. Draw the text body (with the game's 2px shadow)
     if (layout && ctx.theme->White()) {
         if (ctx.theme->Shadow()) {
-            ctx.dc->DrawTextLayout(D2D1::Point2F(tr.left + 2.0f, tr.top + 2.0f), layout, ctx.theme->Shadow());
+            ctx.dc->DrawTextLayout(D2D1::Point2F(tr.left + 2.0f, tr.top + 2.0f - multilineScrollY), layout, ctx.theme->Shadow());
         }
-        ctx.dc->DrawTextLayout(D2D1::Point2F(tr.left, tr.top), layout, ctx.theme->PureWhite() ? ctx.theme->PureWhite() : ctx.theme->White());
+        ctx.dc->DrawTextLayout(D2D1::Point2F(tr.left, tr.top - multilineScrollY), layout, ctx.theme->PureWhite() ? ctx.theme->PureWhite() : ctx.theme->White());
     } else {
         ctx.theme->DrawTextShadowed(ctx.dc, wAll, editFmt, tr, ctx.theme->White());
     }
 
-    // 3. IME 组合串下划线与精确光标位置计算
-    // 3. IME composition string underline and exact caret position computation
-    float caretX = tr.left;
-    float caretTop = tr.top + (multiline ? 2.0f : 10.0f);
-    float caretH = multiline ? 18.0f : 22.0f;
-
+    // 3. IME 组合串下划线
+    // 3. IME composition string underline
     if (layout) {
         const auto compStartU = static_cast<UINT32>(wBefore.size());
         const auto compLenU = static_cast<UINT32>(wComp.size());
         if (ctx.model->imeActive && compLenU > 0 && ctx.theme->Gold()) {
             UINT32 hitCount = 0;
-            layout->HitTestTextRange(compStartU, compLenU, tr.left, tr.top, nullptr, 0, &hitCount);
+            layout->HitTestTextRange(compStartU, compLenU, tr.left, tr.top - multilineScrollY, nullptr, 0, &hitCount);
             if (hitCount > 0) {
                 std::vector<DWRITE_HIT_TEST_METRICS> hits(hitCount);
-                if (SUCCEEDED(layout->HitTestTextRange(compStartU, compLenU, tr.left, tr.top, hits.data(), hitCount, &hitCount))) {
+                if (SUCCEEDED(layout->HitTestTextRange(compStartU, compLenU, tr.left, tr.top - multilineScrollY, hits.data(), hitCount, &hitCount))) {
                     for (UINT32 k = 0; k < hitCount; ++k) {
                         const auto& h = hits[k];
                         const float uy = std::floor(h.top + h.height) - 0.5f;
@@ -341,26 +412,26 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
                 }
             }
         }
-
-        const UINT32 visualCaretU = compStartU +
-            ((ctx.model->imeActive && ctx.model->imeCursorPos >= 0)
-                 ? std::min<UINT32>(static_cast<UINT32>(ctx.model->imeCursorPos), compLenU)
-                 : compLenU);
-        float px = 0.0f, py = 0.0f;
-        DWRITE_HIT_TEST_METRICS cm{};
-        if (SUCCEEDED(layout->HitTestTextPosition(visualCaretU, FALSE, &px, &py, &cm))) {
-            caretX = tr.left + px;
-            caretTop = tr.top + py;
-            if (cm.height > 4.0f) caretH = cm.height;
-        }
         layout->Release();
+    }
+
+    // 滚动条指示器（多行文本溢出时在右缘绘制细滑动块）
+    // Scrollbar indicator (draws a thin scroll thumb on the right edge when multiline text overflows)
+    if (multiline && ctx.theme->GoldDim()) {
+        const float boxH = std::max(10.0f, tr.bottom - tr.top);
+        if (multilineScrollY > 0.0f || boxH < 200.0f) {
+            const float thumbH = std::max(14.0f, boxH * 0.35f);
+            const float thumbY = tr.top + (boxH - thumbH) * std::clamp(multilineScrollY / 200.0f, 0.0f, 1.0f);
+            ctx.dc->FillRectangle(D2D1::RectF(tr.right - 3.0f, thumbY, tr.right, thumbY + thumbH), ctx.theme->GoldDim());
+        }
     }
 
     // 4. 通知窗口线程更新系统 IME 候选窗到当前光标正下方
     // 4. Notifies the window thread to move the system IME candidate window right below the current caret
+    const float visualCaretTop = caretTop - multilineScrollY;
     OverlayInput::Instance().SetImeCaretClientPos(
         ctx.viewport.VirtualToClientX(caretX),
-        ctx.viewport.VirtualToClientY(caretTop),
+        ctx.viewport.VirtualToClientY(visualCaretTop),
         static_cast<int>(std::lround(caretH * ctx.viewport.scale)));
 
     // 5. 闪烁光标（对齐 cdcommon.css .builtin_text_caret: #f19408）
@@ -370,7 +441,7 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
                                                      : static_cast<ID2D1Brush*>(ctx.theme->White());
         if (caretBrush) {
             const float cx = std::floor(std::clamp(caretX, tr.left, tr.right - 2.0f)) + 0.5f;
-            ctx.dc->DrawLine(D2D1::Point2F(cx, caretTop), D2D1::Point2F(cx, caretTop + caretH), caretBrush, 1.5f);
+            ctx.dc->DrawLine(D2D1::Point2F(cx, visualCaretTop), D2D1::Point2F(cx, visualCaretTop + caretH), caretBrush, 1.5f);
         }
     }
 
@@ -382,37 +453,18 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
 void RenderSettingRow(const RenderContext& ctx, std::size_t index, const DisplayRow& row) {
     auto& assets = OverlayAssets::Instance();
 
-    // [GameHTML] settingsview.html:315-321 SubCategoryItem #SubCategoryText -> css="font-text-main-yellow" (24px #ffd292) 分节标题样式
-    // [GameHTML] settingsview.html:315-321 SubCategoryItem #SubCategoryText -> css="font-text-main-yellow" (24px #ffd292) — subcategory title style
-    // [GameCSS] settingsview.css:84-88 .setting-subcategory-item-wrap (height: 53px), #SubCategoryText (left: 15px) 分节包裹几何
-    // [GameCSS] settingsview.css:84-88 .setting-subcategory-item-wrap (height: 53px), #SubCategoryText (left: 15px) — subcategory wrap geometry
-    // [GameCSS] settingsview.css:86-87 #SubCategoryDecoHorLine0 (50x2px), #SubCategoryDecoVerLine0 (2x30px) 角标装饰线
-    // [GameCSS] settingsview.css:86-87 #SubCategoryDecoHorLine0 (50x2px), #SubCategoryDecoVerLine0 (2x30px) — corner deco lines
+    // 分组标题行（同下方设置项字号 19px、白色 #f6f0f0，无左上角 |- 装饰线）
+    // Section header row (same 19px font as setting items below, white #f6f0f0, no top-left |- corner deco line)
     if (row.kind == RowKind::Section) {
-        // [GameCSS] settingsview.css:86-87 绘制左侧角标装饰线（水平 50x2px、垂直 2x30px，opacity: 0.05 #f6f0f0）
-        // [GameCSS] settingsview.css:86-87 draw left corner deco lines (hor 50x2px, ver 2x30px, opacity: 0.05 #f6f0f0)
-        const float decoLeft = row.bounds.left - 5.0f;
-        const float decoTop = row.bounds.top + 5.0f;
-        if (ctx.theme->DecoLine()) {
-            ctx.dc->FillRectangle(D2D1::RectF(decoLeft, decoTop, decoLeft + 50.0f, decoTop + 2.0f), ctx.theme->DecoLine());
-            ctx.dc->FillRectangle(D2D1::RectF(decoLeft, decoTop - 5.0f, decoLeft + 2.0f, decoTop + 25.0f), ctx.theme->DecoLine());
-        }
         const std::wstring title = Utf8ToWide(row.title_utf8);
-        const D2D1_RECT_F tr = D2D1::RectF(row.bounds.left + 15.0f, row.bounds.top, row.bounds.right - 20.0f, row.bounds.bottom);
-        ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatSection(), tr, ctx.theme->Yellow());
+        const D2D1_RECT_F tr = D2D1::RectF(row.bounds.left + 25.0f, row.bounds.top, row.bounds.right - 20.0f, row.bounds.bottom);
+        ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatItem(), tr, ctx.theme->White());
         return;
     }
 
-    // 只读长文本说明块
-    // Read-only long-text description block
+    // 只读长文本说明块（无背景、无边框，采用与详情正文一致的字号与排版规范）
+    // Read-only long-text description block (no background, no border, using typography matching description body)
     if (row.kind == RowKind::LongText) {
-        assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, row.bounds, 1.0f);
-        const bool focused = (index == ctx.model->selectedRowIndex);
-        if (focused && ctx.theme->Gold()) {
-            // [GameCSS] itemlist.css:50 .list-item-focus 聚焦高亮金边
-            // [GameCSS] itemlist.css:50 .list-item-focus focused gold border
-            ctx.dc->DrawRectangle(row.bounds, ctx.theme->Gold(), 1.5f);
-        }
         std::wstring combined = Utf8ToWide(row.title_utf8);
         const std::wstring body = Utf8ToWide(row.desc_utf8);
         if (!body.empty()) {
@@ -424,32 +476,34 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         return;
     }
 
-    const bool focused = (index == ctx.model->selectedRowIndex);
-    const bool hovered = PointInRect(ctx.mouseX, ctx.mouseY, row.bounds);
-    RenderRowBackground(ctx, row, focused, hovered);
-
-    // 自绘配置行：由 Mod 完全自绘行内内容，高度可动态改变
-    // Custom row: content is fully custom-rendered by the mod, with dynamically adjustable height
+    // 自绘配置行：由 Mod 完全自绘行内内容，高度可动态改变；不绘制任何宿主背景或边框
+    // Custom row: content is fully custom-rendered by the mod, with dynamically adjustable height; does not draw any host background or border
     if (row.kind == RowKind::CustomRow) {
         const std::string curTabKey = (ctx.model->activeTabIndex < ctx.model->tabs.size())
             ? ctx.model->tabs[ctx.model->activeTabIndex].tab_key : "";
         CrimsonCustomRenderContext crCtx{};
         crCtx.d2d1_render_target = ctx.dc;
         crCtx.dwrite_factory = ctx.theme->GetDWriteFactory();
-        crCtx.left = row.bounds.left + 16.0f;
-        crCtx.top = row.bounds.top + 4.0f;
-        crCtx.right = row.bounds.right - 16.0f;
-        crCtx.bottom = row.bounds.bottom - 4.0f;
+        crCtx.left = row.bounds.left;
+        crCtx.top = row.bounds.top;
+        crCtx.right = row.bounds.right;
+        crCtx.bottom = row.bounds.bottom;
         crCtx.mouse_x = ctx.mouseX;
         crCtx.mouse_y = ctx.mouseY;
-        crCtx.focused = focused ? 1 : 0;
-        crCtx.hovered = hovered ? 1 : 0;
+        crCtx.focused = (index == ctx.model->selectedRowIndex) ? 1 : 0;
+        crCtx.hovered = PointInRect(ctx.mouseX, ctx.mouseY, row.bounds) ? 1 : 0;
         crCtx.input_device = (ctx.device == InputDevice::Gamepad ? 1 : 0);
         crCtx.lang_code = ctx.langCode.c_str();
 
         ModRegistry::Instance().RenderCustomRow(row.mod_id, curTabKey, row.item.key, crCtx);
         return;
     }
+
+    const bool focused = (index == ctx.model->selectedRowIndex);
+    const bool hovered = PointInRect(ctx.mouseX, ctx.mouseY, row.bounds);
+    RenderRowBackground(ctx, row, focused, hovered);
+
+
 
     if (row.is_modified && ctx.theme->Gold()) {
         const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
@@ -524,15 +578,10 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
 
         case RowKind::Date:
         case RowKind::Time: {
-            // [GameHTML] selection.thtml:70-75 原生步进式分段选择器（支持手柄左右与A键分段切换，非文本输入框）
-            // [GameHTML] selection.thtml:70-75 Native stepped segmented selector (supports gamepad L/R and A button segment cycling, not an editbox)
-            const bool lh = PointInRect(ctx.mouseX, ctx.mouseY, row.leftArrowBounds);
-            const bool rh = PointInRect(ctx.mouseX, ctx.mouseY, row.rightArrowBounds);
-            DrawArrow(ctx, SpriteId::OptionButton_Left, row.leftArrowBounds, focused, lh, row.item.read_only);
-            DrawArrow(ctx, SpriteId::OptionButton_Right, row.rightArrowBounds, focused, rh, row.item.read_only);
-
-            const float boxLeft = std::floor(row.leftArrowBounds.right + 8.0f);
-            const float boxRight = std::floor(row.rightArrowBounds.left - 8.0f);
+            // [GameHTML] selection.thtml:70-75 原生步进式分段选择器（支持手柄左右与A键分段切换，非文本输入框；不显示 <> 箭头）
+            // [GameHTML] selection.thtml:70-75 Native stepped segmented selector (supports gamepad L/R and A button segment cycling, not an editbox; no <> arrows)
+            const float boxLeft = row.controlBounds.left;
+            const float boxRight = row.controlBounds.right;
             const bool isDate = (row.kind == RowKind::Date);
 
             // 分解三段数值与分隔符
@@ -704,16 +753,19 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         }
 
         case RowKind::ColorHeader: {
-            // [GameHTML] selection.thtml:97-101 颜色选择项行：左侧为正方形颜色预览图，右侧紧随十六进制色值文本
-            // [GameHTML] selection.thtml:97-101 Color item row: left square preview swatch followed by hex value text
+            // [GameHTML] selection.thtml:97-101 颜色选择项行：左侧为正方形颜色预览图，右侧紧随十六进制色值文本，在右侧控件区整体水平居中
+            // [GameHTML] selection.thtml:97-101 Color item row: square preview swatch followed by hex value text, centered horizontally in control area
             const auto& c = row.item.current_value.color_val;
-            // 采用 26px x 26px 正方形色块预览（垂直居中对齐 53px 行高）
-            // Use 26px x 26px square preview swatch (vertically centered in 53px row height)
             const float swatchSize = 26.0f;
+            const float swatchGap = 12.0f;
+            const std::wstring hex = Utf8ToWide(FormatItemValueText(row.item));
+            const float hexW = ctx.theme->MeasureTextWidth(hex, ctx.theme->FormatValueLeft(), 200.0f);
+            const float totalGroupW = swatchSize + swatchGap + hexW;
+
+            const float groupLeft = std::floor(row.controlBounds.left + (row.controlBounds.right - row.controlBounds.left - totalGroupW) * 0.5f);
             const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
             const float swatchTop = std::floor(cy - swatchSize * 0.5f);
-            const float swatchLeft = std::floor(row.controlBounds.left + 54.0f);
-            const D2D1_RECT_F sw = D2D1::RectF(swatchLeft, swatchTop, swatchLeft + swatchSize, swatchTop + swatchSize);
+            const D2D1_RECT_F sw = D2D1::RectF(groupLeft, swatchTop, groupLeft + swatchSize, swatchTop + swatchSize);
             if (ctx.theme->Swatch()) {
                 ctx.theme->Swatch()->SetColor(D2D1::ColorF(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, std::max(0.15f, c.a / 255.0f)));
                 ctx.dc->FillRectangle(sw, ctx.theme->Swatch());
@@ -722,10 +774,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
                 ctx.dc->DrawRectangle(D2D1::RectF(sw.left + 0.5f, sw.top + 0.5f, sw.right - 0.5f, sw.bottom - 0.5f),
                                       ctx.theme->GoldDim(), 1.0f);
             }
-            // 移除冗余箭头符号，直接显示纯净的 #RRGGBBAA 文本
-            // Remove redundant arrow glyphs, display clean #RRGGBBAA text directly
-            const std::wstring hex = Utf8ToWide(FormatItemValueText(row.item));
-            const D2D1_RECT_F vr = D2D1::RectF(sw.right + 14.0f, row.bounds.top, row.controlBounds.right - 24.0f, row.bounds.bottom);
+            const D2D1_RECT_F vr = D2D1::RectF(sw.right + swatchGap, row.bounds.top, sw.right + swatchGap + hexW + 10.0f, row.bounds.bottom);
             ctx.theme->DrawTextShadowed(ctx.dc, hex, ctx.theme->FormatValueLeft(), vr, ctx.theme->White());
             break;
         }
@@ -911,6 +960,11 @@ void RenderSettingList(const RenderContext& ctx) {
 void RenderDetailsPanel(const RenderContext& ctx) {
     if (ctx.model->selectedRowIndex >= ctx.model->rows.size()) return;
     const auto& row = ctx.model->rows[ctx.model->selectedRowIndex];
+    // 多行文本/只读长文本自身已完整显示文本内容，不在右侧详情面板重复渲染
+    // Multi-line text and read-only long-text already display full content in the row; do not redundantly render them in details panel
+    if (row.kind == RowKind::LongText || row.is_multiline_text) {
+        return;
+    }
     const float descLeft = ctx.viewport.DescLeft();
 
     // [GameHTML] settingsview.html:168-176 #SettingDescWrap (#SettingOptionDesc: font-text-caption-white 17px #f6f0f0) 描述文字样式
@@ -975,30 +1029,7 @@ void RenderKeyguideBar(const RenderContext& ctx) {
         ctx.dc->FillRectangle(D2D1::RectF(fullLeft, vp.BottomFadeTop(), fullRight, vp.viewH), fade);
     }
 
-    if (ctx.model->capturingRowIndex != SIZE_MAX || ctx.model->isEditingText) {
-        std::string hint;
-        if (ctx.model->capturingRowIndex != SIZE_MAX) {
-            const bool isPad = (ctx.model->capturingRowIndex < ctx.model->rows.size()) &&
-                               (ctx.model->rows[ctx.model->capturingRowIndex].kind == RowKind::GamepadBind);
-            hint = isPad
-                       ? I18nManager::Instance().GetText("cmm_keybind_hint_gamepad",
-                                                         "Press gamepad button(s) to bind  |  Esc: Cancel  |  Delete: Clear")
-                       : I18nManager::Instance().GetText("cmm_keybind_hint_keyboard",
-                                                         "Press a keyboard key or combo to bind  |  Esc: Cancel  |  Delete: Clear");
-        } else {
-            hint = ctx.model->editingMultiline
-                       ? I18nManager::Instance().GetText("cmm_edit_hint_multi",
-                                                         "Multiline edit: Enter for newline, Ctrl+Enter or click outside to save, Esc to cancel.")
-                       : I18nManager::Instance().GetText("cmm_edit_hint_single",
-                                                         "Edit text: Enter to save, Shift+Enter for newline, Esc to cancel. Supports IME & clipboard.");
-        }
-        const std::wstring whint = Utf8ToWide(hint);
-        const D2D1_RECT_F hintRect = D2D1::RectF(Layout::kListLeft, vp.KeyguideY(),
-                                                 vp.KeyguideRight(), vp.KeyguideY() + Layout::kKeyguideBarH);
-        ctx.theme->DrawTextStroked(ctx.dc, whint, ctx.theme->FormatKeyguide(), hintRect,
-                                   ctx.theme->Gold(), true);
-        return;
-    }
+
 
     for (const auto& kg : ctx.model->keyguides) {
         const bool hover = PointInRect(ctx.mouseX, ctx.mouseY, kg.bounds);

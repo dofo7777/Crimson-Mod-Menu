@@ -314,7 +314,9 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatKeyguide); // keyguide.thtml:65 font-text-sub-white (18px) 快捷键栏字号
     // keyguide.thtml:65 font-text-sub-white (18px) keyguide bar font size
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatEdit);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatEditMultiline);
+    // [GameCSS] cdcommon_font.css:34 .font-text-caption-white (17px #f6f0f0)，多行文本与详情正文采用统一的 17px 字号与 26px 行距规范
+    // [GameCSS] cdcommon_font.css:34 .font-text-caption-white (17px #f6f0f0): multiline text and description body share unified 17px font size and 26px line spacing
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"", &m_formatEditMultiline);
 
     // 按各文本用途设置对齐与换行：页签/值居中，标题/正文左对齐，长文本允许换行
     // Set alignment and wrapping per text role: tabs/values centered, titles/body leading, long text wraps
@@ -324,12 +326,26 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
     if (m_formatValue)         { m_formatValue->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); m_formatValue->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); m_formatValue->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
     if (m_formatValueLeft)     { m_formatValueLeft->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatValueLeft->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); m_formatValueLeft->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
     if (m_formatDescTitle)     { m_formatDescTitle->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatDescTitle->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR); m_formatDescTitle->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP); }
-    if (m_formatDescBody)      { m_formatDescBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatDescBody->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR); m_formatDescBody->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP); }
+    if (m_formatDescBody)      {
+        m_formatDescBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        m_formatDescBody->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        m_formatDescBody->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        // 设置与游戏详情正文一致的统一行距规范（26px 行高、20px 基线）
+        // Set uniform line spacing consistent with game description body (26px line height, 20px baseline)
+        m_formatDescBody->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 26.0f, 20.0f);
+    }
     if (m_formatSmall)         { m_formatSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatSmall->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); }
     if (m_formatVersion)       { m_formatVersion->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); m_formatVersion->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); }
     if (m_formatKeyguide)      { m_formatKeyguide->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatKeyguide->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); m_formatKeyguide->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
     if (m_formatEdit)          { m_formatEdit->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatEdit->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); m_formatEdit->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
-    if (m_formatEditMultiline) { m_formatEditMultiline->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatEditMultiline->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR); m_formatEditMultiline->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP); }
+    if (m_formatEditMultiline) {
+        m_formatEditMultiline->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        m_formatEditMultiline->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        m_formatEditMultiline->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        // 多行文本输入采用与详情正文完全相同的行距规范（26px 行高、20px 基线）
+        // Multiline text edit uses identical line spacing as description body (26px line height, 20px baseline)
+        m_formatEditMultiline->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 26.0f, 20.0f);
+    }
 }
 
 // 确保渲染资源就绪：渲染目标变化时重建画刷，语言/字体变化时重建文本格式

@@ -235,6 +235,20 @@ void UiController::MoveCaretVertical(int lineDelta, bool extendSelection) {
 // Handle input while text editing: clicking outside the box commits and exits, clicking inside moves the caret to the end
 void UiController::ProcessTextEditInput(const MouseState& mouse) {
     if (mouse.leftClicked || mouse.rightClicked) {
+        // 优先响应底部按键提示栏按钮点击（保存/取消/确认）
+        // Prioritize bottom keyguide button clicks (Save/Cancel/Confirm)
+        for (const auto& kg : m_model.keyguides) {
+            if (PointInRect(mouse.x, mouse.y, kg.bounds)) {
+                if (kg.action == OverlayAction::BackOrClose) {
+                    CancelTextEdit();
+                    return;
+                }
+                if (kg.action == OverlayAction::Activate || kg.action == OverlayAction::SaveSettings) {
+                    CommitTextEdit();
+                    return;
+                }
+            }
+        }
         if (m_model.editingRowIndex >= m_model.rows.size() ||
             !PointInRect(mouse.x, mouse.y, m_model.rows[m_model.editingRowIndex].controlBounds)) {
             CommitTextEdit();
@@ -674,6 +688,34 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                                                  tabX + 8.0f + Layout::kTabKeyguideSize, guideY + Layout::kTabKeyguideSize);
     }
 
+    // 真实精确计算长文本排版高度（严格使用 DirectWrite 文本布局度量，杜绝字符估算误差）
+    // Accurately measure true layout height of long text (strictly uses DirectWrite metrics, eliminating heuristic errors)
+    for (auto& row : m_model.rows) {
+        if (row.kind == RowKind::LongText) {
+            std::wstring combined = Utf8ToWide(row.title_utf8);
+            const std::wstring body = Utf8ToWide(row.desc_utf8);
+            if (!body.empty()) {
+                if (!combined.empty()) combined += L"\n\n";
+                combined += body;
+            }
+            const float textW = Layout::kListWidth - 48.0f;
+            IDWriteTextLayout* layout = nullptr;
+            if (m_theme.DWriteFactory() && m_theme.FormatDescBody()) {
+                if (SUCCEEDED(m_theme.DWriteFactory()->CreateTextLayout(
+                        combined.c_str(), static_cast<UINT32>(combined.size()),
+                        m_theme.FormatDescBody(), textW, 20000.0f, &layout))) {
+                    DWRITE_TEXT_METRICS tm{};
+                    if (SUCCEEDED(layout->GetMetrics(&tm))) {
+                        // 真实排版计算高度 + 上下各 16px 内边距（最小 53px）
+                        // True formatted layout height + 16px top/bottom padding (min 53px)
+                        row.row_height = std::max(53.0f, std::ceil(tm.height) + 32.0f);
+                    }
+                    layout->Release();
+                }
+            }
+        }
+    }
+
     m_model.totalContentHeight = 0.0f;
     for (const auto& row : m_model.rows) {
         m_model.totalContentHeight += row.row_height + Layout::kRowGap;
@@ -817,12 +859,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         m_model.scrollbarThumbBounds = {0, 0, 0, 0};
     }
 
-    // 底部按键提示栏（锚定到视口底部 vp.KeyguideY()；录制热键或编辑文本时由提示条覆盖）
-    // Bottom keyguide bar (anchored to vp.KeyguideY() at the viewport bottom; hidden while capturing a keybind or editing text)
+    // 底部按键提示栏（锚定到视口底部 vp.KeyguideY()；支持录制热键、编辑文本与常规浏览全场景标准化按键按钮）
+    // Bottom keyguide bar (anchored to vp.KeyguideY() at the viewport bottom; supports standardized buttons for capture, text edit and browsing)
     m_model.keyguides.clear();
-    if (m_model.capturingRowIndex != SIZE_MAX || m_model.isEditingText) {
-        return;
-    }
     const bool pad = (dev == InputDevice::Gamepad);
     // 生成按键图标（手柄设备取手柄图集位，否则取键盘图集位）
     // Build a key icon rect (gamepad atlas bit for pads, keyboard atlas entry for VK codes)
@@ -840,8 +879,34 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     const std::wstring lblSave    = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_save", "Save"));
     const std::wstring lblBack    = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_back", "Back"));
     const std::wstring lblClose   = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_close", "Close"));
+    const std::wstring lblClear   = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_clear", "Clear"));
+    const std::wstring lblCancel  = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_cancel", "Cancel"));
+    const std::wstring lblConfirm = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_confirm", "Confirm"));
+    const std::wstring lblNewline = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_newline", "Newline"));
 
-    if (ModRegistry::Instance().GetActiveCustomPage().active) {
+    if (m_model.capturingRowIndex != SIZE_MAX) {
+        // 热键录制态：显示标准化的 清除 与 取消 按钮
+        // Keybind capture state: show standardized Clear and Cancel buttons
+        const auto kClr = makeKey(VK_DELETE, 15);
+        const auto kBck = makeKey(VK_ESCAPE, 13);
+        m_model.keyguides.push_back({ kClr.first, kClr.second, lblClear, OverlayAction::ResetDefault, {} });
+        m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
+    } else if (m_model.isEditingText) {
+        // 文本编辑态：显示标准化的 保存/确认、换行 与 取消 按钮
+        // Text editing state: show standardized Save/Confirm, Newline and Cancel buttons
+        const auto kBck = makeKey(VK_ESCAPE, 13);
+        if (m_model.editingMultiline) {
+            const auto kSav = makeKey(VK_RETURN, 4);
+            const auto kNewLine = makeKey(VK_RETURN, 14);
+            m_model.keyguides.push_back({ kNewLine.first, kNewLine.second, lblNewline, OverlayAction::Activate, {} });
+            m_model.keyguides.push_back({ kSav.first, kSav.second, lblSave, OverlayAction::SaveSettings, {} });
+            m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
+        } else {
+            const auto kSel = makeKey(VK_RETURN, 14);
+            m_model.keyguides.push_back({ kSel.first, kSel.second, lblConfirm, OverlayAction::Activate, {} });
+            m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
+        }
+    } else if (ModRegistry::Instance().GetActiveCustomPage().active) {
         // 第三层页面始终常驻显示返回/ESC 按键提示与操作引导
         // Third-level page always displays the Back/ESC keyguide persistently
         const auto kBck = makeKey(VK_ESCAPE, 13);
@@ -886,6 +951,30 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
 bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions,
                                  const MouseState& mouse, const std::string& langCode) {
     if (m_model.capturingRowIndex != SIZE_MAX) {
+        // 优先响应底部按键提示按钮点击（清除/取消）
+        // Prioritize bottom keyguide button clicks while capturing (Clear/Cancel)
+        if (mouse.valid && mouse.leftClicked) {
+            for (const auto& kg : m_model.keyguides) {
+                if (PointInRect(mouse.x, mouse.y, kg.bounds)) {
+                    if (kg.action == OverlayAction::BackOrClose) {
+                        OverlayInput::Instance().CancelKeybindCapture();
+                        m_model.capturingRowIndex = SIZE_MAX;
+                        return true;
+                    }
+                    if (kg.action == OverlayAction::ResetDefault) {
+                        if (m_model.capturingRowIndex < m_model.rows.size()) {
+                            const auto& row = m_model.rows[m_model.capturingRowIndex];
+                            ModRegistry::Instance().SetItemTextValue(
+                                row.mod_index, row.tab_index, row.sec_index, row.item_index, "");
+                            AutoSaveActiveMod();
+                        }
+                        OverlayInput::Instance().CancelKeybindCapture();
+                        m_model.capturingRowIndex = SIZE_MAX;
+                        return true;
+                    }
+                }
+            }
+        }
         // 录制热键中：完成或取消时把录制结果写回设置项
         // While capturing a keybind: write the captured binding back to the setting when completed or cancelled
         const auto res = OverlayInput::Instance().ConsumeKeybindCaptureResult();
@@ -1063,18 +1152,47 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 return false;
 
             case OverlayAction::NavUp:
+                if (m_model.selectedRowIndex < m_model.rows.size() &&
+                    m_model.rows[m_model.selectedRowIndex].kind == RowKind::LongText) {
+                    float rowTop = 0.0f;
+                    for (std::size_t k = 0; k < m_model.selectedRowIndex; ++k) {
+                        rowTop += m_model.rows[k].row_height + Layout::kRowGap;
+                    }
+                    const float kMargin = Layout::kRowHeight + Layout::kRowGap;
+                    if (m_model.targetScrollOffset > rowTop - kMargin + 10.0f) {
+                        // 长文本内部平滑向上滚动一行高度
+                        // Smoothly scroll up by one row height within long text
+                        m_model.targetScrollOffset = std::max(0.0f, m_model.targetScrollOffset - (Layout::kRowHeight + Layout::kRowGap));
+                        break;
+                    }
+                }
                 if (m_model.selectedRowIndex > 0) {
                     --m_model.selectedRowIndex;
                     m_model.EnsureValidFocus(-1);
                     m_model.ScrollFocusIntoView();
                 } else if (m_model.targetScrollOffset > 0.0f) {
-                    // 到达顶部或长文本内部滚动：平滑向上滚动一行高度
-                    // At top or within long text: smooth scroll up by one row height
                     m_model.targetScrollOffset = std::max(0.0f, m_model.targetScrollOffset - (Layout::kRowHeight + Layout::kRowGap));
                 }
                 break;
 
             case OverlayAction::NavDown:
+                if (m_model.selectedRowIndex < m_model.rows.size() &&
+                    m_model.rows[m_model.selectedRowIndex].kind == RowKind::LongText) {
+                    float rowTop = 0.0f;
+                    for (std::size_t k = 0; k < m_model.selectedRowIndex; ++k) {
+                        rowTop += m_model.rows[k].row_height + Layout::kRowGap;
+                    }
+                    const float rowBottom = rowTop + m_model.rows[m_model.selectedRowIndex].row_height;
+                    const float listH = std::max(100.0f, m_model.visibleListHeight);
+                    const float kMargin = Layout::kRowHeight + Layout::kRowGap;
+                    if (m_model.targetScrollOffset + listH < rowBottom + kMargin - 10.0f) {
+                        // 长文本内部平滑向下滚动一行高度
+                        // Smoothly scroll down by one row height within long text
+                        const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listH);
+                        m_model.targetScrollOffset = std::min(maxScroll, m_model.targetScrollOffset + (Layout::kRowHeight + Layout::kRowGap));
+                        break;
+                    }
+                }
                 if (m_model.selectedRowIndex + 1 < m_model.rows.size()) {
                     ++m_model.selectedRowIndex;
                     m_model.EnsureValidFocus(1);
@@ -1083,8 +1201,6 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     const float listH = std::max(100.0f, m_model.visibleListHeight);
                     const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listH);
                     if (m_model.targetScrollOffset < maxScroll) {
-                        // 到达末尾或长文本内部滚动：平滑向下滚动一行高度
-                        // At bottom or within long text: smooth scroll down by one row height
                         m_model.targetScrollOffset = std::min(maxScroll, m_model.targetScrollOffset + (Layout::kRowHeight + Layout::kRowGap));
                     }
                 }
@@ -1148,9 +1264,32 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
     }
 
     const float listHeight = vp.ListHeight();
-    // 滚轮滚动：每格滚动两行高度
-    // Mouse wheel scrolls the list by two row heights per notch
+    // 鼠标滚轮：编辑或悬停多行文本框时垂直滚动其内容，悬停日期/时间项时调节当前分段，否则平滑滚动列表
+    // Mouse wheel: scrolls multiline edit content when editing or hovering, adjusts date/time segment on hover, otherwise smooth scrolls list
     if (std::fabs(mouse.wheelDelta) > 0.01f) {
+        // 多行输入处于编辑态且鼠标悬停在输入框时，滚轮滚动多行输入框内容
+        // While editing multiline text and mouse hovers over editbox, mouse wheel scrolls multiline edit content
+        if (m_model.isEditingText && m_model.editingMultiline && m_model.editingRowIndex < m_model.rows.size()) {
+            if (PointInRect(mouse.x, mouse.y, m_model.rows[m_model.editingRowIndex].controlBounds)) {
+                m_model.multilineScrollY = std::max(0.0f, m_model.multilineScrollY - mouse.wheelDelta * 28.0f);
+                return true;
+            }
+        }
+        for (std::size_t i = 0; i < m_model.rows.size(); ++i) {
+            auto& row = m_model.rows[i];
+            if (PointInRect(mouse.x, mouse.y, row.bounds)) {
+                if (row.is_multiline_text && PointInRect(mouse.x, mouse.y, row.controlBounds)) {
+                    m_model.multilineScrollY = std::max(0.0f, m_model.multilineScrollY - mouse.wheelDelta * 28.0f);
+                    return true;
+                }
+                if (row.kind == RowKind::Date || row.kind == RowKind::Time) {
+                    m_model.selectedRowIndex = i;
+                    AdjustRowValue(row, mouse.wheelDelta > 0.0f ? 1 : -1);
+                    return true;
+                }
+                break;
+            }
+        }
         const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listHeight);
         m_model.targetScrollOffset = std::clamp(
             m_model.targetScrollOffset - mouse.wheelDelta * (Layout::kRowHeight + Layout::kRowGap) * 2.0f,
@@ -1226,7 +1365,6 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             m_model.selectedRowIndex = i;
 
             if (row.kind == RowKind::Toggle || row.kind == RowKind::Slider || row.kind == RowKind::Number ||
-                row.kind == RowKind::Date || row.kind == RowKind::Time ||
                 row.kind == RowKind::Dropdown || row.kind == RowKind::ColorChannel) {
                 if (PointInRect(mouse.x, mouse.y, row.leftArrowBounds)) {
                     AdjustRowValue(row, -1);
@@ -1237,17 +1375,25 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     return true;
                 }
             }
-            // 点击日期/时间中间区域可切换激活的 年月日 / 时分秒 段
-            // Clicking the middle area of a date/time row switches the active Y/M/D or H/M/S segment
+            // 点击日期/时间文字区域切换激活的 年月日 / 时分秒 段（无左右箭头，精确分段测距）
+            // Clicking date/time text area switches active Y/M/D or H/M/S segment (no arrows, exact segment hit-test)
             if ((row.kind == RowKind::Date || row.kind == RowKind::Time) &&
-                mouse.x > row.leftArrowBounds.right + 14.0f && mouse.x < row.rightArrowBounds.left - 14.0f) {
-                const float boxW = (row.rightArrowBounds.left - 14.0f) - (row.leftArrowBounds.right + 14.0f);
-                const std::uint8_t seg = static_cast<std::uint8_t>(std::clamp(
-                    static_cast<int>((mouse.x - (row.leftArrowBounds.right + 14.0f)) / std::max(1.0f, boxW / 3.0f)), 0, 2));
-                if (m_model.activeSegment != seg) {
-                    m_model.activeSegment = seg;
-                    return true;
+                PointInRect(mouse.x, mouse.y, row.controlBounds)) {
+                const bool isDate = (row.kind == RowKind::Date);
+                const float totalW = isDate ? 116.0f : 88.0f;
+                const float startX = row.controlBounds.left + (row.controlBounds.right - row.controlBounds.left - totalW) * 0.5f;
+                const float sep0 = startX + (isDate ? 46.0f : 30.0f);
+                const float sep1 = sep0 + (isDate ? 32.0f : 30.0f);
+                std::uint8_t seg = 0;
+                if (mouse.x < sep0) {
+                    seg = 0;
+                } else if (mouse.x < sep1) {
+                    seg = 1;
+                } else {
+                    seg = 2;
                 }
+                m_model.activeSegment = seg;
+                return true;
             }
             if (row.kind == RowKind::Slider || row.kind == RowKind::ColorChannel) {
                 // 滑块轨道上下各扩大 14px 作为点击热区
