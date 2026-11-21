@@ -11,7 +11,7 @@ struct HostConfig {
     std::string language_override = "Auto";
     std::string toggle_key        = "Key:0+116"; // 默认 F5
     std::string gamepad_toggle    = "Pad:288";   // 默认 LB + View
-    bool        auto_save         = true;
+    bool        auto_save         = false;     // 默认开启“修改与保存分离”，退出前弹窗询问是否保存
 };
 
 class HostConfigStore {

@@ -1,7 +1,9 @@
 #include "cmm_control_values.h"
 #include "cmm_registry.h"
+#include "crimson_mod_menu.hpp"
 #include "../bridge/cmm_i18n.h"
 #include "../core/cmm_log.h"
+#include "../overlay/cmm_overlay.h"
 
 #include <windows.h>
 #include <algorithm>
@@ -102,6 +104,80 @@ void SafeInvokeSaveSettings(CrimsonModSaveSettingsFn fn, void* user_data) noexce
     }
 }
 
+void SafeInvokeSaveConfig(CrimsonModSaveConfigFn fn, const CrimsonModConfigEntry* entries, std::uint32_t count, void* user_data) noexcept {
+    if (!fn) return;
+    __try {
+        fn(entries, count, user_data);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LogError("Mod on_save_config raised an exception");
+    }
+}
+
+void SafeInvokeCustomRowEnter(CrimsonModCustomRowEnterFn fn, const char* tab_key, const char* item_key, void* user_data) noexcept {
+    if (!fn) return;
+    __try { fn(tab_key, item_key, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LogError("Mod on_custom_row_enter raised an exception for %s/%s", tab_key, item_key);
+    }
+}
+
+void SafeInvokeCustomRowExit(CrimsonModCustomRowExitFn fn, const char* tab_key, const char* item_key, void* user_data) noexcept {
+    if (!fn) return;
+    __try { fn(tab_key, item_key, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LogError("Mod on_custom_row_exit raised an exception for %s/%s", tab_key, item_key);
+    }
+}
+
+void SafeInvokeCustomRowRender(CrimsonModCustomRowRenderFn fn, const char* tab_key, const char* item_key, const CrimsonCustomRenderContext* ctx, void* user_data) noexcept {
+    if (!fn) return;
+    __try { fn(tab_key, item_key, ctx, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LogError("Mod on_custom_row_render raised an exception for %s/%s", tab_key, item_key);
+    }
+}
+
+int SafeInvokeCustomRowInput(CrimsonModCustomRowInputFn fn, const char* tab_key, const char* item_key, const CrimsonCustomInputEvent* ev, void* user_data) noexcept {
+    if (!fn) return 0;
+    __try { return fn(tab_key, item_key, ev, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LogError("Mod on_custom_row_input raised an exception for %s/%s", tab_key, item_key);
+        return 0;
+    }
+}
+
+void SafeInvokeCustomPageEnter(void (*fn)(const char*, void*), const char* page_id, void* user_data) noexcept {
+    if (!fn) return;
+    __try { fn(page_id, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LogError("Mod custom page on_enter raised an exception for %s", page_id);
+    }
+}
+
+void SafeInvokeCustomPageRender(void (*fn)(const char*, const CrimsonCustomRenderContext*, void*), const char* page_id, const CrimsonCustomRenderContext* ctx, void* user_data) noexcept {
+    if (!fn) return;
+    __try { fn(page_id, ctx, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LogError("Mod custom page on_render raised an exception for %s", page_id);
+    }
+}
+
+int SafeInvokeCustomPageInput(int (*fn)(const char*, const CrimsonCustomInputEvent*, void*), const char* page_id, const CrimsonCustomInputEvent* ev, void* user_data) noexcept {
+    if (!fn) return 0;
+    __try { return fn(page_id, ev, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LogError("Mod custom page on_input raised an exception for %s", page_id);
+        return 0;
+    }
+}
+
+void SafeInvokeCustomPageExit(void (*fn)(const char*, void*), const char* page_id, void* user_data) noexcept {
+    if (!fn) return;
+    __try { fn(page_id, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LogError("Mod custom page on_exit raised an exception for %s", page_id);
+    }
+}
+
+void SafeInvokeOverlayRender(CrimsonModOverlayRenderFn fn, const char* layer_id, const CrimsonOverlayRenderContext* ctx, void* user_data) noexcept {
+    if (!fn) return;
+    __try { fn(layer_id, ctx, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LogError("Mod overlay render_fn raised an exception for %s", layer_id);
+    }
+}
+
 void SafeInvokeButtonHandler(CrimsonModButtonCallbackFn fn, const char* mod_id, const char* item_key, void* user_data) noexcept {
     if (!fn) return;
     __try {
@@ -169,7 +245,11 @@ bool ParseSections(const CrimsonModTabContent& content, std::vector<RegisteredSe
             item.max_length = c_item.constraints.max_length ? std::min(c_item.constraints.max_length, 4094u) : defMaxLen;
             item.placeholder = SafeStr(c_item.constraints.placeholder);
             item.button_text = SafeStr(c_item.constraints.button_text);
+            item.custom_height = (c_item.constraints.custom_height > 0.0f)
+                                     ? std::clamp(c_item.constraints.custom_height, 24.0f, 600.0f)
+                                     : 64.0f;
             item.read_only = (c_item.read_only != 0);
+            item.hidden = (c_item.hidden != 0);
 
             if (++rows > 512 || !SafeIniName(item.key) || !keys.insert(item.key).second ||
                 !ValidControlType(item.control_type)) {
@@ -257,6 +337,11 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
     mod.on_button_clicked = reg->on_button_clicked;
     mod.reset_defaults = reg->reset_defaults;
     mod.save_settings = reg->save_settings;
+    mod.on_save_config = reg->on_save_config;
+    mod.on_custom_row_enter = reg->on_custom_row_enter;
+    mod.on_custom_row_exit = reg->on_custom_row_exit;
+    mod.on_custom_row_render = reg->on_custom_row_render;
+    mod.on_custom_row_input = reg->on_custom_row_input;
 
     std::lock_guard<std::mutex> lock(m_mutex);
     bool replaced = false;
@@ -280,6 +365,14 @@ bool ModRegistry::UnregisterMod(const std::string& mod_id) {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto prev = m_mods.size();
     std::erase_if(m_mods, [&](const RegisteredMod& m) { return m.mod_id == mod_id; });
+    std::erase_if(m_overlay_layers, [&](const RegisteredOverlayLayer& l) { return l.mod_id == mod_id; });
+    if (m_custom_page.active && m_custom_page.mod_id == mod_id) {
+        m_custom_page = {};
+    }
+    if (m_visible_mod_id == mod_id) {
+        m_visible_mod_id.clear();
+        m_visible_items.clear();
+    }
     if (m_mods.size() != prev) {
         ++m_revision;
         return true;
@@ -608,6 +701,7 @@ bool ModRegistry::ApplySettingChange(const std::string& mod_id,
                         if (item.key == item_key) {
                             if (item.read_only || !ValidValue(item, new_value)) return false;
                             item.current_value = new_value;
+                            mod.has_unsaved_changes = true;
                             fn = mod.on_setting_changed;
                             user_data = mod.user_data;
                             resolved_tab = tab.key;
@@ -747,6 +841,9 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
             default:
                 return false;
         }
+        if (value_changed) {
+            mod.has_unsaved_changes = true;
+        }
         updated = item.current_value;
     }
 
@@ -795,6 +892,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
         if (!IsCompatibleBindingValue(item.control_type, new_text)) return false;
         item.current_value.type = CRIMSON_VALUE_STRING;
         item.current_value.str_val = new_text.substr(0, item.max_length);
+        mod.has_unsaved_changes = true;
         updated = item.current_value;
         item_key = item.key;
         fn = mod.on_setting_changed;
@@ -845,15 +943,20 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
                     if (item.read_only ||
                         item.control_type == CRIMSON_CONTROL_BUTTON ||
                         item.control_type == CRIMSON_CONTROL_LONG_TEXT ||
+                        item.control_type == CRIMSON_CONTROL_CUSTOM_ROW ||
                         item.default_value.type == CRIMSON_VALUE_NONE) {
                         continue;
                     }
                     item.current_value = item.default_value;
+                    mod.has_unsaved_changes = true;
                     if (!reset_fn) {
                         fallback_changes.push_back({ mod.tabs[t].key, item.key, item.current_value });
                     }
                 }
             }
+        }
+        if (reset_fn) {
+            mod.has_unsaved_changes = true;
         }
     }
 
@@ -870,16 +973,434 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
 
 bool ModRegistry::SaveMod(std::size_t mod_index) {
     CrimsonModSaveSettingsFn save_fn = nullptr;
+    CrimsonModSaveConfigFn save_cfg_fn = nullptr;
     void* user_data = nullptr;
+
+    struct OwnedEntry {
+        std::string       tab_key;
+        std::string       item_key;
+        OwnedSettingValue val;
+    };
+    std::vector<OwnedEntry> snapshot;
+
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (mod_index >= m_mods.size()) return false;
-        save_fn = m_mods[mod_index].save_settings;
-        user_data = m_mods[mod_index].user_data;
+        auto& mod = m_mods[mod_index];
+        save_fn = mod.save_settings;
+        save_cfg_fn = mod.on_save_config;
+        user_data = mod.user_data;
+        mod.has_unsaved_changes = false;
+
+        if (save_cfg_fn) {
+            for (const auto& tab : mod.tabs) {
+                if (tab.is_homepage || !tab.content_loaded) continue;
+                for (const auto& sec : tab.sections) {
+                    for (const auto& item : sec.items) {
+                        if (item.read_only ||
+                            item.control_type == CRIMSON_CONTROL_BUTTON ||
+                            item.control_type == CRIMSON_CONTROL_LONG_TEXT ||
+                            item.control_type == CRIMSON_CONTROL_CUSTOM_ROW) {
+                            continue;
+                        }
+                        snapshot.push_back({ tab.key, item.key, item.current_value });
+                    }
+                }
+            }
+        }
     }
-    if (!save_fn) return false;
-    SafeInvokeSaveSettings(save_fn, user_data);
+
+    if (!save_fn && !save_cfg_fn) return false;
+    if (save_cfg_fn) {
+        std::vector<CrimsonModConfigEntry> c_entries;
+        c_entries.reserve(snapshot.size());
+        for (const auto& e : snapshot) {
+            c_entries.push_back({ e.tab_key.c_str(), e.item_key.c_str(), e.val.ToC() });
+        }
+        SafeInvokeSaveConfig(save_cfg_fn, c_entries.empty() ? nullptr : c_entries.data(),
+                             static_cast<std::uint32_t>(c_entries.size()), user_data);
+    }
+    if (save_fn) {
+        SafeInvokeSaveSettings(save_fn, user_data);
+    }
     return true;
+}
+
+bool ModRegistry::DiscardModChanges(std::size_t mod_index) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (mod_index >= m_mods.size()) return false;
+    auto& mod = m_mods[mod_index];
+    mod.has_unsaved_changes = false;
+    for (auto& tab : mod.tabs) {
+        if (!tab.is_homepage) {
+            tab.content_loaded = false;
+            tab.sections.clear();
+        }
+    }
+    ++m_revision;
+    return true;
+}
+
+bool ModRegistry::HasUnsavedChanges(std::size_t mod_index) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (mod_index >= m_mods.size()) return false;
+    return m_mods[mod_index].has_unsaved_changes;
+}
+
+bool ModRegistry::UpdateTabs(const std::string& mod_id) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& mod : m_mods) {
+        if (mod.mod_id == mod_id) {
+            mod.tabs_loaded = false;
+            ++m_revision;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ModRegistry::UpdateTabContent(const std::string& mod_id, const std::string& tab_key, const CrimsonModTabContent* new_content) {
+    std::vector<RegisteredSection> parsed;
+    if (new_content && !ParseSections(*new_content, parsed)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& mod : m_mods) {
+        if (mod.mod_id != mod_id) continue;
+        for (auto& tab : mod.tabs) {
+            if (tab.key == tab_key) {
+                if (new_content) {
+                    tab.sections = std::move(parsed);
+                    tab.content_loaded = true;
+                    tab.loaded_lang_code = I18nManager::Instance().GetActiveLanguage();
+                } else {
+                    tab.content_loaded = false;
+                    tab.sections.clear();
+                }
+                ++m_revision;
+                return true;
+            }
+        }
+        // 若页签尚未加载但传入了 new_content，仅标记页签待按需加载（不强制提前载入非当前页）
+        return true;
+    }
+    return false;
+}
+
+bool ModRegistry::SetItemVisible(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, bool visible) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    bool updated = false;
+    for (auto& mod : m_mods) {
+        if (mod.mod_id != mod_id) continue;
+        for (auto& tab : mod.tabs) {
+            if (!tab_key.empty() && tab.key != tab_key) continue;
+            for (auto& sec : tab.sections) {
+                for (auto& item : sec.items) {
+                    if (item.key == item_key) {
+                        item.hidden = !visible;
+                        updated = true;
+                    }
+                }
+            }
+        }
+    }
+    if (updated) ++m_revision;
+    return updated;
+}
+
+bool ModRegistry::SetSectionVisible(const std::string& mod_id, const std::string& tab_key, const std::string& section_key, bool visible) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    bool updated = false;
+    for (auto& mod : m_mods) {
+        if (mod.mod_id != mod_id) continue;
+        for (auto& tab : mod.tabs) {
+            if (!tab_key.empty() && tab.key != tab_key) continue;
+            for (auto& sec : tab.sections) {
+                if (sec.key == section_key) {
+                    sec.hidden = !visible;
+                    updated = true;
+                }
+            }
+        }
+    }
+    if (updated) ++m_revision;
+    return updated;
+}
+
+bool ModRegistry::SetCustomRowHeight(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, float height) {
+    const float clamped = std::clamp(height, 24.0f, 600.0f);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    bool updated = false;
+    for (auto& mod : m_mods) {
+        if (mod.mod_id != mod_id) continue;
+        for (auto& tab : mod.tabs) {
+            if (!tab_key.empty() && tab.key != tab_key) continue;
+            for (auto& sec : tab.sections) {
+                for (auto& item : sec.items) {
+                    if (item.key == item_key) {
+                        item.custom_height = clamped;
+                        updated = true;
+                    }
+                }
+            }
+        }
+    }
+    if (updated) ++m_revision;
+    return updated;
+}
+
+void ModRegistry::NotifyCustomRowEnter(const std::string& mod_id, const std::string& tab_key, const std::string& item_key) {
+    CrimsonModCustomRowEnterFn fn = nullptr;
+    void* ud = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto& m : m_mods) {
+            if (m.mod_id == mod_id) { fn = m.on_custom_row_enter; ud = m.user_data; break; }
+        }
+    }
+    if (fn) SafeInvokeCustomRowEnter(fn, tab_key.c_str(), item_key.c_str(), ud);
+}
+
+void ModRegistry::NotifyCustomRowExit(const std::string& mod_id, const std::string& tab_key, const std::string& item_key) {
+    CrimsonModCustomRowExitFn fn = nullptr;
+    void* ud = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto& m : m_mods) {
+            if (m.mod_id == mod_id) { fn = m.on_custom_row_exit; ud = m.user_data; break; }
+        }
+    }
+    if (fn) SafeInvokeCustomRowExit(fn, tab_key.c_str(), item_key.c_str(), ud);
+}
+
+void ModRegistry::RenderCustomRow(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonCustomRenderContext& ctx) {
+    CrimsonModCustomRowRenderFn fn = nullptr;
+    void* ud = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto& m : m_mods) {
+            if (m.mod_id == mod_id) { fn = m.on_custom_row_render; ud = m.user_data; break; }
+        }
+    }
+    if (fn) SafeInvokeCustomRowRender(fn, tab_key.c_str(), item_key.c_str(), &ctx, ud);
+}
+
+bool ModRegistry::DispatchCustomRowInput(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonCustomInputEvent& ev) {
+    CrimsonModCustomRowInputFn fn = nullptr;
+    void* ud = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto& m : m_mods) {
+            if (m.mod_id == mod_id) { fn = m.on_custom_row_input; ud = m.user_data; break; }
+        }
+    }
+    return fn ? (SafeInvokeCustomRowInput(fn, tab_key.c_str(), item_key.c_str(), &ev, ud) != 0) : false;
+}
+
+bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& page_id, const CrimsonModCustomPageCallbacks* callbacks, void* user_data) {
+    if (mod_id.empty() || page_id.empty() || !callbacks) return false;
+    ActiveCustomPage prev;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        bool mod_exists = false;
+        for (const auto& m : m_mods) {
+            if (m.mod_id == mod_id) { mod_exists = true; break; }
+        }
+        if (!mod_exists) return false;
+        prev = m_custom_page;
+        m_custom_page.active = true;
+        m_custom_page.mod_id = mod_id;
+        m_custom_page.page_id = page_id;
+        m_custom_page.callbacks = *callbacks;
+        m_custom_page.user_data = user_data;
+        m_custom_page.entered = false;
+        ++m_revision;
+    }
+    if (prev.active && prev.entered && prev.callbacks.on_exit) {
+        SafeInvokeCustomPageExit(prev.callbacks.on_exit, prev.page_id.c_str(), prev.user_data);
+    }
+    EnsureCustomPageEntered();
+    return true;
+}
+
+bool ModRegistry::CloseCustomPage(const std::string& mod_id) {
+    ActiveCustomPage prev;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_custom_page.active) return false;
+        if (!mod_id.empty() && m_custom_page.mod_id != mod_id) return false;
+        prev = m_custom_page;
+        m_custom_page = {};
+        ++m_revision;
+    }
+    if (prev.entered && prev.callbacks.on_exit) {
+        SafeInvokeCustomPageExit(prev.callbacks.on_exit, prev.page_id.c_str(), prev.user_data);
+    }
+    return true;
+}
+
+ActiveCustomPage ModRegistry::GetActiveCustomPage() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_custom_page;
+}
+
+void ModRegistry::EnsureCustomPageEntered() {
+    ActiveCustomPage cp;
+    bool need_enter = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_custom_page.active && !m_custom_page.entered) {
+            m_custom_page.entered = true;
+            cp = m_custom_page;
+            need_enter = true;
+        }
+    }
+    if (need_enter && cp.callbacks.on_enter) {
+        SafeInvokeCustomPageEnter(cp.callbacks.on_enter, cp.page_id.c_str(), cp.user_data);
+    }
+}
+
+void ModRegistry::RenderCustomPage(const CrimsonCustomRenderContext& ctx) {
+    EnsureCustomPageEntered();
+    ActiveCustomPage cp = GetActiveCustomPage();
+    if (cp.active && cp.callbacks.on_render) {
+        SafeInvokeCustomPageRender(cp.callbacks.on_render, cp.page_id.c_str(), &ctx, cp.user_data);
+    }
+}
+
+bool ModRegistry::DispatchCustomPageInput(const CrimsonCustomInputEvent& ev) {
+    EnsureCustomPageEntered();
+    ActiveCustomPage cp = GetActiveCustomPage();
+    if (!cp.active || !cp.callbacks.on_input) return false;
+    return SafeInvokeCustomPageInput(cp.callbacks.on_input, cp.page_id.c_str(), &ev, cp.user_data) != 0;
+}
+
+void ModRegistry::UpdateVisibleItemsSnapshot(const std::string& mod_id, std::vector<VisibleItemRecord> items) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_visible_mod_id = mod_id;
+    m_visible_items = std::move(items);
+}
+
+void ModRegistry::ClearVisibleItemsSnapshot() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_visible_mod_id.clear();
+    m_visible_items.clear();
+}
+
+bool ModRegistry::GetVisibleItems(const std::string& mod_id, CrimsonVisibleItemInfo* out_items, std::uint32_t max_count, std::uint32_t* out_total_count) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_visible_mod_id != mod_id || m_visible_items.empty()) {
+        if (out_total_count) *out_total_count = 0;
+        return true;
+    }
+    if (out_total_count) *out_total_count = static_cast<std::uint32_t>(m_visible_items.size());
+    if (out_items && max_count > 0) {
+        const std::size_t n = std::min<std::size_t>(max_count, m_visible_items.size());
+        for (std::size_t i = 0; i < n; ++i) {
+            out_items[i].tab_key = m_visible_items[i].tab_key.c_str();
+            out_items[i].item_key = m_visible_items[i].item_key.c_str();
+            out_items[i].top = m_visible_items[i].top;
+            out_items[i].bottom = m_visible_items[i].bottom;
+            out_items[i].is_focused = m_visible_items[i].is_focused ? 1 : 0;
+            out_items[i].is_hovered = m_visible_items[i].is_hovered ? 1 : 0;
+            out_items[i].reserved[0] = 0;
+            out_items[i].reserved[1] = 0;
+        }
+    }
+    return true;
+}
+
+bool ModRegistry::RegisterOverlayLayer(const std::string& mod_id, const std::string& layer_id, const std::string& display_name,
+                                       std::int32_t z_order, CrimsonModOverlayRenderFn render_fn, void* user_data) {
+    if (mod_id.empty() || layer_id.empty() || !render_fn) return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& l : m_overlay_layers) {
+        if (l.mod_id == mod_id && l.layer_id == layer_id) {
+            l.display_name = display_name.empty() ? layer_id : display_name;
+            l.z_order = z_order;
+            l.render_fn = render_fn;
+            l.user_data = user_data;
+            ++m_revision;
+            return true;
+        }
+    }
+    m_overlay_layers.push_back({
+        mod_id,
+        layer_id,
+        display_name.empty() ? layer_id : display_name,
+        z_order,
+        true,
+        render_fn,
+        user_data
+    });
+    ++m_revision;
+    return true;
+}
+
+bool ModRegistry::UnregisterOverlayLayer(const std::string& mod_id, const std::string& layer_id) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto prev = m_overlay_layers.size();
+    std::erase_if(m_overlay_layers, [&](const RegisteredOverlayLayer& l) {
+        return l.mod_id == mod_id && l.layer_id == layer_id;
+    });
+    if (m_overlay_layers.size() != prev) {
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
+bool ModRegistry::SetOverlayLayerOrder(const std::string& mod_id, const std::string& layer_id, std::int32_t z_order) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& l : m_overlay_layers) {
+        if (l.mod_id == mod_id && l.layer_id == layer_id) {
+            l.z_order = z_order;
+            ++m_revision;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ModRegistry::SetOverlayLayerEnabled(const std::string& mod_id, const std::string& layer_id, bool enabled) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& l : m_overlay_layers) {
+        if (l.mod_id == mod_id && l.layer_id == layer_id) {
+            l.enabled = enabled;
+            ++m_revision;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<RegisteredOverlayLayer> ModRegistry::GetOverlayLayersSnapshot() const {
+    std::vector<RegisteredOverlayLayer> out;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        out = m_overlay_layers;
+    }
+    std::stable_sort(out.begin(), out.end(), [](const RegisteredOverlayLayer& a, const RegisteredOverlayLayer& b) {
+        return a.z_order < b.z_order;
+    });
+    return out;
+}
+
+bool ModRegistry::HasEnabledOverlayLayers() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& l : m_overlay_layers) {
+        if (l.enabled && l.render_fn) return true;
+    }
+    return false;
+}
+
+void ModRegistry::RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx) {
+    const auto layers = GetOverlayLayersSnapshot();
+    for (const auto& l : layers) {
+        if (l.enabled && l.render_fn) {
+            SafeInvokeOverlayRender(l.render_fn, l.layer_id.c_str(), &ctx, l.user_data);
+        }
+    }
 }
 
 std::string ModRegistry::FormatItemValue(const RegisteredItem& item) {
@@ -991,6 +1512,69 @@ CRIMSON_HOST_API int CrimsonModMenu_RegisterButton(const char* mod_id, const cha
 CRIMSON_HOST_API int CrimsonModMenu_RegisterItemActivated(const char* mod_id, const char* item_key, CrimsonModItemActivatedFn fn, void* user_data) {
     if (!mod_id || !item_key) return 0;
     return cmm::ModRegistry::Instance().RegisterItemActivatedHandler(mod_id, item_key, fn, user_data) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_UpdateTabs(const char* mod_id) {
+    if (!mod_id || !mod_id[0]) return 0;
+    return cmm::ModRegistry::Instance().UpdateTabs(mod_id) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_UpdateTabContent(const char* mod_id, const char* tab_key, const CrimsonModTabContent* new_content) {
+    if (!mod_id || !mod_id[0] || !tab_key || !tab_key[0]) return 0;
+    return cmm::ModRegistry::Instance().UpdateTabContent(mod_id, tab_key, new_content) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_SetItemVisible(const char* mod_id, const char* tab_key, const char* item_key, int visible) {
+    if (!mod_id || !item_key) return 0;
+    return cmm::ModRegistry::Instance().SetItemVisible(mod_id, tab_key ? tab_key : "", item_key, visible != 0) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_SetSectionVisible(const char* mod_id, const char* tab_key, const char* section_key, int visible) {
+    if (!mod_id || !section_key) return 0;
+    return cmm::ModRegistry::Instance().SetSectionVisible(mod_id, tab_key ? tab_key : "", section_key, visible != 0) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_SetCustomRowHeight(const char* mod_id, const char* tab_key, const char* item_key, float height) {
+    if (!mod_id || !item_key) return 0;
+    return cmm::ModRegistry::Instance().SetCustomRowHeight(mod_id, tab_key ? tab_key : "", item_key, height) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_OpenCustomPage(const char* mod_id, const char* page_id, const CrimsonModCustomPageCallbacks* callbacks, void* user_data) {
+    if (!mod_id || !page_id || !callbacks) return 0;
+    return cmm::ModRegistry::Instance().OpenCustomPage(mod_id, page_id, callbacks, user_data) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_CloseCustomPage(const char* mod_id) {
+    return cmm::ModRegistry::Instance().CloseCustomPage(mod_id ? mod_id : "") ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_GetVisibleItems(const char* mod_id, CrimsonVisibleItemInfo* out_items, uint32_t max_count, uint32_t* out_total_count) {
+    if (!mod_id || !mod_id[0]) return 0;
+    return cmm::ModRegistry::Instance().GetVisibleItems(mod_id, out_items, max_count, out_total_count) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_IsMenuOpen(void) {
+    return cmm::Overlay::Instance().IsOpen() ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_RegisterOverlayLayer(const char* mod_id, const char* layer_id, const char* display_name, int32_t z_order, CrimsonModOverlayRenderFn render_fn, void* user_data) {
+    if (!mod_id || !layer_id || !render_fn) return 0;
+    return cmm::ModRegistry::Instance().RegisterOverlayLayer(mod_id, layer_id, display_name ? display_name : layer_id, z_order, render_fn, user_data) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_UnregisterOverlayLayer(const char* mod_id, const char* layer_id) {
+    if (!mod_id || !layer_id) return 0;
+    return cmm::ModRegistry::Instance().UnregisterOverlayLayer(mod_id, layer_id) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_SetOverlayLayerOrder(const char* mod_id, const char* layer_id, int32_t z_order) {
+    if (!mod_id || !layer_id) return 0;
+    return cmm::ModRegistry::Instance().SetOverlayLayerOrder(mod_id, layer_id, z_order) ? 1 : 0;
+}
+
+CRIMSON_HOST_API int CrimsonModMenu_SetOverlayLayerEnabled(const char* mod_id, const char* layer_id, int enabled) {
+    if (!mod_id || !layer_id) return 0;
+    return cmm::ModRegistry::Instance().SetOverlayLayerEnabled(mod_id, layer_id, enabled != 0) ? 1 : 0;
 }
 
 } // extern "C"

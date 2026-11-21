@@ -89,23 +89,24 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     ReleaseBrushes();
     if (!dc) return;
 
-    dc->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 1.0f), &m_goldBrush);         // #f9d598
-    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 210.0f / 255.0f, 146.0f / 255.0f, 1.0f), &m_yellowBrush);                  // #ffd292
-    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 216.0f / 255.0f, 113.0f / 255.0f, 1.0f), &m_tabUnderlineBrush);            // #ffd871
-    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 231.0f / 255.0f, 194.0f / 255.0f, 1.0f), &m_beigeBrush);                   // #ffe7c2
+    // [GameCSS] settingsview.css:36-44, tabbar.css:73-91, cdcommon_font.css:6-67, selection.css:23-28, gauge.css:16-17, cdcommon.css:154-183
+    dc->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 1.0f), &m_goldBrush);         // [GameCSS] settingsview.css:36 #f9d598
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 210.0f / 255.0f, 146.0f / 255.0f, 1.0f), &m_yellowBrush);                  // [GameCSS] tabbar.css:91, cdcommon_font.css:12 #ffd292
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 216.0f / 255.0f, 113.0f / 255.0f, 1.0f), &m_tabUnderlineBrush);            // [GameCSS] tabbar.css:73 #ffd871
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 231.0f / 255.0f, 194.0f / 255.0f, 1.0f), &m_beigeBrush);                   // [GameCSS] cdcommon_font.css:11 #ffe7c2
     dc->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.45f), &m_goldDimBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.08f), &m_focusWashBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 1.0f), &m_whiteBrush);        // #f6f0f0
-    dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.68f), &m_whiteSoftBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_pureWhiteBrush);
-    // 复刻游戏 CdCommon_Font.css (text-shadow: 2px 2px 1px #181818) 归一化 1px 高斯核（中心 0.42 + 四邻域 4×0.145 = 1.00）
-    dc->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.42f), &m_shadowBrush);
+    dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 1.0f), &m_whiteBrush);        // [GameCSS] cdcommon_font.css:62 #f6f0f0
+    dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.70f), &m_whiteSoftBrush);   // [GameCSS] tabbar.css:85 opacity: 0.7
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_pureWhiteBrush);                                     // [GameCSS] tabbar.css:75, cdcommon.css:157 #ffffff
+    // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818
+    dc->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.85f), &m_shadowBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.145f), &m_shadowSoftBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f), &m_strokeBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(172.0f / 255.0f, 172.0f / 255.0f, 172.0f / 255.0f, 1.0f), &m_textDimBrush);      // #acacac
-    dc->CreateSolidColorBrush(D2D1::ColorF(158.0f / 255.0f, 158.0f / 255.0f, 158.0f / 255.0f, 1.0f), &m_dotGrayBrush);      // #9e9e9e
-    dc->CreateSolidColorBrush(D2D1::ColorF(81.0f / 255.0f, 81.0f / 255.0f, 81.0f / 255.0f, 1.0f), &m_disabledBrush);        // #515151
-    dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.88f), &m_backdropBrush);       // #171717 @88% 遮蔽底层游戏界面
+    dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f), &m_strokeBrush);                                       // [GameCSS] keyguide.css:27 #00000066
+    dc->CreateSolidColorBrush(D2D1::ColorF(172.0f / 255.0f, 172.0f / 255.0f, 172.0f / 255.0f, 1.0f), &m_textDimBrush);      // [GameCSS] settingsview.css:55 #acacac
+    dc->CreateSolidColorBrush(D2D1::ColorF(158.0f / 255.0f, 158.0f / 255.0f, 158.0f / 255.0f, 1.0f), &m_dotGrayBrush);      // [GameCSS] selection.css:23 #9e9e9e
+    dc->CreateSolidColorBrush(D2D1::ColorF(81.0f / 255.0f, 81.0f / 255.0f, 81.0f / 255.0f, 1.0f), &m_disabledBrush);        // [GameCSS] settingsview.css:44 #515151
+    dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.88f), &m_backdropBrush);       // [GameCSS] settingsview.css:57 #171717 (0.88 遮蔽底层游戏界面)
     dc->CreateSolidColorBrush(D2D1::ColorF(37.0f / 255.0f, 36.0f / 255.0f, 35.0f / 255.0f, 0.65f), &m_slotBgBrush);         // #252423
     dc->CreateSolidColorBrush(D2D1::ColorF(26.0f / 255.0f, 25.0f / 255.0f, 24.0f / 255.0f, 0.88f), &m_trackBgBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.24f), &m_decoLineBrush);
@@ -158,17 +159,18 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
         }
     }
 
-    // 聚焦行暖金内底渐变（均匀微暖金底，左 0.42 → 右 0.28，保持整行斜纹清晰可见）
+    // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg：
+    // #eed6a6 从 x=1px 到 x=636.6px 向右渐隐（start-opacity: 0.5 -> end-opacity: 0.1），叠在 #3f3b36 行底上复刻实机暖金聚焦条
     {
         D2D1_GRADIENT_STOP stops[2] = {
-            { 0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f) },
-            { 1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f) }
+            { 0.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.34f) },
+            { 1.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.08f) }
         };
         ID2D1GradientStopCollection* col = nullptr;
         if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &col)) && col) {
             dc->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(Layout::kListLeft, 0.0f),
-                                                    D2D1::Point2F(Layout::kListLeft + Layout::kListWidth, 0.0f)),
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(Layout::kListLeft + 1.0f, 0.0f),
+                                                    D2D1::Point2F(Layout::kListLeft + 636.625f, 0.0f)),
                 col, &m_focusInkMaskBrush);
             col->Release();
         }

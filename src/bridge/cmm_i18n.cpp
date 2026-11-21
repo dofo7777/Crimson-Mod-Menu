@@ -306,6 +306,50 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
             "Standardwerte wiederhergestellt.", "Paramètres par défaut restaurés.", "Valores predeterminados restaurados.", "Valores predeterminados restaurados.", "Padrões restaurados.",
             "Настройки по умолчанию восстановлены.", "Impostazioni predefinite ripristinate.", "Przywrócono ustawienia domyślne.", "Varsayılan ayarlar geri yüklendi.", "تمت استعادة الإعدادات الافتراضية."
         }
+    },
+    {
+        "cmm_prompt_unsaved_title",
+        {
+            "Unsaved Changes", "未保存的更改", "未儲存的變更", "저장되지 않은 변경 사항", "未保存の変更",
+            "Ungespeicherte Änderungen", "Modifications non enregistrées", "Cambios sin guardar", "Cambios sin guardar", "Alterações não salvas",
+            "Несохранённые изменения", "Modifiche non salvate", "Niezapisane zmiany", "Kaydedilmemiş Değişiklikler", "تغييرات غير محفوظة"
+        }
+    },
+    {
+        "cmm_prompt_unsaved_body",
+        {
+            "You have unsaved changes. Do you want to save them before leaving?",
+            "当前存在尚未保存的配置修改，是否在离开前保存？",
+            "目前有尚未儲存的設定變更，是否在離開前儲存？",
+            "저장되지 않은 설정 변경 사항이 있습니다. 나가기 전에 저장하시겠습니까?",
+            "保存されていない設定変更があります。閉じる前に保存しますか？",
+            "Es gibt ungespeicherte Änderungen. Möchten Sie sie vor dem Verlassen speichern?",
+            "Vous avez des modifications non enregistrées. Voulez-vous les enregistrer avant de quitter ?",
+            "Tienes cambios sin guardar. ¿Quieres guardarlos antes de salir?",
+            "Tienes cambios sin guardar. ¿Quieres guardarlos antes de salir?",
+            "Há alterações não salvas. Deseja salvar antes de sair?",
+            "Есть несохранённые изменения. Сохранить перед выходом?",
+            "Hai modifiche non salvate. Vuoi salvarle prima di uscire?",
+            "Masz niezapisane zmiany. Czy chcesz je zapisać przed wyjściem?",
+            "Kaydedilmemiş değişiklikler var. Çıkmadan önce kaydetmek ister misiniz?",
+            "لديك تغييرات غير محفوظة. هل تريد حفظها قبل المغادرة؟"
+        }
+    },
+    {
+        "cmm_prompt_discard",
+        {
+            "Discard", "不保存", "不儲存", "저장 안 함", "保存しない",
+            "Verwerfen", "Ignorer", "Descartar", "Descartar", "Descartar",
+            "Не сохранять", "Scarta", "Odrzuć", "Kaydetme", "تجاهل"
+        }
+    },
+    {
+        "cmm_prompt_cancel",
+        {
+            "Cancel", "取消", "取消", "취소", "キャンセル",
+            "Abbrechen", "Annuler", "Cancelar", "Cancelar", "Cancelar",
+            "Отмена", "Annulla", "Anuluj", "İptal", "إلغاء"
+        }
     }
 };
 

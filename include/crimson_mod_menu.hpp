@@ -140,6 +140,13 @@ inline CrimsonModSettingItem LongText(const char* key, const char* title, const 
     return i;
 }
 
+inline CrimsonModSettingItem CustomRow(const char* key, const char* title, float height = 64.0f, const char* desc = nullptr) {
+    auto i = Item(CRIMSON_CONTROL_CUSTOM_ROW, key, title);
+    i.description = desc;
+    i.constraints.custom_height = height;
+    return i;
+}
+
 struct Binding { bool gamepad = false; unsigned code = 0, modifiers = 0; };
 inline bool ParseBinding(std::string_view s, Binding& b) {
     const auto number = [](std::string_view token, unsigned& n) {
@@ -225,6 +232,84 @@ inline bool RegisterItemActivated(const char* mod_id, const char* item_key, Crim
     HMODULE host = detail::HostModule();
     auto fn = host ? reinterpret_cast<CrimsonModMenuRegisterItemActivatedFn>(GetProcAddress(host, "CrimsonModMenu_RegisterItemActivated")) : nullptr;
     return fn ? (fn(mod_id, item_key, cb, user_data) != 0) : false;
+}
+
+inline bool UpdateTabs(const char* mod_id) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuUpdateTabsFn>(GetProcAddress(host, "CrimsonModMenu_UpdateTabs")) : nullptr;
+    return fn ? (fn(mod_id) != 0) : false;
+}
+
+inline bool UpdateTabContent(const char* mod_id, const char* tab_key, const CrimsonModTabContent* new_content = nullptr) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuUpdateTabContentFn>(GetProcAddress(host, "CrimsonModMenu_UpdateTabContent")) : nullptr;
+    return fn ? (fn(mod_id, tab_key, new_content) != 0) : false;
+}
+
+inline bool SetItemVisible(const char* mod_id, const char* tab_key, const char* item_key, bool visible) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuSetItemVisibleFn>(GetProcAddress(host, "CrimsonModMenu_SetItemVisible")) : nullptr;
+    return fn ? (fn(mod_id, tab_key, item_key, visible ? 1 : 0) != 0) : false;
+}
+
+inline bool SetSectionVisible(const char* mod_id, const char* tab_key, const char* section_key, bool visible) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuSetSectionVisibleFn>(GetProcAddress(host, "CrimsonModMenu_SetSectionVisible")) : nullptr;
+    return fn ? (fn(mod_id, tab_key, section_key, visible ? 1 : 0) != 0) : false;
+}
+
+inline bool SetCustomRowHeight(const char* mod_id, const char* tab_key, const char* item_key, float height) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuSetCustomRowHeightFn>(GetProcAddress(host, "CrimsonModMenu_SetCustomRowHeight")) : nullptr;
+    return fn ? (fn(mod_id, tab_key, item_key, height) != 0) : false;
+}
+
+inline bool OpenCustomPage(const char* mod_id, const char* page_id, const CrimsonModCustomPageCallbacks* callbacks, void* user_data = nullptr) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuOpenCustomPageFn>(GetProcAddress(host, "CrimsonModMenu_OpenCustomPage")) : nullptr;
+    return fn ? (fn(mod_id, page_id, callbacks, user_data) != 0) : false;
+}
+
+inline bool CloseCustomPage(const char* mod_id) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuCloseCustomPageFn>(GetProcAddress(host, "CrimsonModMenu_CloseCustomPage")) : nullptr;
+    return fn ? (fn(mod_id) != 0) : false;
+}
+
+inline bool GetVisibleItems(const char* mod_id, CrimsonVisibleItemInfo* out_items, uint32_t max_count, uint32_t* out_total_count) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuGetVisibleItemsFn>(GetProcAddress(host, "CrimsonModMenu_GetVisibleItems")) : nullptr;
+    return fn ? (fn(mod_id, out_items, max_count, out_total_count) != 0) : false;
+}
+
+inline bool IsMenuOpen() {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuIsMenuOpenFn>(GetProcAddress(host, "CrimsonModMenu_IsMenuOpen")) : nullptr;
+    return fn ? (fn() != 0) : false;
+}
+
+inline bool RegisterOverlayLayer(const char* mod_id, const char* layer_id, const char* display_name, int32_t z_order, CrimsonModOverlayRenderFn render_fn, void* user_data = nullptr) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuRegisterOverlayLayerFn>(GetProcAddress(host, "CrimsonModMenu_RegisterOverlayLayer")) : nullptr;
+    return fn ? (fn(mod_id, layer_id, display_name, z_order, render_fn, user_data) != 0) : false;
+}
+
+inline bool UnregisterOverlayLayer(const char* mod_id, const char* layer_id) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuUnregisterOverlayLayerFn>(GetProcAddress(host, "CrimsonModMenu_UnregisterOverlayLayer")) : nullptr;
+    return fn ? (fn(mod_id, layer_id) != 0) : false;
+}
+
+inline bool SetOverlayLayerOrder(const char* mod_id, const char* layer_id, int32_t z_order) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuSetOverlayLayerOrderFn>(GetProcAddress(host, "CrimsonModMenu_SetOverlayLayerOrder")) : nullptr;
+    return fn ? (fn(mod_id, layer_id, z_order) != 0) : false;
+}
+
+inline bool SetOverlayLayerEnabled(const char* mod_id, const char* layer_id, bool enabled) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuSetOverlayLayerEnabledFn>(GetProcAddress(host, "CrimsonModMenu_SetOverlayLayerEnabled")) : nullptr;
+    return fn ? (fn(mod_id, layer_id, enabled ? 1 : 0) != 0) : false;
 }
 
 } // namespace crimson

@@ -340,7 +340,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         s_persist_items[0] = crimson::Toggle(
             "General.AutoSave",
             PickByLang(lang_code, kSelfAutoSaveTitle, std::size(kSelfAutoSaveTitle), "Auto-Save on Change"),
-            true,
+            false,
             PickByLang(lang_code, kSelfAutoSaveDesc, std::size(kSelfAutoSaveDesc), kSelfAutoSaveDesc[0].text));
         s_persist_items[0].current_value = crimson::Value(cfg.auto_save);
 

@@ -21,7 +21,9 @@ struct ViewportMetrics {
     float originX = 0.0f;    // 渲染分辨率水平居中偏移
     float originY = 0.0f;    // 渲染分辨率垂直偏移（恒为 0，顶底对齐屏幕）
 
-    // 对齐 SettingsView.css / KeyGuide.css（1080p 高度基准等比缩放，顶部 140px，列表高 800px，底部按键栏距底 48px）
+    // [GameCSS] settingsview.css:26,33,35 .setting-option-wrap (top:140px), .setting-container (left:100px, width:1000px, height:800px), .setting-desc-wrap (right:120px, width:455px)
+    // [GameCSS] settingsview.css:12-13 #SettingDecoLineVer (top:127px, right:100px, height:780px), #SettingDecoLineHor (top:950px, right:110px, width:500px)
+    // [GameCSS] keyguide.css:402,404 .keyguide-horizontal-section.right-sticky (padding-bottom:48px, padding-right:87px)
     float ListTop() const noexcept     { return 140.0f; }
     float ListBottom() const noexcept  { return 940.0f; }
     float ListHeight() const noexcept  { return 800.0f; }
@@ -30,8 +32,8 @@ struct ViewportMetrics {
     float DecoVerH() const noexcept    { return 780.0f; }
     float DecoHorY() const noexcept    { return 950.0f; }
     float DecoHorRight() const noexcept{ return std::floor(viewW - 110.0f); }
-    float KeyguideY() const noexcept   { return std::floor(viewH - 48.0f - 40.0f); } // padding-bottom: 48px
-    float KeyguideRight() const noexcept { return std::floor(viewW - 87.0f); }      // .right-sticky padding-right: 87px
+    float KeyguideY() const noexcept   { return std::floor(viewH - 48.0f - 40.0f); }
+    float KeyguideRight() const noexcept { return std::floor(viewW - 87.0f); }
     float BottomFadeTop() const noexcept { return std::floor(viewH - 145.0f); }
 
     // 客户区物理像素 <-> 1920x1080 设计逻辑坐标（先映射至游戏渲染分辨率，再变换到逻辑坐标）

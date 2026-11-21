@@ -191,10 +191,23 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
         SpriteId::Tile_Noise_GaugeBack,
         SpriteId::Tile_Band_Diag
     };
-    const float tileScales[kTileSlotCount] = { 1.0f, 1.0f, 1.0f, 0.5f, 0.5f, 1.0f };
+    // 严格对齐 CSS background-size：
+    // - Pattern_Diagonal01Alpha (60px 源图): itemlist.css:40 background-size: 30px 30px (scale 0.5), tint #f1e9da
+    // - Pattern_Diagonal02 (60px 源图): itemlist.css:30 background-size: 64px 64px (scale 64/60), tint #f9d598
+    // - Tile_Noise_Dark / GaugeBack (256px 源图): 128px (scale 0.5)
+    // - Tile_Band_Diag (60px 源图): settingsview.css:77 background-size: 60px 60px (scale 1.0)
+    const float tileScales[kTileSlotCount] = { 1.0f, 0.5f, 64.0f / 60.0f, 0.5f, 0.5f, 1.0f };
     for (std::size_t i = 0; i < kTileSlotCount; ++i) {
         const SpriteInfo info = GetSpriteInfo(tileIds[i]);
-        m_tiles[i] = CreateTileBitmap(dc, info.atlas, info.rect);
+        if (tileIds[i] == SpriteId::Pattern_Diagonal01Alpha) {
+            m_tiles[i] = CreateTintedTileBitmap(dc, info.atlas, info.rect,
+                                                D2D1::ColorF(241.0f / 255.0f, 233.0f / 255.0f, 218.0f / 255.0f, 1.0f)); // #f1e9da
+        } else if (tileIds[i] == SpriteId::Pattern_Diagonal02) {
+            m_tiles[i] = CreateTintedTileBitmap(dc, info.atlas, info.rect,
+                                                D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 1.0f)); // #f9d598
+        } else {
+            m_tiles[i] = CreateTileBitmap(dc, info.atlas, info.rect);
+        }
         if (m_tiles[i]) {
             m_tileBrushes[i] = nullptr;
             dc->CreateBitmapBrush(m_tiles[i], &m_tileBrushes[i]);

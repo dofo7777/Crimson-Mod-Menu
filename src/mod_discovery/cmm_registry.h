@@ -41,12 +41,15 @@ struct RegisteredItem {
     std::uint32_t            max_length = 64;
     std::string              placeholder;
     std::string              button_text;
+    float                    custom_height = 64.0f;
     bool                     read_only = false;
+    bool                     hidden = false;
 };
 
 struct RegisteredSection {
     std::string                 key;
     std::string                 title;
+    bool                        hidden = false;
     std::vector<RegisteredItem> items;
 };
 
@@ -92,6 +95,7 @@ struct RegisteredMod {
     std::string                  info_lang_code;
     bool                         tabs_loaded = false;
     std::string                  tabs_lang_code;
+    bool                         has_unsaved_changes = false;
     RegisteredHomepage           homepage;
 
     std::vector<RegisteredTab>   tabs;
@@ -105,9 +109,42 @@ struct RegisteredMod {
     CrimsonModOnButtonClickedFn  on_button_clicked = nullptr;
     CrimsonModResetDefaultsFn    reset_defaults = nullptr;
     CrimsonModSaveSettingsFn     save_settings = nullptr;
+    CrimsonModSaveConfigFn       on_save_config = nullptr;
+    CrimsonModCustomRowEnterFn   on_custom_row_enter = nullptr;
+    CrimsonModCustomRowExitFn    on_custom_row_exit = nullptr;
+    CrimsonModCustomRowRenderFn  on_custom_row_render = nullptr;
+    CrimsonModCustomRowInputFn   on_custom_row_input = nullptr;
 
     std::unordered_map<std::string, ButtonHandler>        button_handlers;
     std::unordered_map<std::string, ItemActivatedHandler> activated_handlers;
+};
+
+struct ActiveCustomPage {
+    bool                         active = false;
+    std::string                  mod_id;
+    std::string                  page_id;
+    CrimsonModCustomPageCallbacks callbacks{};
+    void*                        user_data = nullptr;
+    bool                         entered = false;
+};
+
+struct VisibleItemRecord {
+    std::string tab_key;
+    std::string item_key;
+    float       top = 0.0f;
+    float       bottom = 0.0f;
+    bool        is_focused = false;
+    bool        is_hovered = false;
+};
+
+struct RegisteredOverlayLayer {
+    std::string               mod_id;
+    std::string               layer_id;
+    std::string               display_name;
+    std::int32_t              z_order = 0;
+    bool                      enabled = true;
+    CrimsonModOverlayRenderFn render_fn = nullptr;
+    void*                     user_data = nullptr;
 };
 
 // 线程安全的模组注册与按需懒加载中心
@@ -165,15 +202,57 @@ public:
 
     bool ResetToDefaults(std::size_t mod_index, int tab_index = -1);
     bool SaveMod(std::size_t mod_index);
+    bool DiscardModChanges(std::size_t mod_index);
+    bool HasUnsavedChanges(std::size_t mod_index) const;
+
+    // 实时局部更新与可见性控制
+    bool UpdateTabs(const std::string& mod_id);
+    bool UpdateTabContent(const std::string& mod_id, const std::string& tab_key, const CrimsonModTabContent* new_content);
+    bool SetItemVisible(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, bool visible);
+    bool SetSectionVisible(const std::string& mod_id, const std::string& tab_key, const std::string& section_key, bool visible);
+    bool SetCustomRowHeight(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, float height);
+
+    // 自绘配置行生命周期调用
+    void NotifyCustomRowEnter(const std::string& mod_id, const std::string& tab_key, const std::string& item_key);
+    void NotifyCustomRowExit(const std::string& mod_id, const std::string& tab_key, const std::string& item_key);
+    void RenderCustomRow(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonCustomRenderContext& ctx);
+    bool DispatchCustomRowInput(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonCustomInputEvent& ev);
+
+    // 第三层自定义页面生命周期
+    bool OpenCustomPage(const std::string& mod_id, const std::string& page_id, const CrimsonModCustomPageCallbacks* callbacks, void* user_data);
+    bool CloseCustomPage(const std::string& mod_id);
+    ActiveCustomPage GetActiveCustomPage() const;
+    void EnsureCustomPageEntered();
+    void RenderCustomPage(const CrimsonCustomRenderContext& ctx);
+    bool DispatchCustomPageInput(const CrimsonCustomInputEvent& ev);
+
+    // 屏幕上可见配置项快照（由 UI 布局在菜单打开时更新，菜单关闭时清空）
+    void UpdateVisibleItemsSnapshot(const std::string& mod_id, std::vector<VisibleItemRecord> items);
+    void ClearVisibleItemsSnapshot();
+    bool GetVisibleItems(const std::string& mod_id, CrimsonVisibleItemInfo* out_items, std::uint32_t max_count, std::uint32_t* out_total_count) const;
+
+    // 游戏叠加层（按 z_order 排序，Mod Menu 自身始终在最顶层）
+    bool RegisterOverlayLayer(const std::string& mod_id, const std::string& layer_id, const std::string& display_name,
+                              std::int32_t z_order, CrimsonModOverlayRenderFn render_fn, void* user_data);
+    bool UnregisterOverlayLayer(const std::string& mod_id, const std::string& layer_id);
+    bool SetOverlayLayerOrder(const std::string& mod_id, const std::string& layer_id, std::int32_t z_order);
+    bool SetOverlayLayerEnabled(const std::string& mod_id, const std::string& layer_id, bool enabled);
+    std::vector<RegisteredOverlayLayer> GetOverlayLayersSnapshot() const;
+    bool HasEnabledOverlayLayers() const;
+    void RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx);
 
     static std::string FormatItemValue(const RegisteredItem& item);
 
 private:
     ModRegistry() = default;
 
-    mutable std::mutex         m_mutex;
-    std::vector<RegisteredMod> m_mods;
-    std::uint64_t              m_revision = 1;
+    mutable std::mutex                  m_mutex;
+    std::vector<RegisteredMod>          m_mods;
+    std::uint64_t                       m_revision = 1;
+    ActiveCustomPage                    m_custom_page;
+    std::string                         m_visible_mod_id;
+    std::vector<VisibleItemRecord>      m_visible_items;
+    std::vector<RegisteredOverlayLayer> m_overlay_layers;
 };
 
 } // namespace cmm

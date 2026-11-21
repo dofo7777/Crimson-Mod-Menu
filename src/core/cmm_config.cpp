@@ -339,7 +339,7 @@ HostConfig HostConfigStore::Load() {
             loaded.gamepad_toggle = SanitizeKeyBinding(val, true, "Pad:288");
         }
         if (doc.TryGet("General", "AutoSave", &val)) {
-            loaded.auto_save = ParseBoolValue(val, true);
+            loaded.auto_save = ParseBoolValue(val, false);
         }
     } else if (!path.empty()) {
         WriteConfigFile(path, loaded);

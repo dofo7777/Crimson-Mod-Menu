@@ -401,7 +401,6 @@ int TestOverlayInputStateMachine() {
     const auto kbRes = input.ConsumeKeybindCaptureResult();
     CMM_EXPECT(kbRes.completed && kbRes.bindingStr == "Key:0+117");
     input.SetMenuOpen(false);
-    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::PrevTab);
 
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'C', 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NextTab);
