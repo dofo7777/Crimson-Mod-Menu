@@ -120,6 +120,34 @@ const LangText kSelfTabAbout[] = {
     { "pol", "O menu" }, { "tur", "Hakkında" }, { "ara", "حول" }
 };
 
+// "Overlays" 标签名的多语言表
+// Localized names of the "Overlays" tab
+const LangText kSelfTabOverlays[] = {
+    { "eng", "Overlays" }, { "zho-cn", "叠加层" }, { "zho-tw", "疊加層" },
+    { "kor", "오버레이" }, { "jpn", "オーバーレイ" }, { "ger", "Overlays" },
+    { "fre", "Superpositions" }, { "spa-es", "Superposiciones" }, { "spa-mx", "Superposiciones" },
+    { "por-br", "Sobreposições" }, { "rus", "Оверлеи" }, { "ita", "Sovrapposizioni" },
+    { "pol", "Nakładki" }, { "tur", "Bindirmeler" }, { "ara", "التراكبات" }
+};
+
+// "叠加层管理" 区块标题的多语言表
+// Localized titles of the "Overlay Management" section
+const LangText kSelfSecOverlays[] = {
+    { "eng", "Overlay Management" }, { "zho-cn", "叠加层管理" }, { "zho-tw", "疊加層管理" },
+    { "kor", "오버레이 관리" }, { "jpn", "オーバーレイ管理" }, { "ger", "Overlay-Verwaltung" },
+    { "fre", "Gestion des superpositions" }, { "spa-es", "Gestión de superposiciones" }, { "spa-mx", "Gestión de superposiciones" },
+    { "por-br", "Gerenciamento de sobreposições" }, { "rus", "Управление оверлеями" }, { "ita", "Gestione sovrapposizioni" },
+    { "pol", "Zarządzanie nakładkami" }, { "tur", "Bindirme Yönetimi" }, { "ara", "إدارة التراكبات" }
+};
+
+// 无叠加层提示的多语言表
+// Localized text for no registered overlays
+const LangText kSelfOverlayEmptyDesc[] = {
+    { "eng", "No mod overlay layers are currently registered.\nWhen other mods register overlays, they will appear here with toggles and render-order controls." },
+    { "zho-cn", "当前没有已加载的 Mod 注册叠加层。\n当其他 Mod 注册叠加层时，将在此处列出，并可随时启用或禁用，也可调整渲染排序。" },
+    { "zho-tw", "目前沒有已載入的 Mod 註冊疊加層。\n當其他 Mod 註冊疊加層時，將在此處列出，並可隨時啟用或停用，也可調整渲染排序。" }
+};
+
 // "语言与本地化" 区块标题的多语言表
 // Localized titles of the "Language & Localization" section
 const LangText kSelfSecLocalization[] = {
@@ -352,17 +380,18 @@ int SelfGetModInfo(const char* lang_code, CrimsonModInfo* out_info, void*) {
     return 1;
 }
 
-// 宿主回调：返回固定的 "General" 与 "About" 两个标签
-// Host callback: return the two fixed tabs "General" and "About"
+// 宿主回调：返回固定的 "General"、"Overlays" 与 "About" 三个标签
+// Host callback: return the three fixed tabs "General", "Overlays" and "About"
 int SelfGetTabs(const char* lang_code, CrimsonModTabList* out_tabs, void*) {
     if (!out_tabs) return 0;
     // thread_local 静态缓冲：地址稳定，可以安全地返回给宿主持有
     // thread_local static buffer: stable address, safe to hand to the host for retention
-    static thread_local CrimsonModTabDescriptor s_tabs[2];
-    s_tabs[0] = { "General", PickByLang(lang_code, kSelfTabGeneral, std::size(kSelfTabGeneral), "General") };
-    s_tabs[1] = { "About",   PickByLang(lang_code, kSelfTabAbout,   std::size(kSelfTabAbout),   "About") };
+    static thread_local CrimsonModTabDescriptor s_tabs[3];
+    s_tabs[0] = { "General",  PickByLang(lang_code, kSelfTabGeneral,  std::size(kSelfTabGeneral),  "General") };
+    s_tabs[1] = { "Overlays", PickByLang(lang_code, kSelfTabOverlays, std::size(kSelfTabOverlays), "Overlays") };
+    s_tabs[2] = { "About",    PickByLang(lang_code, kSelfTabAbout,    std::size(kSelfTabAbout),    "About") };
     out_tabs->tabs = s_tabs;
-    out_tabs->tab_count = 2;
+    out_tabs->tab_count = 3;
     return 1;
 }
 
@@ -465,6 +494,89 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
 
         out_content->sections = s_sections;
         out_content->section_count = 3;
+        return 1;
+    }
+
+    // "Overlays" 页：管理全部 Mod 注册的屏幕叠加层（开关与渲染层级排序）
+    // "Overlays" page: manage all mod-registered screen overlay layers (toggle and render-order sorting)
+    if (std::strcmp(tab_key, "Overlays") == 0) {
+        auto layers = cmm::ModRegistry::Instance().GetOverlayLayersSnapshot();
+        if (layers.empty()) {
+            static thread_local CrimsonModSettingItem s_empty_item;
+            static thread_local CrimsonModSection s_overlay_section;
+            const char* emptyMsg = PickByLang(
+                lang_code,
+                kSelfOverlayEmptyDesc, std::size(kSelfOverlayEmptyDesc),
+                "No mod screen overlay layers are currently registered.");
+            s_empty_item = crimson::LongText("Overlays.Empty", "Overlays", emptyMsg);
+            s_overlay_section = {
+                "sec_self_overlays",
+                PickByLang(lang_code, kSelfSecOverlays, std::size(kSelfSecOverlays), "Screen Overlay Management"),
+                &s_empty_item,
+                1
+            };
+            out_content->sections = &s_overlay_section;
+            out_content->section_count = 1;
+            return 1;
+        }
+
+        static thread_local std::vector<CrimsonModSettingItem> s_layer_items;
+        static thread_local std::vector<std::string> s_layer_keys;
+        static thread_local std::vector<std::string> s_layer_titles;
+        static thread_local std::vector<std::string> s_order_titles;
+        static thread_local CrimsonModSection s_overlay_section;
+        s_layer_items.clear();
+        s_layer_keys.clear();
+        s_layer_titles.clear();
+        s_order_titles.clear();
+        s_layer_items.reserve(layers.size() * 2);
+        s_layer_keys.reserve(layers.size() * 2);
+        s_layer_titles.reserve(layers.size() * 2);
+        s_order_titles.reserve(layers.size() * 2);
+
+        const bool zh = (lang_code && (std::strstr(lang_code, "zh") || std::strstr(lang_code, "zho")));
+        for (const auto& l : layers) {
+            // 开关项：启用/禁用该叠加层
+            // Toggle item: enable/disable this overlay layer
+            std::string enableKey = "Overlay.Enabled." + l.mod_id + ":" + l.layer_id;
+            std::string enableTitle = l.display_name + " [" + l.mod_id + "]";
+            s_layer_keys.push_back(std::move(enableKey));
+            s_layer_titles.push_back(std::move(enableTitle));
+
+            auto toggleItem = crimson::Toggle(
+                s_layer_keys.back().c_str(),
+                s_layer_titles.back().c_str(),
+                l.enabled,
+                zh ? "开启或关闭该 Mod 画面叠加层的屏幕实时渲染。" : "Toggle live screen rendering for this mod overlay layer.");
+            toggleItem.current_value = crimson::Value(l.enabled);
+            s_layer_items.push_back(toggleItem);
+
+            // 排序项：调整该叠加层的渲染层级（Z-Order，数值越大越靠顶层）
+            // Order item: adjust the overlay layer render level (Z-Order, higher renders on top)
+            std::string orderKey = "Overlay.Order." + l.mod_id + ":" + l.layer_id;
+            std::string orderTitle = zh ? "  渲染层级 (Z-Order 排序)" : "  Render Order (Z-Order)";
+            s_layer_keys.push_back(std::move(orderKey));
+            s_order_titles.push_back(std::move(orderTitle));
+
+            auto orderItem = crimson::Number(
+                s_layer_keys.back().c_str(),
+                s_order_titles.back().c_str(),
+                static_cast<float>(l.z_order),
+                -1000.0f, 1000.0f, 1.0f, true, "%d",
+                zh ? "叠加层渲染排序优先级。数值越小越靠底，数值越大越靠顶层显示。"
+                   : "Overlay layer render order priority. Lower numbers render below, higher numbers render on top.");
+            orderItem.current_value = crimson::Value(l.z_order);
+            s_layer_items.push_back(orderItem);
+        }
+
+        s_overlay_section = {
+            "sec_self_overlays",
+            PickByLang(lang_code, kSelfSecOverlays, std::size(kSelfSecOverlays), "Screen Overlay Management"),
+            s_layer_items.data(),
+            static_cast<uint32_t>(s_layer_items.size())
+        };
+        out_content->sections = &s_overlay_section;
+        out_content->section_count = 1;
         return 1;
     }
 
@@ -590,6 +702,26 @@ void SelfOnSettingChanged(const char*, const char* key, const CrimsonSettingValu
     // Auto-save toggle changed: persist it to the config
     } else if (std::strcmp(key, "General.AutoSave") == 0 && val->type == CRIMSON_VALUE_BOOL) {
         cmm::HostConfigStore::Instance().UpdateAutoSave(val->bool_val != 0);
+    // 叠加层开关：启用/禁用 Mod 屏幕叠加层
+    // Overlay toggle: enable/disable mod screen overlay layer
+    } else if (std::strncmp(key, "Overlay.Enabled.", 16) == 0 && val->type == CRIMSON_VALUE_BOOL) {
+        const char* sub = key + 16;
+        if (const char* colon = std::strchr(sub, ':')) {
+            std::string mod_id(sub, colon);
+            std::string layer_id(colon + 1);
+            cmm::ModRegistry::Instance().SetOverlayLayerEnabled(mod_id, layer_id, val->bool_val != 0);
+        }
+    // 叠加层排序层级：调整 Z-Order 并刷新本标签展示顺序
+    // Overlay order level: adjust Z-Order and refresh the tab order display
+    } else if (std::strncmp(key, "Overlay.Order.", 14) == 0 && (val->type == CRIMSON_VALUE_INT || val->type == CRIMSON_VALUE_FLOAT)) {
+        const char* sub = key + 14;
+        if (const char* colon = std::strchr(sub, ':')) {
+            std::string mod_id(sub, colon);
+            std::string layer_id(colon + 1);
+            const int zOrder = (val->type == CRIMSON_VALUE_INT) ? val->int_val : static_cast<int>(val->float_val);
+            cmm::ModRegistry::Instance().SetOverlayLayerOrder(mod_id, layer_id, zOrder);
+            cmm::ModRegistry::Instance().RefreshTab("CDModMenu", "Overlays");
+        }
     }
 }
 

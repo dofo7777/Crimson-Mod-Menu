@@ -30,8 +30,9 @@ inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
     const auto text=std::string_view(v.str_val);
     const auto integer=v.int_val;
     switch (item.control_type) {
-    case CRIMSON_CONTROL_BUTTON: return v.type==CRIMSON_VALUE_NONE; // 按钮不携带任何值
-                                                                        // A button carries no value
+    case CRIMSON_CONTROL_BUTTON:
+    case CRIMSON_CONTROL_EMPTY_ROW: return v.type==CRIMSON_VALUE_NONE; // 按钮或空行不携带任何值
+                                                                        // A button or empty row carries no value
     case CRIMSON_CONTROL_LONG_TEXT: return false;                   // 长文本控件不接受持久化值
                                                                         // Long-text control accepts no persisted value
     case CRIMSON_CONTROL_TOGGLE:

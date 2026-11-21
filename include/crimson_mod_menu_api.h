@@ -95,8 +95,10 @@ typedef enum CrimsonControlType {
                                        // Time control (HH:MM:SS)
     CRIMSON_CONTROL_GAMEPAD_BIND   = 13, // 手柄按键绑定（仅接受手柄输入，与键盘绑定互不兼容）
                                        // Gamepad button bind (gamepad input only, incompatible with keyboard binds)
-    CRIMSON_CONTROL_CUSTOM_ROW     = 14  // 模组完全自绘配置行（宽度由宿主决定，高度可由模组实时调整）
+    CRIMSON_CONTROL_CUSTOM_ROW     = 14, // 模组完全自绘配置行（宽度由宿主决定，高度可由模组实时调整）
                                        // Fully custom-drawn row (width host-decided, height adjustable by the mod at runtime)
+    CRIMSON_CONTROL_EMPTY_ROW      = 15  // 空设置行 / 动作行（右侧无控件，类似空白动作按钮；可用于自定动作或排版间隔）
+                                       // Empty setting row / action row (no right-side control, behaves like a blank action button)
 } CrimsonControlType;
 
 // 设置值类型枚举

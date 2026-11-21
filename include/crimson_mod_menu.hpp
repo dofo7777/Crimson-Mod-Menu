@@ -193,6 +193,14 @@ inline CrimsonModSettingItem CustomRow(const char* key, const char* title, float
     return i;
 }
 
+// 构造空设置行 / 空动作行（右侧无控件，类似空白按钮；整行可点击激活或作为排版项）
+// Build an empty setting / action row (no right-side control, acts like a blank action button)
+inline CrimsonModSettingItem EmptyRow(const char* key, const char* title, const char* desc = nullptr) {
+    auto i = Item(CRIMSON_CONTROL_EMPTY_ROW, key, title);
+    i.description = desc;
+    return i;
+}
+
 // 按键绑定描述：gamepad=true 为手柄绑定，否则为键盘绑定（code=VK 码，modifiers=0..7 修饰键位掩码）
 // Binding descriptor: gamepad=true means a gamepad binding, otherwise keyboard (code=VK, modifiers=0..7 modifier bitmask)
 struct Binding { bool gamepad = false; unsigned code = 0, modifiers = 0; };

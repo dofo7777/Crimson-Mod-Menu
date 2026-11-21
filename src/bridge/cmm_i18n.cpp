@@ -83,10 +83,11 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
     {
         "cmm_lang_auto",
         {
-            "Auto (System / Game)", "自动（跟随系统/游戏）", "自動（跟隨系統/遊戲）", "자동 (시스템/게임)", "自動 (システム/ゲーム)",
-            "Automatisch (System/Spiel)", "Automatique (Système/Jeu)", "Automático (Sistema/Juego)", "Automático (Sistema/Juego)", "Automático (Sistema/Jogo)",
-            "Авто (система/игра)", "Automatico (Sistema/Gioco)", "Automatyczny (System/Gra)", "Otomatik (Sistem/Oyun)", "تلقائي (النظام/اللعبة)"
+            "Auto", "自动", "自動", "자동", "自動",
+            "Automatisch", "Automatique", "Automático", "Automático", "Automático",
+            "Авто", "Automatico", "Automatyczny", "Otomatik", "تلقائي"
         }
+
     },
     {
         "cmm_val_on",
