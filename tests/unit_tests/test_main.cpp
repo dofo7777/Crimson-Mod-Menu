@@ -1,3 +1,5 @@
+// Crimson Mod Menu 单元测试入口：覆盖模组发现/注册契约、宿主配置持久化、会话日志、精灵图集、字体解析、输入状态机、视口缩放与无头渲染回归
+// Crimson Mod Menu unit-test entry point: covers the mod discovery/registration contract, host config persistence, session log, sprite atlas, font resolution, input state machine, viewport scaling and headless rendering regression
 #include "crimson_mod_menu_api.h"
 #include "core/cmm_config.h"
 #include "core/cmm_log.h"
@@ -21,6 +23,8 @@
 #include <string>
 #include <vector>
 
+// 断言宏：条件不成立时打印表达式与文件行号，并使当前测试函数返回 1（失败）
+// Assertion macro: on failure prints the expression and file line, and makes the current test return 1 (failure)
 #define CMM_EXPECT(cond)                                                                      \
     do {                                                                                      \
         if (!(cond)) {                                                                        \
@@ -32,18 +36,22 @@
 namespace {
 
 // 仅用于 CMM_DUMP_FRAMES=1 时把无头渲染帧导出为 PNG（stored-deflate，便于人工目检 UI）
+// Dumps headless render frames to PNG only when CMM_DUMP_FRAMES=1 (stored-deflate blocks, for manual UI inspection)
 void DumpDibAsPng(const char* path, const void* bgra, int w, int h) {
     std::vector<std::uint8_t> raw;
     raw.reserve(static_cast<size_t>(h) * (1 + w * 4));
     const auto* px = static_cast<const std::uint8_t*>(bgra);
     for (int y = 0; y < h; ++y) {
-        raw.push_back(0); // filter: none
+        raw.push_back(0); // 扫描线滤波器：无（filter 字节 0）
+        // Scanline filter: none (filter byte 0)
         for (int x = 0; x < w; ++x) {
             const std::uint8_t* p = px + (static_cast<size_t>(y) * w + x) * 4;
-            raw.push_back(p[2]); raw.push_back(p[1]); raw.push_back(p[0]); raw.push_back(p[3]); // BGRA -> RGBA
+            raw.push_back(p[2]); raw.push_back(p[1]); raw.push_back(p[0]); raw.push_back(p[3]); // BGRA -> RGBA 通道重排
+            // BGRA -> RGBA channel swizzle
         }
     }
-    // zlib stream with stored deflate blocks
+    // zlib 流：使用 stored（不压缩）deflate 块
+    // zlib stream using stored (uncompressed) deflate blocks
     std::vector<std::uint8_t> z;
     z.push_back(0x78); z.push_back(0x01);
     size_t off = 0;
@@ -60,13 +68,16 @@ void DumpDibAsPng(const char* path, const void* bgra, int w, int h) {
     std::uint32_t adler = 1;
     for (std::uint8_t b : raw) { adler = (adler + b) % 65521; }
     std::uint32_t s2 = 0;
-    // 正确 adler32：s1 低位累加，s2 累加 s1
+    // 正确的 adler32：s1 为低位累加和，s2 累加 s1
+    // Correct adler32: s1 is the low running sum, s2 accumulates s1
     s2 = 0; adler = 1;
     for (std::uint8_t b : raw) { adler = (adler + b) % 65521; s2 = (s2 + adler) % 65521; }
     adler = (s2 << 16) | adler;
     z.push_back((adler >> 24) & 0xFF); z.push_back((adler >> 16) & 0xFF);
     z.push_back((adler >> 8) & 0xFF); z.push_back(adler & 0xFF);
 
+    // 写入一个 PNG 数据块（4 字节大端长度 + 类型 + 数据 + CRC32）
+    // Writes one PNG chunk (4-byte big-endian length + type + data + CRC32)
     auto chunk = [](std::vector<std::uint8_t>& out, const char* type, const std::uint8_t* data, size_t len) {
         std::uint32_t be = static_cast<std::uint32_t>(len);
         out.push_back((be >> 24) & 0xFF); out.push_back((be >> 16) & 0xFF); out.push_back((be >> 8) & 0xFF); out.push_back(be & 0xFF);
@@ -86,7 +97,8 @@ void DumpDibAsPng(const char* path, const void* bgra, int w, int h) {
     std::uint8_t ihdr[13];
     std::uint32_t bw = static_cast<std::uint32_t>(w), bh = static_cast<std::uint32_t>(h);
     std::memcpy(ihdr + 0, &bw, 4); std::memcpy(ihdr + 4, &bh, 4);
-    // 大端写入
+    // IHDR 宽高字段按大端序写入
+    // IHDR width/height fields written in big-endian order
     ihdr[0] = (bw >> 24) & 0xFF; ihdr[1] = (bw >> 16) & 0xFF; ihdr[2] = (bw >> 8) & 0xFF; ihdr[3] = bw & 0xFF;
     ihdr[4] = (bh >> 24) & 0xFF; ihdr[5] = (bh >> 16) & 0xFF; ihdr[6] = (bh >> 8) & 0xFF; ihdr[7] = bh & 0xFF;
     ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
@@ -97,6 +109,8 @@ void DumpDibAsPng(const char* path, const void* bgra, int w, int h) {
     if (f) { std::fwrite(png.data(), 1, png.size(), f); std::fclose(f); }
 }
 
+// 测试模组发现、按需加载页签/内容、i18n 多语言切换与交互回调（加载 sample_mod.asi 驱动）
+// Tests mod discovery, on-demand tab/content loading, i18n language switching and interaction callbacks (driven by loading sample_mod.asi)
 int TestModDiscoveryUiAndCallbacks() {
     wchar_t exe_dir[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
@@ -124,12 +138,15 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(mods[0].mod_id == "sample_nav_mod");
     CMM_EXPECT(mods[0].mod_name == "示例导航模组");
     CMM_EXPECT(!mods[0].tabs_loaded); // 未打开前不预先载入 tab 内容
+    // Tab contents are not preloaded before the mod is opened
 
     // 模拟打开模组：按需请求页签列表与当前页签内容
+    // Simulate opening the mod: lazily request the tab list and tab contents
     registry.EnsureModTabsLoaded(0, "zho-cn");
     mods = registry.GetModsSnapshot();
     CMM_EXPECT(mods[0].tabs_loaded);
     CMM_EXPECT(mods[0].tabs.size() == 7); // 主页 + 6 个功能页签
+    // Homepage plus 6 feature tabs
     CMM_EXPECT(mods[0].tabs[0].is_homepage);
     CMM_EXPECT(mods[0].tabs[0].title == "主页");
     CMM_EXPECT(!mods[0].tabs[1].content_loaded);
@@ -169,12 +186,14 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(cmm::I18nManager::FindLanguageOptionIndex("自动（跟随系统/游戏）") == 0);
 
     // 交互测试：tab 1 = General, tab 2 = Visuals
+    // Interaction tests: tab 1 = General, tab 2 = Visuals
     CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 0, 0));
     CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 1, 0));
     CMM_EXPECT(registry.InteractWithItem(0, 2, 0, 0, 1));
     CMM_EXPECT(registry.InteractWithItem(0, 2, 0, 1, -1));
 
     // 实时修改标题 & 立即刷新指定页签
+    // Modify an item title at runtime and immediately refresh the given tab
     CMM_EXPECT(registry.SetItemTitle("sample_nav_mod", "tab_general", "General.Enabled", "Dynamic Title"));
     mods = registry.GetModsSnapshot();
     CMM_EXPECT(mods[0].tabs[1].sections[0].items[0].title == "Dynamic Title");
@@ -200,6 +219,7 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(act_cnt == 1);
 
     // 重置 Visuals 分页并校验 General 分页不受影响
+    // Reset the Visuals tab to defaults and verify the General tab is unaffected
     CMM_EXPECT(registry.ResetToDefaults(0, 2));
     get_state(&enabled, &opacity, &style, &reset_cnt);
     CMM_EXPECT(enabled == false);
@@ -207,6 +227,7 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(style == 1);
 
     // 通知模组保存设置
+    // Notify the mod to save its settings
     CMM_EXPECT(registry.SaveMod(0));
     CMM_EXPECT(get_state(&enabled, &opacity, &style, &reset_cnt) == 1);
 
@@ -216,6 +237,8 @@ int TestModDiscoveryUiAndCallbacks() {
     return 0;
 }
 
+// 测试宿主配置（INI）的保存/重载：语言覆盖、快捷键、自动保存等字段落盘且保留用户自定义注释与第三方节
+// Tests host config (INI) save/reload: language override, hotkeys, auto-save fields persisted, preserving user comments and third-party sections
 int TestHostConfigPersistence() {
     wchar_t exe_dir[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
@@ -233,6 +256,7 @@ int TestHostConfigPersistence() {
     CMM_EXPECT(store.SaveNow());
 
     // 重新加载验证全部字段落盘生效
+    // Reload and verify every field was persisted to disk
     store.ResetDefaults();
     const auto reloaded = store.Load();
     CMM_EXPECT(reloaded.language_override == "jpn");
@@ -241,6 +265,7 @@ int TestHostConfigPersistence() {
     CMM_EXPECT(reloaded.auto_save == false);
 
     // 验证写盘保留用户自定义注释与第三方节
+    // Verify that saving preserves user custom comments and third-party sections
     {
         FILE* f = _wfopen(ini_path.c_str(), L"ab");
         CMM_EXPECT(f != nullptr);
@@ -268,6 +293,8 @@ int TestHostConfigPersistence() {
     return 0;
 }
 
+// 测试会话日志：初始化日志、写入一条格式化日志后关闭，验证日志文件可生成
+// Tests the session log: initialize logging, write one formatted log line, shut down, and verify the log file is produced
 int TestHostSessionLog() {
     wchar_t exe_dir[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
@@ -283,6 +310,8 @@ int TestHostSessionLog() {
     return 0;
 }
 
+// 测试精灵图集目录：校验关键精灵（F5 键、手柄 A 键、任务完成图标）所属图集与源矩形坐标
+// Tests the sprite catalog: verifies the atlas and source rect of key sprites (F5 key, gamepad A, quest-complete icon)
 int TestOverlaySpriteCatalog() {
     const auto f5Info = cmm::GetSpriteInfo(cmm::SpriteId::Key_F5);
     CMM_EXPECT(f5Info.atlas == cmm::AtlasId::Keyguide01);
@@ -303,6 +332,8 @@ int TestOverlaySpriteCatalog() {
     return 0;
 }
 
+// 测试字体加载器的语言回退：有游戏字体归档时走内存字体集，否则走系统字体回退，两种路径均需解析出中/英字体族
+// Tests font loader language fallback: uses the in-memory game font collection when the game font archive exists, otherwise falls back to system fonts; both paths must resolve zh/en font families
 int TestFontLoaderLanguageResolution() {
     IDWriteFactory* dwriteFactory = nullptr;
     CMM_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwriteFactory))));
@@ -337,6 +368,8 @@ int TestFontLoaderLanguageResolution() {
     return 0;
 }
 
+// 测试覆盖层输入状态机：Win32 消息到 OverlayAction 的映射、文本编辑事件、键盘/手柄绑定录制互斥与鼠标状态
+// Tests the overlay input state machine: Win32 message to OverlayAction mapping, text-edit events, keyboard/gamepad capture mutual exclusion, and mouse state
 int TestOverlayInputStateMachine() {
     auto& input = cmm::OverlayInput::Instance();
     input.Reset();
@@ -354,6 +387,7 @@ int TestOverlayInputStateMachine() {
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NavDown);
 
     // 对齐游戏 inputmap_common.xml：恢复默认 = R（SettingViewUiCommonY），选择 = F / Space
+    // Aligned with the game inputmap_common.xml: reset default = R (SettingViewUiCommonY), confirm = F / Space
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'R', 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::ResetDefault);
 
@@ -361,10 +395,12 @@ int TestOverlayInputStateMachine() {
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::Activate);
 
     // 鼠标侧键 XBUTTON1 返回/关闭（MainMenuMouseClose）
+    // Mouse side button XBUTTON1 goes back/closes (MainMenuMouseClose)
     input.HandleWin32Message(nullptr, WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON1), 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::BackOrClose);
 
     // 游戏设置 WASD 移动焦点（SettingViewMoveItemAxis）
+    // WASD moves the focus in the game settings (SettingViewMoveItemAxis)
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'W', 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NavUp);
 
@@ -387,10 +423,12 @@ int TestOverlayInputStateMachine() {
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::PrevTab);
 
     // 验证键盘绑定与手柄绑定录制模式严格互斥
+    // Verify keyboard and gamepad keybind capture modes are strictly mutually exclusive
     input.SetMenuOpen(true);
     input.StartKeybindCapture(cmm::KeybindCaptureMode::GamepadOnly);
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'K', 0);
     CMM_EXPECT(input.IsCapturingKeybind()); // 手柄模式应忽略普通键盘按键
+    // Gamepad-only capture mode must ignore ordinary keyboard keys
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
     CMM_EXPECT(!input.IsCapturingKeybind());
     CMM_EXPECT(input.ConsumeKeybindCaptureResult().cancelled);
@@ -425,8 +463,11 @@ int TestOverlayInputStateMachine() {
     return 0;
 }
 
+// 测试响应式视口缩放、屏幕/虚拟坐标映射以及文本编辑（单行/多行、退格去重）事件
+// Tests responsive viewport scaling, screen/virtual coordinate mapping and text-edit events (single/multi-line, backspace de-duplication)
 int TestTextEditMultilineAndViewportScaling() {
     // 1. 验证响应式视口缩放（按 1080p 高度基准缩放，21:9 限宽 2520 居中）
+    // 1. Verify responsive viewport scaling (scaled to 1080p height baseline, 21:9 width clamped to 2520 and centered)
     const auto vp1610 = cmm::ui::ComputeViewportMetrics(1920.0f, 1200.0f);
     CMM_EXPECT(std::fabs(vp1610.scale - (1200.0f / 1080.0f)) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.viewW - 1728.0f) < 0.1f);
@@ -440,6 +481,7 @@ int TestTextEditMultilineAndViewportScaling() {
     CMM_EXPECT(vp219.originX > 0.0f);
 
     // 验证渲染分辨率与窗口客户区分辨率不同时的坐标映射
+    // Verify coordinate mapping when render resolution differs from window client resolution
     const auto vpScaled = cmm::ui::ComputeViewportMetrics(2560.0f, 1440.0f, 1280.0f, 720.0f);
     CMM_EXPECT(std::fabs(vpScaled.ScreenToVirtualX(640.0f) - 960.0f) < 0.1f);
     CMM_EXPECT(std::fabs(vpScaled.ScreenToVirtualY(360.0f) - 540.0f) < 0.1f);
@@ -447,6 +489,7 @@ int TestTextEditMultilineAndViewportScaling() {
     CMM_EXPECT(vpScaled.VirtualToClientY(540.0f) == 360);
 
     // 2. 验证文本编辑无双重退格（WM_KEYDOWN VK_BACK + WM_CHAR '\b' 只计一次退格）
+    // 2. Verify text editing counts backspace only once (WM_KEYDOWN VK_BACK + WM_CHAR '\b' must not double-delete)
     auto& input = cmm::OverlayInput::Instance();
     input.Reset();
     input.SetTextEditing(true, false);
@@ -462,6 +505,7 @@ int TestTextEditMultilineAndViewportScaling() {
     CMM_EXPECT(ev.confirm == true);
 
     // 3. 验证多行模式 Enter 产生换行而非直接提交
+    // 3. Verify that in multiline mode Enter inserts a newline instead of confirming
     input.SetTextEditing(true, true);
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
     const auto mlEv = input.ConsumeTextEditEvents();
@@ -473,6 +517,8 @@ int TestTextEditMultilineAndViewportScaling() {
     return 0;
 }
 
+// 测试覆盖层图集资源加载：通过 Direct2D 无 GPU 纯内存 DC 渲染目标加载全部 5 张图集并校验位图有效
+// Tests overlay atlas resource loading: loads all 5 atlases via a GPU-less in-memory Direct2D DC render target and validates the bitmaps
 int TestOverlayAtlasResourceLoading() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
@@ -482,6 +528,7 @@ int TestOverlayAtlasResourceLoading() {
     CMM_EXPECT(SUCCEEDED(hr) && d2dFactory != nullptr);
 
     // 使用 Direct2D DCRenderTarget 进行无 GPU 纯内存测试
+    // Uses a Direct2D DCRenderTarget for a GPU-less pure in-memory test
     D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
         D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
@@ -524,10 +571,13 @@ int TestOverlayAtlasResourceLoading() {
     return 0;
 }
 
+// 测试覆盖层两级导航与鼠标命中：模组列表 -> 详情 -> 页签切换 -> 返回 -> 鼠标点击进入详情 -> 右键返回 -> Esc 关闭
+// Tests two-level overlay navigation and mouse hit-testing: mod list -> detail -> tab switch -> back -> mouse click into detail -> right-click back -> Esc closes
 int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
     // 注册一个测试模组以验证两级列表 -> 详情 -> 页签切换 -> 返回列表 -> 鼠标点击进入详情
+    // Register a test mod to verify two-level list -> detail -> tab switching -> back to list -> mouse click into detail
     cmm::ModRegistry::Instance().Clear();
     wchar_t exe_dir[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
@@ -583,32 +633,38 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     };
 
     // 初始位于模组列表页
+    // Initially on the mod list page
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == false);
 
     // 键盘 Enter 进入模组详情页
+    // Keyboard Enter opens the mod detail page
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == true);
     CMM_EXPECT(renderer.GetCurrentTabIndex() == 0);
 
     // E 键切换到下一个页签
+    // E key switches to the next tab
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'E', 0);
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.GetCurrentTabIndex() == 1);
 
     // Esc 返回模组列表页
+    // Esc returns to the mod list page
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == false);
 
     // 鼠标直接点击第一行模组（x=300, y=165）进入模组详情页
+    // Mouse click on the first mod row (x=300, y=165) opens the mod detail page
     input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, 0, MAKELPARAM(300, 165));
     input.HandleWin32Message(nullptr, WM_LBUTTONUP, 0, MAKELPARAM(300, 165));
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == true);
 
     // 右键返回列表，再次 Esc 关闭菜单
+    // Right-click returns to the list, then Esc closes the menu
     input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == false);
@@ -631,6 +687,7 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
 }
 
 // 模拟游戏内真实环境（真实游戏目录字体 + 1920x1200 + 自定义字体集渲染首帧）
+// Simulates the real in-game environment (real game-directory fonts + 1920x1200 + custom font collection rendering first frames)
 int TestReproGameFontRenderFrame() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
@@ -680,6 +737,7 @@ int TestReproGameFontRenderFrame() {
     renderer.Initialize(dcRt, dwriteFactory, GetModuleHandleW(nullptr));
 
     // 关键：与游戏内一致，使用真实游戏目录索引字体归档，走自定义内存字体集路径
+    // Key point: same as in-game, use the real game-directory indexed font archive to take the custom in-memory font collection path
     const std::filesystem::path gameRoot(L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Crimson Desert");
     std::error_code ec;
     if (std::filesystem::is_regular_file(gameRoot / L"0012\\0.pamt", ec)) {
@@ -709,6 +767,7 @@ int TestReproGameFontRenderFrame() {
     if (dumpFrames) DumpDibAsPng(dumpPath, bits, 1920, 1200);
 
     // 进入详情页并切换到“常规”页签再渲染几帧
+    // Enter the detail page, switch to the "General" tab and render a few more frames
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'E', 0);
     input.HandleWin32Message(nullptr, WM_KEYUP, 'E', 0);
@@ -725,6 +784,7 @@ int TestReproGameFontRenderFrame() {
     }
 
     // 切到 Visuals 页签（gauge 滑条 / dropdown 圆点 / 颜色通道）再渲染几帧
+    // Switch to the Visuals tab (gauge sliders / dropdown dots / color channels) and render a few more frames
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'E', 0);
     input.HandleWin32Message(nullptr, WM_KEYUP, 'E', 0);
     for (int frame = 0; frame < 2; ++frame) {
@@ -751,6 +811,7 @@ int TestReproGameFontRenderFrame() {
 }
 
 // 验证 C API (ABI v1) 契约及严格的版本号防御性检查（未发布的初版必须严格为 1u）
+// Verifies the C API (ABI v1) contract and strict defensive version checks (the unreleased first version must be strictly 1u)
 int TestModSettingsAbiVersionAndRegistrationContract() {
     static_assert(CRIMSON_MOD_SETTINGS_ABI_VERSION == 1u, "CRIMSON_MOD_SETTINGS_ABI_VERSION must strictly be 1u for the unreleased v1 ABI");
     CMM_EXPECT(CRIMSON_MOD_SETTINGS_ABI_VERSION == 1u);
@@ -764,6 +825,7 @@ int TestModSettingsAbiVersionAndRegistrationContract() {
     reg.fallback_name = "Test ABI Guard Mod";
 
     // 1. 验证错误的 ABI 版本（如 0、旧假设 2、非法值 0xFFFFFFFF）必须被拒绝 (fail closed)
+    // 1. Verify wrong ABI versions (0, assumed-old 2, invalid 0xFFFFFFFF) are rejected (fail closed)
     reg.abi_version = 0u;
     CMM_EXPECT(registry.RegisterMod(&reg) == false);
 
@@ -774,10 +836,12 @@ int TestModSettingsAbiVersionAndRegistrationContract() {
     CMM_EXPECT(registry.RegisterMod(&reg) == false);
 
     // 2. 验证正确的 ABI v1 (1u) 正常注册
+    // 2. Verify the correct ABI v1 (1u) registers successfully
     reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
     CMM_EXPECT(registry.RegisterMod(&reg) == true);
 
     // 3. 校验注册后能被查找到，并能安全注销
+    // 3. Verify the mod is findable after registration and can be safely unregistered
     CMM_EXPECT(registry.UnregisterMod(testModId) == true);
     CMM_EXPECT(registry.UnregisterMod(testModId) == false);
 
@@ -785,9 +849,12 @@ int TestModSettingsAbiVersionAndRegistrationContract() {
     return 0;
 }
 
-} // namespace
+} // namespace 匿名命名空间结束
+// end of anonymous namespace
 
 int main() {
+    // 依次运行全部测试，任一失败立即返回 1；全部通过则打印总结并返回 0
+    // Runs all tests in order and returns 1 on the first failure; prints a summary and returns 0 when all pass
     if (TestModSettingsAbiVersionAndRegistrationContract() != 0) return 1;
     if (TestModDiscoveryUiAndCallbacks() != 0) return 1;
     if (TestHostConfigPersistence() != 0) return 1;

@@ -6,13 +6,20 @@
 #include "../bridge/cmm_i18n.h"
 #include "../core/cmm_log.h"
 
+// 本文件：cmm::Overlay 实现 —— 单例生命周期、菜单开关、Present 钩子启动/停止与后台线程
+// This file: implements cmm::Overlay — singleton lifecycle, menu open/close, Present hook start/stop, and the background worker thread.
+
 namespace cmm {
 
+// 返回全局单例
+// Return the global singleton
 Overlay& Overlay::Instance() {
     static Overlay s_instance;
     return s_instance;
 }
 
+// 打开菜单：置位标志并同步通知输入与渲染器
+// Open the menu: set the flag and notify the input and renderer subsystems
 void Overlay::Open() {
     m_isOpen.store(true, std::memory_order_release);
     OverlayInput::Instance().SetMenuOpen(true);
@@ -20,12 +27,16 @@ void Overlay::Open() {
     LogInfo("Present Mod Menu opened");
 }
 
+// 关闭菜单：清除标志并通知输入子系统
+// Close the menu: clear the flag and notify the input subsystem
 void Overlay::Close() {
     m_isOpen.store(false, std::memory_order_release);
     OverlayInput::Instance().SetMenuOpen(false);
     LogInfo("Present Mod Menu closed");
 }
 
+// 切换菜单开关；250ms 内的重复触发会被忽略（防抖）
+// Toggle the menu; repeats within 250 ms are ignored (debounce)
 void Overlay::ToggleOpen() {
     const ULONGLONG now = GetTickCount64();
     if (now - m_lastToggleTick < 250) return;
@@ -34,6 +45,8 @@ void Overlay::ToggleOpen() {
     else Open();
 }
 
+// 后台线程入口：以多线程 COM 初始化后进入主循环，退出前反初始化 COM
+// Background thread entry: initializes multithreaded COM, runs the main loop, then uninitializes COM on exit
 DWORD WINAPI Overlay::WorkerThreadEntry(void* param) {
     const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     static_cast<Overlay*>(param)->WorkerLoop();
@@ -41,6 +54,8 @@ DWORD WINAPI Overlay::WorkerThreadEntry(void* param) {
     return 0;
 }
 
+// 后台线程主循环：每 200ms 轮询一次后加载的 Streamline 与捕获到的游戏窗口
+// Background loop: every 200 ms polls late-loaded Streamline and refreshes the captured game window
 void Overlay::WorkerLoop() {
     while (WaitForSingleObject(m_stopEvent, 200) == WAIT_TIMEOUT) {
         hook::DxgiPresentHookEngine::Instance().PollLateLoadedStreamline();
@@ -51,10 +66,14 @@ void Overlay::WorkerLoop() {
     }
 }
 
+// 安装 Present 钩子并启动后台线程；返回是否全部成功
+// Install the Present hook and start the background thread; returns whether everything succeeded
 bool Overlay::Start(HMODULE selfModule) {
     m_selfModule = selfModule;
     m_stopping.store(false, std::memory_order_release);
 
+    // 每帧准备回调：附加输入、消费待处理动作，返回 true 表示本帧需要绘制菜单
+    // Per-frame prepare callback: attaches input, consumes pending actions, returns true when the menu should be drawn this frame
     auto prepareCb = [this](HWND gameHwnd) -> bool {
         if (gameHwnd && IsWindow(gameHwnd)) {
             m_gameWindow.store(gameHwnd, std::memory_order_release);
@@ -73,11 +92,15 @@ bool Overlay::Start(HMODULE selfModule) {
         return IsOpen();
     };
 
+    // 渲染回调：读取当前语言并委托渲染器绘制一帧
+    // Render callback: reads the active language and delegates frame drawing to the renderer
     auto renderCb = [](ID2D1RenderTarget* dc, float width, float height) -> bool {
         const std::string lang = I18nManager::Instance().GetActiveLanguage();
         return OverlayRenderer::Instance().RenderFrame(dc, width, height, lang);
     };
 
+    // 关闭请求回调：菜单请求关闭时执行
+    // Close-request callback: runs when the menu asks to close
     auto closeCb = [this]() {
         Close();
     };
@@ -86,12 +109,16 @@ bool Overlay::Start(HMODULE selfModule) {
         return false;
     }
 
+    // 创建停止事件与后台维护线程
+    // Create the stop event and the background maintenance thread
     m_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!m_stopEvent) return false;
     m_workerThread = CreateThread(nullptr, 0, WorkerThreadEntry, this, 0, nullptr);
     return m_workerThread != nullptr;
 }
 
+// 停止叠加层：只执行一次，依次停止线程、输入子系统、Present 钩子与字体加载器
+// Stop the overlay: runs only once, then stops the thread, input subsystem, Present hook, and font loader in order
 void Overlay::Stop() {
     if (m_stopping.exchange(true, std::memory_order_acq_rel)) return;
     Close();

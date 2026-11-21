@@ -1,3 +1,5 @@
+// 覆盖层 UI 数据模型：UTF-8/宽字符与光标工具、按控件类型格式化显示值，以及两级导航（模组列表 -> 模组详情）的页签/行重建
+// Overlay UI model: UTF-8/wide-string and cursor helpers, per-control value formatting, and two-level navigation (mod list -> mod detail) tab/row rebuild
 #include "cmm_ui_model.h"
 #include "cmm_ui_theme.h"
 #include "../../bridge/cmm_i18n.h"
@@ -9,6 +11,8 @@
 
 namespace cmm::ui {
 
+// UTF-8 转宽字符串（供 DirectWrite 绘制使用）
+// Convert UTF-8 to a wide string (for DirectWrite rendering)
 std::wstring Utf8ToWide(const std::string& u8) {
     if (u8.empty()) return {};
     const int n = MultiByteToWideChar(CP_UTF8, 0, u8.c_str(), static_cast<int>(u8.size()), nullptr, 0);
@@ -18,6 +22,8 @@ std::wstring Utf8ToWide(const std::string& u8) {
     return w;
 }
 
+// 宽字符串转 UTF-8（返回长度含 NUL，故分配时减 1）
+// Convert a wide string to UTF-8 (returned length includes the NUL, so allocate one less)
 std::string WideToUtf8(const wchar_t* wstr) {
     if (!wstr || !wstr[0]) return {};
     const int n = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
@@ -27,6 +33,8 @@ std::string WideToUtf8(const wchar_t* wstr) {
     return out;
 }
 
+// 弹出末尾一个完整 UTF-8 字符（0x80-0xBF 续字节一并跳过）
+// Pop the last complete UTF-8 character (continuation bytes 0x80-0xBF are skipped together)
 void PopBackUtf8(std::string& s) {
     while (!s.empty()) {
         const unsigned char c = static_cast<unsigned char>(s.back());
@@ -35,6 +43,8 @@ void PopBackUtf8(std::string& s) {
     }
 }
 
+// 返回 pos 之前最近一个 UTF-8 字符边界（用于光标左移）
+// Return the nearest UTF-8 character boundary before pos (for caret left movement)
 std::size_t PrevUtf8Boundary(const std::string& s, std::size_t pos) noexcept {
     if (pos == 0 || s.empty()) return 0;
     std::size_t i = std::min(pos, s.size()) - 1;
@@ -44,6 +54,8 @@ std::size_t PrevUtf8Boundary(const std::string& s, std::size_t pos) noexcept {
     return i;
 }
 
+// 返回 pos 之后下一个 UTF-8 字符边界（用于光标右移）
+// Return the next UTF-8 character boundary after pos (for caret right movement)
 std::size_t NextUtf8Boundary(const std::string& s, std::size_t pos) noexcept {
     if (pos >= s.size()) return s.size();
     std::size_t i = pos + 1;
@@ -53,11 +65,15 @@ std::size_t NextUtf8Boundary(const std::string& s, std::size_t pos) noexcept {
     return i;
 }
 
+// 点是否在矩形内（1920x1080 设计坐标系命中测试，要求矩形非退化）
+// Point-in-rect hit test in the 1920x1080 design space (rect must be non-degenerate)
 bool PointInRect(float px, float py, const D2D1_RECT_F& r) noexcept {
     return r.right > r.left && r.bottom > r.top &&
            px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
 }
 
+// 解析 #RRGGBB / #RRGGBBAA 十六进制颜色；'#' 等非十六进制字符会被忽略
+// Parse a #RRGGBB / #RRGGBBAA hex color; non-hex characters such as '#' are ignored
 bool ParseHexColor(const std::string& text, CrimsonColorRGBA& out) {
     std::string hex;
     for (char c : text) {
@@ -67,9 +83,13 @@ bool ParseHexColor(const std::string& text, CrimsonColorRGBA& out) {
     }
     if (hex.size() != 6u && hex.size() != 8u) return false;
     unsigned r = 0, g = 0, b = 0, a = 255;
+    // 6 位：RGB，Alpha 默认 255
+    // 6 digits: RGB, alpha defaults to 255
     if (hex.size() == 6u) {
         if (std::sscanf(hex.c_str(), "%02x%02x%02x", &r, &g, &b) != 3) return false;
     } else {
+        // 8 位：RRGGBBAA
+        // 8 digits: RRGGBBAA
         if (std::sscanf(hex.c_str(), "%02x%02x%02x%02x", &r, &g, &b, &a) != 4) return false;
     }
     out = { static_cast<std::uint8_t>(r), static_cast<std::uint8_t>(g),
@@ -77,14 +97,22 @@ bool ParseHexColor(const std::string& text, CrimsonColorRGBA& out) {
     return true;
 }
 
+// 把内部按键绑定串格式化为可读标签：手柄按位显示键名，键鼠显示修饰键 + 本地化键名
+// Format an internal binding string into a readable label: gamepad buttons by bitmask, keyboard as modifiers + localized key name
 std::string FormatKeybindDisplay(const std::string& raw) {
+    // 未绑定：本地化“Unbound”
+    // Unbound: localized "Unbound"
     if (raw.empty()) {
         return I18nManager::Instance().GetText("cmm_val_unbound", "Unbound");
     }
     crimson::Binding b{};
     if (!crimson::ParseBinding(raw, b)) return raw;
     std::string label;
+    // 手柄：按位枚举键名
+    // Gamepad: enumerate button names by bit
     if (b.gamepad) {
+        // 下标对应手柄位：0-3 方向键，4-5 Menu/View，6-7 摇杆，8-9 肩键，12-15 A/B/X/Y，16-17 LT/RT
+        // Index matches pad bits: 0-3 d-pad, 4-5 Menu/View, 6-7 sticks, 8-9 shoulders, 12-15 A/B/X/Y, 16-17 LT/RT
         static constexpr const char* kPadNames[] = {
             "↑", "↓", "←", "→", "Menu", "View", "LS", "RS",
             "LB", "RB", nullptr, nullptr, "A", "B", "X", "Y", "LT", "RT"
@@ -96,27 +124,39 @@ std::string FormatKeybindDisplay(const std::string& raw) {
             }
         }
     } else {
+        // 键鼠：先拼修饰键；修饰位 bit0=Ctrl, bit1=Alt, bit2=Shift
+        // Keyboard: prepend modifiers first; modifier bits: bit0=Ctrl, bit1=Alt, bit2=Shift
         if (b.modifiers & 1) label += "Ctrl + ";
         if (b.modifiers & 2) label += "Alt + ";
         if (b.modifiers & 4) label += "Shift + ";
         wchar_t keyName[80]{};
+        // 虚拟键码 -> 扩展扫描码，供 GetKeyNameTextW 取本地化键名
+        // Virtual-key code -> extended scan code, for GetKeyNameTextW to fetch the localized key name
         const unsigned scan = MapVirtualKeyW(b.code, MAPVK_VK_TO_VSC_EX);
         const LONG lp = static_cast<LONG>(((scan & 0xFFu) << 16) | ((scan >> 8) ? (1u << 24) : 0u));
         if (GetKeyNameTextW(lp, keyName, static_cast<int>(std::size(keyName))) > 0) {
             label += WideToUtf8(keyName);
         } else {
+            // 取不到键名时退化为 VK_xx
+            // Fall back to VK_xx when the key name is unavailable
             label += "VK_" + std::to_string(b.code);
         }
     }
     return label.empty() ? raw : label;
 }
 
+// 按控件类型把当前值格式化为行内显示文本
+// Format the current value into the row's inline display text per control type
 std::string FormatItemValueText(const RegisteredItem& item) {
     switch (item.control_type) {
+        // 开关：本地化 ON/OFF
+        // Toggle: localized ON/OFF
         case CRIMSON_CONTROL_TOGGLE:
             return item.current_value.bool_val
                        ? I18nManager::Instance().GetText("cmm_val_on", "ON")
                        : I18nManager::Instance().GetText("cmm_val_off", "OFF");
+        // 下拉：取选项文案，下标越界时显示原始数值
+        // Dropdown: option text, raw index when out of range
         case CRIMSON_CONTROL_DROPDOWN:
         case CRIMSON_CONTROL_ENUM_BUTTON: {
             const int idx = item.current_value.int_val;
@@ -125,6 +165,8 @@ std::string FormatItemValueText(const RegisteredItem& item) {
             }
             return std::to_string(idx);
         }
+        // 滑杆/数字：整数用 %d，浮点默认 %.2f，可自定义格式串
+        // Slider/number: %d for integers, %.2f default for floats, optional custom format string
         case CRIMSON_CONTROL_SLIDER:
         case CRIMSON_CONTROL_NUMBER: {
             char buf[64]{};
@@ -138,48 +180,73 @@ std::string FormatItemValueText(const RegisteredItem& item) {
             }
             return buf;
         }
+        // 按钮：自定义文案，缺省为本地化“Run”
+        // Button: custom text, localized "Run" when empty
         case CRIMSON_CONTROL_BUTTON:
             return item.button_text.empty()
                        ? I18nManager::Instance().GetText("cmm_btn_trigger", "Run")
                        : item.button_text;
+        // 颜色：#RRGGBBAA
+        // Color: #RRGGBBAA
         case CRIMSON_CONTROL_COLOR: {
             char buf[32]{};
             const auto& c = item.current_value.color_val;
             std::snprintf(buf, sizeof(buf), "#%02X%02X%02X%02X", c.r, c.g, c.b, c.a);
             return buf;
         }
+        // 按键绑定：复用按键显示格式化
+        // Keybind: reuse keybind display formatting
         case CRIMSON_CONTROL_KEYBIND:
         case CRIMSON_CONTROL_GAMEPAD_BIND:
             return FormatKeybindDisplay(item.current_value.str_val);
+        // 文本：直接返回字符串
+        // Text: return the raw string
         case CRIMSON_CONTROL_TEXT:
         case CRIMSON_CONTROL_MULTILINE_TEXT:
             return item.current_value.str_val;
+        // 日期：空值时用默认占位
+        // Date: default placeholder when empty
         case CRIMSON_CONTROL_DATE:
             return item.current_value.str_val.empty() ? "2026-01-01" : item.current_value.str_val;
+        // 时间：空值时用默认占位
+        // Time: default placeholder when empty
         case CRIMSON_CONTROL_TIME:
             return item.current_value.str_val.empty() ? "12:00:00" : item.current_value.str_val;
+        // 长文本/自定义行：正文由详情页渲染，这里返回空
+        // Long text / custom row: body is rendered by the detail page, return empty here
         case CRIMSON_CONTROL_LONG_TEXT:
+        case CRIMSON_CONTROL_CUSTOM_ROW:
             return {};
     }
+    // 未覆盖的控件类型交给注册表默认格式化
+    // Control types not handled above defer to the registry's default formatter
     return ModRegistry::FormatItemValue(item);
 }
 
+// 重建两级导航的页签与行快照；langCode 用于按需加载本地化数据
+// Rebuild the tab and row snapshots of the two-level navigation; langCode drives lazy localized loading
 void UiModel::Rebuild(const std::string& langCode) {
     tabs.clear();
     rows.clear();
 
     auto& registry = ModRegistry::Instance();
     if (!inDetail) {
+        // 列表态：确保模组列表元信息已加载
+        // List view: ensure mod list metadata is loaded
         registry.EnsureModListInfoLoaded(langCode);
     }
 
     auto mods = registry.GetModsSnapshot();
+    // 没有任何已注册模组：退回列表态并复位焦点
+    // No registered mods: fall back to list view and reset focus
     if (mods.empty()) {
         inDetail = false;
         selectedRowIndex = 0;
         return;
     }
 
+    // 详情态下按 activeModId 查找当前模组下标
+    // In detail view, locate the current mod index by activeModId
     std::size_t activeIdx = SIZE_MAX;
     if (inDetail) {
         for (std::size_t i = 0; i < mods.size(); ++i) {
@@ -188,6 +255,8 @@ void UiModel::Rebuild(const std::string& langCode) {
                 break;
             }
         }
+        // 目标模组已不存在：退出详情态
+        // Target mod no longer exists: leave detail view
         if (activeIdx == SIZE_MAX) {
             inDetail = false;
             activeModId.clear();
@@ -196,11 +265,14 @@ void UiModel::Rebuild(const std::string& langCode) {
 
     if (!inDetail) {
         // Level 1：顶部页签栏显示“模组菜单”单一页签，下方列出已注册模组
+        // Level 1: the top tab bar shows a single "Mod Menu" tab, with all registered mods listed below
         TabItem rootTab;
         rootTab.display_title = I18nManager::Instance().GetText("cmm_tab_mod_menu", "Mod Menu");
         tabs.push_back(std::move(rootTab));
         activeTabIndex = 0;
 
+        // 每个模组一行：名称 + 描述，副标题为版本号与作者
+        // One row per mod: name + description, subtitle with version and author
         for (std::size_t mi = 0; mi < mods.size(); ++mi) {
             const auto& mod = mods[mi];
             DisplayRow row;
@@ -218,13 +290,18 @@ void UiModel::Rebuild(const std::string& langCode) {
             row.row_height = Layout::kRowHeight;
             rows.push_back(std::move(row));
         }
+        // 重建后把焦点修正到第一个可聚焦行
+        // After rebuild, move focus to the first focusable row
         EnsureValidFocus(1);
         return;
     }
 
     // Level 2：模组详情页 —— 按需请求页签列表与当前激活页签内容
+    // Level 2: mod detail page — lazily request the tab list and the active tab's content
     registry.EnsureModTabsLoaded(activeIdx, langCode);
     mods = registry.GetModsSnapshot();
+    // 快照期间模组列表变化导致下标失效：退出详情态
+    // Snapshot changed under us and the index is stale: leave detail view
     if (activeIdx >= mods.size()) {
         inDetail = false;
         return;
@@ -240,6 +317,8 @@ void UiModel::Rebuild(const std::string& langCode) {
     activeModName = !mod.mod_name.empty() ? mod.mod_name : mod.fallback_name;
     if (activeModName.empty()) activeModName = mod.mod_id;
 
+    // 详情页顶部页签一一对应模组的各 tab
+    // Detail-page tabs mirror the mod's tabs one to one
     for (std::size_t ti = 0; ti < mod.tabs.size(); ++ti) {
         const auto& tab = mod.tabs[ti];
         TabItem t;
@@ -254,6 +333,8 @@ void UiModel::Rebuild(const std::string& langCode) {
     if (activeTabIndex >= tabs.size()) activeTabIndex = 0;
 
     const auto& activeTab = mod.tabs[activeTabIndex];
+    // 首页 tab：单个长文本行展示标题与摘要
+    // Homepage tab: one long-text row with title and summary
     if (activeTab.is_homepage) {
         DisplayRow hrow;
         hrow.kind = RowKind::LongText;
@@ -268,19 +349,28 @@ void UiModel::Rebuild(const std::string& langCode) {
             meta += mod.mod_author;
         }
         hrow.desc_utf8 = meta.empty() ? mod.homepage.summary : (meta + "\n\n" + mod.homepage.summary);
+        // 估算换行数计算行高：显式换行 + 每 84 字符折一行
+        // Estimate row height from line count: explicit newlines plus one wrap per 84 chars
         int lines = 2;
         for (char c : hrow.desc_utf8) {
             if (c == '\n') ++lines;
         }
+        // 每行约 84 字符
+        // ~84 characters per row
         lines += static_cast<int>(hrow.desc_utf8.size() / 84u);
         hrow.row_height = std::clamp(64.0f + static_cast<float>(lines) * 26.0f, 120.0f, 520.0f);
         rows.push_back(std::move(hrow));
+        // 重建后把焦点修正到第一个可聚焦行
+        // After rebuild, move focus to the first focusable row
         EnsureValidFocus(1);
         return;
     }
 
+    // 依次展开各分节：先发分节标题行，再发该分节下的控件行
+    // Walk sections in order: emit the section header row, then each item row under it
     for (std::size_t si = 0; si < activeTab.sections.size(); ++si) {
         const auto& sec = activeTab.sections[si];
+        if (sec.hidden) continue;
         if (!sec.title.empty()) {
             DisplayRow srow;
             srow.kind = RowKind::Section;
@@ -295,6 +385,7 @@ void UiModel::Rebuild(const std::string& langCode) {
 
         for (std::size_t ii = 0; ii < sec.items.size(); ++ii) {
             const auto& item = sec.items[ii];
+            if (item.hidden) continue;
             DisplayRow row;
             row.mod_id = mod.mod_id;
             row.mod_index = activeIdx;
@@ -306,6 +397,8 @@ void UiModel::Rebuild(const std::string& langCode) {
             row.desc_utf8 = item.description;
             row.row_height = Layout::kRowHeight;
 
+            // 当前值与默认值逐类型比较，标记“已修改”
+            // Compare current vs default value per type to flag "modified"
             const auto& cur = item.current_value;
             const auto& def = item.default_value;
             if (cur.type == def.type) {
@@ -319,17 +412,23 @@ void UiModel::Rebuild(const std::string& langCode) {
                 }
             }
 
+            // 按控件类型决定行类型与高度
+            // Map control type to row kind and height
             switch (item.control_type) {
                 case CRIMSON_CONTROL_TOGGLE:      row.kind = RowKind::Toggle; break;
                 case CRIMSON_CONTROL_SLIDER:      row.kind = RowKind::Slider; break;
                 case CRIMSON_CONTROL_NUMBER:      row.kind = RowKind::Number; break;
                 case CRIMSON_CONTROL_DROPDOWN:    row.kind = RowKind::Dropdown; break;
-                case CRIMSON_CONTROL_ENUM_BUTTON: row.kind = RowKind::Dropdown; break; // 枚举独立显示，不再在行内嵌丑陋按钮
+                // 枚举独立显示，不再在行内嵌丑陋按钮
+                // Enums render as a standalone dropdown; no ugly inline button in the row
+                case CRIMSON_CONTROL_ENUM_BUTTON: row.kind = RowKind::Dropdown; break;
                 case CRIMSON_CONTROL_BUTTON:      row.kind = RowKind::Button; break;
                 case CRIMSON_CONTROL_KEYBIND:      row.kind = RowKind::Keybind; break;
                 case CRIMSON_CONTROL_GAMEPAD_BIND: row.kind = RowKind::GamepadBind; break;
                 case CRIMSON_CONTROL_TEXT: {
                     row.kind = RowKind::Text;
+                    // 超过 128 字符、含换行或正在多行编辑时升级为多行高度
+                    // Upgrade to multiline height when over 128 chars, containing a newline, or being edited multiline
                     const bool hasNewline = item.current_value.str_val.find('\n') != std::string::npos;
                     const bool isBeingEditedMultiline = isEditingText && editingMultiline &&
                                                         editingRowIndex == rows.size();
@@ -349,6 +448,8 @@ void UiModel::Rebuild(const std::string& langCode) {
                 case CRIMSON_CONTROL_COLOR:       row.kind = RowKind::ColorHeader; break;
                 case CRIMSON_CONTROL_LONG_TEXT: {
                     row.kind = RowKind::LongText;
+                    // 长文本同样按换行数估算高度
+                    // Long text also estimates height from line count
                     int lines = 2;
                     for (char c : row.desc_utf8) {
                         if (c == '\n') ++lines;
@@ -357,14 +458,24 @@ void UiModel::Rebuild(const std::string& langCode) {
                     row.row_height = std::clamp(48.0f + static_cast<float>(lines) * 26.0f, 96.0f, 360.0f);
                     break;
                 }
+                // 自定义行：高度取控件声明值并夹紧到 [24, 600]
+                // Custom row: height from the item's declared value, clamped to [24, 600]
+                case CRIMSON_CONTROL_CUSTOM_ROW:
+                    row.kind = RowKind::CustomRow;
+                    row.row_height = std::clamp(item.custom_height, 24.0f, 600.0f);
+                    break;
             }
 
+            // 颜色控件：展开时追加 R/G/B/A 通道行与 Hex 行
+            // Color control: when expanded, append R/G/B/A channel rows plus a hex row
             const std::string colorKey = mod.mod_id + ":" + item.key;
             const bool colorExpanded = (row.kind == RowKind::ColorHeader) && expandedColors.contains(colorKey);
             row.expanded = colorExpanded;
             rows.push_back(row);
 
             if (colorExpanded) {
+                // 通道行的 i18n 键与回退文案（R/G/B/A）
+                // i18n keys and fallback labels for the channel rows (R/G/B/A)
                 static constexpr const char* kChKeys[4]      = { "cmm_color_r", "cmm_color_g", "cmm_color_b", "cmm_color_a" };
                 static constexpr const char* kChFallbacks[4] = { "  Red (R)", "  Green (G)", "  Blue (B)", "  Alpha (A)" };
                 for (std::uint8_t ch = 0; ch < 4; ++ch) {
@@ -397,9 +508,13 @@ void UiModel::Rebuild(const std::string& langCode) {
             }
         }
     }
+    // 重建完成：把焦点修正到合法的可聚焦行
+    // Rebuild finished: move focus to a valid focusable row
     EnsureValidFocus(1);
 }
 
+// 把 selectedRowIndex 修正到最近的可聚焦行；preferDir 决定优先搜索方向（+1 向下，-1 向上）
+// Move selectedRowIndex to the nearest focusable row; preferDir picks the search direction (+1 down, -1 up)
 void UiModel::EnsureValidFocus(int preferDir) {
     if (rows.empty()) {
         selectedRowIndex = 0;
@@ -408,6 +523,8 @@ void UiModel::EnsureValidFocus(int preferDir) {
     if (selectedRowIndex >= rows.size()) selectedRowIndex = rows.size() - 1;
     if (rows[selectedRowIndex].IsFocusable()) return;
 
+    // 按 preferDir 方向寻找最近的可聚焦行
+    // Scan in the preferDir direction for the nearest focusable row
     const int step = preferDir >= 0 ? 1 : -1;
     for (int i = static_cast<int>(selectedRowIndex) + step; i >= 0 && i < static_cast<int>(rows.size()); i += step) {
         if (rows[static_cast<std::size_t>(i)].IsFocusable()) {
@@ -423,6 +540,8 @@ void UiModel::EnsureValidFocus(int preferDir) {
     }
 }
 
+// 计算让焦点行进入可视区所需的滚动偏移，并夹紧到 [0, maxScroll]
+// Compute the scroll offset that brings the focused row into view, clamped to [0, maxScroll]
 void UiModel::ScrollFocusIntoView() {
     if (selectedRowIndex >= rows.size()) return;
     float top = 0.0f;
@@ -431,6 +550,7 @@ void UiModel::ScrollFocusIntoView() {
     }
     const float bottom = top + rows[selectedRowIndex].row_height;
     // 对齐游戏 focus-scroll-mode="follow"：留出 1 行舒适边距，不贴边截断
+    // Match the game's focus-scroll-mode="follow": keep a one-row comfort margin instead of flush truncation
     constexpr float kMargin = Layout::kRowHeight + Layout::kRowGap;
     const float listH = std::max(100.0f, visibleListHeight);
     if (top - kMargin < targetScrollOffset) {
@@ -442,6 +562,8 @@ void UiModel::ScrollFocusIntoView() {
     targetScrollOffset = std::clamp(targetScrollOffset, 0.0f, maxScroll);
 }
 
+// 设置状态横幅文本，3 秒后自动过期
+// Set the status banner text; it expires automatically after 3 seconds
 void UiModel::SetStatusBanner(const std::string& text) {
     statusBanner = text;
     statusBannerExpireTick = GetTickCount64() + 3000;

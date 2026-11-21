@@ -1,3 +1,5 @@
+// 覆盖层图集资源加载与绘制：用 WIC 把 PNG 资源解码为 D2D 位图，并提供图集区域、平铺、染色与进度条绘制
+// Overlay atlas loading and drawing: decode PNG resources to D2D bitmaps via WIC, plus atlas-region, tiled, tinted and gauge drawing
 #include "cmm_overlay_assets.h"
 #include "../resources/cmm_resource_ids.h"
 #include "../core/cmm_log.h"
@@ -10,6 +12,8 @@ namespace cmm {
 
 namespace {
 
+// 安全释放 COM 指针并置空
+// Safely release a COM pointer and null it out
 template <typename T>
 void SafeRelease(T** pp) {
     if (pp && *pp) {
@@ -20,11 +24,15 @@ void SafeRelease(T** pp) {
 
 } // namespace
 
+// 单例访问
+// Singleton accessor
 OverlayAssets& OverlayAssets::Instance() {
     static OverlayAssets s_instance;
     return s_instance;
 }
 
+// 从模块 RCDATA 资源加载图片并解码为 D2D 位图（WIC 管线：内存流、解码器、32bppPBGRA 转换、D2D 位图）
+// Load an image from a module RCDATA resource and decode it to a D2D bitmap (WIC pipeline: memory stream, decoder, 32bppPBGRA convert, D2D bitmap)
 ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODULE module, int resourceId) {
     if (!dc) {
         LogWarn("LoadBitmapFromResource: dc is null");
@@ -36,6 +44,8 @@ ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODUL
     }
 
     HMODULE mod = module;
+    // 未显式传入模块时，解析出包含本代码的模块（UNCHANGED_REFCOUNT 不增加引用计数）
+    // When no module is passed, resolve the module containing this code (UNCHANGED_REFCOUNT does not AddRef)
     if (!mod) {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -44,18 +54,24 @@ ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODUL
         );
     }
 
+    // 在模块中查找 RCDATA 资源
+    // Find the RCDATA resource inside the module
     const HRSRC hRes = FindResourceW(mod, MAKEINTRESOURCEW(resourceId), RT_RCDATA);
     if (!hRes) {
         LogWarn("FindResourceW failed for resource %d (mod=0x%p, err=%lu)", resourceId, mod, GetLastError());
         return nullptr;
     }
 
+    // 加载资源到内存
+    // Load the resource into memory
     const HGLOBAL hLoaded = LoadResource(mod, hRes);
     if (!hLoaded) {
         LogWarn("LoadResource failed for resource %d (err=%lu)", resourceId, GetLastError());
         return nullptr;
     }
 
+    // 取资源大小与锁定后的数据指针
+    // Get the resource size and the locked data pointer
     const DWORD size = SizeofResource(mod, hRes);
     const void* pData = LockResource(hLoaded);
     if (!pData || size == 0) {
@@ -63,6 +79,8 @@ ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODUL
         return nullptr;
     }
 
+    // 用 WIC 内存流包装资源字节
+    // Wrap the resource bytes in a WIC memory stream
     IWICStream* stream = nullptr;
     HRESULT hr = m_wicFactory->CreateStream(&stream);
     if (FAILED(hr) || !stream) {
@@ -77,6 +95,8 @@ ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODUL
         return nullptr;
     }
 
+    // 从流创建位图解码器
+    // Create a bitmap decoder from the stream
     IWICBitmapDecoder* decoder = nullptr;
     hr = m_wicFactory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
     SafeRelease(&stream);
@@ -85,6 +105,8 @@ ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODUL
         return nullptr;
     }
 
+    // 取第 0 帧（PNG 只有一帧）
+    // Get frame 0 (a PNG has a single frame)
     IWICBitmapFrameDecode* frame = nullptr;
     hr = decoder->GetFrame(0, &frame);
     SafeRelease(&decoder);
@@ -93,6 +115,8 @@ ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODUL
         return nullptr;
     }
 
+    // 创建格式转换器，统一转成 D2D 要求的预乘 alpha 格式
+    // Create a format converter to the premultiplied-alpha format D2D requires
     IWICFormatConverter* converter = nullptr;
     hr = m_wicFactory->CreateFormatConverter(&converter);
     if (FAILED(hr) || !converter) {
@@ -101,6 +125,8 @@ ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODUL
         return nullptr;
     }
 
+    // 转换为 32bppPBGRA（D2D 位图要求的预乘格式）
+    // Convert to 32bppPBGRA (the premultiplied format D2D bitmaps require)
     hr = converter->Initialize(
         frame,
         GUID_WICPixelFormat32bppPBGRA,
@@ -116,6 +142,8 @@ ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODUL
         return nullptr;
     }
 
+    // 由 WIC 位图创建 D2D 位图
+    // Create the D2D bitmap from the WIC bitmap
     ID2D1Bitmap* bitmap = nullptr;
     hr = dc->CreateBitmapFromWicBitmap(converter, nullptr, &bitmap);
     SafeRelease(&converter);
@@ -128,11 +156,17 @@ ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODUL
     return bitmap;
 }
 
+// 加载全部图集位图与预裁剪平铺画刷
+// Load all atlas bitmaps and pre-cropped tile brushes
 bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
     if (!dc) return false;
 
+    // 先释放旧资源，保证重复调用安全
+    // Release previous resources first so repeated calls are safe
     ReleaseResources();
 
+    // 首次调用时创建 WIC 工厂
+    // Create the WIC factory on first use
     if (!m_wicFactory) {
         HRESULT hr = CoCreateInstance(
             CLSID_WICImagingFactory,
@@ -147,6 +181,8 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
     }
 
     HMODULE mod = module;
+    // 未显式传入模块时，解析出包含本代码的模块
+    // When no module is passed, resolve the module containing this code
     if (!mod) {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -155,6 +191,8 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
         );
     }
 
+    // 13 个图集资源 ID，顺序必须与 AtlasId 枚举一致（下方 static_assert 校验）
+    // 13 atlas resource IDs; the order must match the AtlasId enum (checked by the static_assert below)
     const int resIds[] = {
         IDR_TEX_COMMON_BG_00,
         IDR_TEX_KEYGUIDE_00,
@@ -171,8 +209,12 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
         IDR_TEX_INK_ROW
     };
 
+    // 编译期校验：资源数组数量与 AtlasId::Count 一致
+    // Compile-time check: resource array size matches AtlasId::Count
     static_assert(sizeof(resIds) / sizeof(resIds[0]) == static_cast<std::size_t>(AtlasId::Count));
 
+    // 依次解码每个图集位图
+    // Decode each atlas bitmap in turn
     for (std::size_t i = 0; i < m_atlases.size(); ++i) {
         m_atlases[i] = LoadBitmapFromResource(dc, mod, resIds[i]);
         if (!m_atlases[i]) {
@@ -181,8 +223,11 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
     }
 
     // 预裁剪平铺小图块（噪点 / 斜纹 / 预乘材质），供 DrawTiled 使用
+    // Pre-crop tiled tile bitmaps (noise / diagonal / premultiplied materials) for DrawTiled
     // 前 3 个：原样平铺（1 CSS px = 1 纹理 px）
+    // First 3: tiled 1:1 (1 CSS px = 1 texture px)
     // 后 3 个：预乘 tile（CPU multiply），256 噪点在 CSS 中平铺 128px（.common-decoline-noise 128px），故 scale 0.5
+    // Last 3: premultiplied tiles (CPU-side multiply); the 256px noise is tiled at 128px in CSS (.common-decoline-noise 128px), hence scale 0.5
     const SpriteId tileIds[kTileSlotCount] = {
         SpriteId::Pattern_Noise01,
         SpriteId::Pattern_Diagonal01Alpha,

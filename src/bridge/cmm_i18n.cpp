@@ -1,3 +1,5 @@
+// Crimson Mod Menu 内置国际化（i18n）实现：语言代码规范化、系统语言解析与内置多语言文案表
+// Crimson Mod Menu built-in i18n implementation: language-code normalization, system-locale resolution, and the built-in localization table
 #include "cmm_i18n.h"
 
 #include <windows.h>
@@ -6,8 +8,12 @@
 #include <cctype>
 
 namespace cmm {
+// 匿名命名空间：仅本编译单元可见的内部数据与工具
+// Anonymous namespace: internal data and helpers visible only in this translation unit
 namespace {
 
+// 规范化语言代码：去掉首尾空白、'_' 转 '-'、ASCII 转小写
+// Normalize a language code: trim blanks, map '_' to '-', lowercase ASCII
 std::string NormalizeLang(std::string_view code) {
     while (!code.empty() && (code.front() == ' ' || code.front() == '\t')) code.remove_prefix(1);
     while (!code.empty() && (code.back() == ' ' || code.back() == '\t')) code.remove_suffix(1);
@@ -19,6 +25,8 @@ std::string NormalizeLang(std::string_view code) {
     return out;
 }
 
+// 菜单可选的 16 种语言（含 Auto）：code 为规范代码，native_name 为母语名称
+// The 16 selectable languages (including Auto): code is the canonical code, native_name the endonym
 constexpr std::array<LanguageDescriptor, 16> kSupportedLanguages = {{
     { "Auto",   "Auto" },
     { "zho-cn", "简体中文" },
@@ -38,18 +46,23 @@ constexpr std::array<LanguageDescriptor, 16> kSupportedLanguages = {{
     { "ara",    "العربية" }
 }};
 
-// 游戏支持的全部 15 种语言代码（顺序与表格列一一对应）
+// 游戏支持的全部 15 种语言代码（顺序与 kBuiltinRows 各行的语言列一一对应）
+// All 15 language codes supported by the game (order matches the per-language columns of kBuiltinRows)
 constexpr std::array<const char*, 15> kGameLangs = {
     "eng", "zho-cn", "zho-tw", "kor", "jpn",
     "ger", "fre", "spa-es", "spa-mx", "por-br",
     "rus", "ita", "pol", "tur", "ara"
 };
 
+// 一行内置文案：key + 按 kGameLangs 顺序排列的 15 种语言文本（第 0 列同时用作 "default"）
+// One built-in string row: key + 15 texts ordered like kGameLangs (column 0 doubles as "default")
 struct BuiltinL10nRow {
     const char* key;
     std::array<const char*, 15> texts;
 };
 
+// 内置多语言文案总表：菜单 UI 用到的全部键
+// Master table of built-in localized strings for every key used by the menu UI
 constexpr BuiltinL10nRow kBuiltinRows[] = {
     {
         "cmm_tab_mod_menu",
@@ -353,14 +366,21 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
     }
 };
 
-} // namespace
+} // namespace 匿名命名空间结束
+// anonymous namespace end
 
+// 返回全部可选语言的描述表
+// Return the table of all selectable language descriptors
 const std::array<LanguageDescriptor, 16>& I18nManager::GetSupportedLanguages() {
     return kSupportedLanguages;
 }
 
+// 把语言代码/别名/母语名映射为 kSupportedLanguages 的下标（无法识别时返回 0 = Auto）
+// Map a language code/alias/native name to an index into kSupportedLanguages (unrecognized -> 0 = Auto)
 int I18nManager::FindLanguageOptionIndex(std::string_view codeOrName) {
     const std::string norm = NormalizeLang(codeOrName);
+    // 依次匹配各种别名：auto、ISO 639-1/2、BCP-35、英文全称等
+    // Match aliases in turn: auto, ISO 639-1/2 codes, BCP-35 tags, English full names
     if (norm.empty() || norm == "auto" || norm == "automatic" || norm == "default" || norm == "system") return 0;
     if (norm == "zh" || norm == "zh-cn" || norm == "zh-hans" || norm == "zh-sg" || norm == "zho-cn" || norm == "simplifiedchinese") return 1;
     if (norm == "zh-tw" || norm == "zh-hk" || norm == "zh-mo" || norm == "zh-hant" || norm == "zho-tw" || norm == "traditionalchinese") return 2;
@@ -378,6 +398,8 @@ int I18nManager::FindLanguageOptionIndex(std::string_view codeOrName) {
     if (norm == "tr" || norm == "tr-tr" || norm == "tur" || norm == "turkish") return 14;
     if (norm == "ar" || norm == "ar-sa" || norm == "ara" || norm == "arabic") return 15;
 
+    // 也允许直接传入 "Auto" 的某个本地化显示名
+    // Also accept a localized display name of "Auto" itself
     for (const auto& row : kBuiltinRows) {
         if (std::strcmp(row.key, "cmm_lang_auto") == 0) {
             for (const char* t : row.texts) {
@@ -387,6 +409,8 @@ int I18nManager::FindLanguageOptionIndex(std::string_view codeOrName) {
         }
     }
 
+    // 最后按规范代码或母语名精确匹配
+    // Finally match exactly by canonical code or native name
     for (std::size_t i = 0; i < kSupportedLanguages.size(); ++i) {
         if (norm == NormalizeLang(kSupportedLanguages[i].code) || codeOrName == kSupportedLanguages[i].native_name) {
             return static_cast<int>(i);
@@ -395,16 +419,24 @@ int I18nManager::FindLanguageOptionIndex(std::string_view codeOrName) {
     return 0;
 }
 
+// 按代码/名称查找语言描述符（内部委托给 FindLanguageOptionIndex）
+// Look up a language descriptor by code/name (delegates to FindLanguageOptionIndex)
 const LanguageDescriptor& I18nManager::FindLanguageDescriptor(std::string_view codeOrName) {
     return kSupportedLanguages[static_cast<std::size_t>(FindLanguageOptionIndex(codeOrName))];
 }
 
+// 把任意输入规范化为标准语言代码（如 en -> eng）
+// Canonicalize any input into a standard language code (e.g. en -> eng)
 std::string I18nManager::CanonicalizeLanguageCode(std::string_view codeOrName) {
     return kSupportedLanguages[static_cast<std::size_t>(FindLanguageOptionIndex(codeOrName))].code;
 }
 
+// 读取用户默认系统区域名，并映射为游戏支持的语言代码
+// Read the user's default locale name and map it to a supported game language code
 std::string I18nManager::ResolveSystemLanguageCode() {
     std::array<wchar_t, LOCALE_NAME_MAX_LENGTH> locale{};
+    // 获取系统区域名失败时默认英语
+    // Default to English when the system locale name cannot be obtained
     if (GetUserDefaultLocaleName(locale.data(), static_cast<int>(locale.size())) <= 0) {
         return "eng";
     }
@@ -412,6 +444,8 @@ std::string I18nManager::ResolveSystemLanguageCode() {
     for (const wchar_t* p = locale.data(); *p; ++p) {
         loc.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p <= 0x7f ? *p : 0))));
     }
+    // 按前缀归类到游戏支持的 15 种语言之一
+    // Classify by prefix into one of the 15 supported game languages
     if (loc.starts_with("zh-hant") || loc.starts_with("zh-tw") || loc.starts_with("zh-hk") || loc.starts_with("zh-mo")) return "zho-tw";
     if (loc.starts_with("zh")) return "zho-cn";
     if (loc.starts_with("ko")) return "kor";
@@ -426,14 +460,20 @@ std::string I18nManager::ResolveSystemLanguageCode() {
     if (loc.starts_with("pl")) return "pol";
     if (loc.starts_with("tr")) return "tur";
     if (loc.starts_with("ar")) return "ara";
+    // 不支持的区域一律回退英语
+    // Unsupported locales fall back to English
     return "eng";
 }
 
+// 单例访问
+// Singleton access
 I18nManager& I18nManager::Instance() {
     static I18nManager s_instance;
     return s_instance;
 }
 
+// 构造时以系统语言初始化游戏语言与生效语言，并载入内置文案表
+// On construction, initialize game/active language from the system locale and load the built-in string table
 I18nManager::I18nManager() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_game_lang = ResolveSystemLanguageCode();
@@ -441,6 +481,8 @@ I18nManager::I18nManager() {
     EnsureBuiltinLocked();
 }
 
+// 把 kBuiltinRows 载入 m_table：第 0 列作为 "default"，其余按 kGameLangs 作为键
+// Load kBuiltinRows into m_table: column 0 becomes "default", the rest are keyed by kGameLangs
 void I18nManager::EnsureBuiltinLocked() {
     if (m_builtin_loaded) return;
     m_table.clear();
@@ -454,6 +496,8 @@ void I18nManager::EnsureBuiltinLocked() {
     m_builtin_loaded = true;
 }
 
+// 设置游戏语言（传空则跟随系统）；未手动覆盖时同步更新生效语言
+// Set the game language (empty = follow the system); syncs the active language unless manually overridden
 void I18nManager::SetActiveLanguage(std::string_view lang_code) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_game_lang = lang_code.empty() ? ResolveSystemLanguageCode() : CanonicalizeLanguageCode(lang_code);
@@ -463,6 +507,8 @@ void I18nManager::SetActiveLanguage(std::string_view lang_code) {
     }
 }
 
+// 手动覆盖生效语言；"Auto" 表示取消覆盖、恢复跟随游戏语言
+// Manually override the active language; "Auto" clears the override and follows the game language again
 void I18nManager::SetManualLanguageOverride(std::string_view lang_code) {
     std::lock_guard<std::mutex> lock(m_mutex);
     const std::string canon = CanonicalizeLanguageCode(lang_code);
@@ -475,11 +521,15 @@ void I18nManager::SetManualLanguageOverride(std::string_view lang_code) {
     }
 }
 
+// 返回当前生效的语言代码
+// Return the currently active language code
 std::string I18nManager::GetActiveLanguage() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_active_lang;
 }
 
+// 按 key 取当前生效语言的文案；缺失时依次回退 "default" 和调用方给的 fallback
+// Get the text for key in the active language; falls back to "default", then to the caller's fallback
 std::string I18nManager::GetText(std::string_view key, const char* fallback) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_table.find(std::string(key));
@@ -495,6 +545,8 @@ std::string I18nManager::GetText(std::string_view key, const char* fallback) con
     return fallback ? std::string(fallback) : std::string();
 }
 
+// 按指定语言取文案（空或 "Auto" 表示当前生效语言）；缺失时回退 "default"/fallback
+// Get the text for key in the given language (empty or "Auto" = active language); falls back to "default"/fallback
 std::string I18nManager::GetTextForLanguage(std::string_view lang_code, std::string_view key, const char* fallback) const {
     const std::string canon = lang_code.empty() ? std::string() : CanonicalizeLanguageCode(lang_code);
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -512,6 +564,8 @@ std::string I18nManager::GetTextForLanguage(std::string_view lang_code, std::str
     return fallback ? std::string(fallback) : std::string();
 }
 
+// 查找 key 的文案并返回内部指针；不存在时返回 nullptr
+// Look up key's text and return an internal pointer; nullptr when missing
 const char* I18nManager::FindText(std::string_view key) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_table.find(std::string(key));
@@ -527,9 +581,12 @@ const char* I18nManager::FindText(std::string_view key) const {
     return nullptr;
 }
 
+// FindText 的便捷封装：结果为空时返回 fallback
+// Convenience wrapper around FindText: returns fallback when the result is empty
 const char* I18nManager::FindTextOr(std::string_view key, const char* fallback) const {
     const char* found = FindText(key);
     return (found && found[0]) ? found : fallback;
 }
 
-} // namespace cmm
+} // namespace cmm 命名空间结束
+// end of namespace cmm

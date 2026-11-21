@@ -1,3 +1,5 @@
+// Crimson Mod Menu 覆盖层 UI 控件渲染实现：暗色背景、页签栏、设置列表/详情面板、键位提示条、鼠标光标等控件的 Direct2D 绘制
+// Crimson Mod Menu overlay UI widget rendering: Direct2D drawing of the dark backdrop, tab bar, setting list / details panel, keyguide bar, mouse cursor and other widgets
 #include "cmm_ui_widgets.h"
 #include "../cmm_key_icons.h"
 #include "../cmm_overlay_assets.h"
@@ -10,9 +12,16 @@
 #include <utility>
 #include <vector>
 
+// cmm::ui 命名空间：覆盖层 UI 的模型、布局与控件渲染
+// cmm::ui namespace: overlay UI model, layout and widget rendering
 namespace cmm::ui {
 namespace {
 
+// 匿名命名空间：内部绘制辅助函数（不对外暴露）
+// Anonymous namespace: internal drawing helpers (not exported)
+
+// 绘制左右箭头图标：禁用态用禁用色，聚焦/悬停用金色，否则用白色
+// Draws a left/right arrow icon: disabled color when disabled, gold when focused/hovered, white otherwise
 void DrawArrow(const RenderContext& ctx, SpriteId id, const D2D1_RECT_F& r,
                bool focused, bool hovered, bool disabled) {
     ID2D1Brush* tint = disabled
@@ -22,15 +31,19 @@ void DrawArrow(const RenderContext& ctx, SpriteId id, const D2D1_RECT_F& r,
     OverlayAssets::Instance().DrawSpriteTinted(ctx.dc, id, r, tint);
 }
 
+// 绘制分页圆点（Toggle 开关 / Dropdown 选项）：激活点放大且为白色，其余为灰色
+// Draws pagination dots (toggle / dropdown): the active dot is larger and white, the rest are gray
 void DrawPaginationDots(const RenderContext& ctx, float centerX, float dotY,
                         std::size_t count, int activeIndex) {
     if (count < 2u || !ctx.theme->White() || !ctx.theme->DotGray()) return;
-    const float span = 9.0f; // selection.css: 3px/5px 圆点 + margin 0 2px
+    const float span = 9.0f; // selection.css: 3px/5px 圆点间距 + margin 0 2px
+    // selection.css: 3px/5px dot pitch + margin 0 2px
     const float totalW = static_cast<float>(count - 1) * span;
     const float startX = centerX - totalW * 0.5f;
     for (std::size_t i = 0; i < count; ++i) {
         const bool active = (static_cast<int>(i) == activeIndex);
-        const float r = active ? 2.5f : 1.5f; // selection.css: 5px active / 3px inactive + 1px #000 border
+        const float r = active ? 2.5f : 1.5f; // selection.css: 5px active / 3px inactive 圆点 + 1px #000 描边
+        // selection.css: 5px active / 3px inactive dots with a 1px #000 border
         const D2D1_POINT_2F pt = D2D1::Point2F(startX + static_cast<float>(i) * span, dotY);
         if (ctx.theme->PureBlack()) {
             ctx.dc->FillEllipse(D2D1::Ellipse(pt, r + 1.0f, r + 1.0f), ctx.theme->PureBlack());
@@ -39,6 +52,8 @@ void DrawPaginationDots(const RenderContext& ctx, float centerX, float dotY,
     }
 }
 
+// 按目标高度等比缩放绘制图集中的按键图标，可选通过 outWidth 返回实际绘制宽度
+// Draws a key icon from an atlas scaled to the target height (aspect preserved), optionally returning the drawn width via outWidth
 void DrawKeyIconFitted(ID2D1RenderTarget* dc, AtlasId atlas, const D2D1_RECT_F& src,
                        float left, float centerY, float targetH, float opacity, float* outWidth) {
     const float srcW = std::max(1.0f, src.right - src.left);
@@ -50,6 +65,8 @@ void DrawKeyIconFitted(ID2D1RenderTarget* dc, AtlasId atlas, const D2D1_RECT_F& 
     if (outWidth) *outWidth = drawW;
 }
 
+// 绘制键位绑定图标组（键盘修饰键+主键 或 手柄位掩码）；录制中显示"请按下…"提示，未绑定时显示 Unbound
+// Draws the keybind icon group (keyboard modifiers + main key, or gamepad bitmask); shows a "listening" hint while capturing, "Unbound" when empty
 void DrawKeybindIcons(const RenderContext& ctx, const std::string& rawBinding,
                       const D2D1_RECT_F& area, bool capturing) {
     if (capturing) {
@@ -111,18 +128,25 @@ void DrawKeybindIcons(const RenderContext& ctx, const std::string& rawBinding,
     }
 }
 
+// 绘制设置行背景：水墨底纹 + 斜纹材质带 + 悬停态动画叠加 + 聚焦态金色外框 + 只读行变暗
+// Draws the setting-row background: ink base texture + diagonal tile band + hover animation overlay + focused gold frame + read-only dimming
 void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool focused, bool hovered) {
     auto& assets = OverlayAssets::Instance();
 
-    // [GameCSS] settingsview.css:74-77 #SliderBackBg (opacity:0.6 #252423) + .setting-slider-list-back-color (opacity:1.0 diagonal_03_1 × #3f3b36)
+    // [GameCSS] settingsview.css:74-77 #SliderBackBg (opacity:0.6 #252423) + .setting-slider-list-back-color (opacity:1.0 diagonal_03_1 × #3f3b36) 行/滑条背景配色
+    // [GameCSS] settingsview.css:74-77 #SliderBackBg (opacity:0.6 #252423) + .setting-slider-list-back-color (opacity:1.0 diagonal_03_1 × #3f3b36) — row/slider background colors
     // 1. 水墨底纹（tex_ink_row.png：#252423 底板）
+    // 1. Ink row base texture (tex_ink_row.png: #252423 base plate)
     assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, row.bounds, 1.0f);
 
     // 2. 设置行斜纹材质带（settingsview.css:76-77：60px diagonal_03_1 × #3f3b36，左侧实色 0.85 -> 右侧淡出，形成清晰深炭灰行条）
+    // 2. Diagonal texture band on the setting row (settingsview.css:76-77: 60px diagonal_03_1 × #3f3b36, solid 0.85 on the left fading out to the right, forming a clear dark-charcoal row strip)
     assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.85f);
 
     // 3. 悬停态斜纹叠加（itemlist.css @keyframes hover-list-item-bg 0.15s:
+    // 3. Hover-state diagonal overlay (itemlist.css @keyframes hover-list-item-bg 0.15s:
     //    0%{opacity:0;scale-y:0.95;bg-pos:0 10px} -> 50%{scale-y:0.985} -> 75%{scale-y:0.995} -> 100%{opacity:1;scale-y:1;bg-pos:0 0}）
+    //    0%{opacity:0;scale-y:0.95;bg-pos:0 10px} -> 50%{scale-y:0.985} -> 75%{scale-y:0.995} -> 100%{opacity:1;scale-y:1;bg-pos:0 0})
     if (hovered) {
         const float t = ctx.hoverAlpha;
         float scaleY = 1.0f;
@@ -145,6 +169,7 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
     }
 
     // 4. 聚焦态（对齐 settingsview.html + itemlist.css:37 .color-long-bg：#eed6a6 向右 635.6px 渐隐，无 diagonal_02 叠加 + #f9d598 圆角外框）
+    // 4. Focused state (aligned with settingsview.html + itemlist.css:37 .color-long-bg: #eed6a6 fading right over 635.6px, no diagonal_02 overlay + #f9d598 rounded frame)
     if (focused) {
         const float borderIn = std::max(0.45f, ctx.focusLineAlpha);
         const D2D1_RECT_F inner = D2D1::RectF(std::floor(row.bounds.left) + 3.0f, std::floor(row.bounds.top) + 3.0f,
@@ -160,6 +185,7 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
         }
 
         // #f9d598 实线外框（border-radius: 3px，3px 锐利线宽）
+        // #f9d598 solid outer frame (border-radius: 3px, sharp 3px line width)
         const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 1.5f, std::floor(row.bounds.top) + 1.5f,
                                                    std::floor(row.bounds.right) - 1.5f, std::floor(row.bounds.bottom) - 1.5f);
         const D2D1_ROUNDED_RECT rounded = D2D1::RoundedRect(borderRect, 3.0f, 3.0f);
@@ -176,11 +202,14 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
     }
 }
 
+// 渲染文本/数值编辑框：非编辑态显示值文本；编辑态绘制选区高亮、IME 组合串下划线、精确光标与闪烁插入符
+// Renders a text/number edit box: shows the value text when not editing; while editing draws selection highlight, IME composition underline, exact caret and blinking insert cursor
 void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow& row, bool focused) {
     const bool editing = ctx.model->isEditingText && (ctx.model->editingRowIndex == index);
     const bool multiline = row.is_multiline_text || (editing && ctx.model->editingMultiline);
 
     // 严格对齐 cdcommon.css .builtin_editbox.noborder-editbox：无背景框（#18181800）、无边框（#18181800）
+    // Strictly aligned with cdcommon.css .builtin_editbox.noborder-editbox: transparent background (#18181800) and no border (#18181800)
     const float ebLeft = std::floor(row.controlBounds.left + 20.0f);
     const float ebRight = std::floor(row.controlBounds.right - 24.0f);
     const float ebTop = std::floor(row.bounds.top + (multiline ? 8.0f : 4.0f));
@@ -208,10 +237,12 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
     }
 
     // 编辑态：无边框无背景，仅在底部绘制一条 1px 淡金下划线提示输入焦点
+    // Editing state: no border and no background; only a 1px pale-gold underline at the bottom marks the input focus
     ctx.theme->DrawHorizontalFadeLine(ctx.dc, ebLeft + 16.0f, ebBottom - 4.0f, (ebRight - ebLeft) - 32.0f, 1.0f,
                                       D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.70f));
 
     // 编辑态左对齐文本以便精确计算光标/选区位置
+    // Left-align text while editing so caret/selection positions can be computed precisely
     IDWriteTextFormat* editFmt = multiline ? ctx.theme->FormatEditMultiline() : ctx.theme->FormatValueLeft();
     if (!editFmt) editFmt = fmt;
 
@@ -234,6 +265,7 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
     }
 
     // 1. 选区高亮（Shift+方向键 / Ctrl+A）
+    // 1. Selection highlight (Shift+arrows / Ctrl+A)
     if (layout && selAnchor != caretByte && wComp.empty() && ctx.theme->EditSelection()) {
         const std::size_t s0Byte = std::min(selAnchor, caretByte);
         const std::size_t s1Byte = std::max(selAnchor, caretByte);
@@ -254,6 +286,7 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
     }
 
     // 2. 绘制文本正文（带游戏 2px 阴影）
+    // 2. Draw the text body (with the game's 2px shadow)
     if (layout && ctx.theme->White()) {
         if (ctx.theme->Shadow()) {
             ctx.dc->DrawTextLayout(D2D1::Point2F(tr.left + 2.0f, tr.top + 2.0f), layout, ctx.theme->Shadow());
@@ -264,6 +297,7 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
     }
 
     // 3. IME 组合串下划线与精确光标位置计算
+    // 3. IME composition string underline and exact caret position computation
     float caretX = tr.left;
     float caretTop = tr.top + (multiline ? 2.0f : 10.0f);
     float caretH = multiline ? 18.0f : 22.0f;
@@ -301,12 +335,14 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
     }
 
     // 4. 通知窗口线程更新系统 IME 候选窗到当前光标正下方
+    // 4. Notifies the window thread to move the system IME candidate window right below the current caret
     OverlayInput::Instance().SetImeCaretClientPos(
         ctx.viewport.VirtualToClientX(caretX),
         ctx.viewport.VirtualToClientY(caretTop),
         static_cast<int>(std::lround(caretH * ctx.viewport.scale)));
 
     // 5. 闪烁光标（对齐 cdcommon.css .builtin_text_caret: #f19408）
+    // 5. Blinking caret (aligned with cdcommon.css .builtin_text_caret: #f19408)
     if ((GetTickCount64() / 450) % 2 == 0) {
         ID2D1Brush* caretBrush = ctx.theme->Orange() ? static_cast<ID2D1Brush*>(ctx.theme->Orange())
                                                      : static_cast<ID2D1Brush*>(ctx.theme->White());
@@ -319,11 +355,15 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
     ctx.dc->PopAxisAlignedClip();
 }
 
+// 渲染单个设置行：分节标题 / 长文本说明块 / 普通控件行（开关、数值、滑条、下拉、按钮、键位、颜色等）
+// Renders a single setting row: section header / long-text block / regular control row (toggle, number, slider, dropdown, button, keybind, color, ...)
 void RenderSettingRow(const RenderContext& ctx, std::size_t index, const DisplayRow& row) {
     auto& assets = OverlayAssets::Instance();
 
-    // [GameHTML] settingsview.html:315-321 SubCategoryItem #SubCategoryText -> css="font-text-main-yellow" (24px #ffd292)
-    // [GameCSS] settingsview.css:84-88 .setting-subcategory-item-wrap (height: 53px), #SubCategoryText (left: 15px)
+    // [GameHTML] settingsview.html:315-321 SubCategoryItem #SubCategoryText -> css="font-text-main-yellow" (24px #ffd292) 分节标题样式
+    // [GameHTML] settingsview.html:315-321 SubCategoryItem #SubCategoryText -> css="font-text-main-yellow" (24px #ffd292) — subcategory title style
+    // [GameCSS] settingsview.css:84-88 .setting-subcategory-item-wrap (height: 53px), #SubCategoryText (left: 15px) 分节包裹几何
+    // [GameCSS] settingsview.css:84-88 .setting-subcategory-item-wrap (height: 53px), #SubCategoryText (left: 15px) — subcategory wrap geometry
     if (row.kind == RowKind::Section) {
         const std::wstring title = Utf8ToWide(row.title_utf8);
         const D2D1_RECT_F tr = D2D1::RectF(row.bounds.left + 15.0f, row.bounds.top, row.bounds.right - 20.0f, row.bounds.bottom);
@@ -332,6 +372,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     }
 
     // 只读长文本说明块
+    // Read-only long-text description block
     if (row.kind == RowKind::LongText) {
         assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, row.bounds, 1.0f);
         std::wstring combined = Utf8ToWide(row.title_utf8);
@@ -354,8 +395,10 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         ctx.dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(row.bounds.left + 12.0f, cy), 3.0f, 3.0f), ctx.theme->Gold());
     }
 
-    // [GameHTML] selection.thtml:22,49,70,97,101 (#ButtonItemName / #SliderItemName / #EnumSliderBar -> font-text-minor-white)
+    // [GameHTML] selection.thtml:22,49,70,97,101 (#ButtonItemName / #SliderItemName / #EnumSliderBar -> font-text-minor-white) 条目名称字体
+    // [GameHTML] selection.thtml:22,49,70,97,101 (#ButtonItemName / #SliderItemName / #EnumSliderBar -> font-text-minor-white) — item name uses minor white font
     // [GameCSS] settingsview.css:36-45：聚焦态仅外框(#f9d598)、暖金底纹(#eed6a6)与左右箭头(#f9d598)变金，标题与选项值保持 #f6f0f0 白色
+    // [GameCSS] settingsview.css:36-45: when focused only the outer frame (#f9d598), warm-gold wash (#eed6a6) and left/right arrows (#f9d598) turn gold; title and value stay #f6f0f0 white
     const std::wstring title = Utf8ToWide(row.title_utf8);
     const float titleRight = row.controlBounds.left - 16.0f;
     const D2D1_RECT_F titleRect = D2D1::RectF(row.bounds.left + 25.0f, row.bounds.top, titleRight, row.bounds.bottom);
@@ -370,6 +413,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     };
 
     // 右侧控件区（width: 400px）
+    // Right-side control area (width: 400px)
     switch (row.kind) {
         case RowKind::ModHeader: {
             const std::wstring sub = Utf8ToWide(row.subtitle_utf8);
@@ -410,6 +454,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             DrawArrow(ctx, SpriteId::OptionButton_Right, row.rightArrowBounds, focused, rh, row.item.read_only);
 
             // 对齐 cdcommon.css .builtin_editbox.noborder-editbox：无背景框、无边框，直接渲染带阴影数值文本
+            // Aligned with cdcommon.css .builtin_editbox.noborder-editbox: no background box, no border; renders the value text directly with shadow
             const float boxLeft = std::floor(row.leftArrowBounds.right + 8.0f);
             const float boxRight = std::floor(row.rightArrowBounds.left - 8.0f);
             const D2D1_RECT_F eb = D2D1::RectF(boxLeft, row.bounds.top, boxRight, row.bounds.bottom);
@@ -417,6 +462,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             ctx.theme->DrawTextShadowed(ctx.dc, val, ctx.theme->FormatValue(), eb, pickValueBrush(row.item.read_only));
             if ((row.kind == RowKind::Date || row.kind == RowKind::Time) && focused && !row.item.read_only && ctx.theme->Gold()) {
                 // 标示当前步进分段（年/月/日 或 时/分/秒）
+                // Marks the current stepping segment (year/month/day or hour/minute/second)
                 const float segW = (eb.right - eb.left) / 3.0f;
                 const float sx = eb.left + static_cast<float>(ctx.model->activeSegment % 3u) * segW + 14.0f;
                 const float uy = std::floor(row.bounds.bottom - 12.0f);
@@ -449,6 +495,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             }
 
             // 严格对齐 gauge.css：5px 高轨道 + 1px #6c6c6c 边框 + 11x19 游标
+            // Strictly aligned with gauge.css: 5px-high track + 1px #6c6c6c border + 11x19 thumb cursor
             const float trackTop = std::floor(row.bounds.top + (row.row_height - Layout::kGaugeHeight) * 0.5f);
             const D2D1_RECT_F track = D2D1::RectF(row.sliderTrackBounds.left, trackTop,
                                                   row.sliderTrackBounds.right, trackTop + Layout::kGaugeHeight);
@@ -482,7 +529,8 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         }
 
         case RowKind::Button: {
-            // [GameHTML] settingsview.html:186 #SettingControlNameWrap -> font-text-sub-white (#f6f0f0)
+            // [GameHTML] settingsview.html:186 #SettingControlNameWrap -> font-text-sub-white (#f6f0f0) 按钮标签字体
+            // [GameHTML] settingsview.html:186 #SettingControlNameWrap -> font-text-sub-white (#f6f0f0) — button label uses sub-white font
             const std::wstring bl = Utf8ToWide(FormatItemValueText(row.item));
             const D2D1_RECT_F tr = D2D1::RectF(row.controlBounds.left + 30.0f, row.bounds.top,
                                                row.controlBounds.right - 56.0f, row.bounds.bottom);
@@ -490,6 +538,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
                                         row.item.read_only ? ctx.theme->Disabled() : ctx.theme->White());
             if (focused && !row.item.read_only) {
                 // 对齐游戏 SettingViewUiCommonX2：键盘 F / 手柄 X
+                // Aligned with the game's SettingViewUiCommonX2: keyboard F / gamepad X
                 const bool pad = (ctx.device == InputDevice::Gamepad);
                 const KeyIconRect kr = pad ? PadIconRectForBit(14) : KeyIconRectForVK('F');
                 if (kr.valid) {
@@ -537,14 +586,22 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     }
 }
 
-} // namespace
+} // namespace 匿名命名空间结束
+// end of anonymous namespace
 
 namespace Widgets {
 
+// 对外暴露的控件渲染接口
+// Exported widget rendering interface
+
+// 渲染全屏暗色遮罩背景（透明度随菜单打开动画 openAlpha 渐变）
+// Renders the full-screen dark backdrop (opacity follows the menu open animation openAlpha)
 void RenderBackdrop(const RenderContext& ctx, float screenW, float screenH) {
     const D2D1_RECT_F full = D2D1::RectF(0.0f, 0.0f, screenW, screenH);
     // 严格对齐 settingsview.css:57 #MainMenuDimmed.setting-mask-image { mask-image: none; opacity: 0.8; background-color: #171717; }
+    // Strictly aligned with settingsview.css:57 #MainMenuDimmed.setting-mask-image { mask-image: none; opacity: 0.8; background-color: #171717; }
     // 不再全屏软件平铺噪声与暗角图，消除打开菜单时的 CPU 像素混合卡顿
+    // No more full-screen software-tiled noise and vignette, eliminating CPU pixel-blending stalls when the menu opens
     if (ctx.theme->Backdrop()) {
         const float old = ctx.theme->Backdrop()->GetOpacity();
         ctx.theme->Backdrop()->SetOpacity(old * ctx.openAlpha);
@@ -553,23 +610,28 @@ void RenderBackdrop(const RenderContext& ctx, float screenW, float screenH) {
     }
 }
 
+// 渲染外框与页签栏：右上角版本号、装饰线、手柄 LT/RT 切换提示、各页签的激活/悬停高亮与标题文本
+// Renders the chrome and tab bar: top-right version label, deco lines, gamepad LT/RT hints, per-tab active/hover highlight and title text
 void RenderChromeAndTabbar(const RenderContext& ctx) {
     auto& assets = OverlayAssets::Instance();
     const auto& vp = ctx.viewport;
 
     // 右上角版本号（#VersionWrap: top:50px, right:100px, #acacac, 15px）
+    // Top-right version label (#VersionWrap: top:50px, right:100px, #acacac, 15px)
     const std::wstring ver = L"Crimson Mod Menu v" + Utf8ToWide(CRIMSON_MOD_MENU_VERSION_STRING);
     ctx.theme->DrawTextShadowed(ctx.dc, ver, ctx.theme->FormatVersion(),
                                 D2D1::RectF(vp.viewW - 560.0f, 44.0f, vp.viewW - 100.0f, 68.0f),
                                 ctx.theme->TextDim());
 
-    // [GameCSS] settingsview.css:12-13 #SettingDecoLineVer (1px×780px), #SettingDecoLineHor (500px×1px) + cdcommon.css:46 .common-decoline-noise (opacity:0.05 #f6f0f0)
+    // [GameCSS] settingsview.css:12-13 #SettingDecoLineVer (1px×780px), #SettingDecoLineHor (500px×1px) + cdcommon.css:46 .common-decoline-noise (opacity:0.05 #f6f0f0) 竖/横装饰线
+    // [GameCSS] settingsview.css:12-13 #SettingDecoLineVer (1px×780px), #SettingDecoLineHor (500px×1px) + cdcommon.css:46 .common-decoline-noise (opacity:0.05 #f6f0f0) — vertical/horizontal deco lines
     ctx.theme->DrawVerticalFadeLine(ctx.dc, vp.DecoVerX(), Layout::kDecoVerTop, 1.0f,
                                     vp.DecoVerH(), D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.08f));
     ctx.theme->DrawHorizontalFadeLine(ctx.dc, vp.DecoHorRight() - Layout::kDecoHorWidth, vp.DecoHorY(),
                                       Layout::kDecoHorWidth, 1.0f, D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.08f));
 
     // tabbar.thtml:152 active-only-from-input-source="GamePad"：仅手柄模式显示 LT/RT，键鼠不显示 Q/E
+    // tabbar.thtml:152 active-only-from-input-source="GamePad": LT/RT shown only in gamepad mode; Q/E not shown for keyboard/mouse
     if (ctx.device == InputDevice::Gamepad && ctx.model->inDetail && ctx.model->tabs.size() > 1u) {
         const KeyIconRect lbRect = PadIconRectForBit(16);
         const KeyIconRect rbRect = PadIconRectForBit(17);
@@ -596,8 +658,10 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
         const float hovEase = (hover && !active) ? ctx.tabHoverAlpha : 0.0f;
 
         if (active) {
-            // [GameCSS] tabbar.css:73-77 .sub-tabbar-header-focus-bg (200x50px, diagonal_01_alpha × #ffe7c4, 35px, opacity-weight:0.5)
-            // [GameCSS] tabbar.css:73 .sub-tabbar-deco-lihe-hor1 (170x2px, #ffd871), tabbar.css:75 .sub-tabbar-header-focus (80x1px, #ffffff)
+            // [GameCSS] tabbar.css:73-77 .sub-tabbar-header-focus-bg (200x50px, diagonal_01_alpha × #ffe7c4, 35px, opacity-weight:0.5) 激活页签辉光底
+            // [GameCSS] tabbar.css:73-77 .sub-tabbar-header-focus-bg (200x50px, diagonal_01_alpha × #ffe7c4, 35px, opacity-weight:0.5) — active tab glow background
+            // [GameCSS] tabbar.css:73 .sub-tabbar-deco-lihe-hor1 (170x2px, #ffd871), tabbar.css:75 .sub-tabbar-header-focus (80x1px, #ffffff) 激活页签装饰线
+            // [GameCSS] tabbar.css:73 .sub-tabbar-deco-lihe-hor1 (170x2px, #ffd871), tabbar.css:75 .sub-tabbar-header-focus (80x1px, #ffffff) — active tab deco lines
             const float glowW = std::max(200.0f, tabW + 40.0f) * (0.85f + 0.15f * tabEase);
             const D2D1_RECT_F glowRect = D2D1::RectF(cx - glowW * 0.5f, Layout::kTabbarTop - 4.0f,
                                                      cx + glowW * 0.5f, Layout::kTabLineY);
@@ -621,8 +685,10 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
             ctx.theme->DrawHorizontalFadeLine(ctx.dc, cx - hlW * 0.5f, Layout::kTabLineY - 2.0f,
                                               hlW, 1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f * tabEase));
         } else if (hover) {
-            // [GameCSS] tabbar.css:64-68 .sub-tabbar-Header-hover (180x40px), .sub-tabbar-header-hover-line (180x1px #ffffff),
-            // .sub-tabbar-header-hover-glow (180x30px, cd_common_bg_circle_half_01, mask diagonal_04 35px, opacity-weight:0.05)
+            // [GameCSS] tabbar.css:64-68 .sub-tabbar-Header-hover (180x40px), .sub-tabbar-header-hover-line (180x1px #ffffff), 悬停页签区与线
+            // [GameCSS] tabbar.css:64-68 .sub-tabbar-Header-hover (180x40px), .sub-tabbar-header-hover-line (180x1px #ffffff) — hovered tab area/line
+            // .sub-tabbar-header-hover-glow (180x30px, cd_common_bg_circle_half_01, mask diagonal_04 35px, opacity-weight:0.05) 悬停辉光
+            // .sub-tabbar-header-hover-glow (180x30px, cd_common_bg_circle_half_01, mask diagonal_04 35px, opacity-weight:0.05) — hovered tab glow
             const float hw = std::min(180.0f, tabW + 24.0f) * (0.5f + 0.5f * hovEase);
             const D2D1_RECT_F hglowRect = D2D1::RectF(cx - hw * 0.5f, Layout::kTabLineY - 30.0f,
                                                       cx + hw * 0.5f, Layout::kTabLineY);
@@ -644,7 +710,8 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
         }
 
         const std::wstring wt = Utf8ToWide(tab.display_title);
-        // tabbar.css: .sub-tabbar-header-text (opacity 0.7) -> .sub-tabbar-header-text-checked (#ffd292, opacity 1)
+        // tabbar.css: .sub-tabbar-header-text (opacity 0.7) -> .sub-tabbar-header-text-checked (#ffd292, opacity 1) 页签文字颜色态
+        // tabbar.css: .sub-tabbar-header-text (opacity 0.7) -> .sub-tabbar-header-text-checked (#ffd292, opacity 1) — tab label color states
         const D2D1_RECT_F textRect = D2D1::RectF(tab.bounds.left, tab.bounds.top, tab.bounds.right, tab.bounds.bottom);
         ID2D1Brush* fg = active ? static_cast<ID2D1Brush*>(ctx.theme->Yellow())
                                 : (hover ? static_cast<ID2D1Brush*>(ctx.theme->White())
@@ -653,6 +720,8 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
     }
 }
 
+// 渲染设置列表：裁剪到列表区域后逐行绘制，内容超出时绘制滚动条轨道与滑块
+// Renders the setting list: draws each row clipped to the list area, plus scrollbar track/thumb when content overflows
 void RenderSettingList(const RenderContext& ctx) {
     const auto& vp = ctx.viewport;
     const D2D1_RECT_F clip = D2D1::RectF(Layout::kListLeft - 8.0f, vp.ListTop(),
@@ -666,6 +735,7 @@ void RenderSettingList(const RenderContext& ctx) {
     }
 
     // 严格对齐 cdcommon.css：.builtin-vscroll-track (1px, right:-8px) + .builtin-vscroll-thumb (5px 直角, #f6f0f0 / hover #fff)
+    // Strictly aligned with cdcommon.css: .builtin-vscroll-track (1px, right:-8px) + .builtin-vscroll-thumb (5px square, #f6f0f0 / hover #fff)
     if (ctx.model->totalContentHeight > vp.ListHeight()) {
         const float tx = std::floor(Layout::kListLeft + Layout::kListWidth + 8.0f);
         if (ctx.theme->ScrollTrack()) {
@@ -682,13 +752,17 @@ void RenderSettingList(const RenderContext& ctx) {
     ctx.dc->PopAxisAlignedClip();
 }
 
+// 渲染右侧详情面板：选中项标题、描述文本、默认值与状态提示横幅
+// Renders the right-side details panel: selected item title, description text, default value and status banner
 void RenderDetailsPanel(const RenderContext& ctx) {
     if (ctx.model->selectedRowIndex >= ctx.model->rows.size()) return;
     const auto& row = ctx.model->rows[ctx.model->selectedRowIndex];
     const float descLeft = ctx.viewport.DescLeft();
 
-    // [GameHTML] settingsview.html:168-176 #SettingDescWrap (#SettingOptionDesc: font-text-caption-white 17px #f6f0f0)
-    // [GameCSS] settingsview.css:35 .setting-desc-wrap (width: 455px, right: 120px), cdcommon_font.css:12 .font-text-main-yellow (24px #ffd292)
+    // [GameHTML] settingsview.html:168-176 #SettingDescWrap (#SettingOptionDesc: font-text-caption-white 17px #f6f0f0) 描述文字样式
+    // [GameHTML] settingsview.html:168-176 #SettingDescWrap (#SettingOptionDesc: font-text-caption-white 17px #f6f0f0) — description text style
+    // [GameCSS] settingsview.css:35 .setting-desc-wrap (width: 455px, right: 120px) 描述面板几何, cdcommon_font.css:12 .font-text-main-yellow (24px #ffd292) 标题字体
+    // [GameCSS] settingsview.css:35 .setting-desc-wrap (width: 455px, right: 120px), cdcommon_font.css:12 .font-text-main-yellow (24px #ffd292) — desc panel geometry + title font
     const std::wstring title = Utf8ToWide(row.title_utf8);
     ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatDescTitle(),
                                 D2D1::RectF(descLeft, Layout::kDescTop, descLeft + Layout::kDescWidth, Layout::kDescTop + 68.0f),
@@ -735,10 +809,13 @@ void RenderDetailsPanel(const RenderContext& ctx) {
     }
 }
 
+// 渲染底部键位提示条：录制/编辑状态显示操作提示，否则逐个绘制图标+标签的 keyguide（含悬停辉光）
+// Renders the bottom keyguide bar: shows capture/edit hints while recording or editing, otherwise draws each keyguide icon+label (with hover glow)
 void RenderKeyguideBar(const RenderContext& ctx) {
     const auto& vp = ctx.viewport;
     if (auto* fade = ctx.theme->BottomFadeBrush(vp.viewH)) {
         // 横向覆盖全屏（考虑 21:9 居中扩展）
+        // Spans the full width horizontally (accounting for 21:9 centered letterboxing)
         const float fullLeft = -vp.originX / vp.scale;
         const float fullRight = vp.viewW + vp.originX / vp.scale;
         ctx.dc->FillRectangle(D2D1::RectF(fullLeft, vp.BottomFadeTop(), fullRight, vp.viewH), fade);
@@ -773,8 +850,10 @@ void RenderKeyguideBar(const RenderContext& ctx) {
         const bool hover = PointInRect(ctx.mouseX, ctx.mouseY, kg.bounds);
         const float cy = (kg.bounds.top + kg.bounds.bottom) * 0.5f;
         if (hover) {
-            // keyguide.css:316-330 .keyguide-hover @keyframes hover-keyguide-glow 0.15s:
+            // keyguide.css:316-330 .keyguide-hover @keyframes hover-keyguide-glow 0.15s 悬停辉光动画
+            // keyguide.css:316-330 .keyguide-hover @keyframes hover-keyguide-glow 0.15s: hover glow keyframes
             // cd_common_bg_circle_half_01_underline 叠加斜纹材质从中心 0% -> 100% 展开
+            // cd_common_bg_circle_half_01_underline with diagonal texture expanding from center 0% -> 100%
             const float kw = kg.bounds.right - kg.bounds.left;
             const float kh = kg.bounds.bottom - kg.bounds.top;
             const float kcx = (kg.bounds.left + kg.bounds.right) * 0.5f;
@@ -808,6 +887,8 @@ void RenderKeyguideBar(const RenderContext& ctx) {
     }
 }
 
+// 渲染鼠标光标（仅键鼠设备且鼠标位置有效时），绘制 32x32 覆盖层光标图标
+// Renders the mouse cursor (keyboard/mouse device only, when the mouse position is valid), drawing the 32x32 overlay cursor icon
 void RenderCursor(const RenderContext& ctx) {
     if (ctx.device != InputDevice::KeyboardMouse || !ctx.mouseValid) return;
     const SpriteInfo cur = GetSpriteInfo(SpriteId::Cursor_Default);
@@ -818,5 +899,7 @@ void RenderCursor(const RenderContext& ctx) {
         1.0f);
 }
 
-} // namespace Widgets
-} // namespace cmm::ui
+} // namespace Widgets 命名空间结束
+// end of namespace Widgets
+} // namespace cmm::ui 命名空间结束
+// end of namespace cmm::ui

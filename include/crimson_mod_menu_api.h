@@ -1,3 +1,5 @@
+// 宿主（CrimsonModMenu.asi）与模组之间的 C ABI 接口定义头文件
+// C ABI interface header between the host (CrimsonModMenu.asi) and mods
 #pragma once
 
 #include <stdint.h>
@@ -7,247 +9,510 @@
 extern "C" {
 #endif
 
+// Crimson Mod Menu C API（ABI 第 1 版）
 // Crimson Mod Menu C API (ABI v1)
-// 宿主 CrimsonModMenu.asi 导出接口：
+// 宿主 CrimsonModMenu.asi 导出接口列表：
+// Host export list of CrimsonModMenu.asi:
 //   1. CrimsonModMenu_Register            注册或更新模组提供者（按需懒加载 + 动态多语言）
+//      Register or update a mod provider (lazy loading + dynamic localization)
 //   2. CrimsonModMenu_Unregister          注销已注册模组
+//      Unregister a registered mod
 //   3. CrimsonModMenu_RefreshTab          立即刷新指定模组与页签（tab_key 为 NULL 时刷新页签列表及当前页签）
+//      Immediately refresh the given mod and tab (tab_key == NULL refreshes the tab list and current tab)
 //   4. CrimsonModMenu_RefreshModList      立即刷新模组列表信息
+//      Immediately refresh the mod list info
 //   5. CrimsonModMenu_SetItemTitle        实时修改设置项标题
+//      Update a setting item's title at runtime
 //   6. CrimsonModMenu_SetItemDescription  实时修改设置项说明
+//      Update a setting item's description at runtime
 //   7. CrimsonModMenu_SetItemValue        实时更新设置项当前值
+//      Update a setting item's current value at runtime
 //   8. CrimsonModMenu_RegisterButton      注册按钮触发回调
+//      Register a button click callback
 //   9. CrimsonModMenu_RegisterItemActivated 注册设置项激活事件回调
+//      Register a setting-item activation callback
 //  10. CrimsonModMenu_UpdateTabs          实时标记页签列表需要更新（仅在菜单打开且为当前模组时刷新）
+//      Mark the tab list as needing an update (applied only while the menu is open for the current mod)
 //  11. CrimsonModMenu_UpdateTabContent    实时更新任意页签的配置类别与内容（非当前页或未打开时不触发渲染）
+//      Update any tab's sections and content at runtime (no render unless it is the current tab with the menu open)
 //  12. CrimsonModMenu_SetItemVisible      实时设置配置项可见性
+//      Set a setting item's visibility at runtime
 //  13. CrimsonModMenu_SetSectionVisible   实时设置配置分组可见性
+//      Set a section's visibility at runtime
 //  14. CrimsonModMenu_SetCustomRowHeight  实时修改自绘配置行高度（宽度由宿主统一控制）
-//  15. CrimsonModMenu_OpenCustomPage      打开第三层模组完全自绘页面（完整接管键盘/手柄/鼠标生命周期）
+//      Adjust a custom row's height at runtime (width stays host-controlled)
+//  15. CrimsonModMenu_OpenCustomPage      打开第三层模组完全自绘页面（完整接管键盘、手柄、鼠标生命周期）
+//      Open a third-level fully custom page (takes over the keyboard, gamepad and mouse lifecycle)
 //  16. CrimsonModMenu_CloseCustomPage     关闭第三层自定义页面返回设置页
+//      Close the third-level custom page and return to the settings page
 //  17. CrimsonModMenu_GetVisibleItems     查询当前屏幕上实际可见的配置项列表
+//      Query the setting items actually visible on screen right now
 //  18. CrimsonModMenu_IsMenuOpen          查询模组菜单当前是否处于打开状态
+//      Query whether the mod menu is currently open
 //  19. CrimsonModMenu_Shutdown            卸载前停止宿主
+//      Stop the host before unloading
 
+// 当前 ABI 版本号；注册时 reg->abi_version 必须等于该值
+// Current ABI version; reg->abi_version must equal this value at registration
 #define CRIMSON_MOD_SETTINGS_ABI_VERSION 1u
 
-// 控件类型
+// 控件类型枚举
+// Control type enum
 typedef enum CrimsonControlType {
     CRIMSON_CONTROL_TOGGLE         = 0,  // 布尔开关（On/Off）
+                                       // Boolean toggle (On/Off)
     CRIMSON_CONTROL_SLIDER         = 1,  // 滑动条（整数或浮点步进）
+                                       // Slider (integer or float stepping)
     CRIMSON_CONTROL_DROPDOWN       = 2,  // 单选枚举切换
+                                       // Single-choice dropdown
     CRIMSON_CONTROL_KEYBIND        = 3,  // 键盘按键绑定（仅接受键盘输入）
+                                       // Keyboard keybind (keyboard input only)
     CRIMSON_CONTROL_BUTTON         = 4,  // 动作按钮
+                                       // Action button
     CRIMSON_CONTROL_TEXT           = 5,  // 单行文本输入框
+                                       // Single-line text input
     CRIMSON_CONTROL_COLOR          = 6,  // RGBA 颜色控件
+                                       // RGBA color control
     CRIMSON_CONTROL_LONG_TEXT      = 7,  // 只读多行说明块
+                                       // Read-only multi-line text block
     CRIMSON_CONTROL_ENUM_BUTTON    = 8,  // 枚举 + 动作按钮
+                                       // Enum plus action button
     CRIMSON_CONTROL_NUMBER         = 9,  // 数字输入与步进控件
+                                       // Number input with stepping
     CRIMSON_CONTROL_MULTILINE_TEXT = 10, // 多行文本输入框
+                                       // Multi-line text input
     CRIMSON_CONTROL_DATE           = 11, // 日期控件（YYYY-MM-DD）
+                                       // Date control (YYYY-MM-DD)
     CRIMSON_CONTROL_TIME           = 12, // 时间控件（HH:MM:SS）
+                                       // Time control (HH:MM:SS)
     CRIMSON_CONTROL_GAMEPAD_BIND   = 13, // 手柄按键绑定（仅接受手柄输入，与键盘绑定互不兼容）
+                                       // Gamepad button bind (gamepad input only, incompatible with keyboard binds)
     CRIMSON_CONTROL_CUSTOM_ROW     = 14  // 模组完全自绘配置行（宽度由宿主决定，高度可由模组实时调整）
+                                       // Fully custom-drawn row (width host-decided, height adjustable by the mod at runtime)
 } CrimsonControlType;
 
-// 值类型
+// 设置值类型枚举
+// Setting value type enum
 typedef enum CrimsonSettingValueType {
+    // 无值（未设置）
+    // No value (unset)
     CRIMSON_VALUE_NONE   = 0,
+    // 布尔值
+    // Boolean value
     CRIMSON_VALUE_BOOL   = 1,
+    // 32 位有符号整数
+    // 32-bit signed integer
     CRIMSON_VALUE_INT    = 2,
+    // 单精度浮点
+    // Single-precision float
     CRIMSON_VALUE_FLOAT  = 3,
+    // UTF-8 字符串
+    // UTF-8 string
     CRIMSON_VALUE_STRING = 4,
+    // RGBA 颜色
+    // RGBA color
     CRIMSON_VALUE_COLOR  = 5
 } CrimsonSettingValueType;
 
-// RGBA 颜色
+// RGBA 颜色（各分量取值 0-255）
+// RGBA color (each channel 0-255)
 typedef struct CrimsonColorRGBA {
+    // 红色分量
+    // Red channel
     uint8_t r;
+    // 绿色分量
+    // Green channel
     uint8_t g;
+    // 蓝色分量
+    // Blue channel
     uint8_t b;
+    // 透明度分量
+    // Alpha channel
     uint8_t a;
 } CrimsonColorRGBA;
 
-// 设置项数值
+// 设置项数值（类型标签 + 联合体载荷）
+// Setting item value (type tag + union payload)
 typedef struct CrimsonSettingValue {
+    // 值类型标签
+    // Value type tag
     CrimsonSettingValueType type;
     union {
         uint8_t          bool_val;   // 0 或 1
+                                     // 0 or 1
+        // 32 位有符号整数
+        // 32-bit signed integer
         int32_t          int_val;
+        // 单精度浮点
+        // Single-precision float
         float            float_val;
         const char*      str_val;    // UTF-8 字符串
+                                     // UTF-8 string
+        // RGBA 颜色值
+        // RGBA color value
         CrimsonColorRGBA color_val;
     };
 } CrimsonSettingValue;
 
 // 控件约束
+// Control constraints
 typedef struct CrimsonSettingConstraints {
-    // 数值范围（用于 SLIDER / NUMBER）
+    // 数值范围（用于 SLIDER 与 NUMBER）
+    // Numeric range (for SLIDER and NUMBER)
+    // 最小值
+    // Minimum value
     float       min_value;
+    // 最大值
+    // Maximum value
     float       max_value;
+    // 步进值
+    // Step value
     float       step;
     uint8_t     is_integer;         // 1 为整数，0 为浮点
+                                    // 1 = integer, 0 = float
     const char* value_format;       // 可选格式，如 "%.2f" 或 "%d%%"
+                                    // Optional format, e.g. "%.2f" or "%d%%"
 
     // 枚举选项（用于 DROPDOWN / ENUM_BUTTON）
+    // Enum options (for DROPDOWN / ENUM_BUTTON)
     const char* const* options;     // 已按当前 lang_code 本地化的 UTF-8 选项数组
+                                    // UTF-8 option array already localized for the current lang_code
+    // 选项数量
+    // Option count
     uint32_t           option_count;
 
     // 文本约束（用于 TEXT / MULTILINE_TEXT）
+    // Text constraints (for TEXT / MULTILINE_TEXT)
+    // 最大长度（字符数）
+    // Max length in characters
     uint32_t    max_length;
+    // 占位提示文本
+    // Placeholder text
     const char* placeholder;
 
     // 按钮文案（用于 BUTTON / ENUM_BUTTON）
+    // Button text (for BUTTON / ENUM_BUTTON)
     const char* button_text;
 
     // 自绘行初始高度（用于 CUSTOM_ROW，虚拟 1080p 像素，<=0 时默认 64）
+    // Initial custom row height (for CUSTOM_ROW, virtual 1080p pixels, defaults to 64 when <= 0)
     float       custom_height;
 } CrimsonSettingConstraints;
 
 // 单个设置项定义（由模组按宿主传入的 lang_code 动态返回本地化文本）
+// Single setting item definition (the mod returns localized text based on the host-provided lang_code)
 typedef struct CrimsonModSettingItem {
     const char*               key;          // 唯一键，如 "RouteEnabled"
+                                          // Unique key, e.g. "RouteEnabled"
     const char*               title;        // 已本地化的 UTF-8 标题
+                                          // Localized UTF-8 title
     const char*               description;  // 已本地化的 UTF-8 说明或 LONG_TEXT 正文
+                                          // Localized UTF-8 description, or LONG_TEXT body
+    // 控件类型
+    // Control type
     CrimsonControlType        control_type;
+    // 默认值（恢复默认时使用）
+    // Default value (used when resetting to defaults)
     CrimsonSettingValue       default_value;
+    // 当前值
+    // Current value
     CrimsonSettingValue       current_value;
+    // 控件约束
+    // Control constraints
     CrimsonSettingConstraints constraints;
     uint8_t                   read_only;    // 1 为只读，不参与恢复默认
+                                          // 1 = read-only, excluded from reset-to-default
     uint8_t                   hidden;       // 1 为隐藏（不渲染且跳过焦点）
+                                          // 1 = hidden (not rendered, skipped for focus)
+    // 保留字节，用于结构体对齐
+    // Reserved bytes for struct alignment
     uint8_t                   reserved[2];
 } CrimsonModSettingItem;
 
 // 设置分组
+// Setting section (group)
 typedef struct CrimsonModSection {
+    // 分组唯一键
+    // Section unique key
     const char*                  key;
     const char*                  title;      // 已本地化的 UTF-8 分组标题
+                                            // Localized UTF-8 section title
+    // 分组内的设置项数组
+    // Setting item array in this section
     const CrimsonModSettingItem* items;
+    // 设置项数量
+    // Setting item count
     uint32_t                     item_count;
 } CrimsonModSection;
 
 // 页签描述符（打开模组时按需请求）
+// Tab descriptor (requested on demand when a mod is opened)
 typedef struct CrimsonModTabDescriptor {
+    // 页签唯一键
+    // Tab unique key
     const char* key;
     const char* title;                      // 已本地化的 UTF-8 页签标题
+                                            // Localized UTF-8 tab title
 } CrimsonModTabDescriptor;
 
+// 页签列表
+// Tab list
 typedef struct CrimsonModTabList {
+    // 页签描述符数组
+    // Tab descriptor array
     const CrimsonModTabDescriptor* tabs;
+    // 页签数量
+    // Tab count
     uint32_t                       tab_count;
 } CrimsonModTabList;
 
 // 单个页签的设置内容（切换页签或刷新时按需请求）
+// Single tab's setting content (requested on demand when switching tabs or refreshing)
 typedef struct CrimsonModTabContent {
+    // 分组数组
+    // Section array
     const CrimsonModSection* sections;
+    // 分组数量
+    // Section count
     uint32_t                 section_count;
 } CrimsonModTabContent;
 
 // 模组基础信息（打开主菜单或切换语言时请求）
+// Mod basic info (requested when opening the main menu or switching language)
 typedef struct CrimsonModInfo {
     const char* mod_name;                   // 已本地化的模组名称
+                                            // Localized mod name
     const char* mod_description;            // 已本地化的模组简介
+                                            // Localized mod description
 } CrimsonModInfo;
 
 // 可选的模组主页信息
+// Optional mod homepage info
 typedef struct CrimsonModHomepage {
     const char* title;                      // 主页标题
+                                            // Homepage title
     const char* summary;                    // 主页正文说明
+                                            // Homepage body text
     const char* author;                     // 可选覆盖作者
+                                            // Optional author override
     const char* version;                    // 可选覆盖版本
+                                            // Optional version override
 } CrimsonModHomepage;
 
 // 完整配置保存快照条目（用户请求保存时一次性下发全量配置项）
+// Full config snapshot entry (all setting items are sent at once when the user requests a save)
 typedef struct CrimsonModConfigEntry {
+    // 所属页签键
+    // Owning tab key
     const char*         tab_key;
+    // 所属设置项键
+    // Owning item key
     const char*         item_key;
+    // 保存的值
+    // Saved value
     CrimsonSettingValue value;
 } CrimsonModConfigEntry;
 
-// 自绘行 / 第三层自定义页面共享绘制上下文（1920x1080 虚拟坐标系）
+// 自绘行与第三层自定义页面共享的绘制上下文（1920x1080 虚拟坐标系）
+// Shared render context for custom rows and third-level custom pages (1920x1080 virtual coordinate system)
 typedef struct CrimsonCustomRenderContext {
     void*       d2d1_render_target;         // ID2D1RenderTarget*
+                                            // ID2D1RenderTarget*
     void*       dwrite_factory;             // IDWriteFactory*
+                                            // IDWriteFactory*
+    // 裁剪/绘制区域左边界
+    // Left edge of the draw region
     float       left;
+    // 上边界
+    // Top edge
     float       top;
+    // 右边界
+    // Right edge
     float       right;
+    // 下边界
+    // Bottom edge
     float       bottom;
+    // 鼠标 X 坐标
+    // Mouse X position
     float       mouse_x;
+    // 鼠标 Y 坐标
+    // Mouse Y position
     float       mouse_y;
+    // 当前是否获得焦点
+    // Whether currently focused
     int         focused;
-    int         hovered;
+    // 当前是否被悬停
+    // Whether currently hovered
     int         input_device;               // 0 = KeyboardMouse, 1 = Gamepad
+                                            // 0 = KeyboardMouse, 1 = Gamepad
+    // 当前语言代码（如 "zh-CN"）
+    // Current language code (e.g. "zh-CN")
     const char* lang_code;
 } CrimsonCustomRenderContext;
 
+// 自定义页面收到的原始输入事件类型
+// Raw input event kinds delivered to custom pages
 typedef enum CrimsonCustomInputKind {
+    // 导航动作（由手柄摇杆/方向键合成）
+    // Navigation action (synthesized from gamepad stick/dpad)
     CRIMSON_INPUT_ACTION         = 0,
+    // 键盘按键按下
+    // Keyboard key down
     CRIMSON_INPUT_KEY_DOWN       = 1,
+    // 键盘按键抬起
+    // Keyboard key up
     CRIMSON_INPUT_KEY_UP         = 2,
+    // Unicode 字符输入
+    // Unicode character input
     CRIMSON_INPUT_CHAR           = 3,
+    // 鼠标移动
+    // Mouse move
     CRIMSON_INPUT_MOUSE_MOVE     = 4,
+    // 鼠标按键按下
+    // Mouse button down
     CRIMSON_INPUT_MOUSE_DOWN     = 5,
+    // 鼠标按键抬起
+    // Mouse button up
     CRIMSON_INPUT_MOUSE_UP       = 6,
+    // 鼠标滚轮滚动
+    // Mouse wheel scroll
     CRIMSON_INPUT_MOUSE_WHEEL    = 7,
+    // 手柄数字按钮按下
+    // Gamepad digital button press
     CRIMSON_INPUT_GAMEPAD_BUTTON = 8,
+    // 手柄摇杆轴变化
+    // Gamepad axis movement
     CRIMSON_INPUT_GAMEPAD_AXIS   = 9
 } CrimsonCustomInputKind;
 
+// 归一化导航动作（键盘与手柄统一映射到该枚举）
+// Normalized navigation actions (keyboard and gamepad both map onto this enum)
 typedef enum CrimsonCustomNavAction {
+    // 无动作
+    // No action
     CRIMSON_NAV_NONE     = 0,
+    // 上
+    // Up
     CRIMSON_NAV_UP       = 1,
+    // 下
+    // Down
     CRIMSON_NAV_DOWN     = 2,
+    // 左
+    // Left
     CRIMSON_NAV_LEFT     = 3,
+    // 右
+    // Right
     CRIMSON_NAV_RIGHT    = 4,
+    // 激活/确认
+    // Activate / confirm
     CRIMSON_NAV_ACTIVATE = 5,
+    // 返回
+    // Back
     CRIMSON_NAV_BACK     = 6,
+    // 恢复默认
+    // Reset to defaults
     CRIMSON_NAV_RESET    = 7,
+    // 保存
+    // Save
     CRIMSON_NAV_SAVE     = 8,
+    // 上一个页签
+    // Previous tab
     CRIMSON_NAV_PREV_TAB = 9,
+    // 下一个页签
+    // Next tab
     CRIMSON_NAV_NEXT_TAB = 10
 } CrimsonCustomNavAction;
 
+// 自定义页面输入事件
+// Custom page input event
 typedef struct CrimsonCustomInputEvent {
+    // 事件类型
+    // Event kind
     CrimsonCustomInputKind kind;
+    // 归一化导航动作（kind == CRIMSON_INPUT_ACTION 时有效）
+    // Normalized nav action (valid when kind == CRIMSON_INPUT_ACTION)
     CrimsonCustomNavAction action;
     uint32_t               key_code;        // 键盘 VK 或手柄 XINPUT_GAMEPAD_* 掩码
+                                           // Keyboard VK or gamepad XINPUT_GAMEPAD_* mask
     uint32_t               char_code;       // Unicode 字符码点（CRIMSON_INPUT_CHAR）
+                                           // Unicode code point (CRIMSON_INPUT_CHAR)
     int                    mouse_button;    // 0=无, 1=左键, 2=右键, 3=中键
+                                           // 0=none, 1=left, 2=right, 3=middle
+    // 鼠标 X 坐标
+    // Mouse X position
     float                  mouse_x;
+    // 鼠标 Y 坐标
+    // Mouse Y position
     float                  mouse_y;
+    // 滚轮滚动量
+    // Wheel delta
     float                  wheel_delta;
     float                  axis_lx;         // 手柄左摇杆 X [-1, 1]
+                                           // Gamepad left stick X [-1, 1]
     float                  axis_ly;         // 手柄左摇杆 Y [-1, 1]
+                                           // Gamepad left stick Y [-1, 1]
 } CrimsonCustomInputEvent;
 
 // 第三层完全自绘页面回调集合
+// Callback set for a third-level fully custom-drawn page
 typedef struct CrimsonModCustomPageCallbacks {
+    // 页面进入时调用
+    // Called when the page is entered
     void (*on_enter)(const char* page_id, void* user_data);
+    // 每帧渲染时调用
+    // Called every frame to render
     void (*on_render)(const char* page_id, const CrimsonCustomRenderContext* ctx, void* user_data);
+    // 输入事件分发，返回非 0 表示事件已被消费
+    // Input dispatch; return non-zero if the event was consumed
     int  (*on_input)(const char* page_id, const CrimsonCustomInputEvent* ev, void* user_data);
+    // 页面退出时调用
+    // Called when the page is exited
     void (*on_exit)(const char* page_id, void* user_data);
 } CrimsonModCustomPageCallbacks;
 
 // 当前屏幕上可见配置项信息（由 CrimsonModMenu_GetVisibleItems 返回）
+// Info about a setting item currently visible on screen (returned by CrimsonModMenu_GetVisibleItems)
 typedef struct CrimsonVisibleItemInfo {
+    // 所属页签键
+    // Owning tab key
     const char* tab_key;
+    // 设置项键
+    // Item key
     const char* item_key;
+    // 屏幕顶部坐标（虚拟 1080p）
+    // Top edge on screen (virtual 1080p)
     float       top;
+    // 屏幕底部坐标（虚拟 1080p）
+    // Bottom edge on screen (virtual 1080p)
     float       bottom;
+    // 是否为当前焦点项
+    // Whether it is the focused item
     uint8_t     is_focused;
+    // 是否被鼠标悬停
+    // Whether it is hovered by the mouse
     uint8_t     is_hovered;
+    // 保留字节，用于结构体对齐
+    // Reserved bytes for struct alignment
     uint8_t     reserved[2];
 } CrimsonVisibleItemInfo;
 
 // 游戏叠加层绘制上下文（每帧直接绘制到游戏画面，不接管键鼠手柄输入）
+// Game overlay render context (drawn onto the game frame every frame; no keyboard/mouse/gamepad capture)
 typedef struct CrimsonOverlayRenderContext {
     void*   d2d1_render_target;             // ID2D1RenderTarget*
+                                            // ID2D1RenderTarget*
     void*   dwrite_factory;                 // IDWriteFactory*
+                                            // IDWriteFactory*
     float   width;                          // 屏幕宽度（像素）
+                                            // Screen width in pixels
     float   height;                         // 屏幕高度（像素）
+                                            // Screen height in pixels
     int     menu_open;                      // 1 表示 Mod Menu 当前处于打开状态（Mod Menu 始终绘制在最顶层）
+                                            // 1 = the Mod Menu is currently open (the Mod Menu always draws on the topmost layer)
 } CrimsonOverlayRenderContext;
 
+// 叠加层每帧绘制回调签名
+// Per-frame overlay layer render callback signature
 typedef void (*CrimsonModOverlayRenderFn)(const char* layer_id, const CrimsonOverlayRenderContext* ctx, void* user_data);
 
 // 模组 -> 宿主 按需查询与事件回调（宿主会在回调返回前深拷贝所有字符串与结构体）
@@ -260,17 +525,30 @@ typedef void (*CrimsonModOnSettingChangedFn)(const char* tab_key, const char* it
 typedef void (*CrimsonModOnItemActivatedFn)(const char* tab_key, const char* item_key, void* user_data);
 typedef void (*CrimsonModOnButtonClickedFn)(const char* tab_key, const char* item_key, void* user_data);
 typedef void (*CrimsonModResetDefaultsFn)(const char* tab_key, void* user_data);
-typedef void (*CrimsonModSaveSettingsFn)(void* user_data);
 typedef void (*CrimsonModSaveConfigFn)(const CrimsonModConfigEntry* entries, uint32_t entry_count, void* user_data);
 
 // 自绘配置行生命周期回调
+// Custom-drawn row lifecycle callbacks
+// 自绘行获得焦点进入时调用
+// Called when the custom row gains focus and is entered
 typedef void (*CrimsonModCustomRowEnterFn)(const char* tab_key, const char* item_key, void* user_data);
+// 自绘行失去焦点退出时调用
+// Called when the custom row loses focus and is exited
 typedef void (*CrimsonModCustomRowExitFn)(const char* tab_key, const char* item_key, void* user_data);
+// 自绘行每帧渲染
+// Per-frame render of the custom row
 typedef void (*CrimsonModCustomRowRenderFn)(const char* tab_key, const char* item_key, const CrimsonCustomRenderContext* ctx, void* user_data);
+// 自绘行输入分发，返回非 0 表示事件已被消费
+// Custom row input dispatch; return non-zero if the event was consumed
 typedef int  (*CrimsonModCustomRowInputFn)(const char* tab_key, const char* item_key, const CrimsonCustomInputEvent* ev, void* user_data);
 
-// 独立注册按钮 / 激活事件的回调函数签名
+// 独立注册按钮与激活事件的回调函数签名
+// Callback signatures for independently registered button and activation events
+// 按钮触发回调（由 CrimsonModMenu_RegisterButton 注册）
+// Button click callback (registered via CrimsonModMenu_RegisterButton)
 typedef void (*CrimsonModButtonCallbackFn)(const char* mod_id, const char* item_key, void* user_data);
+// 设置项激活回调（由 CrimsonModMenu_RegisterItemActivated 注册）
+// Item activation callback (registered via CrimsonModMenu_RegisterItemActivated)
 typedef void (*CrimsonModItemActivatedFn)(const char* mod_id, const char* tab_key, const char* item_key, void* user_data);
 
 // 模组注册描述（调用 CrimsonModMenu_Register 传入，不预先加载所有设置项）
@@ -292,7 +570,6 @@ typedef struct CrimsonModRegistration {
     CrimsonModOnItemActivatedFn  on_item_activated;  // 配置项激活事件
     CrimsonModOnButtonClickedFn  on_button_clicked;  // 按钮触发回调
     CrimsonModResetDefaultsFn    reset_defaults;
-    CrimsonModSaveSettingsFn     save_settings;      // 兼容旧版保存通知
     CrimsonModSaveConfigFn       on_save_config;     // 完整配置列表保存回调（用户请求保存时下发全量配置）
     CrimsonModCustomRowEnterFn   on_custom_row_enter;
     CrimsonModCustomRowExitFn    on_custom_row_exit;

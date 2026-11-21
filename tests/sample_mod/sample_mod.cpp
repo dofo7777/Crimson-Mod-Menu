@@ -1,3 +1,5 @@
+// 示例导航模组 DLL：演示 6 个页签、500+ 填充设置项、全部控件类型与动态标题刷新的测试模组
+// Sample navigation mod DLL: demo mod exercising 6 tabs, 500+ filler settings, all control types and dynamic title updates
 #include "crimson_mod_menu.hpp"
 
 #include <cstring>
@@ -8,6 +10,8 @@
 
 namespace {
 
+// 模组示例状态（模拟各设置项的当前值）
+// Sample mod state (simulated current values of the settings)
 bool g_route_enabled = true;
 float g_route_opacity = 0.85f;
 int g_route_style = 1;
@@ -18,7 +22,10 @@ std::string g_notes = "Line 1\nLine 2";
 std::string g_date = "2026-11-21";
 std::string g_time = "11:30:00";
 std::string g_hotkey = "Pad:196608"; // LT (65536) | RT (131072) 组合键示例
+// gamepad LT+RT combo example: 65536 | 131072 = 196608
 
+// 各类回调计数器与路线颜色，供导出函数读取
+// Callback counters and route color, exposed via the exported functions
 int g_reset_clicked_count = 0;
 int g_save_called_count = 0;
 int g_button_handler_count = 0;
@@ -27,6 +34,7 @@ int g_dynamic_click_count = 0;
 CrimsonColorRGBA g_route_color = { 255, 210, 146, 255 };
 
 // 填充虚假设置的状态缓存（按 key 保存，切换页签或语言时保持状态）
+// State cache for filler settings (keyed by setting key, persists across tab/language switches)
 struct FillerState {
     bool b = false;
     int i = 0;
@@ -36,10 +44,16 @@ struct FillerState {
 };
 std::unordered_map<std::string, FillerState> g_filler_states;
 
+// 判断语言码是否为简体中文
+// Check whether the language code means Simplified Chinese
 bool IsZhCn(const char* lang) {
+    // 兼容 zho-cn 与 zh-cn 两种写法
+    // Accept both "zho-cn" and "zh-cn"
     return lang && (std::strcmp(lang, "zho-cn") == 0 || std::strcmp(lang, "zh-cn") == 0);
 }
 
+// 导出回调：按语言返回模组名称与描述
+// Exported callback: returns the localized mod name and description
 int SampleGetModInfo(const char* lang_code, CrimsonModInfo* out_info, void*) {
     if (!out_info) return 0;
     if (IsZhCn(lang_code)) {
@@ -52,6 +66,8 @@ int SampleGetModInfo(const char* lang_code, CrimsonModInfo* out_info, void*) {
     return 1;
 }
 
+// 导出回调：按语言返回主页标题与摘要
+// Exported callback: returns the localized homepage title and summary
 int SampleGetHomepage(const char* lang_code, CrimsonModHomepage* out_hp, void*) {
     if (!out_hp) return 0;
     if (IsZhCn(lang_code)) {
@@ -64,8 +80,12 @@ int SampleGetHomepage(const char* lang_code, CrimsonModHomepage* out_hp, void*) 
     return 1;
 }
 
+// 导出回调：返回 6 个页签描述符（标题按语言本地化）
+// Exported callback: returns 6 tab descriptors (titles localized by language)
 int SampleGetTabs(const char* lang_code, CrimsonModTabList* out_tabs, void*) {
     if (!out_tabs) return 0;
+    // thread_local 静态缓冲：返回给宿主的指针在该线程内保持有效
+    // thread_local static buffer: the pointer handed to the host stays valid on this thread
     static thread_local CrimsonModTabDescriptor s_tabs[6];
     if (IsZhCn(lang_code)) {
         s_tabs[0] = { "tab_general",    "常规" };
@@ -88,6 +108,7 @@ int SampleGetTabs(const char* lang_code, CrimsonModTabList* out_tabs, void*) {
 }
 
 // 辅助函数：生成大批量填充设置项，覆盖全部 13 种控件类型
+// Helper: generate bulk filler settings covering all 13 control types
 void AppendFillerItems(
     std::vector<CrimsonModSettingItem>& items,
     std::deque<std::string>& pool,
@@ -99,11 +120,15 @@ void AppendFillerItems(
 ) {
     static const char* kOptsZh[] = { "低", "中", "高", "极高" };
     static const char* kOptsEn[] = { "Low", "Medium", "High", "Ultra" };
+    // 字符串驻留：存入 pool，保证返回的 const char* 在本次调用内有效
+    // String interning: store into the pool so the returned const char* stays valid for this call
     auto intern = [&](std::string s) -> const char* {
         pool.push_back(std::move(s));
         return pool.back().c_str();
     };
 
+    // 逐个生成填充项，key 依次为 <prefix>.Item_1 .. <prefix>.Item_<count>
+    // Generate filler items one by one; keys run <prefix>.Item_1 .. <prefix>.Item_<count>
     for (int idx = 1; idx <= count; ++idx) {
         const std::string key = std::string(prefix) + ".Item_" + std::to_string(idx);
         const char* kPtr = intern(key);
@@ -113,64 +138,83 @@ void AppendFillerItems(
         const char* dPtr = intern(descStr);
 
         auto& st = g_filler_states[key];
+        // 按序号轮转控件类型，12 个分支覆盖全部控件
+        // Rotate the control type by item index; the 12 branches cover every control
         const int kind = (idx - 1) % 12;
         CrimsonModSettingItem item{};
         switch (kind) {
-            case 0:
+            case 0: // 开关
+            // toggle switch
+                // 首次访问时按奇偶初始化状态缓存
+                // Lazily init the state cache on first access (even/odd by index)
                 if (st.s.empty()) { st.b = (idx % 2 == 0); st.s = "init"; }
                 item = crimson::Toggle(kPtr, tPtr, (idx % 2 == 0), dPtr);
                 item.current_value = crimson::Value(st.b);
                 break;
-            case 1:
+            case 1: // 浮点滑块
+            // float slider
                 if (st.s.empty()) { st.f = 0.25f + 0.05f * static_cast<float>(idx % 15); st.s = "init"; }
                 item = crimson::Slider(kPtr, tPtr, 0.50f, 0.0f, 1.0f, 0.05f, "%.2f", dPtr);
                 item.current_value = crimson::Value(st.f);
                 break;
-            case 2:
+            case 2: // 整数滑块
+            // int slider
                 if (st.s.empty()) { st.i = 10 + (idx % 90); st.s = "init"; }
                 item = crimson::IntSlider(kPtr, tPtr, 50, 0, 100, 5, "%d%%", dPtr);
                 item.current_value = crimson::Value(st.i);
                 break;
-            case 3:
+            case 3: // 数字输入框
+            // number input
                 if (st.s.empty()) { st.i = 100 + idx; st.s = "init"; }
                 item = crimson::Number(kPtr, tPtr, 100.0f, 0.0f, 999.0f, 1.0f, true, "%d", dPtr);
                 item.current_value = crimson::Value(st.i);
                 break;
-            case 4:
+            case 4: // 下拉框，默认选中第 2 项
+            // dropdown with default index 1
                 if (st.s.empty()) { st.i = idx % 4; st.s = "init"; }
                 item = crimson::Dropdown(kPtr, tPtr, 1, zh ? kOptsZh : kOptsEn, dPtr);
                 item.current_value = crimson::Value(st.i);
                 break;
-            case 5:
+            case 5: // 下拉框，默认选中第 1 项
+            // dropdown with default index 0
                 if (st.s.empty()) { st.i = idx % 4; st.s = "init"; }
                 item = crimson::Dropdown(kPtr, tPtr, 0, zh ? kOptsZh : kOptsEn, dPtr);
                 item.current_value = crimson::Value(st.i);
                 break;
-            case 6:
+            case 6: // 按钮
+            // button
                 item = crimson::Button(kPtr, tPtr, zh ? "执行" : "Run", dPtr);
                 break;
-            case 7:
+            case 7: // 单行文本
+            // single-line text
                 if (st.s.empty()) { st.s = std::string("Sample_") + std::to_string(idx); }
                 item = crimson::Text(kPtr, tPtr, intern(st.s), 64, dPtr);
                 item.current_value = crimson::Value(intern(st.s));
                 break;
-            case 8:
+            case 8: // 多行文本
+            // multiline text
                 if (st.s.empty()) { st.s = std::string("Note ") + std::to_string(idx) + "\nDetail line"; }
                 item = crimson::MultilineText(kPtr, tPtr, intern(st.s), 256, dPtr);
                 item.current_value = crimson::Value(intern(st.s));
                 break;
-            case 9:
+            case 9: // 日期
+            // date picker
                 if (st.s.empty()) { st.s = "2026-11-21"; }
                 item = crimson::Date(kPtr, tPtr, "2026-11-21", dPtr);
                 item.current_value = crimson::Value(intern(st.s));
                 break;
-            case 10:
+            case 10: // 时间
+            // time picker
                 if (st.s.empty()) { st.s = "12:30:00"; }
                 item = crimson::Time(kPtr, tPtr, "12:30:00", dPtr);
                 item.current_value = crimson::Value(intern(st.s));
                 break;
+            // 手柄按键绑定（每 24 项一个）与颜色选择器
+            // keybind (one per 24 items) and color picker
             case 11:
             default:
+                // 每 24 项插入一个 Keybind，其余为颜色选择器
+                // insert a Keybind every 24 items, color pickers otherwise
                 if (idx % 24 == 12) {
                     if (st.s.empty()) { st.s = "Key:0+116"; st.c = { 249, 213, 152, 255 }; }
                     item = crimson::Keybind(kPtr, tPtr, "Key:0+116", dPtr);
@@ -178,6 +222,8 @@ void AppendFillerItems(
                 } else {
                     if (st.s.empty()) {
                         st.s = "init";
+                        // 由 idx 派生的伪随机 RGBA 颜色
+                        // pseudo-random RGBA color derived from idx
                         st.c = {
                             static_cast<uint8_t>(80 + (idx * 17) % 175),
                             static_cast<uint8_t>(90 + (idx * 29) % 165),
@@ -194,12 +240,16 @@ void AppendFillerItems(
     }
 }
 
+// 导出回调：按页签 key 与语言构建设置项与分区（按需懒加载）
+// Exported callback: builds setting items and sections for the given tab key and language (lazy, on demand)
 int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabContent* out_content, void*) {
     if (!tab_key || !out_content) return 0;
     const bool zh = IsZhCn(lang_code);
 
     static const char* kRouteStyles[] = { "Classic Gold", "Crimson Red", "Azure Blue" };
     static const char* kPresetModes[] = { "Balanced", "Performance", "Minimal" };
+    // thread_local 工作缓冲：每次调用清空重建，返回给宿主的指针在本线程内有效
+    // thread_local work buffers: cleared and rebuilt per call; pointers handed to the host stay valid on this thread
     static thread_local std::deque<std::string> s_pool;
     static thread_local std::vector<CrimsonModSettingItem> s_items;
     static thread_local std::vector<CrimsonModSection> s_sections;
@@ -207,11 +257,15 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
     s_items.clear();
     s_sections.clear();
 
+    // 字符串驻留到 s_pool，保证 const char* 在本次调用内有效
+    // Intern strings into s_pool so the const char* stays valid for this call
     auto intern = [&](std::string s) -> const char* {
         s_pool.push_back(std::move(s));
         return s_pool.back().c_str();
     };
 
+    // 常规页签：覆盖全部原生控件类型
+    // General tab: covers every native control type
     if (std::strcmp(tab_key, "tab_general") == 0) {
         auto it0 = crimson::Toggle("General.Enabled", zh ? "启用路线覆盖层" : "Enable Route Overlay", true,
                                    zh ? "在小地图与世界地图上显示导航指引。" : "Shows navigation guidance on the minimap and world map.");
@@ -259,6 +313,7 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         s_items.push_back(it8);
 
         // 动态标题示例项
+        // dynamic title demo item
         const std::string dynTitle = zh
             ? ("动态状态标题 [覆盖层: " + std::string(g_route_enabled ? "开启" : "关闭") + " | 计数: " + std::to_string(g_dynamic_click_count) + "]")
             : ("Dynamic Status Title [Overlay: " + std::string(g_route_enabled ? "ON" : "OFF") + " | Hits: " + std::to_string(g_dynamic_click_count) + "]");
@@ -271,9 +326,13 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
 
         AppendFillerItems(s_items, s_pool, "General.Filler", "常规测试项", "General Filler", 90, zh);
 
+        // 切分为 3 个分区：10 个核心项加两批填充项（分区指针指向 s_items 内部）
+        // Split into 3 sections: 10 core items plus two filler batches (section pointers point into s_items)
         s_sections.push_back({ "sec_core", zh ? "核心选项" : "Core Options", s_items.data(), 10 });
         s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + 10, 45 });
         s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90)" : "General Batch B (46-90)", s_items.data() + 55, 45 });
+    // 视觉页签：透明度、颜色主题与自定义颜色
+    // Visuals tab: opacity, color theme and custom color
     } else if (std::strcmp(tab_key, "tab_visuals") == 0) {
         auto v0 = crimson::Slider("Visuals.Opacity", zh ? "路线透明度" : "Line Opacity", 0.85f, 0.1f, 1.0f, 0.05f, "%.2f",
                                   zh ? "调整导航线的透明度 (0.1 - 1.0)。" : "Adjusts transparency of the rendered route line (0.1 - 1.0).");
@@ -295,18 +354,26 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         s_sections.push_back({ "sec_appearance", zh ? "外观设置" : "Appearance", s_items.data(), 3 });
         s_sections.push_back({ "sec_vis_filler_a", zh ? "着色与材质测试 (1-50)" : "Shader & Material Batch A", s_items.data() + 3, 50 });
         s_sections.push_back({ "sec_vis_filler_b", zh ? "着色与材质测试 (51-100)" : "Shader & Material Batch B", s_items.data() + 53, 50 });
+    // 玩法与战斗页签：纯填充项
+    // Gameplay tab: filler items only
     } else if (std::strcmp(tab_key, "tab_gameplay") == 0) {
         AppendFillerItems(s_items, s_pool, "Gameplay.Filler", "战斗与操作项", "Gameplay Option", 105, zh);
         s_sections.push_back({ "sec_gp_a", zh ? "战斗辅助 (1-55)" : "Combat Assist (1-55)", s_items.data(), 55 });
         s_sections.push_back({ "sec_gp_b", zh ? "探索与交互 (56-105)" : "Exploration & Interaction (56-105)", s_items.data() + 55, 50 });
+    // 世界与导航页签：纯填充项
+    // World and navigation tab: filler items only
     } else if (std::strcmp(tab_key, "tab_world") == 0) {
         AppendFillerItems(s_items, s_pool, "World.Filler", "地图与导航项", "World & Nav Option", 105, zh);
         s_sections.push_back({ "sec_world_a", zh ? "世界地图标记 (1-55)" : "World Map Markers (1-55)", s_items.data(), 55 });
         s_sections.push_back({ "sec_world_b", zh ? "路径规划参数 (56-105)" : "Pathfinding Params (56-105)", s_items.data() + 55, 50 });
+    // 音频与性能页签：纯填充项
+    // Audio and performance tab: filler items only
     } else if (std::strcmp(tab_key, "tab_audio_perf") == 0) {
         AppendFillerItems(s_items, s_pool, "AudioPerf.Filler", "性能与音频项", "Audio & Perf Option", 105, zh);
         s_sections.push_back({ "sec_ap_a", zh ? "帧率与渲染管线 (1-55)" : "Framerate & Pipeline (1-55)", s_items.data(), 55 });
         s_sections.push_back({ "sec_ap_b", zh ? "音效与反馈 (56-105)" : "Audio & Feedback (56-105)", s_items.data() + 55, 50 });
+    // 关于页签：长文本许可证加诊断填充项
+    // About tab: long-text license plus diagnostic filler items
     } else if (std::strcmp(tab_key, "tab_about") == 0) {
         s_items.push_back(crimson::LongText("About.License", zh ? "MIT 许可证与压力测试说明" : "MIT License & Stress Test Info",
                                             zh ? "示例导航模组 v1.0.0\n版权所有 (c) 2026 Crimson Team。\n本模组共注册 6 个页签、超过 500 个设置项，覆盖全部原生控件与动态标题刷新。"
@@ -315,7 +382,8 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         s_sections.push_back({ "sec_about", zh ? "关于" : "About", s_items.data(), 1 });
         s_sections.push_back({ "sec_about_diag", zh ? "扩展信息" : "Extended Info", s_items.data() + 1, 20 });
     } else {
-        return 0;
+        return 0; // 未知页签 key
+        // unknown tab key
     }
 
     out_content->sections = s_sections.data();
@@ -323,12 +391,16 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
     return 1;
 }
 
+// 通过宿主 API 实时刷新动态标题项
+// Refresh the dynamic title item live via the host API
 void UpdateDynamicTitle() {
     const std::string title = "Dynamic Status Title [Overlay: " + std::string(g_route_enabled ? "ON" : "OFF") +
                               " | Hits: " + std::to_string(g_dynamic_click_count) + "]";
     crimson::SetItemTitle("sample_nav_mod", "tab_general", "General.DynamicTitle", title.c_str());
 }
 
+// 导出回调：设置变更时同步到全局状态
+// Exported callback: sync the changed setting into the global state
 void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingValue* new_value, void*) {
     if (!key || !new_value) return;
     if (std::strcmp(key, "General.Enabled") == 0 && new_value->type == CRIMSON_VALUE_BOOL) {
@@ -355,6 +427,8 @@ void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingVa
     } else if (std::strcmp(key, "Visuals.Color") == 0 && new_value->type == CRIMSON_VALUE_COLOR) {
         g_route_color = new_value->color_val;
     } else {
+        // 其余 key 都是填充项：按值类型写入状态缓存
+        // Any other key is a filler item: store by value type into the state cache
         auto& st = g_filler_states[key];
         st.s = "init";
         if (new_value->type == CRIMSON_VALUE_BOOL) st.b = (new_value->bool_val != 0);
@@ -365,6 +439,8 @@ void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingVa
     }
 }
 
+// 导出回调：按钮点击计数并刷新动态标题
+// Exported callback: count button clicks and refresh the dynamic title
 void SampleOnButtonClicked(const char*, const char* key, void*) {
     if (!key) return;
     if (std::strcmp(key, "General.ResetAll") == 0) {
@@ -375,14 +451,20 @@ void SampleOnButtonClicked(const char*, const char* key, void*) {
     }
 }
 
+// 通过 RegisterButton 注册的按钮回调（仅计数）
+// Button callback registered via RegisterButton (counter only)
 void SampleRegisteredButtonCb(const char*, const char*, void*) {
     ++g_button_handler_count;
 }
 
+// 通过 RegisterItemActivated 注册的激活回调（仅计数）
+// Item-activated callback registered via RegisterItemActivated (counter only)
 void SampleRegisteredActivatedCb(const char*, const char*, const char*, void*) {
     ++g_activated_handler_count;
 }
 
+// 导出回调：恢复默认设置（tab_key 为空表示全部页签）
+// Exported callback: restore defaults (null tab_key means all tabs)
 void SampleResetDefaults(const char* tab_key, void*) {
     if (!tab_key || std::strcmp(tab_key, "tab_general") == 0) {
         g_route_enabled = true;
@@ -401,15 +483,23 @@ void SampleResetDefaults(const char* tab_key, void*) {
     }
 }
 
+// 导出回调：保存设置（此处只计数，实际落盘由宿主负责）
+// Exported callback: save settings (count only here; the host persists to disk)
 void SampleSaveSettings(void*) {
     ++g_save_called_count;
 }
 
+// 注册线程的停止事件与线程句柄
+// Stop event and thread handle of the registration worker
 HANDLE g_stop_event = nullptr;
 HANDLE g_reg_thread = nullptr;
 
+// 后台工作线程：重试注册模组，直到成功或收到停止事件
+// Background worker thread: retry mod registration until success or stop event
 DWORD WINAPI RegisterWorker(void*) {
     CrimsonModRegistration reg{};
+    // ABI 版本协商：宿主据此判断回调结构是否兼容
+    // ABI version negotiation: the host checks callback-struct compatibility against this
     reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
     reg.mod_id = "sample_nav_mod";
     reg.fallback_name = "Sample Navigation Mod";
@@ -425,12 +515,16 @@ DWORD WINAPI RegisterWorker(void*) {
     reg.reset_defaults = &SampleResetDefaults;
     reg.save_settings = &SampleSaveSettings;
 
+    // 最多重试 100 次，每次间隔 100ms
+    // Retry up to 100 times with a 100ms interval
     for (int i = 0; i < 100; ++i) {
         if (crimson::Register(&reg)) {
             crimson::RegisterButton("sample_nav_mod", "General.ResetAll", &SampleRegisteredButtonCb);
             crimson::RegisterItemActivated("sample_nav_mod", "General.Enabled", &SampleRegisteredActivatedCb);
             return 0;
         }
+        // 收到停止信号（或等待出错）立即退出
+        // Exit immediately when the stop event is signaled (or the wait fails)
         if (WaitForSingleObject(g_stop_event, 100) != WAIT_TIMEOUT) return 0;
     }
     return 0;
@@ -440,6 +534,8 @@ DWORD WINAPI RegisterWorker(void*) {
 
 extern "C" {
 
+// 导出给测试进程：读取模组内部状态，返回值为保存回调触发次数
+// Exported for the test harness: read internal mod state; the return value is the save-callback count
 __declspec(dllexport) int SampleMod_GetLastState(bool* out_enabled, float* out_opacity, int* out_style, int* out_reset_count) {
     if (out_enabled) *out_enabled = g_route_enabled;
     if (out_opacity) *out_opacity = g_route_opacity;
@@ -448,6 +544,8 @@ __declspec(dllexport) int SampleMod_GetLastState(bool* out_enabled, float* out_o
     return g_save_called_count;
 }
 
+// 导出给测试进程：读取已注册回调的触发次数
+// Exported for the test harness: read the hit counts of the registered callbacks
 __declspec(dllexport) void SampleMod_GetExtraCounts(int* out_btn_handler, int* out_act_handler) {
     if (out_btn_handler) *out_btn_handler = g_button_handler_count;
     if (out_act_handler) *out_act_handler = g_activated_handler_count;
@@ -455,14 +553,20 @@ __declspec(dllexport) void SampleMod_GetExtraCounts(int* out_btn_handler, int* o
 
 } // extern "C"
 
+// DLL 入口：附加时启动注册线程，分离时通知并等待其退出
+// DLL entry: start the registration thread on attach; signal and join it on detach
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
+        // 本 DLL 不需要线程级通知，禁用以减少开销
+        // No thread-level notifications are needed; disable them to reduce overhead
         DisableThreadLibraryCalls(module);
         g_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (g_stop_event) {
             g_reg_thread = CreateThread(nullptr, 0, RegisterWorker, nullptr, 0, nullptr);
         }
     } else if (reason == DLL_PROCESS_DETACH && !reserved) {
+        // reserved 非空表示进程终止，此时跳过清理
+        // reserved != null means process termination; skip cleanup in that case
         if (g_stop_event) SetEvent(g_stop_event);
         if (g_reg_thread) {
             WaitForSingleObject(g_reg_thread, 2000);

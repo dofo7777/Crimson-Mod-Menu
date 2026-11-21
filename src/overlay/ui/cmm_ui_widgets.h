@@ -7,35 +7,70 @@
 #include <d2d1_1.h>
 #include <string>
 
+// 本文件：Widgets 组件化绘制声明 —— 每帧由 UiController 构建 RenderContext 后调用各组件绘制函数
+// This file: declares the Widgets component renderers — each frame UiController builds a RenderContext and calls the widget draw functions.
+
 namespace cmm::ui {
 
 // 组件化绘制上下文（每帧由 UiController 构建）
+// Component render context (built every frame by UiController)
 struct RenderContext {
     ID2D1RenderTarget* dc = nullptr;
+    IDWriteFactory*    dwrite = nullptr;
     const UiTheme*     theme = nullptr;
     const UiModel*     model = nullptr;
     ViewportMetrics    viewport{};
     InputDevice        device = InputDevice::KeyboardMouse;
     std::string        langCode;
+    // 虚拟鼠标位置（1920x1080 设计坐标）
+    // Virtual mouse position (1920x1080 design coordinates)
     float              mouseX = 0.0f;
     float              mouseY = 0.0f;
     bool               mouseValid = false;
+    // 打开动画透明度
+    // Open-animation alpha
     float              openAlpha = 1.0f;
+    // 焦点脉冲与焦点线透明度
+    // Focus pulse and focus-line alpha
     float              focusPulse = 0.0f;
     float              focusLineAlpha = 1.0f;
+    // 悬停透明度
+    // Hover alpha
     float              hoverAlpha = 1.0f;
+    // 页签切换动画进度
+    // Tab-switch animation progress
     float              tabInProgress = 1.0f;
     float              tabHoverAlpha = 1.0f;
+    // 页签高亮脉冲（默认 0.20）
+    // Tab highlight pulse (default 0.20)
     float              tabLightPulse = 0.20f;
     float              keyguideHoverAlpha = 1.0f;
 };
 
 namespace Widgets {
+    // 绘制全屏半透明背景遮罩
+    // Draw the full-screen translucent backdrop
     void RenderBackdrop(const RenderContext& ctx, float screenW, float screenH);
+    // 绘制顶部页签栏与装饰线
+    // Draw the top tab bar and decoration lines
     void RenderChromeAndTabbar(const RenderContext& ctx);
+    // 绘制左侧设置列表（含滚动条）
+    // Draw the left settings list (including the scrollbar)
     void RenderSettingList(const RenderContext& ctx);
+    // 绘制右侧说明面板
+    // Draw the right description panel
     void RenderDetailsPanel(const RenderContext& ctx);
+    // 绘制自定义页面
+    // Draw a custom page
+    void RenderCustomPage(const RenderContext& ctx);
+    // 绘制底部按键提示栏
+    // Draw the bottom keyguide bar
     void RenderKeyguideBar(const RenderContext& ctx);
+    // 绘制保存提示模态框
+    // Draw the save-prompt modal
+    void RenderSavePromptModal(const RenderContext& ctx);
+    // 绘制鼠标光标（菜单打开时）
+    // Draw the mouse cursor (while the menu is open)
     void RenderCursor(const RenderContext& ctx);
 } // namespace Widgets
 

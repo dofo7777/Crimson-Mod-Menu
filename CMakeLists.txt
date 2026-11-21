@@ -1,9 +1,15 @@
+# 文件用途：Crimson Mod Menu 顶层 CMake 构建脚本（宿主 ASI + 示例模组 + 单元测试）
+# File purpose: top-level CMake build script for Crimson Mod Menu (host ASI + sample mod + unit tests)
 cmake_minimum_required(VERSION 3.20)
 project(CrimsonModMenu C CXX)
 
+# 使用 C++23
+# Require C++23
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# MSVC 编译选项：警告等级 3、多进程编译、UTF-8 源码、禁用不安全函数警告、Unicode 字符集等
+# MSVC compile options: warning level 3, multi-process build, UTF-8 sources, silence unsafe-CRT warnings, Unicode charset, etc.
 if(MSVC)
     add_compile_options(
         /W3
@@ -17,9 +23,13 @@ if(MSVC)
     )
 endif()
 
+# 可执行文件与库统一输出到 build/bin
+# Put all executables and libraries under build/bin
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# MinHook 钩子库源码
+# MinHook hooking library sources
 set(MINHOOK_SOURCES
     minhook/src/buffer.c
     minhook/src/hook.c
@@ -27,6 +37,8 @@ set(MINHOOK_SOURCES
     minhook/src/hde/hde64.c
 )
 
+# 宿主（CrimsonModMenu.asi）全部源码
+# All host (CrimsonModMenu.asi) sources
 set(CMM_CORE_SOURCES
     src/crimson_mod_menu_main.cpp
     src/core/cmm_log.cpp
@@ -48,19 +60,27 @@ set(CMM_CORE_SOURCES
     src/resources/cmm_resources.rc
 )
 
+# 构建为共享库（ASI 插件本质是 DLL）
+# Build as a shared library (an .asi plugin is a DLL)
 add_library(CrimsonModMenu SHARED
     ${MINHOOK_SOURCES}
     ${CMM_CORE_SOURCES}
 )
 
+# 宿主导出符号的编译宏
+# Compile definition for exporting host symbols
 target_compile_definitions(CrimsonModMenu PRIVATE CRIMSON_MOD_MENU_HOST_EXPORTS)
 
+# 头文件搜索路径：公开接口、内部源码、MinHook
+# Include paths: public headers, internal sources, MinHook
 target_include_directories(CrimsonModMenu PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/minhook/include
 )
 
+# 链接 DirectX / 图形 / 输入 / 系统相关库
+# Link DirectX, graphics, input and system libraries
 target_link_libraries(CrimsonModMenu PRIVATE
     d3d12
     d3d11
@@ -78,11 +98,15 @@ target_link_libraries(CrimsonModMenu PRIVATE
     imm32
 )
 
+# 输出文件名为 CrimsonModMenu.asi（无 lib 前缀、.asi 后缀）
+# Output file name CrimsonModMenu.asi (no lib prefix, .asi suffix)
 set_target_properties(CrimsonModMenu PROPERTIES
     PREFIX ""
     SUFFIX ".asi"
     OUTPUT_NAME "CrimsonModMenu"
 )
 
+# 子目录：示例模组与单元测试
+# Subdirectories: sample mod and unit tests
 add_subdirectory(tests/sample_mod)
 add_subdirectory(tests/unit_tests)

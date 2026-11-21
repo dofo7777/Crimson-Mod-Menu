@@ -6,14 +6,19 @@
 #include <cstdint>
 #include <vector>
 
+// 本文件：通用函数 Hook 事务层声明 —— MinHook 封装、运行时生命周期状态、在途调用守卫与入口跳板诊断
+// This file: declares the generic function-hook transaction layer — MinHook wrapper, runtime lifecycle state, in-flight call guard, and entry-trampoline diagnostics.
+
 namespace cmm::hook {
 
 // 运行时 Hook 生命周期状态（对齐 CrimsonRoute g_runtimeHooksTornDown）
+// Runtime hook lifecycle states (aligned with CrimsonRoute g_runtimeHooksTornDown)
 inline constexpr int kRuntimeHooksActive = 0;
 inline constexpr int kRuntimeHooksTeardownStarted = 1;
 inline constexpr int kRuntimeHooksTornDown = 2;
 
 // 单个函数 Hook 描述（对齐 CrimsonRoute FunctionHook）
+// Single function-hook descriptor (aligned with CrimsonRoute FunctionHook)
 struct FunctionHook {
     PVOID target = nullptr;
     PVOID* original = nullptr;
@@ -22,6 +27,7 @@ struct FunctionHook {
 };
 
 // 批量 Hook 安装请求（对齐 CrimsonRoute FunctionHookRequest）
+// Batched hook installation request (aligned with CrimsonRoute FunctionHookRequest)
 struct FunctionHookRequest {
     FunctionHook* hook = nullptr;
     PVOID target = nullptr;
@@ -29,12 +35,22 @@ struct FunctionHookRequest {
     PVOID* original = nullptr;
 };
 
+// Hook 目标当前状态（用于幂等安装判断）
+// Current state of a hook target (used for idempotent installation)
 enum class FunctionHookTargetState : std::uint8_t {
+    // 尚未安装
+    // Not installed
     NotInstalled = 0,
+    // 已安装且目标一致
+    // Installed and the target matches
     Matching,
+    // 已被第三方改写
+    // Overwritten by a third party
     Different
 };
 
+// 函数入口跳板解码结果
+// Decoded function-entry trampoline info
 struct FunctionEntryDetour {
     std::size_t overwrittenBytes = 0;
     const std::uint8_t* destination = nullptr;
@@ -42,6 +58,7 @@ struct FunctionEntryDetour {
 };
 
 // 覆盖 MinHook、主模块 IAT 与窗口消息回调的在途调用计数守卫（对齐 CrimsonRoute ScopedRuntimeHookCall）
+// In-flight call counter guard covering MinHook, the host module IAT and window-message callbacks (aligned with CrimsonRoute ScopedRuntimeHookCall)
 class ScopedRuntimeHookCall {
 public:
     ScopedRuntimeHookCall() noexcept;
@@ -51,22 +68,33 @@ public:
 };
 
 // 生命周期状态控制与在途回调排空
+// Lifecycle state control and in-flight callback draining
 int GetRuntimeHooksTeardownState() noexcept;
 void SetRuntimeHooksTeardownState(int state) noexcept;
 bool IsRuntimeHooksActive() noexcept;
 std::uint32_t GetActiveRuntimeHookCallCount() noexcept;
+// 等待在途钩子调用全部排空（超时返回 false）
+// Wait until all in-flight hook calls drain (returns false on timeout)
 bool WaitForRuntimeHookCallsToDrain(DWORD timeoutMilliseconds);
 
 // 内存与入口跳板诊断辅助（对齐 CrimsonRoute）
+// Memory and entry-trampoline diagnostic helpers (aligned with CrimsonRoute)
 bool IsReadableImageMemory(const void* pointer, std::size_t size);
 bool IsCommittedExecutableDetourTarget(const void* address);
 bool DecodeFunctionEntryDetour(const std::uint8_t* entry, FunctionEntryDetour* detour);
+// 查询地址所属模块名
+// Resolve the module name owning the given address
 const char* HookModuleNameForAddress(const void* address, char* buffer, std::size_t bufferSize);
 
 // 通用函数 Hook 事务层（对齐 CrimsonRoute InstallFunctionHooks / RemoveFunctionHooks）
+// Generic function-hook transaction layer (aligned with CrimsonRoute InstallFunctionHooks / RemoveFunctionHooks)
 bool IsFunctionHookInstalled(const FunctionHook* hook);
 FunctionHookTargetState GetFunctionHookTargetState(const FunctionHook* hook, const void* target);
+// 批量排队安装（MH_QueueEnableHook + MH_ApplyQueued），失败时原子回滚
+// Batched queued install (MH_QueueEnableHook + MH_ApplyQueued) with atomic rollback on failure
 bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests);
+// 批量卸载（MH_DisableHook + 移除），按消费者到提供者的逆序安全执行
+// Batched removal (MH_DisableHook + remove), executed safely in reverse consumer-to-provider order
 bool RemoveFunctionHooks(const std::vector<FunctionHook*>& hooks);
 
 } // namespace cmm::hook

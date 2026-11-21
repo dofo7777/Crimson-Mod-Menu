@@ -10,21 +10,35 @@
 #include <string>
 #include <vector>
 
+// 本文件：UiController 控制器声明 —— 响应式视口布局、输入处理、文本编辑与各类行值调整的调度中枢
+// This file: declares the UiController — the hub for responsive viewport layout, input processing, text editing, and row-value adjustments.
+
 namespace cmm::ui {
 
 // 模组菜单 UI 控制器：负责响应式视口布局、键鼠/手柄/滚动条/滑块/多行文本与 IME 交互、组件渲染调度
+// Mod-menu UI controller: owns responsive viewport layout, keyboard/mouse/gamepad/scrollbar/slider/multiline-text and IME interaction, and widget render scheduling
 class UiController {
 public:
     UiController() = default;
     ~UiController() { Release(); }
 
+    // 初始化主题与模型（渲染目标、DWrite 工厂、自身模块句柄）
+    // Initialize theme and model (render target, DWrite factory, own module handle)
     bool Initialize(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFactory, HMODULE selfModule);
+    // 释放全部 UI 资源
+    // Release all UI resources
     void Release();
 
+    // 渲染一帧：布局 -> 输入 -> 重建视图 -> 组件绘制；返回 false 表示请求关闭菜单
+    // Render one frame: layout -> input -> rebuild view -> widget drawing; returns false to request closing the menu
     bool RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float screenHeight,
                      const std::string& currentLanguage);
 
+    // 菜单打开通知（记录打开动画起始节拍）
+    // Menu-opened notification (records the open-animation start tick)
     void NotifyOpened();
+    // 从详情页返回模组列表
+    // Return from the detail page to the mod list
     void ReturnToModList();
 
     bool IsInDetail() const noexcept { return m_model.inDetail; }
@@ -32,28 +46,62 @@ public:
     std::size_t GetSelectedRowIndex() const noexcept { return m_model.selectedRowIndex; }
 
 private:
+    // 按视口度量与设备计算本帧布局（1920x1080 设计坐标）
+    // Compute this frame's layout from the viewport metrics and device (1920x1080 design coordinates)
     void ComputeLayout(const ViewportMetrics& vp, InputDevice dev, const std::string& langCode);
+    // 消费本帧动作与鼠标状态，驱动导航/激活/文本编辑等交互
+    // Consume this frame's actions and mouse state to drive navigation/activation/text-editing interactions
     bool ProcessInputs(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions,
                        const MouseState& mouse, const std::string& langCode);
+    // 处理文本编辑框内的鼠标交互（光标定位、选区拖拽）
+    // Handle mouse interaction inside the text edit box (caret placement, selection drag)
     void ProcessTextEditInput(const MouseState& mouse);
 
+    // 删除当前选区文本
+    // Delete the current selection
     void DeleteSelectedText();
+    // 在光标处插入 UTF-8 文本（受最大长度限制）
+    // Insert UTF-8 text at the caret (clamped to maxLen)
     void InsertTextAtCaret(const std::string& utf8, std::size_t maxLen);
+    // 垂直移动光标（可扩展选区）
+    // Move the caret vertically (optionally extending the selection)
     void MoveCaretVertical(int lineDelta, bool extendSelection);
 
+    // 按方向调整行值（开关/枚举/滑块/数字等）
+    // Adjust a row's value in the given direction (toggle/enum/slider/number etc.)
     void AdjustRowValue(DisplayRow& row, int direction);
+    // 用虚拟鼠标 X 坐标设置滑块值
+    // Set the slider value from the virtual mouse X coordinate
     void SetSliderFromMouseX(DisplayRow& row, float virtualMouseX);
+    // 激活行（进入详情、触发按钮、开始绑定捕获等）
+    // Activate a row (enter details, fire a button, start bind capture, etc.)
     void ActivateRow(DisplayRow& row);
+    // 提交文本编辑结果
+    // Commit the text-edit result
     void CommitTextEdit();
+    // 取消文本编辑
+    // Cancel text editing
     void CancelTextEdit();
+    // 恢复当前页默认值
+    // Reset the current page to defaults
     void ResetCurrentPageDefaults(const std::string& langCode);
+    // 保存当前模组设置（可能弹出保存提示）
+    // Save the current mod's settings (may raise the save prompt)
     void SaveCurrentMod(const std::string& langCode);
+    // 自动保存当前活动模组
+    // Auto-save the active mod
     void AutoSaveActiveMod();
+    // 静默保存全部模组
+    // Silently save all mods
     void SaveAllModsSilent();
 
     IDWriteFactory* m_dwriteFactory = nullptr;
     HMODULE         m_selfModule = nullptr;
+    // 主题资源（画刷/文本格式）
+    // Theme resources (brushes / text formats)
     UiTheme         m_theme;
+    // 视图状态模型
+    // View state model
     UiModel         m_model;
 };
 

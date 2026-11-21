@@ -108,7 +108,6 @@ struct RegisteredMod {
     CrimsonModOnItemActivatedFn  on_item_activated = nullptr;
     CrimsonModOnButtonClickedFn  on_button_clicked = nullptr;
     CrimsonModResetDefaultsFn    reset_defaults = nullptr;
-    CrimsonModSaveSettingsFn     save_settings = nullptr;
     CrimsonModSaveConfigFn       on_save_config = nullptr;
     CrimsonModCustomRowEnterFn   on_custom_row_enter = nullptr;
     CrimsonModCustomRowExitFn    on_custom_row_exit = nullptr;

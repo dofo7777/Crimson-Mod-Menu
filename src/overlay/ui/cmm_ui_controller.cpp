@@ -1,3 +1,5 @@
+// CMM 悬浮菜单 UI 控制器实现：输入处理、布局计算与逐帧渲染调度
+// CMM overlay menu UI controller implementation: input handling, layout computation and per-frame render orchestration
 #include "cmm_ui_controller.h"
 #include "cmm_ui_widgets.h"
 #include "../cmm_font_loader.h"
@@ -11,6 +13,8 @@
 
 namespace cmm::ui {
 
+// 初始化控制器：保存 DirectWrite 工厂与模块句柄，并加载字体与贴图资源
+// Initialize the controller: store the DirectWrite factory and module handle, then load fonts and sprite assets
 bool UiController::Initialize(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFactory, HMODULE selfModule) {
     m_dwriteFactory = dwriteFactory;
     m_selfModule = selfModule;
@@ -19,12 +23,16 @@ bool UiController::Initialize(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFacto
     return true;
 }
 
+// 释放控制器持有的主题资源、贴图资源与 COM 引用
+// Release theme resources, sprite assets and COM references held by the controller
 void UiController::Release() {
     m_theme.Release();
     OverlayAssets::Instance().ReleaseResources();
     m_dwriteFactory = nullptr;
 }
 
+// 菜单打开时调用：记录打开动画起始时间并重置拖拽状态
+// Called when the menu opens: record the open-animation start tick and reset drag states
 void UiController::NotifyOpened() {
     m_model.openAnimStartTick = GetTickCount64();
     m_model.isDraggingSlider = false;
@@ -32,6 +40,8 @@ void UiController::NotifyOpened() {
     m_model.isDraggingScrollbar = false;
 }
 
+// 从详情页返回模组列表：取消正在进行的文本编辑与按键录制，并恢复列表选中项与滚动位置
+// Return from the detail page to the mod list: cancel active text editing and keybind capture, and restore the list selection and scroll position
 void UiController::ReturnToModList() {
     CancelTextEdit();
     if (m_model.capturingRowIndex != SIZE_MAX) {
@@ -39,6 +49,8 @@ void UiController::ReturnToModList() {
         m_model.capturingRowIndex = SIZE_MAX;
     }
     if (m_model.inDetail) {
+        // 退出详情页前自动保存当前模组
+        // Auto-save the current mod before leaving the detail page
         AutoSaveActiveMod();
         m_model.inDetail = false;
         m_model.selectedRowIndex = m_model.savedListIndex;
@@ -47,6 +59,8 @@ void UiController::ReturnToModList() {
     }
 }
 
+// 若开启了自动保存，则保存当前模组并请求异步写盘
+// Save the current mod and request an async write when auto-save is enabled
 void UiController::AutoSaveActiveMod() {
     if (!m_model.inDetail) return;
     if (!HostConfigStore::Instance().GetSnapshot().auto_save) return;
@@ -54,20 +68,28 @@ void UiController::AutoSaveActiveMod() {
     HostConfigStore::Instance().RequestAsyncSave();
 }
 
+// 静默保存所有模组（关闭菜单时调用），随后请求一次异步写盘
+// Silently save every mod (called when the menu closes), then request one async write
 void UiController::SaveAllModsSilent() {
     const auto mods = ModRegistry::Instance().GetModsSnapshot();
     for (std::size_t i = 0; i < mods.size(); ++i) {
+        // 遍历全部模组逐个保存
+        // Iterate over all mods and save each one
         ModRegistry::Instance().SaveMod(i);
     }
     HostConfigStore::Instance().RequestAsyncSave();
 }
 
+// 提交当前文本编辑：按编辑类型（十六进制颜色 / 数值 / 普通文本）把缓冲区写回模组设置
+// Commit the active text edit: write the buffer back to the mod setting as hex color, number, or plain text depending on the edit mode
 void UiController::CommitTextEdit() {
     if (!m_model.isEditingText) return;
     if (m_model.editingRowIndex < m_model.rows.size()) {
         const auto& row = m_model.rows[m_model.editingRowIndex];
         const std::string tabKey = (row.tab_index < m_model.tabs.size()) ? m_model.tabs[row.tab_index].tab_key : std::string();
         if (m_model.editingIsHexColor) {
+            // 十六进制颜色编辑：解析成功才应用
+            // Hex color edit: apply only when parsing succeeds
             CrimsonColorRGBA col{};
             if (ParseHexColor(m_model.editingBuffer, col)) {
                 OwnedSettingValue val;
@@ -76,11 +98,15 @@ void UiController::CommitTextEdit() {
                 ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, val);
             }
         } else if (m_model.editingNumeric) {
+            // 数值编辑：夹取到取值范围，整数项四舍五入取整
+            // Numeric edit: clamp to the allowed range, round for integer items
             try {
                 float v = std::stof(m_model.editingBuffer);
                 v = std::clamp(v, row.item.min_value, row.item.max_value);
                 OwnedSettingValue val;
                 if (row.item.is_integer || row.item.current_value.type == CRIMSON_VALUE_INT) {
+                    // 整数设置项使用 INT 类型存储
+                    // Store integer settings as CRIMSON_VALUE_INT
                     val.type = CRIMSON_VALUE_INT;
                     val.int_val = static_cast<std::int32_t>(std::lround(v));
                 } else {
@@ -99,6 +125,8 @@ void UiController::CommitTextEdit() {
     CancelTextEdit();
 }
 
+// 取消文本编辑：清空全部编辑状态（缓冲区、光标、选区、IME）并通知输入层
+// Cancel text editing: clear all edit state (buffer, caret, selection, IME) and notify the input layer
 void UiController::CancelTextEdit() {
     m_model.isEditingText = false;
     m_model.editingMultiline = false;
@@ -114,6 +142,8 @@ void UiController::CancelTextEdit() {
     OverlayInput::Instance().SetTextEditing(false, false);
 }
 
+// 删除当前选区文本（光标与选区锚点之间的部分），并把光标收拢到删除起点
+// Delete the selected text between caret and selection anchor, then collapse the caret to the deletion start
 void UiController::DeleteSelectedText() {
     const std::size_t a = std::min(m_model.editingSelAnchor, m_model.editingBuffer.size());
     const std::size_t b = std::min(m_model.editingCaret, m_model.editingBuffer.size());
@@ -125,6 +155,8 @@ void UiController::DeleteSelectedText() {
     m_model.editingSelAnchor = lo;
 }
 
+// 在光标处插入 UTF-8 文本（先删除选区），超过长度上限则拒绝插入
+// Insert UTF-8 text at the caret (deleting any selection first); reject when it would exceed maxLen
 void UiController::InsertTextAtCaret(const std::string& utf8, std::size_t maxLen) {
     if (utf8.empty()) return;
     DeleteSelectedText();
@@ -135,6 +167,8 @@ void UiController::InsertTextAtCaret(const std::string& utf8, std::size_t maxLen
     m_model.editingSelAnchor = m_model.editingCaret;
 }
 
+// 多行编辑中上下移动光标：按字节列对齐到目标行，并回退到 UTF-8 字符边界
+// Move the caret up/down one line in multiline editing: align to the same byte column on the target line and backtrack to a UTF-8 character boundary
 void UiController::MoveCaretVertical(int lineDelta, bool extendSelection) {
     const auto& buf = m_model.editingBuffer;
     const std::size_t pos = std::min(m_model.editingCaret, buf.size());
@@ -152,6 +186,8 @@ void UiController::MoveCaretVertical(int lineDelta, bool extendSelection) {
             std::size_t prevLineStart = (prevLineEnd == 0) ? std::string::npos : buf.rfind('\n', prevLineEnd - 1);
             prevLineStart = (prevLineStart == std::string::npos) ? 0 : (prevLineStart + 1);
             m_model.editingCaret = std::min(prevLineStart + colBytes, prevLineEnd);
+            // 0xC0 掩码识别 UTF-8 后续字节（10xxxxxx），回退到字符起始字节
+            // Mask 0xC0 detects UTF-8 continuation bytes (10xxxxxx); backtrack to the character lead byte
             while (m_model.editingCaret > prevLineStart &&
                    (static_cast<unsigned char>(buf[m_model.editingCaret]) & 0xC0u) == 0x80u) {
                 --m_model.editingCaret;
@@ -166,6 +202,8 @@ void UiController::MoveCaretVertical(int lineDelta, bool extendSelection) {
             std::size_t nextLineEnd = buf.find('\n', nextLineStart);
             if (nextLineEnd == std::string::npos) nextLineEnd = buf.size();
             m_model.editingCaret = std::min(nextLineStart + colBytes, nextLineEnd);
+            // 同上：目标行内回退到 UTF-8 字符边界
+            // Same as above: backtrack to a UTF-8 character boundary on the target line
             while (m_model.editingCaret > nextLineStart && m_model.editingCaret < buf.size() &&
                    (static_cast<unsigned char>(buf[m_model.editingCaret]) & 0xC0u) == 0x80u) {
                 --m_model.editingCaret;
@@ -175,6 +213,8 @@ void UiController::MoveCaretVertical(int lineDelta, bool extendSelection) {
     if (!extendSelection) m_model.editingSelAnchor = m_model.editingCaret;
 }
 
+// 处理文本编辑状态下的输入：点击输入框外则提交并退出，点击内部则光标移到末尾
+// Handle input while text editing: clicking outside the box commits and exits, clicking inside moves the caret to the end
 void UiController::ProcessTextEditInput(const MouseState& mouse) {
     if (mouse.leftClicked || mouse.rightClicked) {
         if (m_model.editingRowIndex >= m_model.rows.size() ||
@@ -183,11 +223,14 @@ void UiController::ProcessTextEditInput(const MouseState& mouse) {
             return;
         }
         // 点击输入框内部时，把光标移动到末尾（便于继续输入）
+        // Clicking inside the input box moves the caret to the end for continued typing
         m_model.editingCaret = m_model.editingBuffer.size();
         m_model.editingSelAnchor = m_model.editingCaret;
     }
 
     const auto ev = OverlayInput::Instance().ConsumeTextEditEvents();
+    // 编辑长度上限：优先取设置项自身的 max_length，否则多行 1024、单行 128
+    // Edit length cap: prefer the item's own max_length, else 1024 for multiline, 128 for single-line
     const std::size_t maxLen = (m_model.editingRowIndex < m_model.rows.size() &&
                                 m_model.rows[m_model.editingRowIndex].item.max_length > 0)
                                    ? m_model.rows[m_model.editingRowIndex].item.max_length
@@ -196,6 +239,8 @@ void UiController::ProcessTextEditInput(const MouseState& mouse) {
     for (const auto& ke : ev.keyEvents) {
         switch (ke.action) {
             case TextKeyAction::Backspace:
+                // 有选区则删除选区，否则按 UTF-8 边界删除光标前一个字符
+                // Delete the selection if any, else delete the UTF-8 character before the caret
                 if (m_model.editingCaret != m_model.editingSelAnchor) {
                     DeleteSelectedText();
                 } else if (m_model.editingCaret > 0) {
@@ -251,12 +296,16 @@ void UiController::ProcessTextEditInput(const MouseState& mouse) {
                 break;
 
             case TextKeyAction::SelectAll:
+                // 全选：选区锚点置 0，光标移到末尾
+                // Select all: anchor to 0, caret to the end
                 m_model.editingSelAnchor = 0;
                 m_model.editingCaret = m_model.editingBuffer.size();
                 break;
 
             case TextKeyAction::Copy:
             case TextKeyAction::Cut: {
+                // 复制/剪切：把选区文本写入系统剪贴板，剪切时额外删除选区
+                // Copy/cut: write the selection to the system clipboard; cut also deletes it
                 if (m_model.editingSelAnchor != m_model.editingCaret) {
                     const std::size_t lo = std::min(m_model.editingSelAnchor, m_model.editingCaret);
                     const std::size_t hi = std::max(m_model.editingSelAnchor, m_model.editingCaret);
@@ -271,6 +320,7 @@ void UiController::ProcessTextEditInput(const MouseState& mouse) {
             case TextKeyAction::Paste: {
                 std::string clip = OverlayInput::ReadClipboardUtf8(OverlayInput::Instance().GetAttachedWindow());
                 // 统一 CRLF -> LF；单行模式把换行替换为空格
+                // Normalize CRLF to LF; newlines are dropped in hex mode and switch to multiline otherwise
                 std::string cleaned;
                 cleaned.reserve(clip.size());
                 for (char c : clip) {
@@ -309,6 +359,8 @@ void UiController::ProcessTextEditInput(const MouseState& mouse) {
     else if (ev.cancel) CancelTextEdit();
 }
 
+// 把当前详情页（当前页签）的设置重置为默认值，成功时显示状态横幅
+// Reset the current detail page (active tab) settings to defaults and show a status banner on success
 void UiController::ResetCurrentPageDefaults(const std::string& langCode) {
     (void)langCode;
     if (!m_model.inDetail) return;
@@ -318,6 +370,8 @@ void UiController::ResetCurrentPageDefaults(const std::string& langCode) {
     }
 }
 
+// 保存当前模组的设置并请求异步写盘，同时显示状态横幅
+// Save the current mod's settings, request an async write, and show a status banner
 void UiController::SaveCurrentMod(const std::string& langCode) {
     (void)langCode;
     if (!m_model.inDetail) return;
@@ -326,12 +380,16 @@ void UiController::SaveCurrentMod(const std::string& langCode) {
     m_model.SetStatusBanner(I18nManager::Instance().GetText("cmm_status_saved", "Settings saved."));
 }
 
+// 左右方向键调整行值：颜色通道按 5 步进、日期/时间按选中段循环、其余交给注册表交互
+// Adjust a row's value with left/right keys: color channels step by 5, date/time cycle the active segment, others delegate to the registry
 void UiController::AdjustRowValue(DisplayRow& row, int direction) {
     if (row.item.read_only) return;
     if (row.kind == RowKind::ColorChannel) {
         auto val = row.item.current_value;
         val.type = CRIMSON_VALUE_COLOR;
         std::uint8_t* chPtr = nullptr;
+        // sub_index 0/1/2/3 分别对应 R/G/B/A 通道
+        // sub_index 0/1/2/3 maps to the R/G/B/A channel
         switch (row.sub_index) {
             case 0: chPtr = &val.color_val.r; break;
             case 1: chPtr = &val.color_val.g; break;
@@ -346,11 +404,15 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
     }
 
     if (row.kind == RowKind::Date) {
+        // 日期编辑：activeSegment 决定当前调整 年/月/日 哪一段
+        // Date edit: activeSegment decides which segment (year/month/day) is adjusted
         int y = 2026, m = 1, d = 1;
         std::sscanf(row.item.current_value.str_val.c_str(), "%d-%d-%d", &y, &m, &d);
         const std::uint8_t seg = m_model.activeSegment % 3u;
         if (seg == 0) y = std::clamp(y + direction, 1900, 2100);
         else if (seg == 1) m = ((m - 1 + direction + 12) % 12) + 1;
+        // 闰年判定：能被 4 整除且不能被 100 整除，或能被 400 整除
+        // Leap year rule: divisible by 4 and not by 100, or divisible by 400
         const bool leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
         const int mdays[] = { 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
         const int maxD = mdays[std::clamp(m, 1, 12) - 1];
@@ -364,6 +426,8 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
     }
 
     if (row.kind == RowKind::Time) {
+        // 时间编辑：activeSegment 决定当前调整 时/分/秒 哪一段
+        // Time edit: activeSegment decides which segment (hour/minute/second) is adjusted
         int hh = 12, mm = 0, ss = 0;
         std::sscanf(row.item.current_value.str_val.c_str(), "%d:%d:%d", &hh, &mm, &ss);
         const std::uint8_t seg = m_model.activeSegment % 3u;
@@ -385,6 +449,8 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
     }
 }
 
+// 根据虚拟鼠标 X 坐标设置滑块/颜色通道值（0..1 比例映射到取值范围，并按步长对齐）
+// Set a slider/color-channel value from the virtual mouse X (map the 0..1 ratio into the value range, snapped to step)
 void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
     if (row.item.read_only) return;
     const float trackW = row.sliderTrackBounds.right - row.sliderTrackBounds.left;
@@ -409,6 +475,8 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
         const float range = row.item.max_value - row.item.min_value;
         float v = row.item.min_value + ratio * range;
         if (row.item.step > 0.0001f) {
+            // 按 step 步长对齐数值
+            // Snap the value to the item's step increment
             v = row.item.min_value + std::round((v - row.item.min_value) / row.item.step) * row.item.step;
         }
         v = std::clamp(v, row.item.min_value, row.item.max_value);
@@ -425,6 +493,8 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
     }
 }
 
+// 激活（确认）当前行：模组头进入详情页，其余按行类型触发对应的交互/编辑模式
+// Activate the current row: a mod header enters its detail page, other row kinds trigger their own interaction or edit mode
 void UiController::ActivateRow(DisplayRow& row) {
     if (row.kind == RowKind::ModHeader) {
         m_model.savedListIndex = m_model.selectedRowIndex;
@@ -448,12 +518,16 @@ void UiController::ActivateRow(DisplayRow& row) {
             break;
 
         case RowKind::Keybind:
+            // 键盘绑定：进入仅键盘的录制捕获模式
+            // Keyboard binding: start capture in keyboard-only mode
             ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
             m_model.capturingRowIndex = m_model.selectedRowIndex;
             OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::KeyboardOnly);
             break;
 
         case RowKind::GamepadBind:
+            // 手柄绑定：进入仅手柄的录制捕获模式
+            // Gamepad binding: start capture in gamepad-only mode
             ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
             m_model.capturingRowIndex = m_model.selectedRowIndex;
             OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::GamepadOnly);
@@ -462,6 +536,8 @@ void UiController::ActivateRow(DisplayRow& row) {
         case RowKind::ColorHeader: {
             ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
             const std::string key = row.mod_id + ":" + row.item.key;
+            // 展开/收起该颜色的 RGBA 通道子行
+            // Toggle the expanded RGBA channel sub-rows of this color
             if (m_model.expandedColors.contains(key)) m_model.expandedColors.erase(key);
             else m_model.expandedColors.insert(key);
             break;
@@ -524,6 +600,8 @@ void UiController::ActivateRow(DisplayRow& row) {
     }
 }
 
+// 计算一帧的全部布局：页签栏、行列表（含视口裁剪剔除）、滚动条与底部按键提示栏的包围盒
+// Compute the full frame layout: tab bar, row list (with viewport culling), scrollbar and bottom keyguide bar bounds
 void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, const std::string& langCode) {
     m_model.visibleListHeight = vp.ListHeight();
     m_model.prevTabGuideBounds = {0, 0, 0, 0};
@@ -535,14 +613,20 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         const float guideY = Layout::kTabbarTop + (Layout::kTabbarHeight - Layout::kTabKeyguideSize) * 0.5f;
         m_model.prevTabGuideBounds = D2D1::RectF(Layout::kTabbarLeft, guideY,
                                                  Layout::kTabbarLeft + Layout::kTabKeyguideSize, guideY + Layout::kTabKeyguideSize);
-        tabX = Layout::kTabbarLeft + Layout::kTabKeyguideSize + 35.0f; // tabbar.css:47 #TabbarItemListWrap left:15px + margin-left:20px
+        // [GameCSS] tabbar.css:47 #TabbarItemListWrap left:15px + margin-left:20px 页签列表右移 35px
+        // [GameCSS] tabbar.css:47 #TabbarItemListWrap left:15px + margin-left:20px tab list shifted right by 35px
+        tabX = Layout::kTabbarLeft + Layout::kTabKeyguideSize + 35.0f;
     }
 
     for (auto& tab : m_model.tabs) {
         const std::wstring wt = Utf8ToWide(tab.display_title);
         const float measured = m_theme.MeasureTextWidth(wt, m_theme.FormatTab(), Layout::kTabMaxWidth);
+        // 页签宽度 = 文本测量宽度 + 44px 内边距，并夹取到最小/最大页签宽度
+        // Tab width = measured text width + 44px padding, clamped to the min/max tab width
         const float tw = std::clamp(measured + 44.0f, Layout::kTabMinWidth, Layout::kTabMaxWidth);
         if (tabX + tw > vp.viewW - 180.0f) {
+            // 超出右侧 180px 边界的页签直接隐藏（包围盒置空）
+            // Tabs overflowing the right 180px margin are hidden (bounds zeroed)
             tab.bounds = {0, 0, 0, 0};
             continue;
         }
@@ -565,6 +649,8 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     const float listHeight = vp.ListHeight();
     const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listHeight);
     m_model.targetScrollOffset = std::clamp(m_model.targetScrollOffset, 0.0f, maxScroll);
+    // 滚动平滑：当前偏移向目标偏移靠拢 35%，剩余差值小于 0.5px 时直接吸附
+    // Smooth scrolling: ease the current offset 35% toward the target; snap when the remaining delta < 0.5px
     m_model.scrollOffset += (m_model.targetScrollOffset - m_model.scrollOffset) * 0.35f;
     if (std::fabs(m_model.targetScrollOffset - m_model.scrollOffset) < 0.5f) {
         m_model.scrollOffset = m_model.targetScrollOffset;
@@ -577,6 +663,8 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         y += h + Layout::kRowGap;
 
         if (full.bottom < listTop || full.top > listBottom) {
+            // 视口外的行直接剔除（包围盒置空，渲染时跳过）
+            // Rows outside the viewport are culled (bounds zeroed, skipped when rendering)
             row.bounds = {0, 0, 0, 0};
             row.controlBounds = {0, 0, 0, 0};
             row.leftArrowBounds = {0, 0, 0, 0};
@@ -605,7 +693,8 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
 
         if (row.kind == RowKind::Slider || row.kind == RowKind::ColorChannel) {
             constexpr float kTrackHitH = 22.0f;
-            // 对齐 selection.css #ReflectSliderSlideContainer：150px gauge + 10px + 数值在 400px 控件列居中
+            // [GameCSS] selection.css #ReflectSliderSlideContainer：150px gauge + 10px + 数值在 400px 控件列居中
+            // [GameCSS] selection.css #ReflectSliderSlideContainer: 150px gauge + 10px + value centered in the 400px control column
             const float trackLeft = std::floor(ctrlLeft + 88.0f);
             const float trackRight = trackLeft + Layout::kGaugeWidth;
             const float trackTop = full.top + (h - kTrackHitH) * 0.5f;
@@ -615,8 +704,11 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         }
     }
 
-    // 严格对齐 cdcommon.css 滚动条几何：1px 轨道在 listRight+8，5px 滑块以轨道为中心（listRight+6 .. +11）
+    // [GameCSS] cdcommon.css 滚动条几何：1px 轨道在 listRight+8，5px 滑块以轨道为中心（listRight+6 .. +11）
+    // [GameCSS] cdcommon.css scrollbar geometry: 1px track at listRight+8, 5px thumb centered on the track (listRight+6 .. +11)
     if (m_model.totalContentHeight > listHeight) {
+        // 滑块高度按可见比例计算，最小 44px
+        // Thumb height scales with the visible ratio, minimum 44px
         const float thumbH = std::max(44.0f, std::floor(listHeight * (listHeight / m_model.totalContentHeight)));
         const float thumbY = std::floor(listTop + (maxScroll > 0.0f ? (m_model.scrollOffset / maxScroll) * (listHeight - thumbH) : 0.0f));
         const float trackX = Layout::kListLeft + Layout::kListWidth + 8.0f;
@@ -628,11 +720,14 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     }
 
     // 底部按键提示栏（锚定到视口底部 vp.KeyguideY()；录制热键或编辑文本时由提示条覆盖）
+    // Bottom keyguide bar (anchored to vp.KeyguideY() at the viewport bottom; hidden while capturing a keybind or editing text)
     m_model.keyguides.clear();
     if (m_model.capturingRowIndex != SIZE_MAX || m_model.isEditingText) {
         return;
     }
     const bool pad = (dev == InputDevice::Gamepad);
+    // 生成按键图标（手柄设备取手柄图集位，否则取键盘图集位）
+    // Build a key icon rect (gamepad atlas bit for pads, keyboard atlas entry for VK codes)
     auto makeKey = [&](unsigned vk, unsigned padBit) {
         if (pad) {
             const KeyIconRect r = PadIconRectForBit(padBit);
@@ -650,12 +745,14 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
 
     if (!m_model.inDetail) {
         // 对齐游戏 inputmap_common.xml：选择 = F / 手柄 X，关闭 = Esc / 手柄 B
+        // Align with game inputmap_common.xml: Select = F / pad X, Close = Esc / pad B
         const auto kSel = makeKey('F', 14);
         const auto kCls = makeKey(VK_ESCAPE, 13);
         m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
         m_model.keyguides.push_back({ kCls.first, kCls.second, lblClose, OverlayAction::BackOrClose, {} });
     } else {
-        // 对齐游戏 SettingsView.html：恢复默认 = R / 手柄 Y，选择 = F / 手柄 X，保存 = Tab / 手柄 Start，返回 = Esc / 手柄 B
+        // [GameHTML] settingsview.html：恢复默认 = R / 手柄 Y，选择 = F / 手柄 X，保存 = Tab / 手柄 Start，返回 = Esc / 手柄 B
+        // [GameHTML] settingsview.html: Restore default = R / pad Y, Select = F / pad X, Save = Tab / pad Start, Back = Esc / pad B
         const auto kRes = makeKey('R', 15);
         const auto kSel = makeKey('F', 14);
         const auto kSav = makeKey(VK_TAB, 4);
@@ -668,6 +765,8 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
 
     float curRight = vp.KeyguideRight();
     const float barY = vp.KeyguideY();
+    // 从右向左排列提示项：宽度 = 内边距 + 图标 + 间隔 + 文本宽
+    // Lay out keyguide items right-to-left: width = padding + icon + gap + text width
     for (auto it = m_model.keyguides.rbegin(); it != m_model.keyguides.rend(); ++it) {
         const float srcW = std::max(1.0f, it->iconSrc.right - it->iconSrc.left);
         const float srcH = std::max(1.0f, it->iconSrc.bottom - it->iconSrc.top);
@@ -679,9 +778,13 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     }
 }
 
+// 处理一帧的全部输入：优先消费按键录制与文本编辑，再分发动作、滚轮与鼠标点击/拖拽；返回 false 表示请求关闭菜单
+// Process one frame of input: consume keybind capture and text editing first, then dispatch actions, wheel and mouse clicks/drags; returns false to request closing the menu
 bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions,
                                  const MouseState& mouse, const std::string& langCode) {
     if (m_model.capturingRowIndex != SIZE_MAX) {
+        // 录制热键中：完成或取消时把录制结果写回设置项
+        // While capturing a keybind: write the captured binding back to the setting when completed or cancelled
         const auto res = OverlayInput::Instance().ConsumeKeybindCaptureResult();
         if (res.completed || res.cancelled) {
             if (res.completed && m_model.capturingRowIndex < m_model.rows.size()) {
@@ -703,6 +806,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
     for (OverlayAction act : actions) {
         switch (act) {
             case OverlayAction::ToggleOpen:
+                // 收到开关菜单动作时请求关闭菜单
+                // The toggle action requests closing the menu
                 return false;
 
             case OverlayAction::BackOrClose:
@@ -786,6 +891,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
     }
 
     const float listHeight = vp.ListHeight();
+    // 滚轮滚动：每格滚动两行高度
+    // Mouse wheel scrolls the list by two row heights per notch
     if (std::fabs(mouse.wheelDelta) > 0.01f) {
         const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listHeight);
         m_model.targetScrollOffset = std::clamp(
@@ -793,6 +900,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             0.0f, maxScroll);
     }
 
+    // 鼠标悬停时同步选中行（拖拽滑块/滚动条期间跳过）
+    // Hovering a row selects it (skipped while dragging the slider or scrollbar)
     if (mouse.moved && !m_model.isDraggingSlider && !m_model.isDraggingScrollbar) {
         for (std::size_t i = 0; i < m_model.rows.size(); ++i) {
             if (m_model.rows[i].IsFocusable() && PointInRect(mouse.x, mouse.y, m_model.rows[i].bounds)) {
@@ -871,6 +980,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     return true;
                 }
             }
+            // 点击日期/时间中间区域可切换激活的 年月日 / 时分秒 段
+            // Clicking the middle area of a date/time row switches the active Y/M/D or H/M/S segment
             if ((row.kind == RowKind::Date || row.kind == RowKind::Time) &&
                 mouse.x > row.leftArrowBounds.right + 14.0f && mouse.x < row.rightArrowBounds.left - 14.0f) {
                 const float boxW = (row.rightArrowBounds.left - 14.0f) - (row.leftArrowBounds.right + 14.0f);
@@ -882,6 +993,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 }
             }
             if (row.kind == RowKind::Slider || row.kind == RowKind::ColorChannel) {
+                // 滑块轨道上下各扩大 14px 作为点击热区
+                // Expand the slider track hit area by 14px above and below
                 D2D1_RECT_F hitTrack = row.sliderTrackBounds;
                 hitTrack.top -= 14.0f;
                 hitTrack.bottom += 14.0f;
@@ -912,6 +1025,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             const float thumbH = std::max(44.0f, m_model.scrollbarThumbBounds.bottom - m_model.scrollbarThumbBounds.top);
             const float trackSpan = std::max(1.0f, listHeight - thumbH);
             const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listHeight);
+            // 拖动滚动条滑块：按拖动距离占轨道比例换算目标滚动偏移
+            // Dragging the scrollbar thumb: convert the drag distance into a target scroll offset proportional to the track span
             const float dy = mouse.y - m_model.scrollbarDragAnchorY;
             m_model.targetScrollOffset = std::clamp(m_model.scrollbarDragStartOffset + (dy / trackSpan) * maxScroll, 0.0f, maxScroll);
         }
@@ -925,6 +1040,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
 
 namespace {
 
+// 分段线性插值：按 (t, value) 停点表求值，t 超出范围时取端点值
+// Piecewise-linear evaluation over (t, value) stops, clamped to the end values outside the range
 float EvalPiecewiseLinear(float t, const std::pair<float, float>* stops, std::size_t count) {
     if (count == 0) return 0.0f;
     if (t <= stops[0].first) return stops[0].second;
@@ -938,7 +1055,8 @@ float EvalPiecewiseLinear(float t, const std::pair<float, float>* stops, std::si
     return stops[count - 1].second;
 }
 
-// tabbar.css @keyframes header-focus-light (1.5s infinite Linear)
+// [GameCSS] tabbar.css @keyframes header-focus-light (1.5s infinite Linear) 页签头部聚焦呼吸光
+// [GameCSS] tabbar.css @keyframes header-focus-light (1.5s infinite Linear) tab header focus breathing light
 float EvalHeaderFocusLight(ULONGLONG tickMs) {
     static constexpr std::pair<float, float> kStops[] = {
         {0.00f, 0.20f}, {0.10f, 0.15f}, {0.22f, 0.25f}, {0.34f, 0.22f},
@@ -949,7 +1067,8 @@ float EvalHeaderFocusLight(ULONGLONG tickMs) {
     return EvalPiecewiseLinear(t, kStops, sizeof(kStops) / sizeof(kStops[0]));
 }
 
-// itemlist.css @keyframes ani-item-focus-line (0.8s infinite Linear: 1.0 -> 1.04 -> 1.0, normalized 0..1)
+// [GameCSS] itemlist.css @keyframes ani-item-focus-line (0.8s infinite Linear: 1.0 -> 1.04 -> 1.0, normalized 0..1) 聚焦行线条脉冲
+// [GameCSS] itemlist.css @keyframes ani-item-focus-line (0.8s infinite Linear: 1.0 -> 1.04 -> 1.0, normalized 0..1) focus line pulse
 float EvalFocusLinePulse(ULONGLONG tickMs) {
     static constexpr std::pair<float, float> kStops[] = {
         {0.00f, 0.00f}, {0.30f, 0.75f}, {0.50f, 1.00f}, {0.70f, 0.75f}, {1.00f, 0.00f},
@@ -958,8 +1077,12 @@ float EvalFocusLinePulse(ULONGLONG tickMs) {
     return EvalPiecewiseLinear(t, kStops, sizeof(kStops) / sizeof(kStops[0]));
 }
 
+// 匿名命名空间结束
+// End of anonymous namespace
 } // namespace
 
+// 渲染一帧：重建模型、计算布局、处理输入、更新动画计时，最后绘制背景/页签栏/列表/详情页/提示栏/光标
+// Render one frame: rebuild the model, compute layout, process input, update animation timers, then draw backdrop/tabbar/list/details/keyguides/cursor
 bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float screenHeight,
                                const std::string& currentLanguage) {
     if (!dc || screenWidth <= 0.0f || screenHeight <= 0.0f) return true;
@@ -968,6 +1091,8 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
 
     const ULONGLONG nowTick = GetTickCount64();
     if (m_model.openAnimStartTick == 0) m_model.openAnimStartTick = nowTick;
+    // 打开动画：120ms 内二次缓出（ease-out）的透明度淡入
+    // Open animation: 120ms ease-out fade-in alpha
     const float openT = std::clamp(static_cast<float>(nowTick - m_model.openAnimStartTick) / 120.0f, 0.0f, 1.0f);
     const float openAlpha = 1.0f - (1.0f - openT) * (1.0f - openT);
     const float focusPulse = 0.0f;
@@ -986,23 +1111,32 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
 
     const InputDevice dev = OverlayInput::Instance().GetActiveDevice();
     MouseState mouse = OverlayInput::Instance().GetMouseStateAndClearEvents();
+    // 屏幕坐标转换到虚拟坐标系，供布局命中测试使用
+    // Convert screen coordinates into the virtual coordinate space used by layout hit-testing
     MouseState virtualMouse = mouse;
     virtualMouse.x = vp.ScreenToVirtualX(mouse.x);
     virtualMouse.y = vp.ScreenToVirtualY(mouse.y);
 
+    // 先重建模型并计算布局，使输入处理基于最新的行/页签包围盒
+    // Rebuild the model and compute layout first so input handling uses up-to-date row/tab bounds
     m_model.Rebuild(currentLanguage);
     ComputeLayout(vp, dev, currentLanguage);
 
     const auto actions = OverlayInput::Instance().ConsumePendingActions();
+    // ProcessInputs 返回 false 表示请求关闭菜单：静默保存全部模组后退出
+    // A false return from ProcessInputs requests closing the menu: save all mods silently, then exit
     if (!ProcessInputs(vp, actions, virtualMouse, currentLanguage)) {
         SaveAllModsSilent();
         return false;
     }
 
+    // 输入可能改变了模型（选中行、页签等），重新构建并再次计算布局
+    // Input may have changed the model (selection, tab, ...), so rebuild and recompute the layout again
     m_model.Rebuild(currentLanguage);
     ComputeLayout(vp, dev, currentLanguage);
 
-    // itemlist.css @keyframes focus-list-item-line (0.05s: 0%->66% opacity 0->1)
+    // [GameCSS] itemlist.css @keyframes focus-list-item-line (0.05s: 0%->66% opacity 0->1) 选中行聚焦线淡入
+    // [GameCSS] itemlist.css @keyframes focus-list-item-line (0.05s: 0%->66% opacity 0->1) selected-row focus line fades in
     if (m_model.animLastSelectedRow != m_model.selectedRowIndex) {
         m_model.animLastSelectedRow = m_model.selectedRowIndex;
         m_model.focusAnimStartTick = nowTick;
@@ -1010,6 +1144,8 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     const float focusLineT = (m_model.focusAnimStartTick > 0)
         ? std::clamp(static_cast<float>(nowTick - m_model.focusAnimStartTick) / 50.0f, 0.0f, 1.0f)
         : 1.0f;
+    // 在动画前 66% 的时间内把聚焦线线性淡入到不透明
+    // Fade the focus line in linearly over the first 66% of the animation
     const float focusLineAlpha = std::clamp(focusLineT / 0.66f, 0.0f, 1.0f);
 
     std::size_t curHover = SIZE_MAX;
@@ -1095,6 +1231,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     Widgets::RenderBackdrop(ctx, screenWidth, screenHeight);
 
     // 纯透明度淡入淡出，不做上下平移动画
+    // Pure opacity fade in/out, no vertical slide animation
     const bool useFadeLayer = (openAlpha < 0.999f);
     if (useFadeLayer) {
         D2D1_LAYER_PARAMETERS lp{};
@@ -1119,4 +1256,6 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     return true;
 }
 
+// 文件结束：cmm::ui 命名空间闭合
+// End of file: closing namespace cmm::ui
 } // namespace cmm::ui

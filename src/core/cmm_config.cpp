@@ -1,3 +1,5 @@
+// 宿主配置读写：高保真 INI 解析、序列化与原子保存（保留注释、空行和第三方自定义键值）
+// Host config I/O: high-fidelity INI parse/serialize with atomic save (preserves comments, blank lines and third-party custom keys)
 #include "core/cmm_config.h"
 #include "core/cmm_log.h"
 #include "bridge/cmm_i18n.h"
@@ -18,12 +20,16 @@
 namespace cmm {
 namespace {
 
+// 全局配置状态：互斥锁保护路径与配置快照；dirty 标记待保存；wake_event 用于唤醒保存线程
+// Global config state: the mutex guards path and snapshot; dirty marks a pending save; wake_event rouses the saver thread
 std::mutex        g_cfg_mutex;
 std::wstring      g_cfg_path;
 HostConfig        g_cfg{};
 std::atomic<bool> g_cfg_dirty{false};
 HANDLE            g_wake_event = nullptr;
 
+// 去除首尾空白字符（空格、制表符、回车、换行）
+// Trim leading and trailing whitespace (space, tab, CR, LF)
 std::string TrimUtf8(std::string_view s) {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
         s.remove_prefix(1);
@@ -34,6 +40,8 @@ std::string TrimUtf8(std::string_view s) {
     return std::string(s);
 }
 
+// ASCII 大小写不敏感比较
+// ASCII case-insensitive comparison
 bool AsciiCaseInsensitiveEquals(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -45,6 +53,8 @@ bool AsciiCaseInsensitiveEquals(std::string_view a, std::string_view b) {
     return true;
 }
 
+// 宽字符串转 UTF-8（空串直接返回空）
+// Convert a wide string to UTF-8 (empty in, empty out)
 std::string WideToUtf8(std::wstring_view w) {
     if (w.empty()) return {};
     const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
@@ -54,6 +64,8 @@ std::string WideToUtf8(std::wstring_view w) {
     return out;
 }
 
+// 解析布尔配置值：支持 1、true、yes、on 与 0、false、no、off，无法识别时返回 fallback
+// Parse a boolean config value (1/true/yes/on, 0/false/no/off); return fallback when unrecognized
 bool ParseBoolValue(std::string_view v, bool fallback) {
     const std::string t = TrimUtf8(v);
     if (AsciiCaseInsensitiveEquals(t, "1") ||
@@ -71,6 +83,8 @@ bool ParseBoolValue(std::string_view v, bool fallback) {
     return fallback;
 }
 
+// 校验按键绑定字符串：必须能解析且手柄标志匹配，否则返回 fallback
+// Validate a key-binding string: it must parse and match the expected gamepad flag, otherwise return fallback
 std::string SanitizeKeyBinding(std::string_view raw, bool expectGamepad, const char* fallback) {
     const std::string t = TrimUtf8(raw);
     if (t.empty()) return {};
@@ -81,6 +95,8 @@ std::string SanitizeKeyBinding(std::string_view raw, bool expectGamepad, const c
     return fallback;
 }
 
+// 读取文件并转换为 UTF-8 字符串：依次尝试 UTF-16LE(BOM)、UTF-8(BOM)、严格 UTF-8、系统 ANSI 代码页
+// Read a file and convert it to UTF-8: try UTF-16LE BOM, UTF-8 BOM, strict UTF-8, then the system ANSI code page
 bool ReadFileBytesAsUtf8(const std::wstring& path, std::string* output) {
     if (!output || path.empty()) return false;
     const HANDLE file = CreateFileW(
@@ -90,6 +106,8 @@ bool ReadFileBytesAsUtf8(const std::wstring& path, std::string* output) {
     if (file == INVALID_HANDLE_VALUE) return false;
 
     LARGE_INTEGER size{};
+    // 限制最大 512KB（524288 字节），拒绝异常大的文件
+    // Cap the file at 512KB (524288 bytes) to reject abnormally large files
     if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || size.QuadPart > 524288) {
         CloseHandle(file);
         return false;
@@ -110,6 +128,8 @@ bool ReadFileBytesAsUtf8(const std::wstring& path, std::string* output) {
     CloseHandle(file);
     if (!ok || total != bytes.size()) return false;
 
+    // FF FE 是 UTF-16 LE 的 BOM
+    // FF FE marks a UTF-16 LE BOM
     if (bytes.size() >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe) {
         if (((bytes.size() - 2) % sizeof(wchar_t)) != 0) return false;
         const std::size_t count = (bytes.size() - 2) / sizeof(wchar_t);
@@ -120,6 +140,8 @@ bool ReadFileBytesAsUtf8(const std::wstring& path, std::string* output) {
     }
 
     std::size_t offset = 0;
+    // EF BB BF 是 UTF-8 的 BOM，跳过前 3 字节
+    // EF BB BF is the UTF-8 BOM; skip the first 3 bytes
     if (bytes.size() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) {
         offset = 3;
     }
@@ -130,12 +152,16 @@ bool ReadFileBytesAsUtf8(const std::wstring& path, std::string* output) {
 
     const char* rawPtr = reinterpret_cast<const char*>(bytes.data() + offset);
     const int rawLen = static_cast<int>(bytes.size() - offset);
+    // 严格校验 UTF-8：合法则原样保留
+    // Strictly validate as UTF-8; keep the bytes as-is when valid
     const int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, rawPtr, rawLen, nullptr, 0);
     if (wlen > 0) {
         output->assign(rawPtr, static_cast<std::size_t>(rawLen));
         return true;
     }
 
+    // 不是合法 UTF-8 时，按系统 ANSI 代码页转换
+    // Not valid UTF-8: convert via the system ANSI code page instead
     const int acpWlen = MultiByteToWideChar(CP_ACP, 0, rawPtr, rawLen, nullptr, 0);
     if (acpWlen <= 0) return false;
     std::wstring wide(static_cast<std::size_t>(acpWlen), L'\0');
@@ -144,7 +170,8 @@ bool ReadFileBytesAsUtf8(const std::wstring& path, std::string* output) {
     return true;
 }
 
-// 保留现有注释、空白行与第三方自定义键值的高保真 INI 文档模型
+// 高保真 INI 文档模型：保留现有注释、空白行与第三方自定义键值
+// High-fidelity INI document model: preserves existing comments, blank lines and third-party custom keys
 struct IniLine {
     enum class Kind { Raw, Section, KeyValue };
     Kind        kind = Kind::Raw;
@@ -154,8 +181,12 @@ struct IniLine {
     std::string value;
 };
 
+// INI 文档：按行建模（Raw、Section、KeyValue 三类），支持解析、查询、更新与序列化
+// INI document: line-based model with Raw, Section and KeyValue kinds; supports parse, lookup, update and serialize
 class IniDocument {
 public:
+    // 解析 INI 文本为行模型
+    // Parse INI text into the line model
     void Parse(std::string_view text) {
         m_lines.clear();
         std::string currentSection;
@@ -168,15 +199,21 @@ public:
             cursor = (next == std::string_view::npos) ? (text.size() + 1) : (next + 1);
 
             const std::string trimmed = TrimUtf8(lineView);
+            // 空行与以分号、井号开头的注释行原样保留
+            // Blank lines and comment lines starting with ; or # are kept verbatim
             if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#') {
                 m_lines.push_back({ IniLine::Kind::Raw, std::string(lineView), currentSection, {}, {} });
                 continue;
             }
+            // [section] 小节头，记录当前小节名
+            // [section] header; remembers the current section name
             if (trimmed.front() == '[' && trimmed.back() == ']') {
                 currentSection = TrimUtf8(std::string_view(trimmed).substr(1, trimmed.size() - 2));
                 m_lines.push_back({ IniLine::Kind::Section, std::string(lineView), currentSection, {}, {} });
                 continue;
             }
+            // key=value 键值对，按第一个等号切分
+            // key=value pair, split at the first '='
             const std::size_t eq = trimmed.find('=');
             if (eq == std::string::npos) {
                 m_lines.push_back({ IniLine::Kind::Raw, std::string(lineView), currentSection, {}, {} });
@@ -190,11 +227,14 @@ public:
             m_lines.push_back(std::move(item));
         }
         // 去除末尾因结尾换行产生多余的空 Raw 行
+        // Drop trailing empty Raw lines produced by a final newline
         while (!m_lines.empty() && m_lines.back().kind == IniLine::Kind::Raw && m_lines.back().raw.empty()) {
             m_lines.pop_back();
         }
     }
 
+    // 按小节名加键名查询值（大小写不敏感）
+    // Look up a value by section and key (case-insensitive)
     bool TryGet(std::string_view section, std::string_view key, std::string* out) const {
         for (const auto& l : m_lines) {
             if (l.kind == IniLine::Kind::KeyValue &&
@@ -207,6 +247,8 @@ public:
         return false;
     }
 
+    // 更新已有键值；键不存在则插到小节末尾，小节不存在则在文件尾追加新小节
+    // Upsert a key: update in place, append at the section end when the key is missing, or create a new section at file end
     void Set(std::string_view section, std::string_view key, std::string_view value) {
         std::size_t lastSectionLine = SIZE_MAX;
         for (std::size_t i = 0; i < m_lines.size(); ++i) {
@@ -240,6 +282,8 @@ public:
         m_lines.push_back(std::move(kv));
     }
 
+    // 序列化为 CRLF 换行的 INI 文本
+    // Serialize to INI text with CRLF line endings
     std::string Serialize() const {
         std::string out;
         out.reserve(512);
@@ -264,6 +308,8 @@ private:
     std::vector<IniLine> m_lines;
 };
 
+// 生成默认 INI 头部注释（版本号、开关菜单快捷键、支持的语言列表）
+// Build the default INI header comment (version, menu hotkey, supported language list)
 std::string BuildDefaultIniHeader() {
     return
         "; Crimson Mod Menu v" CRIMSON_MOD_MENU_VERSION_STRING " by dofo7777\r\n"
@@ -277,42 +323,60 @@ std::string BuildDefaultIniHeader() {
 
 } // namespace
 
+// 单例访问
+// Singleton accessor
 HostConfigStore& HostConfigStore::Instance() {
     static HostConfigStore inst;
     return inst;
 }
 
+// 设置配置文件路径（加锁）
+// Set the config file path (locked)
 void HostConfigStore::SetPath(std::wstring path) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg_path = std::move(path);
 }
 
+// 由自身模块路径推导默认 INI 路径：传入模块句柄时用同名 .ini，否则用模块目录下的 CrimsonModMenu.ini
+// Derive the default INI path from the own module: <module>.ini when a handle is given, else CrimsonModMenu.ini in the module directory
 void HostConfigStore::InitDefaultPath(HMODULE self_module) {
+    // 32768 字符缓冲，兼容超过 MAX_PATH 的长路径
+    // 32768-char buffer, safe for paths longer than MAX_PATH
     std::array<wchar_t, 32768> pathBuf{};
     const DWORD len = GetModuleFileNameW(self_module, pathBuf.data(), static_cast<DWORD>(pathBuf.size()));
     if (len == 0 || len >= pathBuf.size()) return;
     std::wstring base(pathBuf.data(), len);
     if (self_module) {
+        // 去掉扩展名，得到 <模块名>.ini
+        // Strip the extension to obtain <module>.ini
         const std::size_t dot = base.find_last_of(L'.');
         if (dot != std::wstring::npos) base.resize(dot);
         SetPath(base + L".ini");
     } else {
+        // 未传模块句柄：取模块所在目录，使用固定文件名
+        // No module handle: use the module's directory with the fixed file name
         const std::size_t sep = base.find_last_of(L"\\/");
         const std::wstring dir = (sep == std::wstring::npos) ? std::wstring{} : base.substr(0, sep + 1);
         SetPath(dir + L"CrimsonModMenu.ini");
     }
 }
 
+// 获取当前配置文件路径（加锁）
+// Get the current config file path (locked)
 std::wstring HostConfigStore::GetPath() const {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     return g_cfg_path;
 }
 
+// 设置保存唤醒事件，由后台保存线程等待
+// Set the wake event awaited by the background saver thread
 void HostConfigStore::SetSaveWakeEvent(HANDLE wake_event) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_wake_event = wake_event;
 }
 
+// 加载配置：读取 INI 文件；文件不存在时写入一份默认配置
+// Load config: read the INI file; write a default config when the file is missing
 HostConfig HostConfigStore::Load() {
     std::wstring path;
     {
@@ -327,6 +391,8 @@ HostConfig HostConfigStore::Load() {
         doc.Parse(iniText);
 
         std::string val;
+        // 优先读 [Localization]，兼容旧版本写在 [General] 下的 Language 键
+        // Prefer [Localization]; also accept the legacy Language key under [General]
         if (doc.TryGet("Localization", "Language", &val) || doc.TryGet("General", "Language", &val)) {
             if (!val.empty()) {
                 loaded.language_override = I18nManager::CanonicalizeLanguageCode(val);
@@ -342,6 +408,8 @@ HostConfig HostConfigStore::Load() {
             loaded.auto_save = ParseBoolValue(val, false);
         }
     } else if (!path.empty()) {
+        // 文件不存在或读取失败：落盘一份默认配置
+        // File missing or unreadable: persist a default config
         WriteConfigFile(path, loaded);
     }
 
@@ -353,36 +421,50 @@ HostConfig HostConfigStore::Load() {
     return loaded;
 }
 
+// 更新语言覆盖（语言码会被规范化）
+// Update the language override (the code is canonicalized)
 void HostConfigStore::UpdateLanguageOverride(const std::string& lang_code) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg.language_override = I18nManager::CanonicalizeLanguageCode(lang_code);
 }
 
+// 更新键盘开关菜单按键（非法绑定回退为 F5，即 Key:0+116）
+// Update the keyboard menu-toggle binding (invalid input falls back to F5, i.e. Key:0+116)
 void HostConfigStore::UpdateToggleKey(const std::string& binding_str) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg.toggle_key = SanitizeKeyBinding(binding_str, false, "Key:0+116");
 }
 
+// 更新手柄开关菜单按键（非法绑定回退为默认手柄组合键 Pad:288）
+// Update the gamepad menu-toggle binding (invalid input falls back to the default pad combo Pad:288)
 void HostConfigStore::UpdateGamepadToggle(const std::string& binding_str) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg.gamepad_toggle = SanitizeKeyBinding(binding_str, true, "Pad:288");
 }
 
+// 更新自动保存开关
+// Update the auto-save flag
 void HostConfigStore::UpdateAutoSave(bool enabled) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg.auto_save = enabled;
 }
 
+// 配置重置为默认值
+// Reset the config to defaults
 void HostConfigStore::ResetDefaults() {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg = HostConfig{};
 }
 
+// 获取当前配置快照（加锁）
+// Get a snapshot of the current config (locked)
 HostConfig HostConfigStore::GetSnapshot() const {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     return g_cfg;
 }
 
+// 标记脏数据并唤醒保存线程，由后台异步落盘
+// Mark dirty and wake the saver thread so the save happens asynchronously in the background
 void HostConfigStore::RequestAsyncSave() {
     g_cfg_dirty.store(true, std::memory_order_release);
     HANDLE wake = nullptr;
@@ -393,6 +475,8 @@ void HostConfigStore::RequestAsyncSave() {
     if (wake) SetEvent(wake);
 }
 
+// 如有待保存数据则立即写盘；写失败会重新标记为脏
+// Flush the pending save to disk now; re-mark dirty when the write fails
 bool HostConfigStore::FlushPendingSave() {
     if (!g_cfg_dirty.exchange(false, std::memory_order_acq_rel)) {
         return true;
@@ -412,26 +496,36 @@ bool HostConfigStore::FlushPendingSave() {
     return ok;
 }
 
+// 立即同步保存：先标脏再冲刷
+// Save synchronously right now: mark dirty, then flush
 bool HostConfigStore::SaveNow() {
     g_cfg_dirty.store(true, std::memory_order_release);
     return FlushPendingSave();
 }
 
+// 原子写盘：在已有文件基础上更新已知键，先写 .tmp 再用 MoveFileEx 替换，保留未知键与注释
+// Atomic write: update known keys on top of the existing file, write .tmp first, then MoveFileEx-replace; unknown keys and comments survive
 bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig& cfg) {
     IniDocument doc;
     std::string existing;
+    // 已有文件则在其基础上更新；否则从默认头部开始
+    // Update on top of the existing file when present; otherwise start from the default header
     if (ReadFileBytesAsUtf8(path, &existing) && !existing.empty()) {
         doc.Parse(existing);
     } else {
         doc.Parse(BuildDefaultIniHeader());
     }
 
+    // 只更新宿主自己管理的 4 个键，文件中其余内容保持原样
+    // Only the 4 host-owned keys are updated; everything else in the file is left untouched
     doc.Set("Localization", "Language", cfg.language_override);
     doc.Set("Input", "ToggleKey", cfg.toggle_key);
     doc.Set("Input", "GamepadToggle", cfg.gamepad_toggle);
     doc.Set("General", "AutoSave", cfg.auto_save ? "true" : "false");
 
     const std::string content = doc.Serialize();
+    // 先写入同目录的 .tmp 临时文件
+    // Write to a .tmp file in the same directory first
     const std::wstring tempPath = path + L".tmp";
     const HANDLE file = CreateFileW(
         tempPath.c_str(), GENERIC_WRITE, 0, nullptr,
@@ -457,6 +551,8 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
     else ok = false;
     CloseHandle(file);
 
+    // 写成功后用 MoveFileEx 原子替换正式文件；失败则删除临时文件
+    // On success, atomically replace the real file via MoveFileEx; delete the temp file on failure
     if (!ok || !MoveFileExW(tempPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tempPath.c_str());
         LogWarn("HostConfigStore: atomic config replace failed (err=%lu)", GetLastError());

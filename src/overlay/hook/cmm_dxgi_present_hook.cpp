@@ -1,3 +1,5 @@
+// DXGI Present 钩子引擎实现：钩住 factory 导出与 swap chain vtable，捕获游戏交换链并在 Present 时渲染叠加层
+// DXGI Present hook engine: hooks factory exports and swap-chain vtables, captures the game swap chain, and renders the overlay during Present
 #include "cmm_dxgi_present_hook.h"
 #include "cmm_function_hooks.h"
 #include "../../core/cmm_log.h"
@@ -14,6 +16,8 @@
 namespace cmm::hook {
 namespace {
 
+// 安全释放 COM 指针并置空，防止重复释放
+// Safely release a COM pointer and null it out to prevent double release
 template <typename T>
 void SafeRelease(T** pp) {
     if (pp && *pp) {
@@ -22,6 +26,8 @@ void SafeRelease(T** pp) {
     }
 }
 
+// 将函数指针按位转换为 void*，用作 MinHook 的目标或替换地址
+// Bit-cast a function pointer to void* for use as a MinHook target/replacement address
 template <typename Fn>
 void* FunctionToPointer(Fn fn) noexcept {
     void* ptr = nullptr;
@@ -30,6 +36,8 @@ void* FunctionToPointer(Fn fn) noexcept {
     return ptr;
 }
 
+// 读取 COM 对象 vtable 的第 index 槽；读取前校验内存可读，防止崩溃
+// Read slot `index` of a COM object's vtable, validating memory readability first to avoid crashing
 void* ReadVtableSlot(void* instance, std::size_t index) {
     if (!instance || !IsReadableImageMemory(instance, sizeof(void*)))
         return nullptr;
@@ -40,8 +48,11 @@ void* ReadVtableSlot(void* instance, std::size_t index) {
 }
 
 // Streamline 公开原生接口解包（对齐 CrimsonRoute TryUnwrapStreamlineNativeInterface）
+// Unwrap Streamline-wrapped interfaces to their native counterparts (aligned with CrimsonRoute TryUnwrapStreamlineNativeInterface)
 using SlGetNativeInterfaceFn = std::int32_t (*)(void*, void**);
 
+// 通过 sl.interposer.dll 导出的 slGetNativeInterface 取得未包装的原生接口
+// Obtain the unwrapped native interface via slGetNativeInterface exported by sl.interposer.dll
 template <typename Interface>
 Interface* TryUnwrapStreamlineNativeInterface(Interface* incoming) {
     if (!incoming) return nullptr;
@@ -58,9 +69,14 @@ Interface* TryUnwrapStreamlineNativeInterface(Interface* incoming) {
 }
 
 // ===== 捕获的 D3D12 DIRECT Queue（含 ResizeBuffers1 逐缓冲队列支持） =====
+// ===== Captured D3D12 DIRECT queues (with per-back-buffer queues supplied by ResizeBuffers1) =====
+// 捕获表与逐缓冲队列数组的容量上限
+// Capacity limits for the capture table and the per-back-buffer queue array
 constexpr std::size_t kMaxCapturedQueues = 8;
 constexpr std::size_t kMaxPresentQueues = 8;
 
+// 单条交换链的捕获记录：app/native/hook 三个身份、输出窗口与 D3D12 命令队列（创建期队列或逐缓冲队列）
+// Capture record for one swap chain: app/native/hook identities, output window, and the D3D12 command queue(s)
 struct CapturedD3D12Queue {
     IDXGISwapChain* appSwapChain = nullptr;
     IDXGISwapChain* nativeSwapChain = nullptr;
@@ -75,12 +91,16 @@ struct CapturedD3D12Queue {
     std::array<ID3D12CommandQueue*, kMaxPresentQueues> presentQueues{};
 };
 
+// 释放并清空逐缓冲 present 队列数组
+// Release and clear the per-back-buffer present queue array
 void ReleaseCapturedPresentQueues(CapturedD3D12Queue* captured) {
     if (!captured) return;
     for (auto*& queue : captured->presentQueues) SafeRelease(&queue);
     captured->presentQueueCount = 0;
 }
 
+// 用规范化 COM 身份令牌判断 incoming 是否匹配捕获记录中的任一交换链
+// Check via the canonical COM identity token whether `incoming` matches any swap chain in the record
 bool CapturedSwapChainMatches(const CapturedD3D12Queue& captured,
                               IUnknown* incoming) {
     if (!incoming) return false;
@@ -91,10 +111,14 @@ bool CapturedSwapChainMatches(const CapturedD3D12Queue& captured,
          captured.hookSwapChainIdentity == identity);
 }
 
+// 保护捕获表的互斥锁、环形槽位数组与下一个写入槽位下标
+// Mutex guarding the capture table, the ring-buffer slot array, and the next write slot index
 std::mutex g_capturedD3D12QueueMutex;
 std::array<CapturedD3D12Queue, kMaxCapturedQueues> g_capturedD3D12Queues{};
 std::size_t g_nextCapturedD3D12QueueSlot = 0;
 
+// 为交换链挑选 present 队列：观察到逐缓冲覆盖时按当前后缓冲索引取队列，否则回退到创建期队列；返回前 AddRef
+// Pick the present queue: use the per-back-buffer queue at the current back-buffer index when observed, else fall back to the creation-time queue; AddRef before returning
 ID3D12CommandQueue* AcquireCapturedQueueForSwapChain(
     const CapturedD3D12Queue& captured, IDXGISwapChain* swapChain) {
     if (!swapChain) return nullptr;
@@ -123,6 +147,8 @@ ID3D12CommandQueue* AcquireCapturedQueueForSwapChain(
     return queue;
 }
 
+// 先按交换链身份查找捕获的 present 队列；身份不可用时按输出窗口做“唯一命中”回退
+// Find the captured present queue by swap-chain identity first; fall back to a unique output-window match when identity is unavailable
 ID3D12CommandQueue* FindCapturedPresentQueue(IDXGISwapChain* swapChain) {
     if (!swapChain) return nullptr;
     const std::uintptr_t identity = CanonicalComIdentityToken(swapChain);
@@ -131,6 +157,8 @@ ID3D12CommandQueue* FindCapturedPresentQueue(IDXGISwapChain* swapChain) {
                                       std::try_to_lock);
     if (!lock.owns_lock()) return nullptr;
 
+// 第一遍：按身份令牌精确匹配
+// Pass 1: exact match on the identity token
     for (const CapturedD3D12Queue& captured : g_capturedD3D12Queues) {
         if (captured.appSwapChainIdentity == identity ||
             captured.nativeSwapChainIdentity == identity ||
@@ -140,6 +168,8 @@ ID3D12CommandQueue* FindCapturedPresentQueue(IDXGISwapChain* swapChain) {
     }
     const HWND window = GetSwapChainWindow(swapChain);
     ID3D12CommandQueue* uniqueFallback = nullptr;
+// 第二遍：按窗口回退，要求唯一命中，多候选则放弃
+// Pass 2: window-based fallback requiring a unique hit; ambiguous matches are rejected
     for (const CapturedD3D12Queue& captured : g_capturedD3D12Queues) {
         if (!window || captured.outputWindow != window) continue;
         ID3D12CommandQueue* candidate =
@@ -156,28 +186,46 @@ ID3D12CommandQueue* FindCapturedPresentQueue(IDXGISwapChain* swapChain) {
 }
 
 // ===== 非阻塞 Resize 状态机（对齐 CrimsonRoute PresentRendererResizeState） =====
+// ===== Non-blocking resize state machine (aligned with CrimsonRoute PresentRendererResizeState) =====
+// 渲染器在 resize 期间的处理状态
+// Renderer handling state during a resize
 enum class PresentRendererResizeState : std::uint8_t {
+// 空闲：正常渲染
+// Idle: normal rendering
     Idle = 0,
+// 可重试的 resize 失败：释放 GPU 资源，等下一次 Present 重试
+// Retryable resize failure: release GPU resources and retry on the next Present
     ReleaseForRetry,
+// resize 成功：重新绑定后恢复渲染
+// Resize succeeded: rebind, then resume rendering
     RebindAfterSuccess
 };
 
+// 判断 resize 的 HRESULT 是否为可重试失败（INVALID_CALL 或 WAS_STILL_DRAWING）
+// Whether the resize HRESULT is a retryable failure (INVALID_CALL or WAS_STILL_DRAWING)
 bool IsRetryableResizeFailure(HRESULT result) noexcept {
     return result == DXGI_ERROR_INVALID_CALL ||
         result == DXGI_ERROR_WAS_STILL_DRAWING;
 }
 
 // ===== 全局引擎状态 =====
+// ===== Global engine state =====
+// 叠加渲染后端实例
+// Overlay render backend instance
 PresentBackend g_backend;
 std::mutex g_overlayRenderMutex;
 std::mutex g_factoryHookMutex;
 std::mutex g_gameSwapChainHookMutex;
 
+// 注入的帧准备/渲染/请求关闭回调
+// Injected frame-prepare, render, and request-close callbacks
 HMODULE g_selfModule = nullptr;
 PresentFramePrepareCallback g_prepareCb;
 PresentRenderCallback g_renderCb;
 PresentRequestCloseCallback g_closeCb;
 
+// Present 钩子就绪标志、resize 计数与渲染器 resize 状态
+// Present-hook ready flag, resize counter, and renderer resize state
 std::atomic<int> g_presentHookReady{0};
 std::atomic<int> g_resizeInProgress{0};
 std::atomic<PresentRendererResizeState> g_presentRendererResizeState{
@@ -186,20 +234,28 @@ std::atomic<HWND> g_overlayGameWindow{nullptr};
 std::atomic<ULONGLONG> g_rendererRetryAfterTick{0};
 std::atomic<bool> g_firstCaptureLogged{false};
 
+// 各层钩子安装状态掩码（位含义见各安装处注释）
+// Per-layer hook installation status masks (bit meanings documented at the install sites)
 std::atomic<std::uint32_t> g_dxgiExportHookStatusMask{0};
 std::atomic<std::uint32_t> g_streamlineDxgiExportHookStatusMask{0};
 std::atomic<std::uint32_t> g_dxgiFactoryMethodHookStatusMask{0};
 std::atomic<std::uint32_t> g_dxgiSwapChainHookStatusMask{0};
 std::atomic<HRESULT> g_dxgiFactoryProbeResult{E_NOINTERFACE};
 
+// SetColorSpace1 记录的颜色空间提示：目标交换链、颜色空间值与有效标志
+// Color-space hint recorded from SetColorSpace1: target swap chain, color-space value, and validity flag
 std::atomic<IDXGISwapChain*> g_presentColorSpaceHintSwapChain{nullptr};
 std::atomic<int> g_presentColorSpaceHint{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709};
 std::atomic<int> g_presentColorSpaceHintValid{0};
 
+// Present 钩子重入守卫（线程局部）/ Re-entry guard for the Present hooks (thread-local)
 thread_local bool g_insideDxgiPresentHook = false;
 
 // ===== 函数指针与 FunctionHook 槽（对齐 CrimsonRoute） =====
+// ===== Function pointer typedefs and FunctionHook slots (aligned with CrimsonRoute) =====
+// 各被钩 DXGI 入口的原始函数指针类型
+// Original function pointer types for the hooked DXGI entry points
 using CreateDxgiFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
 using CreateDxgiFactory1Fn = HRESULT(WINAPI*)(REFIID, void**);
 using CreateDxgiFactory2Fn = HRESULT(WINAPI*)(UINT, REFIID, void**);
@@ -225,6 +281,8 @@ using DxgiResizeBuffers1Fn = HRESULT(STDMETHODCALLTYPE*)(
 using DxgiSetColorSpaceFn = HRESULT(STDMETHODCALLTYPE*)(
     IDXGISwapChain3*, DXGI_COLOR_SPACE_TYPE);
 
+// 各钩子的 FunctionHook 槽（MinHook 目标与原函数保存处）
+// FunctionHook slots for each hook (MinHook targets and saved originals)
 FunctionHook g_presentEntryHook{};
 FunctionHook g_present1EntryHook{};
 FunctionHook g_resizeBuffersEntryHook{};
@@ -241,6 +299,8 @@ FunctionHook g_createStreamlineDxgiFactoryExportHook{};
 FunctionHook g_createStreamlineDxgiFactory1ExportHook{};
 FunctionHook g_createStreamlineDxgiFactory2ExportHook{};
 
+// 原始函数指针保存处（由 MinHook 在安装时填写）
+// Saved original function pointers (filled by MinHook at install time)
 CreateDxgiFactoryFn g_originalCreateDxgiFactory = nullptr;
 CreateDxgiFactory1Fn g_originalCreateDxgiFactory1 = nullptr;
 CreateDxgiFactory2Fn g_originalCreateDxgiFactory2 = nullptr;
@@ -258,7 +318,10 @@ DxgiResizeBuffers1Fn g_originalResizeBuffers1 = nullptr;
 DxgiSetColorSpaceFn g_originalSetColorSpace = nullptr;
 
 // ===== Present 核心渲染与非阻塞状态维护 =====
-void RenderPresentOverlay(IDXGISwapChain* swapChain, UINT flags) {
+// ===== Core Present rendering and non-blocking resize-state upkeep =====
+// 在游戏 Present 之前渲染叠加层：按需绑定后端（D3D12 优先、D3D11 回退）并提交渲染
+// Render the overlay before the game's Present: bind the backend on demand (D3D12 first, D3D11 fallback) and submit
+ void RenderPresentOverlay(IDXGISwapChain* swapChain, UINT flags) {
     if (!swapChain || (flags & DXGI_PRESENT_TEST) != 0 ||
         g_presentHookReady.load(std::memory_order_acquire) == 0 ||
         !IsRuntimeHooksActive() ||
@@ -290,10 +353,14 @@ void RenderPresentOverlay(IDXGISwapChain* swapChain, UINT flags) {
 
     const PresentRendererResizeState resizeState =
         g_presentRendererResizeState.load(std::memory_order_acquire);
+// ReleaseForRetry：resize 可能重试，无等待地释放 GPU 资源后直接返回
+// ReleaseForRetry: the resize may be retried, so release GPU resources without waiting and return
     if (resizeState == PresentRendererResizeState::ReleaseForRetry) {
         (void)g_backend.TryReleaseGpuResourcesWithoutWait();
         return;
     }
+// RebindAfterSuccess：resize 已成功，释放旧资源、转回 Idle 后再重新绑定渲染
+// RebindAfterSuccess: resize succeeded, release stale resources, return to Idle, then rebind and render
     if (resizeState == PresentRendererResizeState::RebindAfterSuccess) {
         if (!g_backend.TryReleaseGpuResourcesWithoutWait()) return;
         g_presentRendererResizeState.store(PresentRendererResizeState::Idle,
@@ -323,6 +390,8 @@ void RenderPresentOverlay(IDXGISwapChain* swapChain, UINT flags) {
         if (!bound) {
             bound = g_backend.BindD3D11(swapChain, hintCs, hintValid);
         }
+// 两种后端都绑定失败：冷却 1000ms 后再试，避免逐帧重试
+// Both backends failed to bind: cool down for 1000ms before retrying to avoid per-frame retries
         if (!bound) {
             SafeRelease(&frameQueue);
             g_rendererRetryAfterTick.store(now + 1000,
@@ -337,12 +406,17 @@ void RenderPresentOverlay(IDXGISwapChain* swapChain, UINT flags) {
 
     if (!res.keepOpen && g_closeCb) {
         g_closeCb();
+// 渲染目标被重建：冷却 250ms 后重试绑定
+// Render target was recreated: cool down 250ms before rebinding
     } else if (res.recreateTarget) {
         g_rendererRetryAfterTick.store(now + 250, std::memory_order_relaxed);
     }
 }
 
 // ===== SwapChain 钩子回调（对齐 CrimsonRoute） =====
+// ===== SwapChain hook callbacks (aligned with CrimsonRoute) =====
+// IDXGISwapChain::Present 钩子：非 TEST 时先渲染叠加层再调用原始 Present；thread_local 标志防止重入
+// IDXGISwapChain::Present hook: render the overlay (unless the TEST flag is set), then call the original Present; a thread_local flag guards against re-entry
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* swapChain,
                                       UINT syncInterval, UINT flags) {
     ScopedRuntimeHookCall hookCall;
@@ -359,6 +433,8 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* swapChain,
     return result;
 }
 
+// IDXGISwapChain1::Present1 钩子：流程同 PresentHook
+// IDXGISwapChain1::Present1 hook: same flow as PresentHook
 HRESULT STDMETHODCALLTYPE Present1Hook(
     IDXGISwapChain1* swapChain, UINT syncInterval, UINT flags,
     const DXGI_PRESENT_PARAMETERS* parameters) {
@@ -380,6 +456,8 @@ HRESULT STDMETHODCALLTYPE Present1Hook(
     return result;
 }
 
+// IDXGISwapChain3::SetColorSpace1 钩子：成功时记录颜色空间提示，并为已绑定链安排重绑
+// IDXGISwapChain3::SetColorSpace1 hook: on success record the color-space hint and schedule a rebind for the bound chain
 HRESULT STDMETHODCALLTYPE SetColorSpace1Hook(
     IDXGISwapChain3* swapChain, DXGI_COLOR_SPACE_TYPE colorSpace) {
     ScopedRuntimeHookCall hookCall;
@@ -411,6 +489,8 @@ HRESULT STDMETHODCALLTYPE SetColorSpace1Hook(
     return result;
 }
 
+// resize 开始：仅跟踪游戏窗口的交换链，递增 resize 计数并进入 ReleaseForRetry
+// Resize start: track only the game window's swap chain, bump the resize counter and enter ReleaseForRetry
 bool BeginPresentResize(IDXGISwapChain* swapChain) {
     if (!swapChain ||
         g_presentHookReady.load(std::memory_order_acquire) == 0 ||
@@ -425,10 +505,14 @@ bool BeginPresentResize(IDXGISwapChain* swapChain) {
     return true;
 }
 
+// resize 结束：若已跟踪则递减 resize 计数
+// Resize end: decrement the resize counter if it was tracked
 void FinishPresentResize(bool tracked) {
     if (tracked) g_resizeInProgress.fetch_sub(1, std::memory_order_acq_rel);
 }
 
+// resize 前尝试无等待释放渲染器 GPU 资源；拿不到渲染锁则放弃，避免阻塞游戏线程
+// Try releasing renderer GPU resources without waiting before a resize; give up if the render lock is held so the game thread never blocks
 bool TryReleasePresentRendererBeforeResize(IDXGISwapChain* swapChain) {
     std::unique_lock<std::mutex> lock(g_overlayRenderMutex, std::try_to_lock);
     if (!lock.owns_lock()) return false;
@@ -439,11 +523,15 @@ bool TryReleasePresentRendererBeforeResize(IDXGISwapChain* swapChain) {
     return g_backend.TryReleaseGpuResourcesWithoutWait();
 }
 
+// ResizeBuffers1 成功后捕获逐缓冲 present 队列：逐个 QI 为 ID3D12CommandQueue、解包 Streamline、校验 DIRECT 类型与设备匹配
+// After ResizeBuffers1 succeeds, capture the per-back-buffer present queues: QI each to ID3D12CommandQueue, unwrap Streamline, verify DIRECT type and device match
 void CaptureResizePresentQueues(IDXGISwapChain3* swapChain, UINT bufferCount,
                                 IUnknown* const* presentQueues) {
     if (!swapChain || !presentQueues || bufferCount == 0) return;
     std::array<ID3D12CommandQueue*, kMaxPresentQueues> verified{};
     bool valid = bufferCount <= verified.size();
+    // 逐个校验 present 队列，任一失败则整组作废
+    // Validate each present queue; any failure invalidates the whole set
     for (UINT index = 0; valid && index < bufferCount; ++index) {
         ID3D12CommandQueue* queue = nullptr;
         if (!presentQueues[index] ||
@@ -498,6 +586,8 @@ void CaptureResizePresentQueues(IDXGISwapChain3* swapChain, UINT bufferCount,
     }
 }
 
+// IDXGISwapChain::ResizeBuffers 钩子：调用前后维护非阻塞 resize 状态机
+// IDXGISwapChain::ResizeBuffers hook: maintain the non-blocking resize state machine around the original call
 HRESULT STDMETHODCALLTYPE ResizeBuffersHook(IDXGISwapChain* swapChain,
                                             UINT bufferCount, UINT width,
                                             UINT height, DXGI_FORMAT format,
@@ -522,6 +612,8 @@ HRESULT STDMETHODCALLTYPE ResizeBuffersHook(IDXGISwapChain* swapChain,
     return result;
 }
 
+// IDXGISwapChain3::ResizeBuffers1 钩子：成功时额外捕获逐缓冲 present 队列
+// IDXGISwapChain3::ResizeBuffers1 hook: on success also capture the per-back-buffer present queues
 HRESULT STDMETHODCALLTYPE ResizeBuffers1Hook(
     IDXGISwapChain3* swapChain, UINT bufferCount, UINT width, UINT height,
     DXGI_FORMAT format, UINT flags, const UINT* nodeMasks,
@@ -551,6 +643,9 @@ HRESULT STDMETHODCALLTYPE ResizeBuffers1Hook(
 }
 
 // ===== SwapChain vtable 钩子安装（原子批量安装与一致性校验，对齐 CrimsonRoute） =====
+// ===== SwapChain vtable hook installation (atomic batch install with consistency checks, aligned with CrimsonRoute) =====
+// 在真实交换链的 vtable 上批量安装 Present/ResizeBuffers 等钩子；目标被其他模块占用时放弃，避免钩子冲突
+// Batch-install Present/ResizeBuffers/etc. hooks on the real swap chain's vtable; bail out if a target is owned by another module to avoid hook conflicts
 bool InstallRealSwapChainHooks(IDXGISwapChain* swapChain) {
     if (!swapChain || !IsReadableImageMemory(swapChain, sizeof(void*)) ||
         !IsRuntimeHooksActive()) {
@@ -559,6 +654,8 @@ bool InstallRealSwapChainHooks(IDXGISwapChain* swapChain) {
     std::lock_guard<std::mutex> lock(g_gameSwapChainHookMutex);
     if (!IsRuntimeHooksActive()) return false;
 
+// vtable 槽位：IDXGISwapChain::Present = 8
+// vtable slot: IDXGISwapChain::Present = 8
     void* presentTarget = ReadVtableSlot(swapChain, 8);
     const auto presentTargetState =
         GetFunctionHookTargetState(&g_presentEntryHook, presentTarget);
@@ -579,6 +676,8 @@ bool InstallRealSwapChainHooks(IDXGISwapChain* swapChain) {
                               reinterpret_cast<void**>(&swapChain1));
     swapChain->QueryInterface(__uuidof(IDXGISwapChain3),
                               reinterpret_cast<void**>(&swapChain3));
+// vtable 槽位：IDXGISwapChain1::Present1 = 22；IDXGISwapChain3::SetColorSpace1 = 38，ResizeBuffers1 = 39；IDXGISwapChain::ResizeBuffers = 13
+// vtable slots: IDXGISwapChain1::Present1 = 22; IDXGISwapChain3::SetColorSpace1 = 38, ResizeBuffers1 = 39; IDXGISwapChain::ResizeBuffers = 13
     void* present1Slot = ReadVtableSlot(swapChain1, 22);
     void* setColorSpaceSlot = ReadVtableSlot(swapChain3, 38);
     void* resizeBuffers1Slot = ReadVtableSlot(swapChain3, 39);
@@ -642,6 +741,8 @@ bool InstallRealSwapChainHooks(IDXGISwapChain* swapChain) {
             return request.target != nullptr;
         });
     const bool installed = valid && InstallFunctionHooks(requests);
+// 安装成功：记录状态掩码 bit0=Present, bit1=Present1, bit2=ResizeBuffers, bit3=ResizeBuffers1, bit4=SetColorSpace1，并置位就绪标志
+// On success record the status mask (bit0=Present, bit1=Present1, bit2=ResizeBuffers, bit3=ResizeBuffers1, bit4=SetColorSpace1) and set the ready flag
     if (installed) {
         std::uint32_t mask = 0x01u | 0x04u;
         if (present1Slot) mask |= 0x02u;
@@ -654,6 +755,9 @@ bool InstallRealSwapChainHooks(IDXGISwapChain* swapChain) {
 }
 
 // ===== SwapChain 捕获（严格按 CrimsonRoute 校验 D3D12 DIRECT 队列，防辅助 D3D11 链抢占） =====
+// ===== Swap-chain capture (strictly requires a D3D12 DIRECT queue per CrimsonRoute so a helper D3D11 chain cannot hijack) =====
+// factory 创建交换链后捕获：设备须能 QI 出与交换链匹配的 D3D12 DIRECT 队列，然后安装 vtable 钩子并写入捕获表
+// After the factory creates a swap chain, capture it: the device must QI to a D3D12 DIRECT queue matching the swap chain, then install vtable hooks and register the capture table
 bool CapturePresentSwapChain(IUnknown* device, IDXGISwapChain* swapChain,
                              HWND outputWindow) {
     if (!device || !swapChain || !IsRuntimeHooksActive()) return false;
@@ -703,6 +807,8 @@ bool CapturePresentSwapChain(IUnknown* device, IDXGISwapChain* swapChain,
 
     {
         std::lock_guard<std::mutex> lock(g_capturedD3D12QueueMutex);
+// 优先复用身份匹配的旧槽位，其次找空槽，最后环形覆盖
+// Prefer the identity-matching slot, then an empty slot, finally ring overwrite
         CapturedD3D12Queue* destination = nullptr;
         for (CapturedD3D12Queue& captured : g_capturedD3D12Queues) {
             if ((appSwapChainIdentity != 0 &&
@@ -760,6 +866,9 @@ bool CapturePresentSwapChain(IUnknown* device, IDXGISwapChain* swapChain,
 }
 
 // ===== Factory CreateSwapChain* 钩子 =====
+// ===== Factory CreateSwapChain* hooks =====
+// IDXGIFactory::CreateSwapChain 钩子：原始调用成功后捕获交换链
+// IDXGIFactory::CreateSwapChain hook: capture the swap chain after the original call succeeds
 HRESULT STDMETHODCALLTYPE CreateSwapChainHook(
     IDXGIFactory* factory, IUnknown* device, DXGI_SWAP_CHAIN_DESC* description,
     IDXGISwapChain** swapChain) {
@@ -775,6 +884,8 @@ HRESULT STDMETHODCALLTYPE CreateSwapChainHook(
     return result;
 }
 
+// IDXGIFactory2::CreateSwapChainForHwnd 钩子：成功后按目标窗口捕获
+// IDXGIFactory2::CreateSwapChainForHwnd hook: capture with the target window on success
 HRESULT STDMETHODCALLTYPE CreateSwapChainForHwndHook(
     IDXGIFactory2* factory, IUnknown* device, HWND window,
     const DXGI_SWAP_CHAIN_DESC1* description,
@@ -791,6 +902,8 @@ HRESULT STDMETHODCALLTYPE CreateSwapChainForHwndHook(
     return result;
 }
 
+// IDXGIFactory2::CreateSwapChainForCoreWindow 钩子：成功后捕获
+// IDXGIFactory2::CreateSwapChainForCoreWindow hook: capture on success
 HRESULT STDMETHODCALLTYPE CreateSwapChainForCoreWindowHook(
     IDXGIFactory2* factory, IUnknown* device, IUnknown* window,
     const DXGI_SWAP_CHAIN_DESC1* description, IDXGIOutput* output,
@@ -806,6 +919,8 @@ HRESULT STDMETHODCALLTYPE CreateSwapChainForCoreWindowHook(
     return result;
 }
 
+// IDXGIFactory2::CreateSwapChainForComposition 钩子：成功后捕获
+// IDXGIFactory2::CreateSwapChainForComposition hook: capture on success
 HRESULT STDMETHODCALLTYPE CreateSwapChainForCompositionHook(
     IDXGIFactory2* factory, IUnknown* device,
     const DXGI_SWAP_CHAIN_DESC1* description, IDXGIOutput* output,
@@ -821,6 +936,8 @@ HRESULT STDMETHODCALLTYPE CreateSwapChainForCompositionHook(
     return result;
 }
 
+// factory 创建返回后，按 vtable 槽位安装四个 CreateSwapChain* 钩子（跳过已匹配或被他模块占用的目标）
+// After a factory is created, install the four CreateSwapChain* vtable hooks (skipping already-matching or foreign-owned targets)
 bool InstallReturnedFactoryHooks(IUnknown* createdFactory) {
     if (!createdFactory || !IsRuntimeHooksActive()) return false;
     std::lock_guard<std::mutex> installLock(g_factoryHookMutex);
@@ -833,6 +950,8 @@ bool InstallReturnedFactoryHooks(IUnknown* createdFactory) {
     createdFactory->QueryInterface(__uuidof(IDXGIFactory2),
                                    reinterpret_cast<void**>(&factory2));
 
+// 单槽安装：目标为空跳过；已是本钩子视为成功；被其他模块占用则告警并放弃
+// Install a single slot: skip null targets; already-matching counts as success; warn and bail if another module owns the target
     const auto install = [](FunctionHook* hook, void* target, void* replacement,
                             PVOID* original) {
         if (!target) return false;
@@ -851,10 +970,14 @@ bool InstallReturnedFactoryHooks(IUnknown* createdFactory) {
         return InstallFunctionHooks({{hook, target, replacement, original}});
     };
 
+// factory vtable 槽位：IDXGIFactory::CreateSwapChain = 10
+// factory vtable slot: IDXGIFactory::CreateSwapChain = 10
     const bool legacyInstalled = install(
         &g_createSwapChainEntryHook, ReadVtableSlot(factory, 10),
         FunctionToPointer(&CreateSwapChainHook),
         reinterpret_cast<PVOID*>(&g_originalCreateSwapChain));
+// IDXGIFactory2 槽位：CreateSwapChainForHwnd = 15，CreateSwapChainForCoreWindow = 16，CreateSwapChainForComposition = 24
+// IDXGIFactory2 slots: CreateSwapChainForHwnd = 15, CreateSwapChainForCoreWindow = 16, CreateSwapChainForComposition = 24
     const bool hwndInstalled = install(
         &g_createSwapChainForHwndEntryHook, ReadVtableSlot(factory2, 15),
         FunctionToPointer(&CreateSwapChainForHwndHook),
@@ -868,6 +991,8 @@ bool InstallReturnedFactoryHooks(IUnknown* createdFactory) {
         FunctionToPointer(&CreateSwapChainForCompositionHook),
         reinterpret_cast<PVOID*>(&g_originalCreateSwapChainForComposition));
 
+// factory 方法掩码：bit0=CreateSwapChain, bit1=ForHwnd, bit2=ForCoreWindow, bit3=ForComposition
+// factory method mask: bit0=CreateSwapChain, bit1=ForHwnd, bit2=ForCoreWindow, bit3=ForComposition
     std::uint32_t mask =
         g_dxgiFactoryMethodHookStatusMask.load(std::memory_order_acquire);
     if (legacyInstalled) mask |= 0x01u;
@@ -883,6 +1008,9 @@ bool InstallReturnedFactoryHooks(IUnknown* createdFactory) {
 }
 
 // ===== DXGI / Streamline Factory 导出钩子 =====
+// ===== DXGI / Streamline factory export hooks =====
+// CreateDXGIFactory 导出钩子：转发原始调用，并在系统 DXGI 路径（Streamline 掩码为 0）上安装 factory 方法钩子
+// CreateDXGIFactory export hook: forward to the original, and install factory method hooks on the system-DXGI path (when the Streamline mask is 0)
 HRESULT WINAPI CreateDxgiFactoryHook(REFIID iid, void** factory) {
     ScopedRuntimeHookCall hookCall;
     const HRESULT result = g_originalCreateDxgiFactory
@@ -896,6 +1024,8 @@ HRESULT WINAPI CreateDxgiFactoryHook(REFIID iid, void** factory) {
     return result;
 }
 
+// CreateDXGIFactory1 导出钩子：同上
+// CreateDXGIFactory1 export hook: same as CreateDxgiFactoryHook
 HRESULT WINAPI CreateDxgiFactory1Hook(REFIID iid, void** factory) {
     ScopedRuntimeHookCall hookCall;
     const HRESULT result = g_originalCreateDxgiFactory1
@@ -909,6 +1039,8 @@ HRESULT WINAPI CreateDxgiFactory1Hook(REFIID iid, void** factory) {
     return result;
 }
 
+// CreateDXGIFactory2 导出钩子：同上
+// CreateDXGIFactory2 export hook: same as CreateDxgiFactoryHook
 HRESULT WINAPI CreateDxgiFactory2Hook(UINT flags, REFIID iid, void** factory) {
     ScopedRuntimeHookCall hookCall;
     const HRESULT result = g_originalCreateDxgiFactory2
@@ -922,6 +1054,8 @@ HRESULT WINAPI CreateDxgiFactory2Hook(UINT flags, REFIID iid, void** factory) {
     return result;
 }
 
+// Streamline（sl.interposer.dll）的 CreateDXGIFactory 导出钩子：转发后直接安装 factory 方法钩子
+// Streamline's (sl.interposer.dll) CreateDXGIFactory export hook: forward, then install factory method hooks unconditionally
 HRESULT WINAPI CreateStreamlineDxgiFactoryHook(REFIID iid, void** factory) {
     ScopedRuntimeHookCall hookCall;
     const HRESULT result = g_originalCreateStreamlineDxgiFactory
@@ -933,6 +1067,8 @@ HRESULT WINAPI CreateStreamlineDxgiFactoryHook(REFIID iid, void** factory) {
     return result;
 }
 
+// Streamline 的 CreateDXGIFactory1 导出钩子
+// Streamline's CreateDXGIFactory1 export hook
 HRESULT WINAPI CreateStreamlineDxgiFactory1Hook(REFIID iid, void** factory) {
     ScopedRuntimeHookCall hookCall;
     const HRESULT result = g_originalCreateStreamlineDxgiFactory1
@@ -944,6 +1080,8 @@ HRESULT WINAPI CreateStreamlineDxgiFactory1Hook(REFIID iid, void** factory) {
     return result;
 }
 
+// Streamline 的 CreateDXGIFactory2 导出钩子
+// Streamline's CreateDXGIFactory2 export hook
 HRESULT WINAPI CreateStreamlineDxgiFactory2Hook(UINT flags, REFIID iid,
                                                 void** factory) {
     ScopedRuntimeHookCall hookCall;
@@ -956,6 +1094,8 @@ HRESULT WINAPI CreateStreamlineDxgiFactory2Hook(UINT flags, REFIID iid,
     return result;
 }
 
+// 安装 dxgi.dll（及已加载的 sl.interposer.dll）的 CreateDXGIFactory* 导出钩子，并做同提供者 factory 探测安装
+// Install CreateDXGIFactory* export hooks on dxgi.dll (and sl.interposer.dll if loaded), then run the same-provider factory probe and install its method hooks
 bool InstallDxgiFactoryExportHooks() {
     HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
     if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
@@ -965,6 +1105,8 @@ bool InstallDxgiFactoryExportHooks() {
     const FARPROC create1 = GetProcAddress(dxgi, "CreateDXGIFactory1");
     const FARPROC create2 = GetProcAddress(dxgi, "CreateDXGIFactory2");
 
+// 导出函数安装：已安装则跳过，否则经 MinHook 安装并保存原函数指针
+// Export install: skip if already installed, otherwise install via MinHook and save the original pointer
     const auto install = [](FunctionHook* hook, FARPROC target,
                             void* replacement, PVOID* original) {
         if (!target) return false;
@@ -986,12 +1128,16 @@ bool InstallDxgiFactoryExportHooks() {
         FunctionToPointer(&CreateDxgiFactory2Hook),
         reinterpret_cast<PVOID*>(&g_originalCreateDxgiFactory2));
 
+// dxgi.dll 导出掩码：bit0=CreateDXGIFactory, bit1=CreateDXGIFactory1, bit2=CreateDXGIFactory2
+// dxgi.dll export mask: bit0=CreateDXGIFactory, bit1=CreateDXGIFactory1, bit2=CreateDXGIFactory2
     std::uint32_t exportMask = 0;
     if (create0Installed) exportMask |= 0x01u;
     if (create1Installed) exportMask |= 0x02u;
     if (create2Installed) exportMask |= 0x04u;
     g_dxgiExportHookStatusMask.store(exportMask, std::memory_order_release);
 
+// sl.interposer.dll 导出掩码，位定义同上
+// sl.interposer.dll export mask, same bit layout as above
     std::uint32_t streamlineExportMask = 0;
     if (HMODULE streamline = GetModuleHandleW(L"sl.interposer.dll")) {
         const FARPROC sl0 = GetProcAddress(streamline, "CreateDXGIFactory");
@@ -1023,6 +1169,7 @@ bool InstallDxgiFactoryExportHooks() {
                                                std::memory_order_release);
 
     // 同提供者 Factory 探测：优先 Streamline，无则系统 DXGI（只探测 Factory，不创建设备或交换链）
+    // Same-provider factory probe: prefer Streamline, else system DXGI (probe the factory only; never create a device or swap chain)
     IDXGIFactory2* probeFactory = nullptr;
     HRESULT probeResult = E_NOINTERFACE;
     if (streamlineExportMask != 0) {
@@ -1061,11 +1208,15 @@ bool InstallDxgiFactoryExportHooks() {
 
 } // namespace
 
+// 单例访问
+// Singleton accessor
 DxgiPresentHookEngine& DxgiPresentHookEngine::Instance() {
     static DxgiPresentHookEngine s_instance;
     return s_instance;
 }
 
+// 启动钩子引擎：保存回调、重置状态、初始化 MinHook 并安装 factory 导出钩子
+// Start the hook engine: store callbacks, reset state, initialize MinHook, and install factory export hooks
 bool DxgiPresentHookEngine::Start(HMODULE selfModule,
                                   PresentFramePrepareCallback prepareCb,
                                   PresentRenderCallback renderCb,
@@ -1090,6 +1241,8 @@ bool DxgiPresentHookEngine::Start(HMODULE selfModule,
     return InstallDxgiFactoryExportHooks();
 }
 
+// 轮询晚加载的 Streamline：sl.interposer.dll 新出现且其导出钩子未装时补装
+// Poll for late-loaded Streamline: install its export hooks if sl.interposer.dll newly appeared and they are missing
 void DxgiPresentHookEngine::PollLateLoadedStreamline() {
     if (!IsRuntimeHooksActive()) return;
     if (g_streamlineDxgiExportHookStatusMask.load(std::memory_order_acquire) ==
@@ -1099,31 +1252,45 @@ void DxgiPresentHookEngine::PollLateLoadedStreamline() {
     }
 }
 
+// 获取已捕获的游戏窗口句柄
+// Get the captured game window handle
 HWND DxgiPresentHookEngine::GetCapturedGameWindow() const noexcept {
     return g_overlayGameWindow.load(std::memory_order_acquire);
 }
 
+// 交换链上是否已安装 Present 钩子
+// Whether Present hooks are installed on a swap chain
 bool DxgiPresentHookEngine::IsSwapChainHooked() const noexcept {
     return g_presentHookReady.load(std::memory_order_acquire) != 0;
 }
 
+// dxgi.dll 导出钩子状态掩码
+// dxgi.dll export hook status mask
 std::uint32_t DxgiPresentHookEngine::GetDxgiExportHookMask() const noexcept {
     return g_dxgiExportHookStatusMask.load(std::memory_order_acquire);
 }
 
+// Streamline 导出钩子状态掩码
+// Streamline export hook status mask
 std::uint32_t DxgiPresentHookEngine::GetStreamlineExportHookMask()
     const noexcept {
     return g_streamlineDxgiExportHookStatusMask.load(std::memory_order_acquire);
 }
 
+// factory 方法钩子状态掩码
+// factory method hook status mask
 std::uint32_t DxgiPresentHookEngine::GetFactoryMethodHookMask() const noexcept {
     return g_dxgiFactoryMethodHookStatusMask.load(std::memory_order_acquire);
 }
 
+// swap chain 方法钩子状态掩码
+// swap-chain method hook status mask
 std::uint32_t DxgiPresentHookEngine::GetSwapChainHookMask() const noexcept {
     return g_dxgiSwapChainHookStatusMask.load(std::memory_order_acquire);
 }
 
+// 停止钩子引擎：逆序卸载全部钩子、等待回调排空、释放后端与捕获表
+// Stop the hook engine: uninstall all hooks in reverse order, drain in-flight callbacks, release the backend and capture table
 void DxgiPresentHookEngine::Stop() {
     if (GetRuntimeHooksTeardownState() != kRuntimeHooksActive) return;
 
@@ -1133,6 +1300,7 @@ void DxgiPresentHookEngine::Stop() {
     SetRuntimeHooksTeardownState(kRuntimeHooksTeardownStarted);
 
     // 消费者 → 提供者逆序卸载（对齐 CrimsonRoute UninstallPresentHooks）
+    // Uninstall hooks in reverse consumer-to-provider order (aligned with CrimsonRoute UninstallPresentHooks)
     const bool hooksRemoved = RemoveFunctionHooks({
         &g_resizeBuffers1EntryHook,
         &g_resizeBuffersEntryHook,

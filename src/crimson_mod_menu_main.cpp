@@ -1,3 +1,5 @@
+// Crimson Mod Menu 的 DLL 入口源文件：把自身注册为宿主模组，并启动 DXGI 叠加层与后台工作线程
+// DLL entry source of Crimson Mod Menu: registers itself as the host mod, and starts the DXGI overlay plus the background worker thread
 #include "crimson_mod_menu.hpp"
 #include "crimson_mod_menu_version.h"
 #include "core/cmm_config.h"
@@ -19,17 +21,31 @@
 
 namespace {
 
+// 本 DLL 的模块句柄，用于解析自身路径和固定引用计数
+// Handle of this DLL module, used to resolve its own path and pin the reference count
 HMODULE g_self_module = nullptr;
+// 停止事件：通知后台工作线程退出
+// Stop event: tells the background worker thread to exit
 HANDLE  g_stop_event = nullptr;
+// 保存唤醒事件：配置有异步保存挂起时唤醒工作线程
+// Save wake event: wakes the worker thread when an async config save is pending
 HANDLE  g_save_event = nullptr;
+// 后台工作线程句柄
+// Handle of the background worker thread
 HANDLE  g_worker = nullptr;
+// 自身界面语言在支持语言列表中的索引
+// Index of the self UI language within the supported-language list
 int     g_self_lang_index = 0;
 
+// 语言文本行：语言代码 + 对应的本地化字符串
+// A language text row: language code plus its localized string
 struct LangText {
     const char* lang;
     const char* text;
 };
 
+// 宽字符串转 UTF-8：先查询所需字节数，再执行转换
+// Convert a wide string to UTF-8: query the required byte count first, then convert
 std::string WideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
     const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
@@ -39,7 +55,11 @@ std::string WideToUtf8(const std::wstring& w) {
     return out;
 }
 
+// 按语言代码从语言表中挑选文本；未命中时返回回退字符串
+// Pick a text row by language code; return the fallback string when there is no match
 const char* PickByLang(const char* lang_code, const LangText* rows, std::size_t count, const char* fallback) {
+    // 把语言代码规范化为小写后逐行比较，实现不区分大小写的匹配
+    // Normalize the language code to lowercase and compare row by row (case-insensitive match)
     if (lang_code && lang_code[0]) {
         std::string norm(lang_code);
         for (char& c : norm) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -50,6 +70,8 @@ const char* PickByLang(const char* lang_code, const LangText* rows, std::size_t 
     return fallback;
 }
 
+// 模组名称的多语言表
+// Localized table of the mod name
 const LangText kSelfModName[] = {
     { "eng", "Crimson Mod Menu" }, { "zho-cn", "绯红模组菜单" }, { "zho-tw", "緋紅模組選單" },
     { "kor", "크림슨 모드 메뉴" }, { "jpn", "クリムゾンMODメニュー" }, { "ger", "Crimson Mod-Menü" },
@@ -58,6 +80,8 @@ const LangText kSelfModName[] = {
     { "pol", "Menu modów Crimson" }, { "tur", "Crimson Mod Menüsü" }, { "ara", "قائمة تعديلات Crimson" }
 };
 
+// 模组描述的多语言表
+// Localized table of the mod description
 const LangText kSelfModDesc[] = {
     { "eng", "Unified native Mod Settings Menu host for Crimson Desert." },
     { "zho-cn", "《红色沙漠》原生设置界面模组菜单宿主。" },
@@ -76,6 +100,8 @@ const LangText kSelfModDesc[] = {
     { "ara", "مضيف قائمة إعدادات التعديلات المدمج للعبة Crimson Desert." }
 };
 
+// "General" 标签名的多语言表
+// Localized names of the "General" tab
 const LangText kSelfTabGeneral[] = {
     { "eng", "General" }, { "zho-cn", "常规" }, { "zho-tw", "一般" },
     { "kor", "일반" }, { "jpn", "一般" }, { "ger", "Allgemein" },
@@ -84,6 +110,8 @@ const LangText kSelfTabGeneral[] = {
     { "pol", "Ogólne" }, { "tur", "Genel" }, { "ara", "عام" }
 };
 
+// "About" 标签名的多语言表
+// Localized names of the "About" tab
 const LangText kSelfTabAbout[] = {
     { "eng", "About" }, { "zho-cn", "关于" }, { "zho-tw", "關於" },
     { "kor", "정보" }, { "jpn", "概要" }, { "ger", "Über" },
@@ -92,6 +120,8 @@ const LangText kSelfTabAbout[] = {
     { "pol", "O menu" }, { "tur", "Hakkında" }, { "ara", "حول" }
 };
 
+// "语言与本地化" 区块标题的多语言表
+// Localized titles of the "Language & Localization" section
 const LangText kSelfSecLocalization[] = {
     { "eng", "Language & Localization" }, { "zho-cn", "语言与本地化" }, { "zho-tw", "語言與本地化" },
     { "kor", "언어 및 현지화" }, { "jpn", "言語とローカライズ" }, { "ger", "Sprache & Lokalisierung" },
@@ -100,6 +130,8 @@ const LangText kSelfSecLocalization[] = {
     { "pol", "Język i lokalizacja" }, { "tur", "Dil ve Yerelleştirme" }, { "ara", "اللغة والتعريب" }
 };
 
+// "菜单快捷键" 区块标题的多语言表
+// Localized titles of the "Menu Hotkeys" section
 const LangText kSelfSecInput[] = {
     { "eng", "Menu Hotkeys" }, { "zho-cn", "菜单快捷键" }, { "zho-tw", "選單快速鍵" },
     { "kor", "메뉴 단축키" }, { "jpn", "メニューショートカット" }, { "ger", "Menü-Tastenkürzel" },
@@ -108,6 +140,8 @@ const LangText kSelfSecInput[] = {
     { "pol", "Skróty menu" }, { "tur", "Menü Kısayolları" }, { "ara", "اختصارات القائمة" }
 };
 
+// "配置与保存" 区块标题的多语言表
+// Localized titles of the "Configuration & Saving" section
 const LangText kSelfSecPersistence[] = {
     { "eng", "Configuration & Saving" }, { "zho-cn", "配置与保存" }, { "zho-tw", "設定與儲存" },
     { "kor", "구성 및 저장" }, { "jpn", "設定と保存" }, { "ger", "Konfiguration & Speichern" },
@@ -116,6 +150,8 @@ const LangText kSelfSecPersistence[] = {
     { "pol", "Konfiguracja i zapis" }, { "tur", "Yapılandırma ve Kaydetme" }, { "ara", "التكوين والحفظ" }
 };
 
+// "界面语言" 设置项标题的多语言表
+// Localized titles of the "UI Language" setting item
 const LangText kSelfLangTitle[] = {
     { "eng", "UI Language" }, { "zho-cn", "界面语言" }, { "zho-tw", "介面語言" },
     { "kor", "UI 언어" }, { "jpn", "UI言語" }, { "ger", "UI-Sprache" },
@@ -124,6 +160,8 @@ const LangText kSelfLangTitle[] = {
     { "pol", "Język interfejsu" }, { "tur", "Arayüz Dili" }, { "ara", "لغة الواجهة" }
 };
 
+// "界面语言" 设置项描述的多语言表
+// Localized descriptions of the "UI Language" setting item
 const LangText kSelfLangDesc[] = {
     { "eng", "Selects the display language for Mod Menu. Automatic mode follows the system or game language." },
     { "zho-cn", "选择模组菜单的显示语言。自动模式将跟随系统或游戏当前语言。" },
@@ -142,6 +180,8 @@ const LangText kSelfLangDesc[] = {
     { "ara", "يختار لغة عرض قائمة التعديلات. يتبع الوضع التلقائي لغة النظام أو اللعبة." }
 };
 
+// 键盘开关热键设置项标题的多语言表
+// Localized titles of the keyboard toggle-key setting item
 const LangText kSelfToggleKeyTitle[] = {
     { "eng", "Keyboard Toggle Key" }, { "zho-cn", "键盘开关热键" }, { "zho-tw", "鍵盤開關熱鍵" },
     { "kor", "키보드 전환 키" }, { "jpn", "キーボード切替キー" }, { "ger", "Tastatur-Umschalttaste" },
@@ -150,6 +190,8 @@ const LangText kSelfToggleKeyTitle[] = {
     { "pol", "Klawisz przełączania (Klawiatura)" }, { "tur", "Klavye Açma/Kapama Tuşu" }, { "ara", "مفتاح التبديل (لوحة المفاتيح)" }
 };
 
+// 键盘开关热键设置项描述的多语言表
+// Localized descriptions of the keyboard toggle-key setting item
 const LangText kSelfToggleKeyDesc[] = {
     { "eng", "Keyboard key or combination used to open and close Crimson Mod Menu in-game." },
     { "zho-cn", "在游戏中打开或关闭绯红模组菜单的键盘按键或组合键。" },
@@ -168,6 +210,8 @@ const LangText kSelfToggleKeyDesc[] = {
     { "ara", "مفتاح أو تركيبة لوحة المفاتيح لفتح وإغلاق قائمة التعديلات داخل اللعبة." }
 };
 
+// 手柄开关组合键设置项标题的多语言表
+// Localized titles of the gamepad toggle-combo setting item
 const LangText kSelfPadToggleTitle[] = {
     { "eng", "Gamepad Toggle Combo" }, { "zho-cn", "手柄开关组合键" }, { "zho-tw", "手把開關組合鍵" },
     { "kor", "게임패드 전환 조합" }, { "jpn", "コントローラー切替操作" }, { "ger", "Gamepad-Kombination" },
@@ -176,6 +220,8 @@ const LangText kSelfPadToggleTitle[] = {
     { "pol", "Kombinacja na padzie" }, { "tur", "Oyun Kolu Kombinasyonu" }, { "ara", "تركيبة ذراع التحكم" }
 };
 
+// 手柄开关组合键设置项描述的多语言表
+// Localized descriptions of the gamepad toggle-combo setting item
 const LangText kSelfPadToggleDesc[] = {
     { "eng", "Controller button combination used to open and close Crimson Mod Menu in-game." },
     { "zho-cn", "在游戏中打开或关闭绯红模组菜单的手柄按键组合。" },
@@ -194,6 +240,8 @@ const LangText kSelfPadToggleDesc[] = {
     { "ara", "تركيبة أزرار ذراع التحكم لفتح وإغلاق قائمة التعديلات داخل اللعبة." }
 };
 
+// "修改时自动保存" 设置项标题的多语言表
+// Localized titles of the "Auto-Save on Change" setting item
 const LangText kSelfAutoSaveTitle[] = {
     { "eng", "Auto-Save on Change" }, { "zho-cn", "修改时自动保存" }, { "zho-tw", "修改時自動儲存" },
     { "kor", "변경 시 자동 저장" }, { "jpn", "変更時に自動保存" }, { "ger", "Bei Änderung automatisch speichern" },
@@ -202,6 +250,8 @@ const LangText kSelfAutoSaveTitle[] = {
     { "pol", "Autozapis przy zmianie" }, { "tur", "Değişiklikte Otomatik Kaydet" }, { "ara", "الحفظ التلقائي عند التغيير" }
 };
 
+// "修改时自动保存" 设置项描述的多语言表
+// Localized descriptions of the "Auto-Save on Change" setting item
 const LangText kSelfAutoSaveDesc[] = {
     { "eng", "Automatically saves settings to disk immediately after each modification. When disabled, changes are saved manually or upon leaving the mod page." },
     { "zho-cn", "开启后每次修改设置都会立即自动保存至磁盘；关闭后仅在手动点击保存或返回模组列表时写入磁盘。" },
@@ -220,6 +270,8 @@ const LangText kSelfAutoSaveDesc[] = {
     { "ara", "يحفظ الإعدادات تلقائيًا على القرص بعد كل تعديل. عند التعطيل، يتم الحفظ يدويًا أو عند الخروج." }
 };
 
+// "关于" 页各字段标签的多语言表结构
+// Localized label-table structure for the fields of the "About" page
 struct AboutLabels {
     const char* lang;
     const char* version;
@@ -230,6 +282,8 @@ struct AboutLabels {
     const char* session_log;
 };
 
+// "关于" 页字段标签的多语言表，首行为英语回退项
+// Localized label table for the "About" page fields; the first row is the English fallback
 const AboutLabels kAboutLabels[] = {
     { "eng",    "Version",    "Author",    "Active Language",  "Loaded Mods",    "Config File",    "Session Log" },
     { "zho-cn", "版本",       "作者",      "当前语言",         "已加载模组",     "配置文件",       "会话日志" },
@@ -248,6 +302,8 @@ const AboutLabels kAboutLabels[] = {
     { "ara",    "الإصدار",    "المؤلف",    "اللغة النشطة",     "التعديلات",      "ملف الإعدادات",  "سجل الجلسة" }
 };
 
+// 按语言代码挑选关于页标签；缺省回退到首行（英语）
+// Pick About-page labels by language code, falling back to the first row (English) when empty
 const AboutLabels& PickAboutLabels(const char* lang_code) {
     if (lang_code && lang_code[0]) {
         std::string norm(lang_code);
@@ -259,18 +315,26 @@ const AboutLabels& PickAboutLabels(const char* lang_code) {
     return kAboutLabels[0];
 }
 
+// 把配置中的键盘 / 手柄开关热键同步到叠加层输入系统
+// Sync the keyboard/gamepad toggle hotkeys from the config into the overlay input system
 void SyncInputBindingsFromConfig(const cmm::HostConfig& cfg) {
     cmm::OverlayInput::Instance().SetToggleBindings(cfg.toggle_key, cfg.gamepad_toggle);
 }
 
+// 应用自身界面语言索引：夹取到合法范围后设置语言覆盖，并写回配置
+// Apply the self UI language index: clamp it into the valid range, set the language override and persist it to the config
 void ApplySelfLanguageIndex(int idx) {
     const auto& langs = cmm::I18nManager::GetSupportedLanguages();
+    // 夹取到 [0, 语言数量-1]，防止索引越界
+    // Clamp to [0, lang_count - 1] to prevent out-of-bounds access
     g_self_lang_index = std::clamp(idx, 0, static_cast<int>(langs.size()) - 1);
     const char* code = langs[static_cast<std::size_t>(g_self_lang_index)].code;
     cmm::I18nManager::Instance().SetManualLanguageOverride(code);
     cmm::HostConfigStore::Instance().UpdateLanguageOverride(code);
 }
 
+// 宿主回调：按语言返回模组名称与描述
+// Host callback: return the localized mod name and description
 int SelfGetModInfo(const char* lang_code, CrimsonModInfo* out_info, void*) {
     if (!out_info) return 0;
     out_info->mod_name = PickByLang(lang_code, kSelfModName, std::size(kSelfModName), "Crimson Mod Menu");
@@ -278,8 +342,12 @@ int SelfGetModInfo(const char* lang_code, CrimsonModInfo* out_info, void*) {
     return 1;
 }
 
+// 宿主回调：返回固定的 "General" 与 "About" 两个标签
+// Host callback: return the two fixed tabs "General" and "About"
 int SelfGetTabs(const char* lang_code, CrimsonModTabList* out_tabs, void*) {
     if (!out_tabs) return 0;
+    // thread_local 静态缓冲：地址稳定，可以安全地返回给宿主持有
+    // thread_local static buffer: stable address, safe to hand to the host for retention
     static thread_local CrimsonModTabDescriptor s_tabs[2];
     s_tabs[0] = { "General", PickByLang(lang_code, kSelfTabGeneral, std::size(kSelfTabGeneral), "General") };
     s_tabs[1] = { "About",   PickByLang(lang_code, kSelfTabAbout,   std::size(kSelfTabAbout),   "About") };
@@ -288,10 +356,16 @@ int SelfGetTabs(const char* lang_code, CrimsonModTabList* out_tabs, void*) {
     return 1;
 }
 
+// 宿主回调：按标签键生成对应页面的设置区块内容
+// Host callback: build the setting-section content for the requested tab key
 int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabContent* out_content, void*) {
     if (!tab_key || !out_content) return 0;
 
+    // "General" 页：语言下拉框 + 键盘/手柄开关热键 + 自动保存开关
+    // "General" page: language dropdown + keyboard/gamepad toggle hotkeys + auto-save toggle
     if (std::strcmp(tab_key, "General") == 0) {
+        // 静态 thread_local 缓冲：保证返回给宿主的指针在下次调用之前一直有效
+        // static thread_local buffers: keep the pointers handed to the host valid until the next call
         static thread_local std::string s_auto_label;
         static thread_local std::array<const char*, 16> s_lang_names{};
         static thread_local std::string s_toggle_key;
@@ -302,17 +376,25 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         static thread_local CrimsonModSection s_sections[3];
 
         const auto& langs = cmm::I18nManager::GetSupportedLanguages();
+        // 下拉框第 0 项为“自动（系统 / 游戏）”
+        // Dropdown slot 0 is "Auto (System / Game)"
         s_auto_label = cmm::I18nManager::Instance().GetTextForLanguage(
             lang_code ? lang_code : "", "cmm_lang_auto", "Auto (System / Game)");
         s_lang_names[0] = s_auto_label.c_str();
+        // 其余项依次为各支持语言的母语名称
+        // The remaining slots are the native names of the supported languages, in order
         for (std::size_t i = 1; i < langs.size(); ++i) {
             s_lang_names[i] = langs[i].native_name;
         }
 
+        // 读取配置快照，用于填充当前热键与自动保存状态
+        // Read a config snapshot to fill in the current hotkeys and the auto-save flag
         const auto cfg = cmm::HostConfigStore::Instance().GetSnapshot();
         s_toggle_key = cfg.toggle_key;
         s_pad_toggle = cfg.gamepad_toggle;
 
+        // 语言选择下拉框（General.Language）
+        // Language selector dropdown (General.Language)
         s_loc_items[0] = crimson::Item(
             CRIMSON_CONTROL_DROPDOWN,
             "General.Language",
@@ -323,6 +405,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         s_loc_items[0].constraints.option_count = static_cast<uint32_t>(s_lang_names.size());
         s_loc_items[0].current_value = crimson::Value(g_self_lang_index);
 
+        // 键盘开关热键绑定项；默认值 "Key:0+116" 表示 0 号修饰键 + 虚拟键码 116（VK_F5）
+        // Keyboard toggle keybind item; the default "Key:0+116" means modifier 0 + virtual-key code 116 (VK_F5)
         s_input_items[0] = crimson::Keybind(
             "General.ToggleKey",
             PickByLang(lang_code, kSelfToggleKeyTitle, std::size(kSelfToggleKeyTitle), "Keyboard Toggle Key"),
@@ -330,6 +414,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             PickByLang(lang_code, kSelfToggleKeyDesc, std::size(kSelfToggleKeyDesc), kSelfToggleKeyDesc[0].text));
         s_input_items[0].current_value = crimson::Value(s_toggle_key.c_str());
 
+        // 手柄开关组合键绑定项；默认值 "Pad:288" 为手柄组合编码 288
+        // Gamepad toggle combo item; the default "Pad:288" is gamepad combo code 288
         s_input_items[1] = crimson::GamepadBind(
             "General.GamepadToggle",
             PickByLang(lang_code, kSelfPadToggleTitle, std::size(kSelfPadToggleTitle), "Gamepad Toggle Combo"),
@@ -337,6 +423,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             PickByLang(lang_code, kSelfPadToggleDesc, std::size(kSelfPadToggleDesc), kSelfPadToggleDesc[0].text));
         s_input_items[1].current_value = crimson::Value(s_pad_toggle.c_str());
 
+        // 自动保存开关（General.AutoSave）
+        // Auto-save toggle (General.AutoSave)
         s_persist_items[0] = crimson::Toggle(
             "General.AutoSave",
             PickByLang(lang_code, kSelfAutoSaveTitle, std::size(kSelfAutoSaveTitle), "Auto-Save on Change"),
@@ -344,6 +432,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             PickByLang(lang_code, kSelfAutoSaveDesc, std::size(kSelfAutoSaveDesc), kSelfAutoSaveDesc[0].text));
         s_persist_items[0].current_value = crimson::Value(cfg.auto_save);
 
+        // 组装 General 页的三个区块：本地化 / 快捷键 / 持久化
+        // Assemble the three General-page sections: localization / hotkeys / persistence
         s_sections[0] = {
             "sec_self_localization",
             PickByLang(lang_code, kSelfSecLocalization, std::size(kSelfSecLocalization), "Language & Localization"),
@@ -368,11 +458,15 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         return 1;
     }
 
+    // "About" 页：展示版本、作者、当前语言、已加载模组数、配置文件与日志路径
+    // "About" page: shows version, author, active language, loaded mod count, config file and log path
     if (std::strcmp(tab_key, "About") == 0) {
         static thread_local std::string s_about_body;
         static thread_local CrimsonModSettingItem s_item;
         static thread_local CrimsonModSection s_sec;
 
+        // 当前语言代码；为空时按英语处理
+        // Active language code; defaults to English when empty
         const char* activeCode = (lang_code && lang_code[0]) ? lang_code : "eng";
         const auto& langDesc = cmm::I18nManager::FindLanguageDescriptor(activeCode);
         const auto& labels = PickAboutLabels(activeCode);
@@ -381,6 +475,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         const std::size_t modCount = cmm::ModRegistry::Instance().GetModCount();
         const char* modDesc = PickByLang(lang_code, kSelfModDesc, std::size(kSelfModDesc), kSelfModDesc[0].text);
 
+        // 拼接带多语言标签的关于页正文
+        // Compose the About-page body text with localized labels
         s_about_body = std::format(
             "{}\n\n"
             "{}: v{}\n"
@@ -397,6 +493,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             labels.config_file, cfgPath.empty() ? "CrimsonModMenu.ini" : cfgPath,
             labels.session_log, logPath.empty() ? "-" : logPath);
 
+        // 用长文本控件展示关于页信息
+        // Display the About information in a long-text control
         s_item = crimson::LongText(
             "About.Info",
             PickByLang(lang_code, kSelfModName, std::size(kSelfModName), "Crimson Mod Menu"),
@@ -413,26 +511,40 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         return 1;
     }
 
+    // 未知标签键：返回 0 表示该标签没有内容
+    // Unknown tab key: return 0 to indicate there is no content for it
     return 0;
 }
 
+// 宿主回调：设置项变化时同步到配置存储与输入系统
+// Host callback: propagate setting changes to the config store and the input system
 void SelfOnSettingChanged(const char*, const char* key, const CrimsonSettingValue* val, void*) {
     if (!key || !val) return;
     if (std::strcmp(key, "General.Language") == 0 && val->type == CRIMSON_VALUE_INT) {
+        // 切换语言后刷新模组列表与自身标签，让界面立即重新本地化
+        // After a language switch, refresh the mod list and the self tab so the UI re-localizes immediately
         ApplySelfLanguageIndex(val->int_val);
         cmm::ModRegistry::Instance().RefreshModList();
         cmm::ModRegistry::Instance().RefreshTab("CDModMenu", "");
+    // 键盘热键变化：写回配置并重新同步输入绑定
+    // Keyboard hotkey changed: persist it to the config and re-sync the input bindings
     } else if (std::strcmp(key, "General.ToggleKey") == 0 && val->type == CRIMSON_VALUE_STRING) {
         cmm::HostConfigStore::Instance().UpdateToggleKey(val->str_val ? val->str_val : "");
         SyncInputBindingsFromConfig(cmm::HostConfigStore::Instance().GetSnapshot());
+    // 手柄组合键变化：写回配置并重新同步输入绑定
+    // Gamepad combo changed: persist it to the config and re-sync the input bindings
     } else if (std::strcmp(key, "General.GamepadToggle") == 0 && val->type == CRIMSON_VALUE_STRING) {
         cmm::HostConfigStore::Instance().UpdateGamepadToggle(val->str_val ? val->str_val : "");
         SyncInputBindingsFromConfig(cmm::HostConfigStore::Instance().GetSnapshot());
+    // 自动保存开关变化：写回配置
+    // Auto-save toggle changed: persist it to the config
     } else if (std::strcmp(key, "General.AutoSave") == 0 && val->type == CRIMSON_VALUE_BOOL) {
         cmm::HostConfigStore::Instance().UpdateAutoSave(val->bool_val != 0);
     }
 }
 
+// 宿主回调：把 General 页重置为默认配置
+// Host callback: reset the General page to the default configuration
 void SelfResetDefaults(const char* tab_key, void*) {
     if (!tab_key || std::strcmp(tab_key, "General") == 0) {
         cmm::HostConfigStore::Instance().ResetDefaults();
@@ -443,17 +555,25 @@ void SelfResetDefaults(const char* tab_key, void*) {
     }
 }
 
+// 宿主回调：请求把配置异步保存到磁盘
+// Host callback: request an async save of the config to disk
 void SelfSaveSettings(void*) {
     cmm::HostConfigStore::Instance().RequestAsyncSave();
 }
 
+// 注册宿主模组：加载配置、应用语言与热键、注册回调，然后启动叠加层
+// Register the host mod: load the config, apply language and hotkeys, register callbacks, then start the overlay
 void RegisterMenu() {
+    // 把保存唤醒事件交给配置存储，有待保存内容时唤醒工作线程
+    // Hand the save-wake event to the config store so it can wake the worker when a save is pending
     cmm::HostConfigStore::Instance().SetSaveWakeEvent(g_save_event);
     cmm::HostConfigStore::Instance().InitDefaultPath(g_self_module);
     const auto cfg = cmm::HostConfigStore::Instance().Load();
     ApplySelfLanguageIndex(cmm::I18nManager::FindLanguageOptionIndex(cfg.language_override));
     SyncInputBindingsFromConfig(cfg);
 
+    // 填写注册结构体；ABI 版本号必须与宿主一致
+    // Fill the registration struct; the ABI version must match the host
     CrimsonModRegistration reg{};
     reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
     reg.mod_id = "CDModMenu";
@@ -469,72 +589,109 @@ void RegisterMenu() {
     reg.save_settings = &SelfSaveSettings;
     cmm::ModRegistry::Instance().RegisterMod(&reg);
 
+    // 启动 DXGI Present 叠加层；失败只记录警告，不致命
+    // Start the DXGI Present overlay; failure is only logged as a warning, not fatal
     if (!cmm::Overlay::Instance().Start(g_self_module)) {
         cmm::LogWarn("DXGI Present overlay failed to start");
     }
 }
 
+// 后台工作线程：安装崩溃处理与日志系统，注册菜单后进入事件循环
+// Background worker thread: install the crash handler and logging, register the menu, then run the event loop
 DWORD WINAPI RunMenu(void* pinned_module) {
     cmm::InstallCrashHandler();
     cmm::InitLog(g_self_module);
+    // 先等待 150ms 让宿主完成初始化再注册；超时则跳过，避免卡死宿主加载
+    // Wait 150 ms for the host to finish initializing before registering; skip on timeout so the host load is never blocked
     if (WaitForSingleObject(g_stop_event, 150) == WAIT_TIMEOUT) {
         RegisterMenu();
         HANDLE wait_handles[2] = { g_stop_event, g_save_event };
         ULONGLONG last_sample = GetTickCount64();
         cmm::SampleLog();
+        // 事件循环：响应停止事件与保存唤醒事件，并周期性采样性能日志
+        // Event loop: handle the stop and save-wake events and sample performance logs periodically
         for (;;) {
             const DWORD res = WaitForMultipleObjects(2, wait_handles, FALSE, 5000);
+            // 收到停止事件：退出循环
+            // Stop event received: break out of the loop
             if (res == WAIT_OBJECT_0) break;
+            // 收到保存事件：立即冲刷待保存的配置
+            // Save event received: flush the pending config save immediately
             if (res == WAIT_OBJECT_0 + 1) {
                 cmm::HostConfigStore::Instance().FlushPendingSave();
             }
             const ULONGLONG now = GetTickCount64();
+            // 距上次采样已达 60000ms（60 秒）：写一条性能采样日志
+            // 60000 ms (60 s) elapsed since the last sample: emit a performance sample log line
             if (now - last_sample >= 60000) {
                 cmm::SampleLog();
                 last_sample = now;
             }
         }
+        // 退出循环前解除保存唤醒事件，并做最后一次落盘、停止叠加层
+        // Before leaving the loop: unhook the save-wake event, flush pending saves once more and stop the overlay
         cmm::HostConfigStore::Instance().SetSaveWakeEvent(nullptr);
         cmm::HostConfigStore::Instance().FlushPendingSave();
         cmm::Overlay::Instance().Stop();
     }
     cmm::UninstallCrashHandler();
     cmm::ShutdownLog();
+    // 释放固定的模块句柄并退出线程，防止工作线程运行期间 DLL 被卸载
+    // Release the pinned module handle and exit the thread so the DLL is not unloaded while the worker runs
     FreeLibraryAndExitThread(static_cast<HMODULE>(pinned_module), 0);
 }
 
-} // namespace
+} // 匿名命名空间在此结束
+// English: end of anonymous namespace
 
+// 导出的关闭接口：通知工作线程停止并等待它退出
+// Exported shutdown API: signal the worker thread to stop and wait for it to exit
 extern "C" CRIMSON_HOST_API void CrimsonModMenu_Shutdown() {
     if (g_worker && SetEvent(g_stop_event)) {
         WaitForSingleObject(g_worker, INFINITE);
     }
 }
 
+// DLL 入口：进程附加时创建事件并启动工作线程；进程分离时清理句柄
+// DLL entry point: on process attach create events and start the worker thread; on detach clean up the handles
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
+    // 进程附加：保存模块句柄、禁用线程库调用，并创建停止/保存事件
+    // Process attach: store the module handle, disable thread-library calls, and create the stop/save events
     if (reason == DLL_PROCESS_ATTACH) {
         g_self_module = module;
         DisableThreadLibraryCalls(module);
         g_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         g_save_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        // 事件创建失败：清理已创建的句柄并返回 FALSE，拒绝加载本 DLL
+        // Event creation failed: close any handles already created and return FALSE to refuse loading this DLL
         if (!g_stop_event || !g_save_event) {
             if (g_stop_event) CloseHandle(g_stop_event);
             if (g_save_event) CloseHandle(g_save_event);
             return FALSE;
         }
+        // 固定模块引用计数，防止工作线程运行期间 DLL 被卸载
+        // Pin the module reference count so the DLL is not unloaded while the worker thread runs
         HMODULE pin = nullptr;
+        // 通过 RunMenu 函数地址锁定本模块；失败则拒绝加载
+        // Pin this module via the address of RunMenu; refuse loading if that fails
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                                 reinterpret_cast<LPCWSTR>(&RunMenu), &pin)) {
             CloseHandle(g_stop_event);
             CloseHandle(g_save_event);
             return FALSE;
         }
+        // 创建后台工作线程，执行 RunMenu
+        // Create the background worker thread that runs RunMenu
         g_worker = CreateThread(nullptr, 0, RunMenu, pin, 0, nullptr);
+        // 线程创建失败：清理句柄并拒绝加载
+        // Thread creation failed: clean up the handles and refuse loading
         if (!g_worker) {
             CloseHandle(g_stop_event);
             CloseHandle(g_save_event);
             return FALSE;
         }
+    // 进程分离（且不是进程终止）时：关闭工作线程与事件句柄
+    // On process detach (not process termination): close the worker thread and event handles
     } else if (reason == DLL_PROCESS_DETACH && !reserved && g_worker) {
         CloseHandle(g_worker);
         CloseHandle(g_stop_event);

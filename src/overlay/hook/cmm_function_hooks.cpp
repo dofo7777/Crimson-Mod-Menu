@@ -1,3 +1,5 @@
+// 模组菜单覆盖层的函数 Hook 事务层：基于 MinHook 批量安装/卸载函数钩子，并提供运行时在途调用守卫与函数入口跳板诊断。
+// Mod-menu overlay function-hook transaction layer: batch installs/removes function hooks via MinHook, plus runtime in-flight call guards and function-entry detour diagnostics.
 #include "cmm_function_hooks.h"
 #include "../../core/cmm_log.h"
 
@@ -13,10 +15,15 @@
 namespace cmm::hook {
 namespace {
 
+// 安装/卸载事务的互斥锁 / Mutex serializing hook install/remove transactions
 std::mutex g_functionHooksMutex;
+// 运行时 Hook 生命周期状态：0=活动，1=开始卸载，2=已卸载 / Runtime hook lifecycle state: 0=active, 1=teardown started, 2=torn down
 std::atomic<int> g_runtimeHooksTornDown{kRuntimeHooksActive};
+// 当前在途（正在执行的）Hook 回调计数 / Count of in-flight (currently executing) hook callbacks
 std::atomic<std::uint32_t> g_activeRuntimeHookCalls{0};
 
+// 解析地址所属模块的文件名（转 UTF-8），用于日志诊断；失败时返回占位串
+// Resolve the UTF-8 file name of the module containing the address, for log diagnostics; returns a placeholder on failure
 std::string HookModuleNameString(const void* address) {
     if (!address) return "n/a";
     HMODULE module = nullptr;
@@ -32,6 +39,8 @@ std::string HookModuleNameString(const void* address) {
         module, path.data(), static_cast<DWORD>(path.size()));
     if (length == 0 || length >= path.size()) return "unknown";
     const wchar_t* name = path.data();
+    // 取最后一个路径分隔符之后的文件名
+    // Keep only the file name after the last path separator
     for (const wchar_t* cursor = path.data(); *cursor; ++cursor) {
         if (*cursor == L'\\' || *cursor == L'/') name = cursor + 1;
     }
@@ -45,6 +54,8 @@ std::string HookModuleNameString(const void* address) {
     return result;
 }
 
+// 记录 Hook 失败的结构化告警：目标地址打码，只输出所在模块名
+// Log a structured warning for a hook failure: target address redacted, only module names reported
 void LogFunctionHookFailure(const char* stage, int requestIndex,
                             const FunctionHookRequest* request,
                             MH_STATUS result) {
@@ -60,6 +71,8 @@ void LogFunctionHookFailure(const char* stage, int requestIndex,
             replacementModule.c_str());
 }
 
+// 把 MH_CreateHook 的失败原因映射为可读诊断标签
+// Map an MH_CreateHook failure reason to a readable diagnostic label
 const char* FunctionHookCreateFailureReasonName(
     MH_CREATE_HOOK_FAILURE_REASON reason) {
     switch (reason) {
@@ -74,6 +87,8 @@ const char* FunctionHookCreateFailureReasonName(
     }
 }
 
+// 输出 MH_CreateHook 的诊断详情（VirtualAlloc/VirtualQuery 尝试与失败计数）
+// Emit MH_CreateHook diagnostic details (VirtualAlloc/VirtualQuery attempt and failure counters)
 void LogFunctionHookCreateFailureDetail(
     const MH_CREATE_HOOK_DIAGNOSTIC& diagnostic) {
     LogWarn("function_hook_create_detail=%s; virtual_alloc_attempts=%u; "
@@ -87,6 +102,8 @@ void LogFunctionHookCreateFailureDetail(
             static_cast<unsigned long>(diagnostic.virtualQueryLastError));
 }
 
+// 回滚失败时保留 Hook 所有权：把请求信息写回 hook 描述
+// On rollback failure, retain hook ownership by writing the request info back into the hook descriptor
 void RetainFunctionHookRequest(const FunctionHookRequest& request) {
     request.hook->target = request.target;
     request.hook->original = request.original;
@@ -94,11 +111,15 @@ void RetainFunctionHookRequest(const FunctionHookRequest& request) {
     request.hook->installed = true;
 }
 
+// 回滚成功时清空 hook 描述与原函数槽
+// On successful rollback, clear the hook descriptor and the original-function slot
 void ClearFunctionHookRequest(const FunctionHookRequest& request) {
     *request.original = nullptr;
     *request.hook = {};
 }
 
+// 计算带符号相对（RIP 相对）跳转的目标地址，全程做溢出保护
+// Compute the destination of a signed relative (RIP-relative) jump with overflow checks throughout
 bool ResolveSignedRelativeAddress(const std::uint8_t* instruction,
                                   std::size_t instructionSize,
                                   std::int32_t displacement,
@@ -108,6 +129,8 @@ bool ResolveSignedRelativeAddress(const std::uint8_t* instruction,
     if (instructionSize > std::numeric_limits<std::uintptr_t>::max() - address)
         return false;
     const std::uintptr_t next = address + instructionSize;
+    // 负位移：向低地址回退
+    // Negative displacement: step back toward lower addresses
     if (displacement < 0) {
         const std::uintptr_t magnitude = static_cast<std::uintptr_t>(
             -static_cast<std::int64_t>(displacement));
@@ -115,6 +138,8 @@ bool ResolveSignedRelativeAddress(const std::uint8_t* instruction,
         *destination = reinterpret_cast<const std::uint8_t*>(next - magnitude);
         return true;
     }
+    // 正位移：向高地址前进
+    // Positive displacement: step forward toward higher addresses
     const std::uintptr_t positive = static_cast<std::uintptr_t>(displacement);
     if (positive > std::numeric_limits<std::uintptr_t>::max() - next)
         return false;
@@ -124,36 +149,52 @@ bool ResolveSignedRelativeAddress(const std::uint8_t* instruction,
 
 } // namespace
 
+// RAII 守卫：构造时在途调用计数 +1
+// RAII guard: increments the in-flight call count on construction
 ScopedRuntimeHookCall::ScopedRuntimeHookCall() noexcept {
     g_activeRuntimeHookCalls.fetch_add(1, std::memory_order_acq_rel);
 }
 
+// 析构时在途调用计数 -1
+// Decrements the in-flight call count on destruction
 ScopedRuntimeHookCall::~ScopedRuntimeHookCall() {
     g_activeRuntimeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
 }
 
+// 读取运行时 Hook 卸载状态
+// Read the runtime hook teardown state
 int GetRuntimeHooksTeardownState() noexcept {
     return g_runtimeHooksTornDown.load(std::memory_order_acquire);
 }
 
+// 设置运行时 Hook 卸载状态
+// Set the runtime hook teardown state
 void SetRuntimeHooksTeardownState(int state) noexcept {
     g_runtimeHooksTornDown.store(state, std::memory_order_release);
 }
 
+// 运行时 Hook 是否仍处于活动状态
+// Whether runtime hooks are still active
 bool IsRuntimeHooksActive() noexcept {
     return g_runtimeHooksTornDown.load(std::memory_order_acquire) ==
         kRuntimeHooksActive;
 }
 
+// 读取当前在途 Hook 回调计数
+// Read the current in-flight hook callback count
 std::uint32_t GetActiveRuntimeHookCallCount() noexcept {
     return g_activeRuntimeHookCalls.load(std::memory_order_acquire);
 }
 
+// 轮询等待在途 Hook 回调排空；连续 3 次读到 0 才视为稳定，超时返回 false
+// Poll until in-flight hook callbacks drain; only 3 consecutive zero reads count as stable, returns false on timeout
 bool WaitForRuntimeHookCallsToDrain(DWORD timeoutMilliseconds) {
     const ULONGLONG start = GetTickCount64();
     unsigned stableZeroSamples = 0;
     for (;;) {
         if (g_activeRuntimeHookCalls.load(std::memory_order_acquire) == 0) {
+            // 连续 3 次为 0 才认为稳定，避免瞬时抖动误判
+            // Require 3 consecutive zeros to avoid misreading transient jitter
             if (++stableZeroSamples >= 3) return true;
         } else {
             stableZeroSamples = 0;
@@ -163,6 +204,8 @@ bool WaitForRuntimeHookCallsToDrain(DWORD timeoutMilliseconds) {
     }
 }
 
+// 校验 [pointer, pointer+size) 是否完全落在已提交且可读（非 GUARD/NOACCESS）的内存页中
+// Verify that [pointer, pointer+size) lies entirely in committed, readable (not GUARD/NOACCESS) pages
 bool IsReadableImageMemory(const void* pointer, std::size_t size) {
     if (!pointer || size == 0) return false;
     const std::uintptr_t begin = reinterpret_cast<std::uintptr_t>(pointer);
@@ -186,11 +229,15 @@ bool IsReadableImageMemory(const void* pointer, std::size_t size) {
         }
         const std::uintptr_t regionEnd = regionBegin + info.RegionSize;
         if (regionEnd <= cursor) return false;
+        // 跳到下一个内存区域继续检查
+        // Skip ahead to the next memory region and keep checking
         cursor = regionEnd;
     }
     return true;
 }
 
+// 判断地址是否位于已提交的可执行页（疑似 Detour 跳转目标）
+// Check whether the address lies in committed executable pages (a plausible detour target)
 bool IsCommittedExecutableDetourTarget(const void* address) {
     if (!address) return false;
     MEMORY_BASIC_INFORMATION info{};
@@ -199,6 +246,8 @@ bool IsCommittedExecutableDetourTarget(const void* address) {
         (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) {
         return false;
     }
+    // 只接受可执行保护属性白名单
+    // Only accept whitelisted execute-protection flags
     switch (info.Protect & 0xffu) {
         case PAGE_EXECUTE:
         case PAGE_EXECUTE_READ:
@@ -210,6 +259,8 @@ bool IsCommittedExecutableDetourTarget(const void* address) {
     }
 }
 
+// 解码函数入口已存在的跳转（E9/EB/FF 25/48 B8/49 BB 等编码），用于识别链式 Hook
+// Decode a pre-existing jump at the function entry (E9 / EB / FF 25 / 48 B8 / 49 BB encodings) to detect chained hooks
 bool DecodeFunctionEntryDetour(const std::uint8_t* entry,
                                FunctionEntryDetour* detour) {
     if (detour) *detour = {};
@@ -218,6 +269,8 @@ bool DecodeFunctionEntryDetour(const std::uint8_t* entry,
     const std::uint8_t* destination = nullptr;
     std::size_t overwrittenBytes = 0;
     const char* encoding = nullptr;
+    // E9 rel32：5 字节近跳转
+    // E9 rel32: 5-byte near jump
     if (entry[0] == 0xe9) {
         std::int32_t displacement = 0;
         if (!IsReadableImageMemory(entry, 5)) return false;
@@ -226,6 +279,8 @@ bool DecodeFunctionEntryDetour(const std::uint8_t* entry,
             return false;
         overwrittenBytes = 5;
         encoding = "rel32_jump";
+    // EB rel8：2 字节短跳转
+    // EB rel8: 2-byte short jump
     } else if (entry[0] == 0xeb) {
         if (!IsReadableImageMemory(entry, 2) ||
             !ResolveSignedRelativeAddress(
@@ -234,6 +289,8 @@ bool DecodeFunctionEntryDetour(const std::uint8_t* entry,
         }
         overwrittenBytes = 2;
         encoding = "rel8_jump";
+    // FF 25 [RIP+disp]：间接跳转；disp==0 时为 14 字节内联形式
+    // FF 25 [RIP+disp]: indirect jump; 14-byte inline form when disp==0
     } else if (entry[0] == 0xff && entry[1] == 0x25) {
         std::int32_t displacement = 0;
         if (!IsReadableImageMemory(entry, 6)) return false;
@@ -249,6 +306,8 @@ bool DecodeFunctionEntryDetour(const std::uint8_t* entry,
                                      : "rip_indirect_jump";
         if (displacement == 0 && !IsReadableImageMemory(entry, overwrittenBytes))
             return false;
+    // 48 B8 mov rax, imm64 + FF E0 jmp rax
+    // 48 B8 mov rax, imm64 + FF E0 jmp rax
     } else if (entry[0] == 0x48 && entry[1] == 0xb8) {
         if (!IsReadableImageMemory(entry, 12) ||
             entry[10] != 0xff || entry[11] != 0xe0) {
@@ -257,6 +316,8 @@ bool DecodeFunctionEntryDetour(const std::uint8_t* entry,
         std::memcpy(&destination, entry + 2, sizeof(destination));
         overwrittenBytes = 12;
         encoding = "mov_rax_jump_rax";
+    // 49 BB/BA mov r11/r10, imm64 + 41 FF E3/E2 jmp r11/r10
+    // 49 BB/BA mov r11/r10, imm64 + 41 FF E3/E2 jmp r11/r10
     } else if (entry[0] == 0x49 && (entry[1] == 0xbb || entry[1] == 0xba)) {
         if (!IsReadableImageMemory(entry, 13) ||
             entry[10] != 0x41 || entry[11] != 0xff ||
@@ -267,6 +328,8 @@ bool DecodeFunctionEntryDetour(const std::uint8_t* entry,
         overwrittenBytes = 13;
         encoding = entry[1] == 0xbb ? "mov_r11_jump_r11" : "mov_r10_jump_r10";
     }
+    // 目标必须有效、不是入口自身、且位于可执行页
+    // Destination must be valid, not the entry itself, and in executable pages
     if (!destination || destination == entry ||
         !IsCommittedExecutableDetourTarget(destination)) {
         return false;
@@ -277,6 +340,8 @@ bool DecodeFunctionEntryDetour(const std::uint8_t* entry,
     return true;
 }
 
+// 把地址所属模块名安全拷贝到调用方缓冲区（截断保底）并返回该缓冲区
+// Safely copy the module name for the address into the caller's buffer (truncation-safe) and return it
 const char* HookModuleNameForAddress(const void* address, char* buffer,
                                      std::size_t bufferSize) {
     if (!buffer || bufferSize == 0) return "unknown";
@@ -288,11 +353,15 @@ const char* HookModuleNameForAddress(const void* address, char* buffer,
     return buffer;
 }
 
+// 查询 hook 是否已安装（加锁读取）
+// Query whether the hook is installed (under lock)
 bool IsFunctionHookInstalled(const FunctionHook* hook) {
     std::lock_guard<std::mutex> lock(g_functionHooksMutex);
     return hook && hook->installed;
 }
 
+// 查询 hook 的目标地址与给定地址是否一致（NotInstalled/Matching/Different）
+// Compare the hook's target against the given address (NotInstalled / Matching / Different)
 FunctionHookTargetState GetFunctionHookTargetState(const FunctionHook* hook,
                                                    const void* target) {
     std::lock_guard<std::mutex> lock(g_functionHooksMutex);
@@ -301,19 +370,27 @@ FunctionHookTargetState GetFunctionHookTargetState(const FunctionHook* hook,
                                   : FunctionHookTargetState::Different;
 }
 
+// 批量安装函数 Hook：校验请求 -> 初始化 MinHook -> 逐个 CreateHook -> QueueEnable + ApplyQueued；任一阶段失败则整体回滚
+// Batch-install function hooks: validate requests -> initialize MinHook -> CreateHook one by one -> QueueEnable + ApplyQueued; any failure rolls the whole batch back
 bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
     std::lock_guard<std::mutex> lock(g_functionHooksMutex);
+    // 空请求列表直接失败
+    // Reject an empty request list
     if (requests.empty()) {
         LogFunctionHookFailure("empty_request_list", -1, nullptr,
                                MH_ERROR_NOT_CREATED);
         return false;
     }
+    // 运行时 Hook 已卸载则拒绝安装
+    // Refuse to install once runtime hooks have been torn down
     if (g_runtimeHooksTornDown.load(std::memory_order_acquire) !=
         kRuntimeHooksActive) {
         LogFunctionHookFailure("runtime_hooks_torn_down", -1, nullptr,
                                MH_ERROR_DISABLED);
         return false;
     }
+    // 预校验所有请求，避免安装到一半才发现非法项
+    // Pre-validate every request to avoid half-installed batches
     for (std::size_t requestIndex = 0; requestIndex < requests.size();
          ++requestIndex) {
         const FunctionHookRequest& request = requests[requestIndex];
@@ -326,6 +403,8 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
         }
     }
 
+    // 初始化 MinHook（已初始化则幂等返回）
+    // Initialize MinHook (idempotent if already initialized)
     const MH_STATUS initializeResult = MH_Initialize();
     if (initializeResult != MH_OK &&
         initializeResult != MH_ERROR_ALREADY_INITIALIZED) {
@@ -338,6 +417,8 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
     for (std::size_t requestIndex = 0; requestIndex < requests.size();
          ++requestIndex) {
         const FunctionHookRequest& request = requests[requestIndex];
+        // 安装前解码入口已有跳板，用于链式 Hook 诊断
+        // Decode any pre-existing entry detour before hooking, for chained-hook diagnostics
         FunctionEntryDetour existingDetour{};
         const bool chainsExistingEntry = DecodeFunctionEntryDetour(
             reinterpret_cast<const std::uint8_t*>(request.target),
@@ -348,6 +429,8 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
             failedRequestIndex = requestIndex;
             break;
         }
+        // 入口已有跳转：记录链式信息（trampoline 已创建）
+        // Entry already detoured: log chaining info (trampoline created)
         if (chainsExistingEntry) {
             const std::string destinationModule =
                 HookModuleNameString(existingDetour.destination);
@@ -363,12 +446,16 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
         }
     }
 
+    // Create 阶段失败：回滚此前已创建的 Hook
+    // Create phase failed: roll back hooks created so far
     if (result != MH_OK) {
         MH_CREATE_HOOK_DIAGNOSTIC createFailureDiagnostic{};
         MH_GetLastCreateHookDiagnostic(&createFailureDiagnostic);
         std::size_t retainedHookCount = 0;
         for (std::size_t index = 0; index < failedRequestIndex; ++index) {
             const FunctionHookRequest& request = requests[index];
+            // 尝试移除已创建的 Hook；移除失败则保留所有权并告警
+            // Try removing the created hook; on failure retain ownership and warn
             const MH_STATUS removeResult = MH_RemoveHook(request.target);
             if (removeResult == MH_OK) {
                 ClearFunctionHookRequest(request);
@@ -394,6 +481,8 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
         return false;
     }
 
+    // 第二阶段：入队启用全部 Hook
+    // Phase 2: queue-enable all hooks
     for (std::size_t requestIndex = 0; requestIndex < requests.size();
          ++requestIndex) {
         result = MH_QueueEnableHook(requests[requestIndex].target);
@@ -402,8 +491,12 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
             break;
         }
     }
+    // 应用队列，使 Hook 正式生效
+    // Apply the queue so the hooks take effect
     if (result == MH_OK) result = MH_ApplyQueued();
 
+    // Enable 阶段失败：先入队禁用、再移除，尽量整体回滚
+    // Enable phase failed: queue-disable then remove, rolling back as a whole
     if (result != MH_OK) {
         MH_STATUS queueDisableResult = MH_OK;
         for (const FunctionHookRequest& request : requests) {
@@ -415,6 +508,8 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
         std::size_t retainedHookCount = 0;
         for (std::size_t index = 0; index < requests.size(); ++index) {
             const FunctionHookRequest& request = requests[index];
+            // Enable 回滚同样先移除；失败则保留所有权
+            // Enable-phase rollback also removes first; on failure ownership is retained
             const MH_STATUS removeResult = MH_RemoveHook(request.target);
             if (removeResult == MH_OK) {
                 ClearFunctionHookRequest(request);
@@ -450,13 +545,19 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
         return false;
     }
 
+    // 全部成功：把请求信息写回各 hook 描述，标记 installed
+    // All succeeded: write request info back into each hook descriptor and mark it installed
     for (const FunctionHookRequest& request : requests)
         RetainFunctionHookRequest(request);
     return true;
 }
 
+// 批量卸载函数 Hook：先 QueueDisable + ApplyQueued 禁用，再逐个 RemoveHook 并清空描述
+// Batch-remove function hooks: QueueDisable + ApplyQueued first, then RemoveHook each and clear the descriptor
 bool RemoveFunctionHooks(const std::vector<FunctionHook*>& hooks) {
     std::lock_guard<std::mutex> lock(g_functionHooksMutex);
+    // 收集仍处于安装状态且字段完整的有效 Hook
+    // Collect hooks that are still installed with all fields intact
     std::vector<FunctionHook*> active;
     active.reserve(hooks.size());
     for (FunctionHook* hook : hooks) {
@@ -467,6 +568,8 @@ bool RemoveFunctionHooks(const std::vector<FunctionHook*>& hooks) {
     }
     if (active.empty()) return true;
 
+    // 先禁用全部活动 Hook
+    // Disable all active hooks first
     MH_STATUS result = MH_OK;
     for (FunctionHook* hook : active) {
         result = MH_QueueDisableHook(hook->target);
@@ -485,8 +588,8 @@ bool RemoveFunctionHooks(const std::vector<FunctionHook*>& hooks) {
             LogFunctionHookFailure("remove", -1, &request, removeResult);
             return false;
         }
-        // 原函数 trampoline 由 MinHook 在 RemoveHook 后回收；调用方的强类型
-        // 原函数槽保留到活动 Hook 回调排空，避免卸载交界读取空指针。
+        // 原函数 trampoline 由 MinHook 在 RemoveHook 后回收；调用方的强类型原函数槽保留到活动 Hook 回调排空，避免卸载交界读取空指针。
+        // The original trampoline is reclaimed by MinHook after RemoveHook; the caller's typed original slot is kept until in-flight hook callbacks drain, avoiding null reads at the unload boundary.
         *hook = {};
     }
     return true;

@@ -7,23 +7,38 @@
 #include <cmath>
 #include <string>
 
+// 本文件：UiTheme 主题与 ViewportMetrics 布局度量声明 —— 游戏原生配色画刷、DWrite 文本格式与响应式视口坐标换算
+// This file: declares UiTheme (game-native color brushes and DWrite text formats) and ViewportMetrics (responsive viewport coordinate mapping).
+
 namespace cmm::ui {
 
 // 视口响应式缩放度量（基于游戏实际渲染分辨率，顶/底紧贴屏幕边缘，21:9 限宽 2520px 居中）
+// Responsive viewport metrics (based on the actual render resolution; top/bottom flush with the screen edges, 21:9 capped at 2520px and centered)
 struct ViewportMetrics {
     float screenW = 1920.0f; // 交换链实际渲染宽度
+                             // Actual swap-chain render width
     float screenH = 1080.0f; // 交换链实际渲染高度
+                             // Actual swap-chain render height
     float clientW = 1920.0f; // 窗口客户区宽度（用于鼠标/IME坐标映射）
+                             // Client-area width (used for mouse/IME coordinate mapping)
     float clientH = 1080.0f; // 窗口客户区高度
+                             // Client-area height
     float scale   = 1.0f;
     float viewW   = 1920.0f; // 逻辑宽度（21:9 上限 2520px）
+                             // Logical width (capped at 2520px for 21:9)
     float viewH   = 1080.0f; // 逻辑高度（16:10 为 1200px，顶底不留黑边）
+                             // Logical height (1200px for 16:10; no letterbox top/bottom)
     float originX = 0.0f;    // 渲染分辨率水平居中偏移
+                             // Horizontal centering offset of the render resolution
     float originY = 0.0f;    // 渲染分辨率垂直偏移（恒为 0，顶底对齐屏幕）
+                             // Vertical offset of the render resolution (always 0; top/bottom aligned to the screen)
 
     // [GameCSS] settingsview.css:26,33,35 .setting-option-wrap (top:140px), .setting-container (left:100px, width:1000px, height:800px), .setting-desc-wrap (right:120px, width:455px)
+    // [GameCSS] settingsview.css:26,33,35 — .setting-option-wrap top:140px; .setting-container left:100px width:1000px height:800px; .setting-desc-wrap right:120px width:455px
     // [GameCSS] settingsview.css:12-13 #SettingDecoLineVer (top:127px, right:100px, height:780px), #SettingDecoLineHor (top:950px, right:110px, width:500px)
+    // [GameCSS] settingsview.css:12-13 — #SettingDecoLineVer top:127px right:100px height:780px; #SettingDecoLineHor top:950px right:110px width:500px
     // [GameCSS] keyguide.css:402,404 .keyguide-horizontal-section.right-sticky (padding-bottom:48px, padding-right:87px)
+    // [GameCSS] keyguide.css:402,404 — .keyguide-horizontal-section.right-sticky padding-bottom:48px padding-right:87px
     float ListTop() const noexcept     { return 140.0f; }
     float ListBottom() const noexcept  { return 940.0f; }
     float ListHeight() const noexcept  { return 800.0f; }
@@ -37,6 +52,7 @@ struct ViewportMetrics {
     float BottomFadeTop() const noexcept { return std::floor(viewH - 145.0f); }
 
     // 客户区物理像素 <-> 1920x1080 设计逻辑坐标（先映射至游戏渲染分辨率，再变换到逻辑坐标）
+    // Client-area physical pixels <-> 1920x1080 design logical coordinates (map to the render resolution first, then to logical coordinates)
     float ScreenToVirtualX(float clientX) const noexcept {
         const float rx = clientX * (screenW / std::max(1.0f, clientW));
         return (rx - originX) / scale;
@@ -55,6 +71,8 @@ struct ViewportMetrics {
     }
 };
 
+// 由渲染分辨率与客户区尺寸计算视口度量：scale = 屏高/1080（下限 0.25），viewW 上限 2520（21:9 居中）
+// Compute viewport metrics from render size and client size: scale = screenH/1080 (min 0.25), viewW capped at 2520 (21:9 centered)
 inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
                                               float clientW = 0.0f, float clientH = 0.0f) noexcept {
     ViewportMetrics m{};
@@ -72,11 +90,13 @@ inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
 }
 
 // 游戏原生 SettingsView / Tabbar / Selection / CdCommon / Gauge 固定尺寸常量
+// Fixed layout constants of the game's native SettingsView / Tabbar / Selection / CdCommon / Gauge
 namespace Layout {
     constexpr float kDesignW         = 1920.0f;
     constexpr float kDesignH         = 1080.0f;
 
     // 顶部二级页签栏（Tabbar.SubDepthMenuList: top:78px, left:50px）
+    // Top secondary tab bar (Tabbar.SubDepthMenuList: top:78px, left:50px)
     constexpr float kTabbarLeft      = 50.0f;
     constexpr float kTabbarTop       = 78.0f;
     constexpr float kTabbarHeight    = 40.0f;
@@ -86,11 +106,13 @@ namespace Layout {
     constexpr float kTabLineY        = 126.0f;
 
     // 左侧设置列表（.setting-container left:100px width:1000px）
+    // Left settings list (.setting-container left:100px width:1000px)
     constexpr float kListLeft        = 100.0f;
     constexpr float kListTop         = 140.0f;
     constexpr float kListWidth       = 1000.0f;
 
     // 设置行尺寸（.setting-*-item-wrap height:53px, margin: 2px 0）
+    // Settings row size (.setting-*-item-wrap height:53px, margin: 2px 0)
     constexpr float kRowHeight       = 53.0f;
     constexpr float kMultilineRowH   = 118.0f;
     constexpr float kRowGap          = 4.0f;
@@ -100,20 +122,25 @@ namespace Layout {
     constexpr float kArrowMargin     = 30.0f;
     constexpr float kGaugeWidth      = 150.0f;
     constexpr float kGaugeHeight     = 5.0f;   // gauge.css: .common-gauge-bar-wrap height: 5px
+                                               // gauge bar height 5px (gauge.css .common-gauge-bar-wrap)
 
     // 右侧说明区（.setting-desc-wrap width:455px）
+    // Right description panel (.setting-desc-wrap width:455px)
     constexpr float kDescTop         = 140.0f;
     constexpr float kDescWidth       = 455.0f;
     constexpr float kDecoVerTop      = 127.0f;
     constexpr float kDecoHorWidth    = 500.0f;
 
     // 底部按键提示栏（.keyguide-horizontal-section）
+    // Bottom keyguide bar (.keyguide-horizontal-section)
     constexpr float kKeyguideBarH    = 40.0f;
     constexpr float kKeyguideIconH   = 34.0f;
 } // namespace Layout
 
 // 游戏原生配色与预创建 D2D/DWrite 主题资源（零逐帧分配）
+// Game-native palette and pre-created D2D/DWrite theme resources (zero per-frame allocation)
 class UiTheme {
+
 public:
     UiTheme() = default;
     ~UiTheme() { Release(); }
@@ -121,25 +148,40 @@ public:
     UiTheme(const UiTheme&) = delete;
     UiTheme& operator=(const UiTheme&) = delete;
 
+    // 确保画刷与文本格式就绪（语言切换时重建文本格式）
+    // Ensure brushes and text formats are ready (text formats rebuilt on language change)
     void EnsureResources(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFactory,
                          HMODULE selfModule, const std::string& langCode);
+    // 释放全部画刷与文本格式
+    // Release all brushes and text formats
     void Release();
 
+    // 绘制带阴影的文本
+    // Draw text with a drop shadow
     void DrawTextShadowed(ID2D1RenderTarget* dc, const std::wstring& text,
                           IDWriteTextFormat* fmt, const D2D1_RECT_F& rect, ID2D1Brush* fg) const;
 
+    // 绘制带描边的文本（shadow3 控制 3px 厚描边）
+    // Draw stroked text (shadow3 selects a 3px thick stroke)
     void DrawTextStroked(ID2D1RenderTarget* dc, const std::wstring& text,
                          IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
                          ID2D1Brush* fg, bool shadow3) const;
 
+    // 测量文本宽度（受 maxWidth 限制）
+    // Measure text width (clamped by maxWidth)
     float MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt, float maxWidth = 1000.0f) const;
 
+    // 绘制水平渐隐线（中心色向两端透明）
+    // Draw a horizontal fade line (center color fading to transparent at both ends)
     void DrawHorizontalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
                                 float height, const D2D1_COLOR_F& centerColor) const;
+    // 绘制垂直渐隐线（顶色向下透明）
+    // Draw a vertical fade line (top color fading downward to transparent)
     void DrawVerticalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
                               float height, const D2D1_COLOR_F& topColor) const;
 
     // 画刷访问器
+    // Brush accessors
     ID2D1SolidColorBrush* Gold() const noexcept          { return m_goldBrush; }        // #f9d598
     ID2D1SolidColorBrush* Yellow() const noexcept        { return m_yellowBrush; }      // #ffd292
     ID2D1SolidColorBrush* TabUnderline() const noexcept  { return m_tabUnderlineBrush; }// #ffd871
@@ -150,7 +192,9 @@ public:
     ID2D1SolidColorBrush* WhiteSoft() const noexcept     { return m_whiteSoftBrush; }   // #f6f0f0 @ 68%
     ID2D1SolidColorBrush* PureWhite() const noexcept     { return m_pureWhiteBrush; }   // #ffffff
     ID2D1SolidColorBrush* Shadow() const noexcept        { return m_shadowBrush; }      // #181818 核心阴影
+                                                                            // #181818 core shadow
     ID2D1SolidColorBrush* ShadowSoft() const noexcept    { return m_shadowSoftBrush; }  // #181818 1px 柔边光晕
+                                                                            // #181818 1px soft edge halo
     ID2D1SolidColorBrush* Stroke() const noexcept        { return m_strokeBrush; }      // #000000 @ 45%
     ID2D1SolidColorBrush* TextDim() const noexcept       { return m_textDimBrush; }     // #acacac
     ID2D1SolidColorBrush* DotGray() const noexcept       { return m_dotGrayBrush; }     // #9e9e9e
@@ -171,15 +215,23 @@ public:
     ID2D1SolidColorBrush* DimOverlay() const noexcept    { return m_dimOverlayBrush; }  // #171717 @ 65%
     ID2D1SolidColorBrush* Swatch() const noexcept        { return m_swatchBrush; }
     ID2D1SolidColorBrush* BorderDark() const noexcept    { return m_borderDarkBrush; }   // 聚焦边框暗金颗粒
+                                                                                // Dark-gold grain of the focused border
     ID2D1SolidColorBrush* BorderBright() const noexcept  { return m_borderBrightBrush; } // 聚焦边框亮金高光颗粒
+                                                                                // Bright-gold highlight grain of the focused border
     ID2D1SolidColorBrush* FocusInk() const noexcept      { return m_focusInkBrush; }     // #eed6a6 聚焦水墨光晕
+                                                                                // #eed6a6 focused ink glow
     ID2D1SolidColorBrush* HoverDiagTint() const noexcept { return m_hoverDiagTintBrush; }// #f1e9da 悬停斜纹着色
+                                                                                // #f1e9da hover diagonal tint
     ID2D1SolidColorBrush* PureBlack() const noexcept     { return m_pureBlackBrush; }    // #000000 分页点外框
+                                                                                // #000000 outline of the page dot
+    // 底部渐隐渐变画刷（按底部 Y 生成）
+    // Bottom-fade gradient brush (generated for the given bottom Y)
     ID2D1LinearGradientBrush* BottomFadeBrush(float bottomY) const noexcept;
     ID2D1LinearGradientBrush* RowDiagMaskBrush() const noexcept { return m_rowDiagMaskBrush; }
     ID2D1LinearGradientBrush* FocusInkMaskBrush() const noexcept { return m_focusInkMaskBrush; }
 
     // 文本格式访问器
+    // Text-format accessors
     IDWriteFactory*    DWriteFactory() const noexcept      { return m_dwriteFactory; }
     IDWriteTextFormat* FormatTab() const noexcept          { return m_formatTab; }
     IDWriteTextFormat* FormatSection() const noexcept      { return m_formatSection; }
@@ -195,9 +247,17 @@ public:
     IDWriteTextFormat* FormatEditMultiline() const noexcept{ return m_formatEditMultiline; }
 
 private:
+    // 创建全部纯色/渐变画刷
+    // Create all solid/gradient brushes
     void CreateBrushes(ID2D1RenderTarget* dc);
+    // 释放全部画刷
+    // Release all brushes
     void ReleaseBrushes();
+    // 按语言创建文本格式（字体族随游戏内置字体切换）
+    // Create text formats for the given language (font family follows the in-game font)
     void CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string& langCode);
+    // 释放全部文本格式
+    // Release all text formats
     void ReleaseTextFormats();
 
     ID2D1RenderTarget*      m_dc = nullptr;
@@ -258,6 +318,8 @@ private:
     IDWriteTextFormat*    m_formatEdit = nullptr;
     IDWriteTextFormat*    m_formatEditMultiline = nullptr;
 
+    // 上次应用的语言与字体（用于检测语言/字体集变化）
+    // Last applied language and font (used to detect language/font-collection changes)
     std::string           m_lastLangCode;
     std::wstring          m_currentFontFamily;
     IDWriteFontCollection* m_lastFontCollection = nullptr;

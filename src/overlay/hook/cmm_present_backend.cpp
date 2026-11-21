@@ -1,3 +1,5 @@
+// Crimson Mod Menu - Present 合成后端实现：D3D12/D3D11 交换链钩子的 overlay GPU 合成路径
+// Crimson Mod Menu - present compositing backend implementation: the overlay GPU path for the D3D12/D3D11 swap-chain hook
 #include "cmm_present_backend.h"
 #include "../cmm_overlay_renderer.h"
 #include "../../core/cmm_log.h"
@@ -13,6 +15,8 @@
 namespace cmm::hook {
 namespace {
 
+// 通用 COM 指针安全释放模板（释放后置空，防止重复释放）
+// Generic COM pointer safe-release template (nulls the pointer after Release to avoid double release)
 template <typename T>
 void SafeRelease(T** pp) {
     if (pp && *pp) {
@@ -21,7 +25,10 @@ void SafeRelease(T** pp) {
     }
 }
 
-// 全屏合成着色器（支持 SDR sRGB / scRGB / HDR10 PQ Full & Studio）
+// 全屏合成着色器源码（运行时用 D3DCompile 编译；支持 SDR sRGB / scRGB / HDR10 PQ Full & Studio）
+// Fullscreen composite shader source (compiled at runtime via D3DCompile; supports SDR sRGB / scRGB / HDR10 PQ Full & Studio)
+// 字符串内部为 HLSL 代码，不在此处加行注释，避免改动着色器字面量
+// The string body is HLSL source; no line comments are added inside it to keep the shader literal untouched
 constexpr char kCompositeShaderSource[] =
     "cbuffer C:register(b0){float mode;float white;float studio;float pad;}"
     "Texture2D<float4> overlayTex:register(t0);"
@@ -77,8 +84,12 @@ constexpr char kCompositeShaderSource[] =
     "  return s;"
     "}";
 
-} // namespace
+// 匿名命名空间结束
+// End of anonymous namespace
+}
 
+// 判断颜色空间是否受合成路径支持（SDR sRGB / scRGB / HDR10 PQ Full / Studio）
+// Check whether a color space is supported by the compositing path (SDR sRGB / scRGB / HDR10 PQ Full / Studio)
 bool IsSupportedPresentColorSpace(DXGI_COLOR_SPACE_TYPE colorSpace) noexcept {
     return colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 ||
            colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 ||
@@ -86,6 +97,8 @@ bool IsSupportedPresentColorSpace(DXGI_COLOR_SPACE_TYPE colorSpace) noexcept {
            colorSpace == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020;
 }
 
+// 查询窗口所在显示器的 Windows SDR 白参考亮度（单位 nits），失败返回 false
+// Query the Windows SDR white reference level (in nits) of the monitor hosting the window; returns false on failure
 bool QueryMonitorSdrWhiteNits(HWND hwnd, float* outNits) {
     if (!hwnd || !outNits) return false;
     const HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -102,6 +115,8 @@ bool QueryMonitorSdrWhiteNits(HWND hwnd, float* outNits) {
     if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr) != ERROR_SUCCESS)
         return false;
 
+    // 遍历活动显示路径，找到与窗口所在监视器设备名匹配的源设备
+    // Walk active display paths to find the source device matching the monitor's device name
     for (const auto& path : paths) {
         DISPLAYCONFIG_SOURCE_DEVICE_NAME src{};
         src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
@@ -117,7 +132,11 @@ bool QueryMonitorSdrWhiteNits(HWND hwnd, float* outNits) {
         lvl.header.adapterId = path.targetInfo.adapterId;
         lvl.header.id = path.targetInfo.id;
         if (DisplayConfigGetDeviceInfo(&lvl.header) == ERROR_SUCCESS && lvl.SDRWhiteLevel > 0) {
+            // SDRWhiteLevel 以 1000 == 80 nits 的比例上报，换算为实际 nits
+            // SDRWhiteLevel is reported on a scale where 1000 == 80 nits; convert to real nits
             const float nits = static_cast<float>(lvl.SDRWhiteLevel) * 80.0f / 1000.0f;
+            // 合法性过滤：有限值且落在 20~1000 nits 的合理区间内才采信
+            // Sanity check: only trust finite values within the plausible 20-1000 nits range
             if (std::isfinite(nits) && nits >= 20.0f && nits <= 1000.0f) {
                 *outNits = nits;
                 return true;
@@ -127,6 +146,8 @@ bool QueryMonitorSdrWhiteNits(HWND hwnd, float* outNits) {
     return false;
 }
 
+// 从交换链读取其绑定的窗口句柄（优先 IDXGISwapChain1::GetHwnd，回退到交换链描述）
+// Read the window handle bound to a swap chain (prefer IDXGISwapChain1::GetHwnd, fall back to the swap-chain desc)
 HWND GetSwapChainWindow(IDXGISwapChain* swapChain) {
     if (!swapChain) return nullptr;
     HWND hwnd = nullptr;
@@ -142,6 +163,8 @@ HWND GetSwapChainWindow(IDXGISwapChain* swapChain) {
     return hwnd;
 }
 
+// 取得 COM 对象的规范身份标识：按 COM 规范对 IID_IUnknown 做 QI 返回的指针即对象身份
+// Obtain an object's canonical COM identity: QI for IID_IUnknown returns the identity pointer per the COM spec
 std::uintptr_t CanonicalComIdentityToken(IUnknown* obj) {
     if (!obj) return 0;
     IUnknown* id = nullptr;
@@ -151,6 +174,8 @@ std::uintptr_t CanonicalComIdentityToken(IUnknown* obj) {
     return token;
 }
 
+// 比较两个 COM 接口是否指向同一底层对象（用于校验命令队列与交换链属于同一设备）
+// Compare whether two COM interfaces point to the same underlying object (used to verify the queue and swap chain share one device)
 bool SameCanonicalComIdentity(IUnknown* left, IUnknown* right) {
     if (!left || !right) return false;
     const auto l = CanonicalComIdentityToken(left);
@@ -158,6 +183,8 @@ bool SameCanonicalComIdentity(IUnknown* left, IUnknown* right) {
     return l != 0 && l == r;
 }
 
+// 校验 D3D12 命令队列与交换链是否创建自同一个 ID3D12Device（防止跨设备合成）
+// Verify that a D3D12 command queue and a swap chain were created from the same ID3D12Device (prevents cross-device compositing)
 bool QueueMatchesSwapChainDevice(IDXGISwapChain* swapChain, ID3D12CommandQueue* queue) {
     if (!swapChain || !queue) return false;
     ID3D12Device* scDev = nullptr;
@@ -170,6 +197,8 @@ bool QueueMatchesSwapChainDevice(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     return same;
 }
 
+// 释放软件渲染路径的 DIB 资源（DC、位图、像素指针），并先停用 overlay 渲染器
+// Release the software-path DIB resources (DC, bitmap, pixel pointer); the overlay renderer is released first
 void PresentBackend::ReleaseSoftwareDib() {
     OverlayRenderer::Instance().Release();
     SafeRelease(&m_d2dTarget);
@@ -183,22 +212,31 @@ void PresentBackend::ReleaseSoftwareDib() {
     m_dibStride = 0;
 }
 
+// 查询 D3D12 GPU 是否已执行完所有已提交工作（用于无等待释放判定）
+// Check whether the D3D12 GPU has completed all submitted work (used for wait-free release decisions)
 bool PresentBackend::IsD3D12GpuIdle() const noexcept {
     if (!m_isD3D12 || !m_fence || m_nextFenceValue == 0) return true;
     const UINT64 completed = m_fence->GetCompletedValue();
     // 设备被移除时 GetCompletedValue 返回 UINT64_MAX，视为可立即释放
+    // When the device is removed, GetCompletedValue returns UINT64_MAX, which is treated as immediately idle
     return completed >= m_nextFenceValue;
 }
 
+// 阻塞等待 D3D12 GPU 追平最新 fence 值（最长 500ms，避免游戏线程长时间卡死）
+// Block until the D3D12 GPU catches up to the latest fence value (capped at 500 ms so the game thread never stalls long)
 void PresentBackend::WaitD3D12Idle() {
     if (!m_fence || !m_fenceEvent || m_nextFenceValue == 0) return;
     if (m_fence->GetCompletedValue() < m_nextFenceValue) {
         if (SUCCEEDED(m_fence->SetEventOnCompletion(m_nextFenceValue, m_fenceEvent))) {
+            // 超时 500ms 视为放弃等待，由调用方决定是否继续
+            // A 500 ms timeout gives up waiting; the caller decides how to proceed
             WaitForSingleObject(m_fenceEvent, 500);
         }
     }
 }
 
+// 尝试在不阻塞的情况下释放 GPU 资源（用于 ResizeBuffers 回调内，绝不等待 GPU）
+// Try to release GPU resources without blocking (used inside the ResizeBuffers callback; never waits on the GPU)
 bool PresentBackend::TryReleaseGpuResourcesWithoutWait() {
     if (!m_bound) return true;
     if (m_isD3D12 && !IsD3D12GpuIdle()) return false;
@@ -206,6 +244,8 @@ bool PresentBackend::TryReleaseGpuResourcesWithoutWait() {
     return true;
 }
 
+// 释放全部 GPU/D2D/DIB 资源；waitForGpu=true 时先等待 D3D12 GPU 空闲（仅卸载阶段使用）
+// Release all GPU/D2D/DIB resources; when waitForGpu is true, wait for the D3D12 GPU to go idle first (unload phase only)
 void PresentBackend::ReleaseGpuResources(bool waitForGpu) {
     if (m_isD3D12 && waitForGpu) {
         WaitD3D12Idle();
@@ -215,6 +255,8 @@ void PresentBackend::ReleaseGpuResources(bool waitForGpu) {
 
     for (auto& bb : m_backBuffers) SafeRelease(&bb);
     for (std::size_t i = 0; i < kFrameSlots; ++i) {
+        // 先 Unmap 持久映射的上传缓冲区，再释放，避免资源泄漏
+        // Unmap persistently mapped upload buffers before releasing them to avoid leaks
         if (m_uploadBuffers[i] && m_uploadMapped[i]) m_uploadBuffers[i]->Unmap(0, nullptr);
         m_uploadMapped[i] = nullptr;
         SafeRelease(&m_uploadBuffers[i]);
@@ -262,12 +304,16 @@ void PresentBackend::ReleaseGpuResources(bool waitForGpu) {
     m_gpuSubmitFailed.store(false, std::memory_order_release);
 }
 
+// 彻底释放全部资源（GPU 资源 + D2D/DWrite 工厂），供析构函数调用
+// Release everything (GPU resources plus the D2D/DWrite factories); called from the destructor
 void PresentBackend::ReleaseAll() {
     ReleaseGpuResources(true);
     SafeRelease(&m_dwriteFactory);
     SafeRelease(&m_d2dFactory);
 }
 
+// 根据缓冲格式与钩子传入的颜色空间提示，确定合成模式（0=SDR, 1=scRGB, 2=HDR10 PQ）
+// Decide the compositing mode (0=SDR, 1=scRGB, 2=HDR10 PQ) from the buffer format and the hook's color-space hint
 void PresentBackend::ConfigureColorSpace(DXGI_FORMAT fmt, HWND wnd,
                                          DXGI_COLOR_SPACE_TYPE hintedColorSpace, bool colorSpaceHintValid) {
     m_format = fmt;
@@ -275,12 +321,18 @@ void PresentBackend::ConfigureColorSpace(DXGI_FORMAT fmt, HWND wnd,
     m_studioRange = 0.0f;
     m_sdrWhiteNits = 200.0f;
 
+    // 默认 SDR sRGB；优先采用钩子探测到的受支持颜色空间，其次按缓冲格式推断
+    // Default to SDR sRGB; prefer the hook-detected supported color space, otherwise infer from the buffer format
     DXGI_COLOR_SPACE_TYPE cs = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
     if (colorSpaceHintValid && IsSupportedPresentColorSpace(hintedColorSpace)) {
         cs = hintedColorSpace;
     } else if (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        // FP16 缓冲固定走 scRGB 线性 HDR
+        // FP16 buffers always take the scRGB linear HDR path
         cs = DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
     } else if (fmt == DXGI_FORMAT_R10G10B10A2_UNORM) {
+        // 10bit UNORM 缓冲固定走 HDR10 PQ Full
+        // 10-bit UNORM buffers always take the HDR10 PQ Full path
         cs = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
     }
 
@@ -290,11 +342,15 @@ void PresentBackend::ConfigureColorSpace(DXGI_FORMAT fmt, HWND wnd,
     } else if (cs == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ||
                cs == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020) {
         m_colorMode = 2.0f;
+        // Studio 变体使用 limited range（64/1023~940/1023），Full 为 0~1
+        // The Studio variant uses limited range (64/1023-940/1023); Full spans 0-1
         m_studioRange = (cs == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020) ? 1.0f : 0.0f;
         QueryMonitorSdrWhiteNits(wnd, &m_sdrWhiteNits);
     }
 }
 
+// 释放硬件 GPU D2D 渲染目标及其独立 D3D11 设备/共享纹理，并复位启用标志
+// Release the hardware GPU D2D target together with its dedicated D3D11 device/shared texture, and reset the active flags
 void PresentBackend::ReleaseGpuD2dTarget() {
     if (m_gpuD2dTarget) {
         OverlayRenderer::Instance().Release();
@@ -308,6 +364,10 @@ void PresentBackend::ReleaseGpuD2dTarget() {
     m_gpuOverlayAttempted = false;
 }
 
+// 尝试初始化硬件 GPU D2D 渲染目标：独立 D3D11 设备渲染到共享纹理，D3D12 侧直接采样合成
+// Try to initialize the hardware GPU D2D target: a dedicated D3D11 device draws into a shared texture sampled by D3D12
+// 只尝试一次（m_gpuOverlayAttempted），失败即永久回退到软件 DIB 路径
+// Attempted only once (m_gpuOverlayAttempted); on failure it permanently falls back to the software DIB path
 bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
     if (m_gpuOverlayActive && m_gpuD2dTarget) return true;
     if (!m_isD3D12 || !m_d3d12Device || !m_srvHeap || m_width == 0 || m_height == 0) return false;
@@ -328,6 +388,8 @@ bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
         }
     }
 
+    // 按 D3D12 设备的适配器 LUID 枚举 DXGI 适配器，找到对应的物理显卡
+    // Enumerate DXGI adapters and match the one whose LUID equals the D3D12 device's adapter LUID
     const LUID targetLuid = m_d3d12Device->GetAdapterLuid();
     IDXGIFactory1* factory = nullptr;
     IDXGIAdapter1* matchedAdapter = nullptr;
@@ -351,6 +413,8 @@ bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
         return false;
     }
 
+    // 在匹配到的适配器上创建设备级 D3D11 设备（BGRA 支持供 D2D 使用），特性级别优先 11_1
+    // Create a device-level D3D11 device on the matched adapter (BGRA support for D2D), preferring feature level 11_1
     static constexpr D3D_FEATURE_LEVEL kLevels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
     D3D_FEATURE_LEVEL gotLevel = D3D_FEATURE_LEVEL_11_0;
     HRESULT hr = D3D11CreateDevice(
@@ -376,6 +440,8 @@ bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    // NT 共享句柄标志：纹理可跨 D3D11/D3D12 设备共享
+    // NT shared-handle flags: the texture can be shared across the D3D11 and D3D12 devices
     td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
     hr = m_gpuD3d11Device->CreateTexture2D(&td, nullptr, &m_gpuD3d11Tex);
     if (FAILED(hr) || !m_gpuD3d11Tex) {
@@ -400,6 +466,8 @@ bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
         return false;
     }
 
+    // 在 D3D12 设备上打开同一共享句柄，得到可在合成命令中采样的 D3D12 纹理
+    // Open the same shared handle on the D3D12 device to obtain the texture sampled by the composite pass
     ID3D12Resource* sharedD3d12Tex = nullptr;
     hr = m_d3d12Device->OpenSharedHandle(sharedHandle, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&sharedD3d12Tex));
     CloseHandle(sharedHandle);
@@ -419,6 +487,8 @@ bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
         return false;
     }
 
+    // 在共享纹理的 DXGI 表面上创建硬件 D2D 渲染目标（96 DPI，预乘 alpha）
+    // Create a hardware D2D render target on the shared texture's DXGI surface (96 DPI, premultiplied alpha)
     const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
         D2D1_RENDER_TARGET_TYPE_HARDWARE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
@@ -433,9 +503,13 @@ bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
         return false;
     }
 
+    // EVENT 查询用于每帧结束后确认 D3D11 侧绘制已落地（见 RenderAndSubmit 中的轮询）
+    // EVENT query used to confirm the D3D11 draw has landed after each frame (polled in RenderAndSubmit)
     D3D11_QUERY_DESC qd{ D3D11_QUERY_EVENT, 0 };
     m_gpuD3d11Device->CreateQuery(&qd, &m_gpuD3d11Query);
 
+    // 接管共享纹理作为 D3D12 overlay 纹理，并在 SRV 堆首槽创建着色器资源视图
+    // Take ownership of the shared texture as the D3D12 overlay texture and create its SRV in slot 0 of the SRV heap
     SafeRelease(&m_overlayTex);
     m_overlayTex = sharedD3d12Tex;
     m_overlayTexState = D3D12_RESOURCE_STATE_COMMON;
@@ -454,6 +528,8 @@ bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
     return true;
 }
 
+// 确保软件 D2D DIB 渲染目标就绪：内存 DIB + D2D DC 渲染目标，作为 GPU 路径的回退
+// Ensure the software D2D DIB target is ready: in-memory DIB plus a D2D DC render target, used as fallback for the GPU path
 bool PresentBackend::EnsureSoftwareDib(HMODULE selfModule) {
     if (m_d2dTarget && m_dibPixels && m_width > 0 && m_height > 0) return true;
     if (!m_d2dFactory) {
@@ -472,7 +548,9 @@ bool PresentBackend::EnsureSoftwareDib(HMODULE selfModule) {
     BITMAPINFO bi{};
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth = static_cast<LONG>(m_width);
-    bi.bmiHeader.biHeight = -static_cast<LONG>(m_height); // top-down
+    // 高度取负值表示 top-down（自顶向下行序）的 DIB
+    // A negative height makes the DIB top-down (rows stored top to bottom)
+    bi.bmiHeader.biHeight = -static_cast<LONG>(m_height);
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
@@ -483,9 +561,13 @@ bool PresentBackend::EnsureSoftwareDib(HMODULE selfModule) {
         return false;
     }
     m_dibPixels = static_cast<std::uint8_t*>(bits);
+    // 32bpp BGRA，每行字节数 = 宽度 * 4
+    // 32bpp BGRA, so each row is width * 4 bytes
     m_dibStride = m_width * 4u;
     m_dibPrevObj = SelectObject(m_dibDc, m_dibBitmap);
 
+    // 创建软件 D2D DC 渲染目标（96 DPI，预乘 alpha）
+    // Create the software D2D DC render target (96 DPI, premultiplied alpha)
     const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
         D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
@@ -496,6 +578,8 @@ bool PresentBackend::EnsureSoftwareDib(HMODULE selfModule) {
         return false;
     }
     const RECT rc{ 0, 0, static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
+    // 把渲染目标绑定到 DIB 的 DC 上，使 D2D 直接绘制进内存位图
+    // Bind the render target to the DIB's DC so D2D draws straight into the in-memory bitmap
     if (FAILED(m_d2dTarget->BindDC(m_dibDc, &rc))) {
         ReleaseSoftwareDib();
         return false;
@@ -506,9 +590,13 @@ bool PresentBackend::EnsureSoftwareDib(HMODULE selfModule) {
     return true;
 }
 
+// 绑定 D3D12 交换链：接管已验证的 DIRECT 队列引用，创建 RTV/SRV 堆、PSO、逐帧命令资源与 fence
+// Bind a D3D12 swap chain: take over the verified DIRECT queue reference and create the RTV/SRV heaps, PSOs, per-frame command resources and fence
 bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* directQueue,
                                DXGI_COLOR_SPACE_TYPE hintedColorSpace, bool colorSpaceHintValid) {
     if (!swapChain || !directQueue) {
+        // 调用方传入的队列引用在本函数失败时负责释放，避免泄漏
+        // On failure this function releases the caller-provided queue reference to avoid a leak
         SafeRelease(&directQueue);
         return false;
     }
@@ -530,6 +618,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
         directQueue->Release();
         return false;
     }
+    // 接管设备/队列/交换链引用（引用计数由本对象持有，释放时统一 SafeRelease）
+    // Take over the device/queue/swap-chain references (refcounts held by this object, released via SafeRelease)
     m_d3d12Device = dev;
     m_d3d12Queue = directQueue;
     m_swapChain = swapChain;
@@ -540,7 +630,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     m_bufferCount = desc.BufferCount;
     ConfigureColorSpace(desc.BufferDesc.Format, m_hwnd, hintedColorSpace, colorSpaceHintValid);
 
-    // 1. RTV Heap + BackBuffers
+    // 1. RTV 描述符堆 + 各后台缓冲的 RTV
+    // 1. RTV descriptor heap + RTVs for each back buffer
     D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
     rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     rtvDesc.NumDescriptors = m_bufferCount;
@@ -559,7 +650,10 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
         m_d3d12Device->CreateRenderTargetView(m_backBuffers[i], nullptr, h);
     }
 
-    // 2. Root Signature + Shaders + PSOs
+    // 2. 根签名 + 着色器 + 两条 PSO（混合 / 覆盖）
+    // 2. Root signature + shaders + two PSOs (alpha-blend / overwrite)
+    // 两个 SRV 描述符表（t0 overlay、t1 scene）+ 4 个 32bit 根常量（b0：mode/white/studio/pad）
+    // Two SRV descriptor tables (t0 overlay, t1 scene) + 4 32-bit root constants (b0: mode/white/studio/pad)
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
     ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
     ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
@@ -612,6 +706,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     pso.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
     pso.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
     auto& rtBlend = pso.BlendState.RenderTarget[0];
+    // 预乘 alpha 混合：src 直接相加，dst 乘 (1 - srcA)，用于 SDR/scRGB 路径
+    // Premultiplied-alpha blend: src added directly, dst scaled by (1 - srcA), used for SDR/scRGB paths
     rtBlend.BlendEnable = TRUE;
     rtBlend.SrcBlend = D3D12_BLEND_ONE;
     rtBlend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
@@ -630,6 +726,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     pso.SampleDesc.Count = 1;
     hr = m_d3d12Device->CreateGraphicsPipelineState(&pso, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&m_psoBlend));
     if (SUCCEEDED(hr)) {
+        // HDR PQ 路径下合成在着色器内完成（先拷贝场景再编码），直接覆盖即可，关闭混合
+        // In the HDR PQ path the composite happens in-shader (scene is copied first, then encoded), so plain overwrite suffices and blending is disabled
         rtBlend.BlendEnable = FALSE;
         hr = m_d3d12Device->CreateGraphicsPipelineState(&pso, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&m_psoOverwrite));
     }
@@ -637,7 +735,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     SafeRelease(&ps);
     if (FAILED(hr)) { ReleaseGpuResources(false); return false; }
 
-    // 3. SRV Heap + Overlay & Scene 纹理
+    // 3. SRV 描述符堆 + overlay 纹理与场景纹理
+    // 3. SRV descriptor heap + overlay texture and scene texture
     D3D12_DESCRIPTOR_HEAP_DESC srvDesc{};
     srvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     srvDesc.NumDescriptors = 2;
@@ -666,6 +765,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     }
     m_overlayTexState = D3D12_RESOURCE_STATE_COPY_DEST;
 
+    // 场景纹理与后台缓冲同格式，用于 HDR PQ 路径下先拷贝原场景再做 PQ 编码合成
+    // The scene texture matches the back-buffer format; in the HDR PQ path the original frame is copied here before PQ-encoded compositing
     D3D12_RESOURCE_DESC sceneDesc = texDesc;
     sceneDesc.Format = m_format;
     if (FAILED(m_d3d12Device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &sceneDesc,
@@ -681,6 +782,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.Texture2D.MipLevels = 1;
     srv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    // SRV 堆布局：槽 0 = overlay 纹理（t0），槽 1 = 场景纹理（t1）
+    // SRV heap layout: slot 0 = overlay texture (t0), slot 1 = scene texture (t1)
     m_d3d12Device->CreateShaderResourceView(m_overlayTex, &srv, m_srvHeap->GetCPUDescriptorHandleForHeapStart());
     srv.Format = m_format;
     D3D12_CPU_DESCRIPTOR_HANDLE srv1 = m_srvHeap->GetCPUDescriptorHandleForHeapStart();
@@ -688,6 +791,9 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     m_d3d12Device->CreateShaderResourceView(m_sceneTex, &srv, srv1);
 
     // 4. 逐帧命令分配器、命令列表、上传缓冲区与 Fence
+    // 4. Per-frame command allocators, command lists, upload buffers and the fence
+    // 上传行距按 D3D12_TEXTURE_DATA_PITCH_ALIGNMENT（256 字节）向上对齐
+    // The upload row pitch is rounded up to D3D12_TEXTURE_DATA_PITCH_ALIGNMENT (256 bytes)
     m_uploadRowPitch = (m_width * 4u + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u);
     const UINT64 uploadBytes = static_cast<UINT64>(m_uploadRowPitch) * m_height;
     D3D12_HEAP_PROPERTIES upHeap{};
@@ -701,6 +807,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     upDesc.SampleDesc.Count = 1;
     upDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
+    // 每个帧槽一套 allocator + command list + 持久映射的上传缓冲，命令列表创建后立即 Close 待复用
+    // Each frame slot gets one allocator + command list + persistently mapped upload buffer; the list is closed right after creation, ready for Reset
     for (std::size_t i = 0; i < kFrameSlots; ++i) {
         if (FAILED(m_d3d12Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), reinterpret_cast<void**>(&m_allocators[i]))) ||
             FAILED(m_d3d12Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, m_allocators[i], nullptr, __uuidof(ID3D12GraphicsCommandList), reinterpret_cast<void**>(&m_cmdLists[i]))) ||
@@ -715,6 +823,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
         ReleaseGpuResources(false);
         return false;
     }
+    // 手动重置的自动事件，用于 WaitD3D12Idle 中的 SetEventOnCompletion 等待
+    // A manual-reset event used with SetEventOnCompletion in WaitD3D12Idle
     m_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
     m_isD3D12 = true;
@@ -724,6 +834,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     return true;
 }
 
+// 绑定 D3D11 交换链：从交换链取设备与立即上下文，创建 RTV、着色器、纹理、混合/采样器等状态
+// Bind a D3D11 swap chain: take the device and immediate context from the swap chain, then create the RTV, shaders, textures, blend/sampler states
 bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
                                DXGI_COLOR_SPACE_TYPE hintedColorSpace, bool colorSpaceHintValid) {
     if (!swapChain) return false;
@@ -773,9 +885,13 @@ bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
     SafeRelease(&vs);
     SafeRelease(&ps);
 
+    // 常量缓冲固定 16 字节，对应着色器 b0 的 4 个 float（mode/white/studio/pad）
+    // The constant buffer is a fixed 16 bytes, matching the shader's b0 with 4 floats (mode/white/studio/pad)
     D3D11_BUFFER_DESC cbDesc{ 16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateBuffer(&cbDesc, nullptr, &m_d3d11Cb);
 
+    // overlay 纹理：动态用法 + CPU 写，每帧由软件 DIB 内容拷贝填充
+    // Overlay texture: dynamic usage with CPU write, filled from the software DIB each frame
     D3D11_TEXTURE2D_DESC td{};
     td.Width = m_width; td.Height = m_height; td.MipLevels = 1; td.ArraySize = 1;
     td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
@@ -783,11 +899,15 @@ bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateTexture2D(&td, nullptr, &m_d3d11OverlayTex);
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateShaderResourceView(m_d3d11OverlayTex, nullptr, &m_d3d11OverlaySrv);
 
+    // 场景纹理：与后台缓冲同格式，HDR PQ 路径下用于暂存原场景
+    // Scene texture: same format as the back buffer, holds the original frame in the HDR PQ path
     D3D11_TEXTURE2D_DESC sd = td;
     sd.Format = m_format; sd.Usage = D3D11_USAGE_DEFAULT; sd.CPUAccessFlags = 0;
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateTexture2D(&sd, nullptr, &m_d3d11SceneTex);
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateShaderResourceView(m_d3d11SceneTex, nullptr, &m_d3d11SceneSrv);
 
+    // 混合态：预乘 alpha 混合（SDR/scRGB 用）；随后关闭混合再建覆盖态（HDR PQ 用）
+    // Blend state: premultiplied-alpha blend (SDR/scRGB); then an overwrite state with blending off (HDR PQ)
     D3D11_BLEND_DESC bd{};
     bd.RenderTarget[0].BlendEnable = TRUE;
     bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
@@ -817,10 +937,14 @@ bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
     return true;
 }
 
+// 提交一帧 D3D12 合成命令：选槽、拷贝 overlay、HDR 时先拷贝场景、绘制全屏三角形、记录 fence
+// Submit one D3D12 composite frame: pick a slot, copy the overlay, copy the scene first in HDR, draw the fullscreen triangle, record the fence
 bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* queueOverride) {
     ID3D12CommandQueue* activeQueue = queueOverride ? queueOverride : m_d3d12Queue;
     if (!m_d3d12Device || !activeQueue || !m_fence) return false;
     if (m_gpuSubmitFailed.load(std::memory_order_acquire)) return false;
+    // 设备被移除则永久失败关闭（fail-closed），避免继续向坏设备提交命令
+    // If the device was removed, fail closed permanently instead of submitting to a dead device
     if (FAILED(m_d3d12Device->GetDeviceRemovedReason())) {
         m_gpuSubmitFailed.store(true, std::memory_order_release);
         LogError("D3D12 device removed; overlay GPU submit fail-closed");
@@ -828,6 +952,8 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     }
 
     const UINT64 completed = m_fence->GetCompletedValue();
+    // 轮询帧槽：找到尚未使用或 GPU 已执行完的槽（环形顺序，尽量复用最早的槽）
+    // Scan frame slots: pick an unused one or one whose GPU work has completed (round-robin, preferring the oldest slot)
     std::size_t slot = kFrameSlots;
     for (std::size_t off = 0; off < kFrameSlots; ++off) {
         const std::size_t cand = (m_nextSlot + off) % kFrameSlots;
@@ -841,6 +967,8 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     const UINT bbIndex = m_swapChain3 ? m_swapChain3->GetCurrentBackBufferIndex() : 0;
     if (bbIndex >= m_bufferCount || !m_backBuffers[bbIndex]) return false;
 
+    // 软件 DIB 路径：把 DIB 像素逐行拷进持久映射的上传缓冲（行距按 256 字节对齐）
+    // Software DIB path: copy the DIB pixels row by row into the persistently mapped upload buffer (rows pitched to 256-byte alignment)
     if (!m_gpuOverlayActive) {
         for (UINT row = 0; row < m_height; ++row) {
             std::memcpy(m_uploadMapped[slot] + static_cast<std::size_t>(row) * m_uploadRowPitch,
@@ -853,6 +981,8 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     auto* list = m_cmdLists[slot];
     if (FAILED(alloc->Reset()) || FAILED(list->Reset(alloc, nullptr))) return false;
 
+    // 资源状态屏障辅助 lambda：状态相同则跳过，避免冗余屏障
+    // Resource-state barrier helper lambda: skips no-op transitions to avoid redundant barriers
     auto barrier = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
         if (before == after) return;
         D3D12_RESOURCE_BARRIER b{};
@@ -880,6 +1010,8 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     }
 
     ID3D12Resource* bb = m_backBuffers[bbIndex];
+    // m_colorMode > 1.5 即 HDR10 PQ：需要先把原场景拷贝到 sceneTex，供着色器做 PQ 解码/重编码合成
+    // m_colorMode > 1.5 means HDR10 PQ: copy the original frame into sceneTex first so the shader can PQ-decode and re-encode the composite
     const bool hdrPq = (m_colorMode > 1.5f);
     if (hdrPq) {
         barrier(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -889,6 +1021,8 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
         m_sceneTexState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         barrier(bb, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     } else {
+        // SDR/scRGB 路径直接在后台缓冲上渲染，混合由 PSO 完成
+        // SDR/scRGB path renders straight into the back buffer; blending is handled by the PSO
         barrier(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
     }
 
@@ -896,11 +1030,15 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     rtv.ptr += static_cast<SIZE_T>(bbIndex) * m_rtvStride;
     const D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(m_width), static_cast<float>(m_height), 0.0f, 1.0f };
     const D3D12_RECT scissor{ 0, 0, static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
+    // 根常量 b0：mode（颜色模式）、white（SDR 白亮度 nits）、studio（是否 limited range）、pad
+    // Root constants b0: mode (color mode), white (SDR white level in nits), studio (limited-range flag), pad
     const float consts[4]{ m_colorMode, m_sdrWhiteNits, m_studioRange, 0.0f };
 
     ID3D12DescriptorHeap* heaps[] = { m_srvHeap };
     list->SetDescriptorHeaps(1, heaps);
     list->SetGraphicsRootSignature(m_rootSig);
+    // HDR PQ 用覆盖 PSO，其余用预乘 alpha 混合 PSO
+    // HDR PQ uses the overwrite PSO; other modes use the premultiplied-alpha blend PSO
     list->SetPipelineState(hdrPq ? m_psoOverwrite : m_psoBlend);
     D3D12_GPU_DESCRIPTOR_HANDLE gpu0 = m_srvHeap->GetGPUDescriptorHandleForHeapStart();
     D3D12_GPU_DESCRIPTOR_HANDLE gpu1 = gpu0;
@@ -912,6 +1050,8 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     list->RSSetScissorRects(1, &scissor);
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    // 无顶点缓冲的全屏三角形（3 个实例化顶点由 VS 的 SV_VertexID 生成）
+    // Fullscreen triangle without a vertex buffer (the 3 vertices are generated from SV_VertexID in the VS)
     list->DrawInstanced(3, 1, 0, 0);
 
     barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
@@ -924,6 +1064,8 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
         const HRESULT signalHr = activeQueue->Signal(m_fence, val);
         m_slotFenceValues[slot] = val;
         if (FAILED(signalHr)) {
+            // 信号失败只记录日志并限频（30 秒一次），该槽位进入隔离不再复用
+            // Signal failure is only logged with throttling (once per 30 s); the slot is quarantined from reuse
             static ULONGLONG lastSignalFailTick = 0;
             const ULONGLONG nowTick = GetTickCount64();
             if (lastSignalFailTick == 0 || nowTick - lastSignalFailTick >= 30000) {
@@ -944,10 +1086,14 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     return executed;
 }
 
+// 提交一帧 D3D11 合成：把软件 DIB 拷进动态 overlay 纹理，HDR 时先拷贝场景，再画全屏三角形
+// Submit one D3D11 composite frame: copy the software DIB into the dynamic overlay texture, copy the scene first in HDR, then draw the fullscreen triangle
 bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain) {
     if (!m_d3d11Ctx || !m_d3d11Rtvs[0] || !m_d3d11OverlayTex) return false;
     if (m_gpuSubmitFailed.load(std::memory_order_acquire)) return false;
 
+    // WRITE_DISCARD 映射动态纹理，逐行拷贝 DIB 像素（注意目标行距是 mapped.RowPitch）
+    // Map the dynamic texture with WRITE_DISCARD and copy the DIB row by row (note the destination pitch is mapped.RowPitch)
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(m_d3d11Ctx->Map(m_d3d11OverlayTex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     for (UINT row = 0; row < m_height; ++row) {
@@ -957,6 +1103,8 @@ bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain) {
     m_d3d11Ctx->Unmap(m_d3d11OverlayTex, 0);
 
     const bool hdrPq = (m_colorMode > 1.5f);
+    // HDR PQ：先把后台缓冲拷进场景纹理，着色器内完成 PQ 合成后覆盖写回
+    // HDR PQ: copy the back buffer into the scene texture first; the shader composites in PQ and overwrites the result
     if (hdrPq && m_d3d11SceneTex) {
         ID3D11Resource* bbRes = nullptr;
         m_d3d11Rtvs[0]->GetResource(&bbRes);

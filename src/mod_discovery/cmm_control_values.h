@@ -1,64 +1,94 @@
 #pragma once
+// 文件用途：模组控件取值的安全校验工具（内联函数，供注册表与配置解析复用）
+// File purpose: safety validation helpers for mod control values (inline functions reused by the registry and config parsing)
 #include "mod_discovery/cmm_registry.h"
 #include <charconv>
 #include <cmath>
 #include <string_view>
 
 namespace cmm {
+// 校验模组 ID：非空、长度不超过 80，且只含字母/数字/下划线/连字符
+// Validate a mod ID: non-empty, at most 80 chars, letters/digits/underscore/hyphen only
 inline bool SafeModId(std::string_view s) {
     return !s.empty() && s.size() <= 80 && s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == s.npos;
 }
+// 校验 INI 键名：非空、长度不超过 256、不含分隔符，且首尾不能是空格
+// Validate an INI key name: non-empty, at most 256 chars, no delimiters, no leading/trailing space
 inline bool SafeIniName(std::string_view s) {
     return !s.empty() && s.size() <= 256 && s.find_first_of("\r\n=[];#") == s.npos && s.front() != ' ' && s.back() != ' ';
 }
+// 严格解析数字字符串（必须整串消耗且结果为有限值）
+// Strictly parse a numeric string (the whole input must be consumed and the result must be finite)
 template<class T> inline bool Number(std::string_view s, T& value) {
     if (s.empty()) return false;
     const auto [end, error] = std::from_chars(s.data(), s.data()+s.size(), value);
     return error == std::errc{} && end == s.data()+s.size() && std::isfinite(static_cast<double>(value));
 }
+// 按控件类型校验设置值是否合法（类型匹配 + 范围/长度/字符集检查）
+// Validate a setting value against its control type (type match plus range/length/charset checks)
 inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
     const auto text=std::string_view(v.str_val);
     const auto integer=v.int_val;
     switch (item.control_type) {
-    case CRIMSON_CONTROL_BUTTON: return v.type==CRIMSON_VALUE_NONE;
-    case CRIMSON_CONTROL_LONG_TEXT: return false;
+    case CRIMSON_CONTROL_BUTTON: return v.type==CRIMSON_VALUE_NONE; // 按钮不携带任何值
+                                                                        // A button carries no value
+    case CRIMSON_CONTROL_LONG_TEXT: return false;                   // 长文本控件不接受持久化值
+                                                                        // Long-text control accepts no persisted value
     case CRIMSON_CONTROL_TOGGLE:
-        return v.type==CRIMSON_VALUE_BOOL;
+        return v.type==CRIMSON_VALUE_BOOL;                           // 开关必须是布尔值
+                                                                        // Toggle must be a bool
     case CRIMSON_CONTROL_SLIDER:
     case CRIMSON_CONTROL_NUMBER: {
+        // 滑条/数值框：类型须与是否整数匹配，且必须在 [min_value, max_value] 范围内
+        // Slider/number box: type must match the integer flag, and the value must be within [min_value, max_value]
         if (v.type!=(item.is_integer ? CRIMSON_VALUE_INT : CRIMSON_VALUE_FLOAT)) return false;
         const double n=item.is_integer ? static_cast<double>(integer) : v.float_val;
         return std::isfinite(n) && n>=item.min_value && n<=item.max_value;
     }
     case CRIMSON_CONTROL_DROPDOWN:
     case CRIMSON_CONTROL_ENUM_BUTTON:
+        // 下拉框/枚举按钮：必须是有效的选项下标
+        // Dropdown/enum button: must be a valid option index
         return v.type==CRIMSON_VALUE_INT && integer>=0 && static_cast<size_t>(integer)<item.options.size();
-    case CRIMSON_CONTROL_COLOR: return v.type==CRIMSON_VALUE_COLOR;
+    case CRIMSON_CONTROL_COLOR: return v.type==CRIMSON_VALUE_COLOR; // 颜色选择器必须是颜色值
+                                                                    // Color picker must be a color value
     default: break;
     }
+    // 以下控件统一按字符串校验：类型、最大长度、不得嵌入空字符
+    // The remaining controls are validated as strings: type, max length, no embedded NUL
     if (v.type!=CRIMSON_VALUE_STRING || text.size()>item.max_length || text.find('\0')!=text.npos) return false;
     switch (item.control_type) {
     case CRIMSON_CONTROL_TEXT:
     case CRIMSON_CONTROL_KEYBIND:
     case CRIMSON_CONTROL_DATE:
     case CRIMSON_CONTROL_TIME:
-        return text.find_first_of("\r\n")==text.npos;
+        return text.find_first_of("\r\n")==text.npos; // 单行文本类控件禁止换行
+                                                     // Single-line text controls forbid line breaks
     case CRIMSON_CONTROL_MULTILINE_TEXT:
-        return true;
+        return true;                                  // 多行文本允许任意内容
+                                                     // Multiline text allows any content
     default: return false;
     }
 }
+// 校验模组自定义格式串：仅允许一个 %d（整数）或 %f/%g（浮点），可带一位精度如 %.2f
+// Validate a mod-supplied format string: only one %d (integer) or %f/%g (float) conversion, optionally with one-digit precision like %.2f
 inline bool SafeFormat(std::string_view fmt,bool integer) {
     bool used=false;
     for(size_t i=0;i<fmt.size();++i) {
         if(fmt[i]!='%') continue;
-        if(++i==fmt.size()) return false;
-        if(fmt[i]=='%') continue;
-        if(used) return false;
+        if(++i==fmt.size()) return false; // '%' 悬尾非法
+                                          // Trailing '%' is invalid
+        if(fmt[i]=='%') continue;         // "%%" 是字面量百分号
+                                          // "%%" is a literal percent sign
+        if(used) return false;            // 只允许一个转换说明符
+                                          // Only one conversion specifier is allowed
         used=true;
-        if(fmt[i]=='.') { ++i; if(i>=fmt.size() || fmt[i]<'0' || fmt[i]>'9') return false; ++i; }
-        if(i>=fmt.size() || (integer ? fmt[i]!='d' : fmt[i]!='f' && fmt[i]!='g')) return false;
+        if(fmt[i]=='.') { ++i; if(i>=fmt.size() || fmt[i]<'0' || fmt[i]>'9') return false; ++i; } // 精度必须是一位数字
+                                                                                                  // Precision must be a single digit
+        if(i>=fmt.size() || (integer ? fmt[i]!='d' : fmt[i]!='f' && fmt[i]!='g')) return false;  // 转换字符必须匹配整数/浮点
+                                                                                                 // Conversion char must match integer/float
     }
-    return used;
+    return used; // 必须实际使用过一次转换说明符
+                 // At least one conversion specifier must be present
 }
 }

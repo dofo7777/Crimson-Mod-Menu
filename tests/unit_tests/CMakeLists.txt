@@ -1,3 +1,5 @@
+# 文件用途：单元测试可执行文件（cmm_unit_tests.exe）的构建配置
+# File purpose: build configuration for the unit-test executable (cmm_unit_tests.exe)
 add_executable(cmm_unit_tests
     test_main.cpp
     ${CMAKE_SOURCE_DIR}/minhook/src/buffer.c
@@ -23,14 +25,20 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/resources/cmm_resources.rc
 )
 
+# 宿主导出宏 + 单元测试专用宏
+# Host export macro plus the unit-test-only macro
 target_compile_definitions(cmm_unit_tests PRIVATE CRIMSON_MOD_MENU_HOST_EXPORTS CMM_UNIT_TESTS)
 
+# 头文件搜索路径与宿主目标一致
+# Include paths match the host target
 target_include_directories(cmm_unit_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/minhook/include
 )
 
+# 链接与宿主相同的系统库
+# Link the same system libraries as the host
 target_link_libraries(cmm_unit_tests PRIVATE
     d3d12
     d3d11
@@ -48,4 +56,6 @@ target_link_libraries(cmm_unit_tests PRIVATE
     imm32
 )
 
+# 测试依赖示例模组先构建（用于模组发现相关测试）
+# Unit tests depend on sample_mod being built first (for mod-discovery tests)
 add_dependencies(cmm_unit_tests sample_mod)
