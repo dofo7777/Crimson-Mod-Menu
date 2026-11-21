@@ -161,8 +161,14 @@ ID2D1Bitmap* OverlayAssets::LoadBitmapFromResource(ID2D1RenderTarget* dc, HMODUL
 bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
     if (!dc) return false;
 
-    // 先释放旧资源，保证重复调用安全
-    // Release previous resources first so repeated calls are safe
+    // 若当前渲染目标下的资源已加载过，直接返回避免重复解码
+    // If resources are already loaded on the same render target, return immediately to avoid re-decoding
+    if (m_initialized && m_loadedDc == dc) {
+        return true;
+    }
+
+    // 渲染目标切换时先释放旧资源
+    // Release previous resources when switching render targets
     ReleaseResources();
 
     // 首次调用时创建 WIC 工厂
@@ -306,8 +312,9 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
         }
     }
 
-    // 标记初始化完成
-    // Mark initialization as complete
+    // 标记初始化完成并记录当前渲染目标
+    // Mark initialization as complete and record current render target
+    m_loadedDc = dc;
     m_initialized = true;
     return true;
 }
@@ -399,6 +406,7 @@ void OverlayAssets::ReleaseResources() {
         SafeRelease(&bmp);
     }
     SafeRelease(&m_wicFactory);
+    m_loadedDc = nullptr;
     m_initialized = false;
 }
 

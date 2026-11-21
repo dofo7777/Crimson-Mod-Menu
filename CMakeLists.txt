@@ -71,11 +71,12 @@ add_library(CrimsonModMenu SHARED
 # Compile definition for exporting host symbols
 target_compile_definitions(CrimsonModMenu PRIVATE CRIMSON_MOD_MENU_HOST_EXPORTS)
 
-# 头文件搜索路径：公开接口、内部源码、MinHook
-# Include paths: public headers, internal sources, MinHook
+# 头文件搜索路径：公开接口、内部源码、MinHook、生成的嵌入头文件
+# Include paths: public headers, internal sources, MinHook, generated embedded headers
 target_include_directories(CrimsonModMenu PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/generated
     ${CMAKE_SOURCE_DIR}/minhook/include
 )
 

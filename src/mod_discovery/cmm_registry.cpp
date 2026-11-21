@@ -26,10 +26,10 @@ std::string SafeStr(const char* s) {
     return s ? std::string(s) : std::string();
 }
 
-// 校验控件类型是否落在合法枚举区间 [TOGGLE, CUSTOM_ROW]
-// Check the control type is within the valid enum range [TOGGLE, CUSTOM_ROW]
+// 校验控件类型是否落在合法枚举区间 [TOGGLE, EMPTY_ROW]
+// Check the control type is within the valid enum range [TOGGLE, EMPTY_ROW]
 bool ValidControlType(CrimsonControlType t) noexcept {
-    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_CUSTOM_ROW;
+    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_EMPTY_ROW;
 }
 
 // 校验绑定字符串与控件类型是否匹配（键盘绑定不能含手柄键，手柄绑定反之）
@@ -1085,10 +1085,11 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
             if (mod.tabs[t].is_homepage) continue;
             for (auto& sec : mod.tabs[t].sections) {
                 for (auto& item : sec.items) {
-                    // 跳过只读/按钮/长文本/自绘行/无默认值的条目
-                    // Skip read-only, button, long-text, custom-row or default-less items
+                    // 跳过只读/按钮/空行/长文本/自绘行/无默认值的条目
+                    // Skip read-only, button, empty-row, long-text, custom-row or default-less items
                     if (item.read_only ||
                         item.control_type == CRIMSON_CONTROL_BUTTON ||
+                        item.control_type == CRIMSON_CONTROL_EMPTY_ROW ||
                         item.control_type == CRIMSON_CONTROL_LONG_TEXT ||
                         item.control_type == CRIMSON_CONTROL_CUSTOM_ROW ||
                         item.default_value.type == CRIMSON_VALUE_NONE) {
@@ -1154,10 +1155,11 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
                 if (tab.is_homepage || !tab.content_loaded) continue;
                 for (const auto& sec : tab.sections) {
                     for (const auto& item : sec.items) {
-                        // 跳过只读/按钮/长文本/自绘行，不参与保存
-                        // Skip read-only, button, long-text and custom-row items; they are not saved
+                        // 跳过只读/按钮/空行/长文本/自绘行，不参与保存
+                        // Skip read-only, button, empty-row, long-text and custom-row items; they are not saved
                         if (item.read_only ||
                             item.control_type == CRIMSON_CONTROL_BUTTON ||
+                            item.control_type == CRIMSON_CONTROL_EMPTY_ROW ||
                             item.control_type == CRIMSON_CONTROL_LONG_TEXT ||
                             item.control_type == CRIMSON_CONTROL_CUSTOM_ROW) {
                             continue;

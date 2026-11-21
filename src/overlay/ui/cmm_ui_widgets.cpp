@@ -131,9 +131,9 @@ void DrawKeybindIcons(const RenderContext& ctx, const std::string& rawBinding,
 // 绘制设置行背景：水墨底纹 + 斜纹材质带 + 悬停态动画叠加 + 聚焦态金色外框 + 只读行变暗
 // Draws the setting-row background: ink base texture + diagonal tile band + hover animation overlay + focused gold frame + read-only dimming
 void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool focused, bool hovered) {
-    // 多行文本项不绘制背景与边框，仅保留透明占位
-    // Multiline text items do not draw background or border, keeping transparent placeholder
-    if (row.is_multiline_text) {
+    // 完全自绘项不绘制默认背景与边框，由 Mod 自身逻辑完全接管
+    // Custom row items do not draw default background or border; completely taken over by mod logic
+    if (row.kind == RowKind::CustomRow) {
         return;
     }
 
@@ -210,17 +210,17 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
             ctx.dc->FillRectangle(inner, ctx.theme->FocusWash());
         }
 
-        // [GameCSS] settingsview.css:36-39: border-width: 4px; border-style: solid; border-color: #f9d598; border-radius: 3px;
-        // [GameCSS] settingsview.css:36-39: border-width: 4px; border-style: solid; border-color: #f9d598; border-radius: 3px;
-        // #f9d598 实线外框（border-radius: 3px，4px 锐利线宽）
-        // #f9d598 solid outer frame (border-radius: 3px, sharp 4px line width)
-        const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 2.0f, std::floor(row.bounds.top) + 2.0f,
-                                                   std::floor(row.bounds.right) - 2.0f, std::floor(row.bounds.bottom) - 2.0f);
+        // [GameCSS] settingsview.css:36-39: border-width: 2px; border-style: solid; border-color: #f9d598; border-radius: 3px;
+        // [GameCSS] settingsview.css:36-39: border-width: 2px; border-style: solid; border-color: #f9d598; border-radius: 3px;
+        // #f9d598 实线外框（border-radius: 3px，2px 精确线宽）
+        // #f9d598 solid outer frame (border-radius: 3px, crisp 2px line width)
+        const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 1.0f, std::floor(row.bounds.top) + 1.0f,
+                                                   std::floor(row.bounds.right) - 1.0f, std::floor(row.bounds.bottom) - 1.0f);
         const D2D1_ROUNDED_RECT rounded = D2D1::RoundedRect(borderRect, 3.0f, 3.0f);
         if (ctx.theme->Gold()) {
             const float prevOp = ctx.theme->Gold()->GetOpacity();
             ctx.theme->Gold()->SetOpacity(borderIn);
-            ctx.dc->DrawRoundedRectangle(rounded, ctx.theme->Gold(), 4.0f);
+            ctx.dc->DrawRoundedRectangle(rounded, ctx.theme->Gold(), 2.0f);
             ctx.theme->Gold()->SetOpacity(prevOp);
         }
     }
@@ -294,11 +294,6 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
         ctx.dc->PopAxisAlignedClip();
         return;
     }
-
-    // 编辑态：无边框无背景，仅在底部绘制一条 1px 淡金下划线提示输入焦点
-    // Editing state: no border and no background; only a 1px pale-gold underline at the bottom marks the input focus
-    ctx.theme->DrawHorizontalFadeLine(ctx.dc, ebLeft + 16.0f, ebBottom - 4.0f, (ebRight - ebLeft) - 32.0f, 1.0f,
-                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.70f));
 
     // 编辑态左对齐文本以便精确计算光标/选区位置
     // Left-align text while editing so caret/selection positions can be computed precisely
@@ -722,14 +717,17 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             break;
         }
 
-        case RowKind::Button: {
+        case RowKind::Button:
+        case RowKind::EmptyRow: {
             // [GameHTML] settingsview.html:186 #SettingControlNameWrap -> font-text-sub-white (#f6f0f0) 按钮标签字体
             // [GameHTML] settingsview.html:186 #SettingControlNameWrap -> font-text-sub-white (#f6f0f0) — button label uses sub-white font
-            const std::wstring bl = Utf8ToWide(FormatItemValueText(row.item));
-            const D2D1_RECT_F tr = D2D1::RectF(row.controlBounds.left + 30.0f, row.bounds.top,
-                                               row.controlBounds.right - 56.0f, row.bounds.bottom);
-            ctx.theme->DrawTextShadowed(ctx.dc, bl, ctx.theme->FormatValue(), tr,
-                                        row.item.read_only ? ctx.theme->Disabled() : ctx.theme->White());
+            if (row.kind == RowKind::Button) {
+                const std::wstring bl = Utf8ToWide(FormatItemValueText(row.item));
+                const D2D1_RECT_F tr = D2D1::RectF(row.controlBounds.left + 30.0f, row.bounds.top,
+                                                   row.controlBounds.right - 56.0f, row.bounds.bottom);
+                ctx.theme->DrawTextShadowed(ctx.dc, bl, ctx.theme->FormatValue(), tr,
+                                            row.item.read_only ? ctx.theme->Disabled() : ctx.theme->White());
+            }
             if (focused && !row.item.read_only) {
                 // 对齐游戏 SettingViewUiCommonX2：键盘 F / 手柄 X
                 // Aligned with the game's SettingViewUiCommonX2: keyboard F / gamepad X

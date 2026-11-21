@@ -30,6 +30,8 @@ std::string g_date = "2026-11-21";
 std::string g_time = "11:30:00";
 std::string g_hotkey = "Pad:196608"; // LT (65536) | RT (131072) 组合键示例
 // gamepad LT+RT combo example: 65536 | 131072 = 196608
+std::string g_route_hotkey = "Key:0+113"; // 默认 F2（虚拟键码 113 = VK_F2）
+// default F2 (virtual-key code 113 = VK_F2)
 
 // 各类回调计数器与路线颜色，供导出函数读取
 // Callback counters and route color, exposed via the exported functions
@@ -328,10 +330,19 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         it7.current_value = crimson::Value(g_time.c_str());
         s_items.push_back(it7);
 
-        auto it8 = crimson::GamepadBind("General.Hotkey", zh ? "切换覆盖层快捷键" : "Toggle Overlay Gamepad Combo", "Pad:196608",
+        auto it8 = crimson::GamepadBind("General.Hotkey", zh ? "切换覆盖层快捷键 (手柄)" : "Toggle Overlay Gamepad Combo", "Pad:196608",
                                         zh ? "支持手柄组合键与原生按键图标展示。" : "Gamepad combo hotkey preview & capture.");
         it8.current_value = crimson::Value(g_hotkey.c_str());
         s_items.push_back(it8);
+
+        auto it8k = crimson::Keybind("General.RouteHotkey", zh ? "切换覆盖层快捷键 (键盘)" : "Toggle Overlay Keyboard Hotkey", "Key:0+113",
+                                     zh ? "默认 F2，控制测试模组叠加层的显示与隐藏。" : "Default F2, toggles test mod overlay visibility.");
+        it8k.current_value = crimson::Value(g_route_hotkey.c_str());
+        s_items.push_back(it8k);
+
+        auto itEmpty = crimson::EmptyRow("General.EmptyAction", zh ? "空设置行示例" : "Empty Row Example",
+                                         zh ? "演示整行可点击激活的空设置行（无右侧控件）。" : "Demonstrates clickable empty setting row (no right control).");
+        s_items.push_back(itEmpty);
 
         // 动态标题示例项
         // dynamic title demo item
@@ -377,13 +388,14 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
                                           zh ? "调用 CrimsonModMenu_UpdateItem 实时修改类型、值、约束与标题等全量数据。"
                                              : "Calls CrimsonModMenu_UpdateItem live to modify type, value, constraints, title, etc."));
 
+        const uint32_t coreCount = static_cast<uint32_t>(s_items.size());
         AppendFillerItems(s_items, s_pool, "General.Filler", "常规测试项", "General Filler", 90, zh);
 
-        // 切分为 3 个分区：15 个核心项加两批填充项（分区指针指向 s_items 内部）
-        // Split into 3 sections: 15 core items plus two filler batches (section pointers point into s_items)
-        s_sections.push_back({ "sec_core", zh ? "核心选项" : "Core Options", s_items.data(), 15 });
-        s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + 15, 45 });
-        s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90)" : "General Batch B (46-90)", s_items.data() + 60, 45 });
+        // 切分为 3 个分区：核心项加两批填充项（分区指针指向 s_items 内部）
+        // Split into 3 sections: core items plus two filler batches (section pointers point into s_items)
+        s_sections.push_back({ "sec_core", zh ? "核心选项" : "Core Options", s_items.data(), coreCount });
+        s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + coreCount, 45 });
+        s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90)" : "General Batch B (46-90)", s_items.data() + coreCount + 45, 45 });
     // 视觉页签：透明度、颜色主题与自定义颜色
     // Visuals tab: opacity, color theme and custom color
     } else if (std::strcmp(tab_key, "tab_visuals") == 0) {
@@ -474,6 +486,10 @@ void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingVa
         g_time = new_value->str_val ? new_value->str_val : "";
     } else if (std::strcmp(key, "General.Hotkey") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
         g_hotkey = new_value->str_val ? new_value->str_val : "";
+    } else if (std::strcmp(key, "General.RouteHotkey") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        g_route_hotkey = new_value->str_val ? new_value->str_val : "";
+    } else if (std::strcmp(key, "General.EmptyAction") == 0) {
+        ++g_button_handler_count;
     } else if (std::strcmp(key, "Visuals.Opacity") == 0 && new_value->type == CRIMSON_VALUE_FLOAT) {
         g_route_opacity = new_value->float_val;
     } else if (std::strcmp(key, "Visuals.Style") == 0 && new_value->type == CRIMSON_VALUE_INT) {

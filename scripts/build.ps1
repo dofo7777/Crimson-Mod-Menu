@@ -106,6 +106,24 @@ function Initialize-MsvcEnvironment {
 # Run environment setup and get cl.exe / rc.exe paths
 $tc = Initialize-MsvcEnvironment -ToolchainRoot $MsvcToolchainRoot
 
+# 自动生成编译期嵌入头文件（配置模板与许可证清单，对齐 CrimsonRoute）
+# Auto-generate compile-time embedded headers (config template & license manifest, aligned with CrimsonRoute)
+$generatedDir = Join-Path $projectRoot 'generated'
+if (-not (Test-Path -LiteralPath $generatedDir)) {
+    New-Item -ItemType Directory -Path $generatedDir -Force | Out-Null
+}
+$configIni = Join-Path $projectRoot 'config\CrimsonModMenu.ini'
+$genConfigHeader = Join-Path $generatedDir 'cmm_default_config.h'
+$genConfigScript = Join-Path $projectRoot 'scripts\generate-default-config.ps1'
+Write-Host "Generating default config header: $genConfigHeader"
+& powershell -ExecutionPolicy Bypass -File $genConfigScript -InputPath $configIni -OutputPath $genConfigHeader
+
+$licenseTxt = Join-Path $projectRoot 'Licenses.txt'
+$genLicenseHeader = Join-Path $generatedDir 'cmm_licenses.h'
+$genLicenseScript = Join-Path $projectRoot 'scripts\generate-license-header.ps1'
+Write-Host "Generating licenses header: $genLicenseHeader"
+& powershell -ExecutionPolicy Bypass -File $genLicenseScript -InputPath $licenseTxt -OutputPath $genLicenseHeader
+
 Write-Host "Configuring CMake (Ninja)..."
 # CMake 传参要求正斜杠路径
 # CMake expects forward-slash paths in its arguments

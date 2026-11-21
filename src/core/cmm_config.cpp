@@ -5,6 +5,7 @@
 #include "bridge/cmm_i18n.h"
 #include "crimson_mod_menu.hpp"
 #include "crimson_mod_menu_version.h"
+#include "cmm_default_config.h"
 
 #include <algorithm>
 #include <array>
@@ -308,18 +309,7 @@ private:
     std::vector<IniLine> m_lines;
 };
 
-// 生成默认 INI 头部注释（版本号、开关菜单快捷键、支持的语言列表）
-// Build the default INI header comment (version, menu hotkey, supported language list)
-std::string BuildDefaultIniHeader() {
-    return
-        "; Crimson Mod Menu v" CRIMSON_MOD_MENU_VERSION_STRING " by dofo7777\r\n"
-        "; Press F5 (or LB + View on gamepad) in game to open/close the Mod Settings Menu.\r\n"
-        "; 在游戏中按 F5（或手柄 LB + View）打开/关闭模组设置菜单。\r\n"
-        "; Supported Languages: Auto, zho-cn (简体中文), zho-tw (繁體中文), eng (English),\r\n"
-        ";   kor (한국어), jpn (日本語), ger (Deutsch), fre (Français),\r\n"
-        ";   spa-es (Español España), spa-mx (Español México), por-br (Português Brasil),\r\n"
-        ";   rus (Русский), ita (Italiano), pol (Polski), tur (Türkçe), ara (العربية)\r\n\r\n";
-}
+
 
 } // namespace
 
@@ -391,9 +381,9 @@ HostConfig HostConfigStore::Load() {
         doc.Parse(iniText);
 
         std::string val;
-        // 优先读 [Localization]，兼容旧版本写在 [General] 下的 Language 键
-        // Prefer [Localization]; also accept the legacy Language key under [General]
-        if (doc.TryGet("Localization", "Language", &val) || doc.TryGet("General", "Language", &val)) {
+        // 读取 [Localization] 下的 Language 键
+        // Read the Language key under [Localization]
+        if (doc.TryGet("Localization", "Language", &val)) {
             if (!val.empty()) {
                 loaded.language_override = I18nManager::CanonicalizeLanguageCode(val);
             }
@@ -508,12 +498,12 @@ bool HostConfigStore::SaveNow() {
 bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig& cfg) {
     IniDocument doc;
     std::string existing;
-    // 已有文件则在其基础上更新；否则从默认头部开始
-    // Update on top of the existing file when present; otherwise start from the default header
+    // 已有文件则在其基础上更新；否则从编译期默认配置模板初始化
+    // Update on top of the existing file when present; otherwise start from the compiled default config template
     if (ReadFileBytesAsUtf8(path, &existing) && !existing.empty()) {
         doc.Parse(existing);
     } else {
-        doc.Parse(BuildDefaultIniHeader());
+        doc.Parse(reinterpret_cast<const char*>(cmm_generated::kDefaultConfig));
     }
 
     // 只更新宿主自己管理的 4 个键，文件中其余内容保持原样

@@ -71,7 +71,10 @@ enum class RowKind : std::uint8_t {
     LongText,
     // 自定义行
     // Custom row
-    CustomRow
+    CustomRow,
+    // 空设置行（整行可点击，无右侧控件）
+    // Empty setting row (entire row clickable, no right-side control)
+    EmptyRow
 };
 
 // 单行显示数据（含命中区，坐标基于 1920x1080 设计坐标系）
@@ -96,6 +99,9 @@ struct DisplayRow {
     // 文本项是否启用多行编辑/展示
     // Whether the text item supports multiline editing/display
     bool           is_multiline_text = false;
+    // 是否已精确计算过真实排版高度（避免每帧重复创建 DirectWrite 布局导致卡顿）
+    // Whether true layout height has been computed (prevents frame hitches from recreating DirectWrite layout every frame)
+    bool           height_computed = false;
     float          row_height = 53.0f;
 
     // 1920x1080 设计坐标系命中区

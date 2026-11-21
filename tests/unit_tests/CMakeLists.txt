@@ -34,6 +34,7 @@ target_compile_definitions(cmm_unit_tests PRIVATE CRIMSON_MOD_MENU_HOST_EXPORTS 
 target_include_directories(cmm_unit_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/generated
     ${CMAKE_SOURCE_DIR}/minhook/include
 )
 

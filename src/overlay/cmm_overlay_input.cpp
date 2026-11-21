@@ -923,6 +923,7 @@ void OverlayInput::StartKeybindCapture(KeybindCaptureMode mode) {
     m_keybindResult = {};
     m_capturePadPeakMask = 0;
     m_captureStartTick = GetTickCount64();
+    m_pendingModifierVk.store(0, std::memory_order_release);
     m_captureMode.store(mode, std::memory_order_release);
     m_capturingKeybind.store(true, std::memory_order_release);
 }
@@ -930,6 +931,7 @@ void OverlayInput::StartKeybindCapture(KeybindCaptureMode mode) {
 // 取消按键录制
 // Cancel keybind capture
 void OverlayInput::CancelKeybindCapture() {
+    m_pendingModifierVk.store(0, std::memory_order_release);
     m_capturingKeybind.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lock(m_mutex);
     m_capturePadPeakMask = 0;
@@ -1066,31 +1068,47 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         const KeybindCaptureMode mode = m_captureMode.load(std::memory_order_acquire);
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
             const UINT vk = static_cast<UINT>(wParam);
-            // 修饰键只作为组合的一部分，不单独录制
-            // Modifiers only count as part of a combo, never recorded alone
-            if (IsModifierVk(vk)) return true;
 
-            // Esc 取消录制
-            // Esc cancels capture
+            // Esc 取消录制（键盘与手柄录制模式均支持按 Esc 取消）
+            // Esc cancels capture (both keyboard and gamepad capture modes support Esc to cancel)
             if (vk == VK_ESCAPE) {
+                m_pendingModifierVk.store(0, std::memory_order_release);
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_keybindResult = { false, true, {} };
                 m_capturingKeybind.store(false, std::memory_order_release);
                 return true;
             }
+
+            // 手柄绑定控件绝不接受普通键盘按键
+            // The gamepad binding control never accepts ordinary keyboard keys
+            if (mode == KeybindCaptureMode::GamepadOnly) {
+                return true;
+            }
+
             // Delete/Back 清除当前绑定
             // Delete/Back clears the current binding
             if (vk == VK_DELETE || vk == VK_BACK) {
+                m_pendingModifierVk.store(0, std::memory_order_release);
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_keybindResult = { true, false, {} };
                 m_capturingKeybind.store(false, std::memory_order_release);
                 return true;
             }
-            // 手柄绑定控件绝不接受键盘按键
-            // The gamepad binding control never accepts keyboard keys
-            if (mode == KeybindCaptureMode::GamepadOnly) {
+
+            // 修饰键按下：暂存为待定修饰键，若松开前未按其他键，则作为单独按键录制
+            // Modifier pressed: record as pending modifier; if released without another key, captured alone
+            if (IsModifierVk(vk)) {
+                UINT normalized = vk;
+                if (vk == VK_LSHIFT || vk == VK_RSHIFT) normalized = VK_SHIFT;
+                else if (vk == VK_LCONTROL || vk == VK_RCONTROL) normalized = VK_CONTROL;
+                else if (vk == VK_LMENU || vk == VK_RMENU) normalized = VK_MENU;
+                m_pendingModifierVk.store(normalized, std::memory_order_release);
                 return true;
             }
+
+            // 伴随其他普通按键按下，清空单独修饰键的待定状态
+            // When another regular key is pressed with modifiers, clear pending standalone modifier
+            m_pendingModifierVk.store(0, std::memory_order_release);
 
             m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
             crimson::Binding b{};
@@ -1106,9 +1124,29 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             m_capturingKeybind.store(false, std::memory_order_release);
             return true;
         }
+
+        // 松开修饰键：若此时仍处于待定状态，说明玩家单独按下了该修饰键（例如单独 Shift）
+        // Release modifier: if still pending, the user pressed the modifier alone (such as standalone Shift)
+        if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+            const UINT pending = m_pendingModifierVk.exchange(0, std::memory_order_acq_rel);
+            if (pending != 0 && mode != KeybindCaptureMode::GamepadOnly) {
+                m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+                crimson::Binding b{};
+                b.gamepad = false;
+                b.code = pending;
+                b.modifiers = 0;
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_keybindResult = { true, false, SerializeBinding(b) };
+                m_capturingKeybind.store(false, std::memory_order_release);
+                return true;
+            }
+            return true;
+        }
+
         // 右键取消录制
         // Right-click cancels capture
         if (msg == WM_RBUTTONDOWN) {
+            m_pendingModifierVk.store(0, std::memory_order_release);
             std::lock_guard<std::mutex> lock(m_mutex);
             m_keybindResult = { false, true, {} };
             m_capturingKeybind.store(false, std::memory_order_release);
@@ -1116,7 +1154,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         // 其余按键/字符/鼠标左键消息在录制期间一律吞掉
         // Swallow all other key/char/left-button messages during capture
-        return msg == WM_KEYUP || msg == WM_SYSKEYUP || msg == WM_CHAR || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP;
+        return msg == WM_CHAR || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP;
     }
 
     // 2. 文本行内编辑模式（单行 / 多行 + 完整光标、剪贴板、防双重退格）
@@ -1547,19 +1585,22 @@ void OverlayInput::SetToggleBindings(std::string_view keyBinding, std::string_vi
 // Check whether vk matches the toggle hotkey (key code and modifier mask must match exactly)
 bool OverlayInput::MatchesToggleKey(UINT vk) const noexcept {
     const std::uint32_t code = m_toggleKeyCode.load(std::memory_order_acquire);
-    // 未配置或键码不符
-    // Not configured or wrong key code
-    if (code == 0u || vk != code) return false;
+    // 未配置或键码不符（对齐左右版本键码，如 VK_LSHIFT 匹配 VK_SHIFT）
+    // Not configured or wrong key code (align left/right versions, e.g. VK_LSHIFT matches VK_SHIFT)
+    if (code == 0u) return false;
+    UINT normVk = vk;
+    if (vk == VK_LSHIFT || vk == VK_RSHIFT) normVk = VK_SHIFT;
+    else if (vk == VK_LCONTROL || vk == VK_RCONTROL) normVk = VK_CONTROL;
+    else if (vk == VK_LMENU || vk == VK_RMENU) normVk = VK_MENU;
+    if (normVk != code) return false;
+
     const std::uint32_t reqMods = m_toggleKeyMods.load(std::memory_order_acquire);
-    // 无修饰键要求时只看键码
-    // No modifiers required: the key code alone decides
-    if (reqMods == 0u) return true;
-    // 当前修饰键掩码：1=Ctrl，2=Alt，4=Shift
-    // Current modifier mask: 1=Ctrl, 2=Alt, 4=Shift
+    // 当前修饰键掩码：1=Ctrl，2=Alt，4=Shift（排除被作为主键触发的修饰键本身）
+    // Current modifier mask: 1=Ctrl, 2=Alt, 4=Shift (exclude the modifier being triggered as main key)
     std::uint32_t curMods = 0u;
-    if ((::GetKeyState(VK_CONTROL) & 0x8000) != 0) curMods |= 1u;
-    if ((::GetKeyState(VK_MENU) & 0x8000) != 0) curMods |= 2u;
-    if ((::GetKeyState(VK_SHIFT) & 0x8000) != 0) curMods |= 4u;
+    if (normVk != VK_CONTROL && (::GetKeyState(VK_CONTROL) & 0x8000) != 0) curMods |= 1u;
+    if (normVk != VK_MENU && (::GetKeyState(VK_MENU) & 0x8000) != 0) curMods |= 2u;
+    if (normVk != VK_SHIFT && (::GetKeyState(VK_SHIFT) & 0x8000) != 0) curMods |= 4u;
     // 须与要求完全一致（多按了修饰键也不算匹配）
     // Must match exactly (extra modifiers don't count as a match)
     return curMods == reqMods;

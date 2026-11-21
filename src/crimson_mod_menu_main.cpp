@@ -2,6 +2,7 @@
 // DLL entry source of Crimson Mod Menu: registers itself as the host mod, and starts the DXGI overlay plus the background worker thread
 #include "crimson_mod_menu.hpp"
 #include "crimson_mod_menu_version.h"
+#include "cmm_licenses.h"
 #include "core/cmm_config.h"
 #include "core/cmm_log.h"
 #include "mod_discovery/cmm_registry.h"
@@ -145,7 +146,19 @@ const LangText kSelfSecOverlays[] = {
 const LangText kSelfOverlayEmptyDesc[] = {
     { "eng", "No mod overlay layers are currently registered.\nWhen other mods register overlays, they will appear here with toggles and render-order controls." },
     { "zho-cn", "当前没有已加载的 Mod 注册叠加层。\n当其他 Mod 注册叠加层时，将在此处列出，并可随时启用或禁用，也可调整渲染排序。" },
-    { "zho-tw", "目前沒有已載入的 Mod 註冊疊加層。\n當其他 Mod 註冊疊加層時，將在此處列出，並可隨時啟用或停用，也可調整渲染排序。" }
+    { "zho-tw", "目前沒有已載入的 Mod 註冊疊加層。\n當其他 Mod 註冊疊加層時，將在此處列出，並可隨時啟用或停用，也可調整渲染排序。" },
+    { "kor", "현재 등록된 모드 오버레이 레이어가 없습니다.\n다른 모드가 오버레이를 등록하면 여기에 표시되며 활성화/비활성화 및 렌더링 순서를 조정할 수 있습니다." },
+    { "jpn", "現在登録されているMODオーバーレイレイヤーはありません。\n他のMODがオーバーレイを登録するとここに表示され、有効/無効の切り替えや描画順序の調整が可能です。" },
+    { "ger", "Derzeit sind keine Mod-Overlay-Ebenen registriert.\nSobald andere Mods Overlays registrieren, erscheinen sie hier mit Ein-/Ausschaltern und Render-Reihenfolge." },
+    { "fre", "Aucune superposition de mod n'est actuellement enregistrée.\nLorsque d'autres mods enregistrent des superpositions, elles apparaîtront ici avec des bascules et le contrôle de l'ordre d'affichage." },
+    { "spa-es", "No hay capas de superposición de mods registradas actualmente.\nCuando otros mods registren superposiciones, aparecerán aquí con interruptores y control de orden de renderizado." },
+    { "spa-mx", "No hay capas de superposición de mods registradas actualmente.\nCuando otros mods registren superposiciones, aparecerán aquí con interruptores y control de orden de renderizado." },
+    { "por-br", "Nenhuma camada de sobreposição de mod registrada no momento.\nQuando outros mods registrarem sobreposições, elas aparecerão aqui com opções de ativação e controle de ordem de renderização." },
+    { "rus", "В настоящее время слои оверлеев модов не зарегистрированы.\nКогда другие моды зарегистрируют оверлеи, они появятся здесь с переключателями и настройкой порядка отрисовки." },
+    { "ita", "Nessun livello di sovrapposizione mod attualmente registrato.\nQuando altri mod registrano sovrapposizioni, appariranno qui con interruttori e controlli per l'ordine di rendering." },
+    { "pol", "Obecnie nie zarejestrowano żadnych nakładek modów.\nGdy inne mody zarejestrują nakładki, pojawią się one tutaj z przełącznikami i kontrolą kolejności renderowania." },
+    { "tur", "Şu anda kayıtlı mod bindirme katmanı bulunmamaktadır.\nDiğer modlar bindirme kaydettiğinde, burada açma/kapatma ve oluşturma sırası kontrolleriyle listelenecektir." },
+    { "ara", "لا توجد طبقات تراكب للتعديلات مسجلة حاليًا.\nعندما تسجل التعديلات الأخرى تراكبات، ستظهر هنا مع مفاتيح تبديل وعناصر تحكم في ترتيب العرض." }
 };
 
 // "语言与本地化" 区块标题的多语言表
@@ -583,33 +596,6 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
     // "About" 页：展示版本、作者、当前语言、已加载模组数、配置文件与日志路径，以及第三方开源依赖许可
     // "About" page: shows version, author, active language, loaded mod count, config file, log path, and open source licenses
     if (std::strcmp(tab_key, "About") == 0) {
-        // MinHook 开源许可完整文本（BSD 2-Clause License）
-        // Full open-source license text for MinHook (BSD 2-Clause License)
-        static const char kMinHookLicenseText[] =
-            "MinHook - The Minimalistic API Hooking Library for x64/x86\n"
-            "Copyright (C) 2009-2017 Tsuda Kageyu. All rights reserved.\n\n"
-            "Redistribution and use in source and binary forms, with or without\n"
-            "modification, are permitted provided that the following conditions are met:\n\n"
-            " 1. Redistributions of source code must retain the above copyright notice,\n"
-            "    this list of conditions and the following disclaimer.\n"
-            " 2. Redistributions in binary form must reproduce the above copyright notice,\n"
-            "    this list of conditions and the following disclaimer in the documentation\n"
-            "    and/or other materials provided with the distribution.\n\n"
-            "THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS\n"
-            "\"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED\n"
-            "TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A\n"
-            "PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER\n"
-            "OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,\n"
-            "EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,\n"
-            "PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR\n"
-            "PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF\n"
-            "LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING\n"
-            "NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS\n"
-            "SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n\n"
-            "================================================================================\n"
-            "Portions of this software are Copyright (c) 2008-2009, Vyacheslav Patkov.\n"
-            "Hacker Disassembler Engine 32/64 C (HDE) - All rights reserved.";
-
         static thread_local std::string s_about_body;
         static thread_local CrimsonModSettingItem s_about_items[2];
         static thread_local CrimsonModSection s_about_sections[2];
@@ -655,12 +641,12 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             1
         };
 
-        // 分区 2：开源许可与第三方依赖（MinHook 许可）
-        // Section 2: Open source licenses and third-party dependencies (MinHook license)
+        // 分区 2：开源许可与第三方依赖（编译期嵌入字节数组，对齐 CrimsonRoute 机制）
+        // Section 2: Open source licenses and third-party dependencies (compile-time embedded byte array, aligned with CrimsonRoute)
         s_about_items[1] = crimson::LongText(
-            "About.MinHookLicense",
-            "MinHook (v1.3.3)",
-            kMinHookLicenseText);
+            "About.Licenses",
+            PickByLang(lang_code, kSelfSecLicenses, std::size(kSelfSecLicenses), "Open Source Licenses"),
+            reinterpret_cast<const char*>(cmm_generated::kLicenses));
         s_about_sections[1] = {
             "sec_self_license",
             PickByLang(lang_code, kSelfSecLicenses, std::size(kSelfSecLicenses), "Open Source Licenses"),

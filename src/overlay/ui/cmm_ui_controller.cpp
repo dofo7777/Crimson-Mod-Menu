@@ -555,6 +555,7 @@ void UiController::ActivateRow(DisplayRow& row) {
     switch (row.kind) {
         case RowKind::Toggle:
         case RowKind::Button:
+        case RowKind::EmptyRow:
         case RowKind::Dropdown:
             ModRegistry::Instance().InteractWithItem(row.mod_index, row.tab_index, row.sec_index, row.item_index, 0);
             AutoSaveActiveMod();
@@ -688,10 +689,10 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                                                  tabX + 8.0f + Layout::kTabKeyguideSize, guideY + Layout::kTabKeyguideSize);
     }
 
-    // 真实精确计算长文本排版高度（严格使用 DirectWrite 文本布局度量，杜绝字符估算误差）
-    // Accurately measure true layout height of long text (strictly uses DirectWrite metrics, eliminating heuristic errors)
+    // 真实精确计算长文本排版高度（严格使用 DirectWrite 文本布局度量，杜绝字符估算误差；计算后缓存避免每帧重复创建）
+    // Accurately measure true layout height of long text (strictly uses DirectWrite metrics, cached to avoid recreating every frame)
     for (auto& row : m_model.rows) {
-        if (row.kind == RowKind::LongText) {
+        if (row.kind == RowKind::LongText && !row.height_computed) {
             std::wstring combined = Utf8ToWide(row.title_utf8);
             const std::wstring body = Utf8ToWide(row.desc_utf8);
             if (!body.empty()) {
@@ -709,6 +710,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                         // 真实排版计算高度 + 上下各 16px 内边距（最小 53px）
                         // True formatted layout height + 16px top/bottom padding (min 53px)
                         row.row_height = std::max(53.0f, std::ceil(tm.height) + 32.0f);
+                        row.height_computed = true;
                     }
                     layout->Release();
                 }

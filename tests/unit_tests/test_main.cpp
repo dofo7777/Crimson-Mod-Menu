@@ -270,9 +270,17 @@ int TestModDiscoveryUiAndCallbacks() {
 
     // 2. 测试按钮打开第三层完全自绘页面、渲染、输入与退出生命周期
     // 2. Test button opening third-level custom page, render, input and exit lifecycle
-    // item 11 是 General.OpenCustomPage 按钮
-    // item 11 is the General.OpenCustomPage button
-    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 11, 0));
+    // 获取最新快照并动态查找 General.OpenCustomPage 按钮项索引
+    // Get latest snapshot and dynamically find index of General.OpenCustomPage button item
+    mods = registry.GetModsSnapshot();
+    std::size_t openCustomPageIdx = 0;
+    for (std::size_t idx = 0; idx < mods[0].tabs[1].sections[0].items.size(); ++idx) {
+        if (mods[0].tabs[1].sections[0].items[idx].key == "General.OpenCustomPage") {
+            openCustomPageIdx = idx;
+            break;
+        }
+    }
+    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, openCustomPageIdx, 0));
     CMM_EXPECT(registry.GetActiveCustomPage().active);
     registry.RenderCustomPage(crCtx);
     CMM_EXPECT(registry.DispatchCustomPageInput(crEv));
@@ -316,20 +324,31 @@ int TestModDiscoveryUiAndCallbacks() {
 
     // 5. 测试选项彻底修改（UpdateItem）功能
     // 5. Test thorough item update (UpdateItem) capability
-    // 点击 General.TransformItem (item 14) 触发变形为滑块
-    // Click General.TransformItem (item 14) to transform into a slider
-    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 14, 0));
+    // 动态定位 General.TransformItem 与 General.DynamicItem 的索引
+    // Dynamically locate indices of General.TransformItem and General.DynamicItem
+    std::size_t transformIdx = 0;
+    std::size_t dynamicIdx = 0;
+    auto initialSnap = registry.GetModsSnapshot();
+    for (std::size_t idx = 0; idx < initialSnap[0].tabs[1].sections[0].items.size(); ++idx) {
+        if (initialSnap[0].tabs[1].sections[0].items[idx].key == "General.TransformItem") transformIdx = idx;
+        if (initialSnap[0].tabs[1].sections[0].items[idx].key == "General.DynamicItem") dynamicIdx = idx;
+    }
+    CMM_EXPECT(transformIdx > 0 && dynamicIdx > 0);
+
+    // 点击 General.TransformItem 触发变形为滑块
+    // Click General.TransformItem to transform into a slider
+    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, transformIdx, 0));
     auto snap = registry.GetModsSnapshot();
-    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].control_type == CRIMSON_CONTROL_SLIDER);
-    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].min_value == 0.0f);
-    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].max_value == 100.0f);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[dynamicIdx].control_type == CRIMSON_CONTROL_SLIDER);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[dynamicIdx].min_value == 0.0f);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[dynamicIdx].max_value == 100.0f);
 
     // 再次点击 General.TransformItem 变形为下拉框
     // Click General.TransformItem again to transform into a dropdown
-    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 14, 0));
+    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, transformIdx, 0));
     snap = registry.GetModsSnapshot();
-    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].control_type == CRIMSON_CONTROL_DROPDOWN);
-    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].options.size() == 3);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[dynamicIdx].control_type == CRIMSON_CONTROL_DROPDOWN);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[dynamicIdx].options.size() == 3);
 
     // 直接通过 C API CrimsonModMenu_UpdateItem 彻底变更为颜色选择器
     // Thoroughly update to a color picker directly via the C API CrimsonModMenu_UpdateItem
@@ -342,8 +361,8 @@ int TestModDiscoveryUiAndCallbacks() {
     colorItem.current_value.color_val = { 255, 128, 64, 255 };
     CMM_EXPECT(CrimsonModMenu_UpdateItem("sample_nav_mod", "tab_general", "General.DynamicItem", &colorItem) == 1);
     snap = registry.GetModsSnapshot();
-    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].control_type == CRIMSON_CONTROL_COLOR);
-    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].current_value.color_val.r == 255);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[dynamicIdx].control_type == CRIMSON_CONTROL_COLOR);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[dynamicIdx].current_value.color_val.r == 255);
 
     // 校验文本绘制接口在非法/空参数时的安全返回，以及支持关闭阴影的扩展参数
     // Verify text drawing APIs return safely on invalid/null arguments, and support extended params with shadow disabled
@@ -563,6 +582,19 @@ int TestOverlayInputStateMachine() {
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto kbRes = input.ConsumeKeybindCaptureResult();
     CMM_EXPECT(kbRes.completed && kbRes.bindingStr == "Key:0+117");
+
+    // 验证单独 Shift 键能作为独立按键录制与识别
+    // Verify that standalone Shift can be captured as an independent keybind and matched
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_SHIFT, 0);
+    input.HandleWin32Message(nullptr, WM_KEYUP, VK_SHIFT, 0);
+    CMM_EXPECT(!input.IsCapturingKeybind());
+    const auto shiftRes = input.ConsumeKeybindCaptureResult();
+    CMM_EXPECT(shiftRes.completed && shiftRes.bindingStr == "Key:0+16");
+
+    input.SetToggleBindings("Key:0+16", "");
+    CMM_EXPECT(input.MatchesToggleKey(VK_SHIFT) == true);
+    input.SetToggleBindings("Key:0+116", "Pad:288");
     input.SetMenuOpen(false);
 
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'C', 0);

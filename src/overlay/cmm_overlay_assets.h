@@ -95,6 +95,9 @@ private:
     // WIC 图像工厂（用于解码 PNG 资源）
     // WIC imaging factory (used to decode PNG resources)
     IWICImagingFactory* m_wicFactory = nullptr;
+    // 记录已加载的渲染目标指针
+    // Render target pointer for the currently loaded resources
+    ID2D1RenderTarget*  m_loadedDc = nullptr;
     // 是否已完成资源加载
     // Whether resources have been loaded
     bool m_initialized = false;

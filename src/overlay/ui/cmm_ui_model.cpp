@@ -423,6 +423,7 @@ void UiModel::Rebuild(const std::string& langCode) {
                 // Enums render as a standalone dropdown; no ugly inline button in the row
                 case CRIMSON_CONTROL_ENUM_BUTTON: row.kind = RowKind::Dropdown; break;
                 case CRIMSON_CONTROL_BUTTON:      row.kind = RowKind::Button; break;
+                case CRIMSON_CONTROL_EMPTY_ROW:   row.kind = RowKind::EmptyRow; break;
                 case CRIMSON_CONTROL_KEYBIND:      row.kind = RowKind::Keybind; break;
                 case CRIMSON_CONTROL_GAMEPAD_BIND: row.kind = RowKind::GamepadBind; break;
                 case CRIMSON_CONTROL_TEXT: {

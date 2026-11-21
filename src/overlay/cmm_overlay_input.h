@@ -318,6 +318,9 @@ private:
     // Peak mask recorded during gamepad bind capture and capture start tick
     std::uint32_t                m_capturePadPeakMask = 0;
     ULONGLONG                    m_captureStartTick = 0;
+    // 待确认的单键修饰键按下状态（用于支持单独 Shift / Ctrl / Alt 绑定录制）
+    // Pending modifier key pressed state (supports capturing standalone Shift / Ctrl / Alt)
+    std::atomic<UINT>            m_pendingModifierVk{0};
 };
 
 } // namespace cmm
