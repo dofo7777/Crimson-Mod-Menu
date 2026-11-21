@@ -1,0 +1,735 @@
+#include "crimson_mod_menu_api.h"
+#include "core/cmm_config.h"
+#include "core/cmm_log.h"
+#include "mod_discovery/cmm_registry.h"
+#include "bridge/cmm_i18n.h"
+#include "overlay/cmm_sprite_catalog.h"
+#include "overlay/cmm_font_loader.h"
+#include "overlay/cmm_overlay_input.h"
+#include "overlay/cmm_overlay_assets.h"
+#include "overlay/cmm_overlay_renderer.h"
+
+#include <windows.h>
+#include <d2d1.h>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#define CMM_EXPECT(cond)                                                                      \
+    do {                                                                                      \
+        if (!(cond)) {                                                                        \
+            std::fprintf(stderr, "Assertion failed: %s (%s:%d)\n", #cond, __FILE__, __LINE__); \
+            return 1;                                                                         \
+        }                                                                                     \
+    } while (0)
+
+namespace {
+
+// 仅用于 CMM_DUMP_FRAMES=1 时把无头渲染帧导出为 PNG（stored-deflate，便于人工目检 UI）
+void DumpDibAsPng(const char* path, const void* bgra, int w, int h) {
+    std::vector<std::uint8_t> raw;
+    raw.reserve(static_cast<size_t>(h) * (1 + w * 4));
+    const auto* px = static_cast<const std::uint8_t*>(bgra);
+    for (int y = 0; y < h; ++y) {
+        raw.push_back(0); // filter: none
+        for (int x = 0; x < w; ++x) {
+            const std::uint8_t* p = px + (static_cast<size_t>(y) * w + x) * 4;
+            raw.push_back(p[2]); raw.push_back(p[1]); raw.push_back(p[0]); raw.push_back(p[3]); // BGRA -> RGBA
+        }
+    }
+    // zlib stream with stored deflate blocks
+    std::vector<std::uint8_t> z;
+    z.push_back(0x78); z.push_back(0x01);
+    size_t off = 0;
+    while (off < raw.size()) {
+        const size_t n = std::min<size_t>(65535, raw.size() - off);
+        const bool last = (off + n == raw.size());
+        z.push_back(last ? 1 : 0);
+        const std::uint16_t len = static_cast<std::uint16_t>(n);
+        z.push_back(len & 0xFF); z.push_back((len >> 8) & 0xFF);
+        z.push_back(~len & 0xFF); z.push_back((~len >> 8) & 0xFF);
+        z.insert(z.end(), raw.begin() + off, raw.begin() + off + n);
+        off += n;
+    }
+    std::uint32_t adler = 1;
+    for (std::uint8_t b : raw) { adler = (adler + b) % 65521; }
+    std::uint32_t s2 = 0;
+    // 正确 adler32：s1 低位累加，s2 累加 s1
+    s2 = 0; adler = 1;
+    for (std::uint8_t b : raw) { adler = (adler + b) % 65521; s2 = (s2 + adler) % 65521; }
+    adler = (s2 << 16) | adler;
+    z.push_back((adler >> 24) & 0xFF); z.push_back((adler >> 16) & 0xFF);
+    z.push_back((adler >> 8) & 0xFF); z.push_back(adler & 0xFF);
+
+    auto chunk = [](std::vector<std::uint8_t>& out, const char* type, const std::uint8_t* data, size_t len) {
+        std::uint32_t be = static_cast<std::uint32_t>(len);
+        out.push_back((be >> 24) & 0xFF); out.push_back((be >> 16) & 0xFF); out.push_back((be >> 8) & 0xFF); out.push_back(be & 0xFF);
+        const size_t tpos = out.size();
+        out.insert(out.end(), type, type + 4);
+        out.insert(out.end(), data, data + len);
+        std::uint32_t crc = 0xFFFFFFFFu;
+        for (size_t i = tpos; i < out.size(); ++i) {
+            crc ^= out[i];
+            for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+        crc ^= 0xFFFFFFFFu;
+        out.push_back((crc >> 24) & 0xFF); out.push_back((crc >> 16) & 0xFF);
+        out.push_back((crc >> 8) & 0xFF); out.push_back(crc & 0xFF);
+    };
+    std::vector<std::uint8_t> png{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    std::uint8_t ihdr[13];
+    std::uint32_t bw = static_cast<std::uint32_t>(w), bh = static_cast<std::uint32_t>(h);
+    std::memcpy(ihdr + 0, &bw, 4); std::memcpy(ihdr + 4, &bh, 4);
+    // 大端写入
+    ihdr[0] = (bw >> 24) & 0xFF; ihdr[1] = (bw >> 16) & 0xFF; ihdr[2] = (bw >> 8) & 0xFF; ihdr[3] = bw & 0xFF;
+    ihdr[4] = (bh >> 24) & 0xFF; ihdr[5] = (bh >> 16) & 0xFF; ihdr[6] = (bh >> 8) & 0xFF; ihdr[7] = bh & 0xFF;
+    ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    chunk(png, "IHDR", ihdr, 13);
+    chunk(png, "IDAT", z.data(), z.size());
+    chunk(png, "IEND", nullptr, 0);
+    FILE* f = std::fopen(path, "wb");
+    if (f) { std::fwrite(png.data(), 1, png.size(), f); std::fclose(f); }
+}
+
+int TestModDiscoveryUiAndCallbacks() {
+    wchar_t exe_dir[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
+    cmm::ModRegistry::Instance().Clear();
+
+    std::wstring path(exe_dir);
+    size_t slash = path.find_last_of(L"\\/");
+    std::wstring sample_path = (slash != std::wstring::npos ? path.substr(0, slash + 1) : L"") + L"sample_mod.asi";
+
+    HMODULE sample_mod = LoadLibraryW(sample_path.c_str());
+    CMM_EXPECT(sample_mod != nullptr);
+
+    using GetStateFn = int (*)(bool*, float*, int*, int*);
+    auto get_state = reinterpret_cast<GetStateFn>(GetProcAddress(sample_mod, "SampleMod_GetLastState"));
+    CMM_EXPECT(get_state != nullptr);
+
+    for (int wait = 0; wait < 50 && cmm::ModRegistry::Instance().GetModCount() == 0; ++wait) {
+        Sleep(20);
+    }
+
+    auto& registry = cmm::ModRegistry::Instance();
+    registry.EnsureModListInfoLoaded("zho-cn");
+    auto mods = registry.GetModsSnapshot();
+    CMM_EXPECT(mods.size() == 1);
+    CMM_EXPECT(mods[0].mod_id == "sample_nav_mod");
+    CMM_EXPECT(mods[0].mod_name == "示例导航模组");
+    CMM_EXPECT(!mods[0].tabs_loaded); // 未打开前不预先载入 tab 内容
+
+    // 模拟打开模组：按需请求页签列表与当前页签内容
+    registry.EnsureModTabsLoaded(0, "zho-cn");
+    mods = registry.GetModsSnapshot();
+    CMM_EXPECT(mods[0].tabs_loaded);
+    CMM_EXPECT(mods[0].tabs.size() == 7); // 主页 + 6 个功能页签
+    CMM_EXPECT(mods[0].tabs[0].is_homepage);
+    CMM_EXPECT(mods[0].tabs[0].title == "主页");
+    CMM_EXPECT(!mods[0].tabs[1].content_loaded);
+    CMM_EXPECT(!mods[0].tabs[2].content_loaded);
+
+    registry.EnsureTabContentLoaded(0, 1, "zho-cn");
+    registry.EnsureTabContentLoaded(0, 2, "zho-cn");
+    registry.EnsureTabContentLoaded(0, 6, "zho-cn");
+    mods = registry.GetModsSnapshot();
+    CMM_EXPECT(mods[0].tabs[1].content_loaded);
+    CMM_EXPECT(mods[0].tabs[6].sections[0].items[0].control_type == CRIMSON_CONTROL_LONG_TEXT);
+
+    auto& i18n = cmm::I18nManager::Instance();
+    i18n.SetActiveLanguage("zho-cn");
+    CMM_EXPECT(i18n.GetText("cmm_tab_mod_menu") == "模组菜单");
+    CMM_EXPECT(i18n.GetText("cmm_status_saved") == "设置已保存。");
+    CMM_EXPECT(i18n.GetText("cmm_status_reset") == "已恢复当前分页默认设置。");
+
+    i18n.SetActiveLanguage("eng");
+    CMM_EXPECT(i18n.GetText("cmm_tab_mod_menu") == "Mod Menu");
+    registry.EnsureModListInfoLoaded("eng");
+    mods = registry.GetModsSnapshot();
+    CMM_EXPECT(mods[0].mod_name == "Sample Navigation Mod");
+
+    for (const char* code : {"zho-tw", "kor", "jpn", "ger", "fre", "spa-es", "spa-mx", "por-br", "rus", "ita", "pol", "tur", "ara"}) {
+        i18n.SetActiveLanguage(code);
+        CMM_EXPECT(!i18n.GetText("cmm_tab_mod_menu").empty());
+        CMM_EXPECT(!i18n.GetText("cmm_color_r").empty());
+        CMM_EXPECT(!i18n.GetText("cmm_status_saved").empty());
+        CMM_EXPECT(!i18n.GetText("cmm_status_reset").empty());
+    }
+
+    // 交互测试：tab 1 = General, tab 2 = Visuals
+    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 0, 0));
+    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 1, 0));
+    CMM_EXPECT(registry.InteractWithItem(0, 2, 0, 0, 1));
+    CMM_EXPECT(registry.InteractWithItem(0, 2, 0, 1, -1));
+
+    // 实时修改标题 & 立即刷新指定页签
+    CMM_EXPECT(registry.SetItemTitle("sample_nav_mod", "tab_general", "General.Enabled", "Dynamic Title"));
+    mods = registry.GetModsSnapshot();
+    CMM_EXPECT(mods[0].tabs[1].sections[0].items[0].title == "Dynamic Title");
+    CMM_EXPECT(registry.RefreshTab("sample_nav_mod", "tab_general"));
+    mods = registry.GetModsSnapshot();
+    CMM_EXPECT(!mods[0].tabs[1].content_loaded);
+
+    bool enabled = true;
+    float opacity = 0.0f;
+    int style = 0;
+    int reset_cnt = 0;
+    get_state(&enabled, &opacity, &style, &reset_cnt);
+    CMM_EXPECT(enabled == false);
+    CMM_EXPECT(std::fabs(opacity - 0.90f) < 0.001f);
+    CMM_EXPECT(style == 0);
+    CMM_EXPECT(reset_cnt == 1);
+
+    auto get_extra = reinterpret_cast<void (*)(int*, int*)>(GetProcAddress(sample_mod, "SampleMod_GetExtraCounts"));
+    CMM_EXPECT(get_extra != nullptr);
+    int btn_cnt = 0, act_cnt = 0;
+    get_extra(&btn_cnt, &act_cnt);
+    CMM_EXPECT(btn_cnt == 1);
+    CMM_EXPECT(act_cnt == 1);
+
+    // 重置 Visuals 分页并校验 General 分页不受影响
+    CMM_EXPECT(registry.ResetToDefaults(0, 2));
+    get_state(&enabled, &opacity, &style, &reset_cnt);
+    CMM_EXPECT(enabled == false);
+    CMM_EXPECT(std::fabs(opacity - 0.85f) < 0.001f);
+    CMM_EXPECT(style == 1);
+
+    // 通知模组保存设置
+    CMM_EXPECT(registry.SaveMod(0));
+    CMM_EXPECT(get_state(&enabled, &opacity, &style, &reset_cnt) == 1);
+
+    FreeLibrary(sample_mod);
+    CMM_EXPECT(cmm::ModRegistry::Instance().GetModCount() == 0);
+    std::printf("[PASS] TestModDiscoveryUiAndCallbacks\n");
+    return 0;
+}
+
+int TestHostConfigPersistence() {
+    wchar_t exe_dir[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
+    const std::filesystem::path ini_path = std::filesystem::path(exe_dir).parent_path() / L"cmm_test_config.ini";
+    std::error_code ec;
+    std::filesystem::remove(ini_path, ec);
+
+    auto& store = cmm::HostConfigStore::Instance();
+    store.SetPath(ini_path.wstring());
+    store.UpdateLanguageOverride("jpn");
+    CMM_EXPECT(store.SaveNow());
+
+    // 重新加载验证落盘生效
+    store.UpdateLanguageOverride("Auto");
+    const auto reloaded = store.Load();
+    CMM_EXPECT(reloaded.language_override == "jpn");
+
+    std::filesystem::remove(ini_path, ec);
+    std::printf("[PASS] TestHostConfigPersistence\n");
+    return 0;
+}
+
+int TestHostSessionLog() {
+    wchar_t exe_dir[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
+    const std::filesystem::path log_path = std::filesystem::path(exe_dir).parent_path() / L"cmm_test_session.log";
+    std::error_code ec;
+    std::filesystem::remove(log_path, ec);
+
+    cmm::InitLog(nullptr);
+    cmm::LogInfo("Test session log message: %d", 12345);
+    cmm::ShutdownLog();
+
+    std::printf("[PASS] TestHostSessionLog\n");
+    return 0;
+}
+
+int TestOverlaySpriteCatalog() {
+    const auto f5Info = cmm::GetSpriteInfo(cmm::SpriteId::Key_F5);
+    CMM_EXPECT(f5Info.atlas == cmm::AtlasId::Keyguide01);
+    CMM_EXPECT(f5Info.rect.left == 411.0f);
+    CMM_EXPECT(f5Info.rect.top == 395.0f);
+
+    const auto padAInfo = cmm::GetSpriteInfo(cmm::SpriteId::Pad_A);
+    CMM_EXPECT(padAInfo.atlas == cmm::AtlasId::Keyguide00);
+    CMM_EXPECT(padAInfo.rect.left == 493.0f);
+    CMM_EXPECT(padAInfo.rect.top == 247.0f);
+
+    const auto checkInfo = cmm::GetSpriteInfo(cmm::SpriteId::Quest_Complete);
+    CMM_EXPECT(checkInfo.atlas == cmm::AtlasId::IconCommon00);
+    CMM_EXPECT(checkInfo.rect.left == 429.0f);
+    CMM_EXPECT(checkInfo.rect.top == 79.0f);
+
+    std::printf("[PASS] TestOverlaySpriteCatalog\n");
+    return 0;
+}
+
+int TestFontLoaderLanguageResolution() {
+    IDWriteFactory* dwriteFactory = nullptr;
+    CMM_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwriteFactory))));
+
+    auto& fontLoader = cmm::FontLoader::Instance();
+    fontLoader.Shutdown();
+
+    const std::filesystem::path gameRoot(L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Crimson Desert");
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(gameRoot / L"0012\\0.pamt", ec)) {
+        fontLoader.Initialize(nullptr, dwriteFactory, gameRoot);
+        const std::wstring zhoCnFont = fontLoader.ResolveFontFamilyForLanguage("zho-cn");
+        const std::wstring engFont = fontLoader.ResolveFontFamilyForLanguage("eng");
+        CMM_EXPECT(!zhoCnFont.empty());
+        CMM_EXPECT(!engFont.empty());
+        CMM_EXPECT(fontLoader.GetLoadedGameFontCount() >= 2u);
+        CMM_EXPECT(fontLoader.GetFontCollection() != nullptr);
+        std::printf("[PASS] TestFontLoaderLanguageResolution (in-memory PAMT/PAZ loaded: zho-cn=%ls, eng=%ls, count=%zu)\n",
+                    zhoCnFont.c_str(), engFont.c_str(), fontLoader.GetLoadedGameFontCount());
+    } else {
+        fontLoader.Initialize(nullptr, dwriteFactory);
+        const std::wstring zhoCnFont = fontLoader.ResolveFontFamilyForLanguage("zho-cn");
+        const std::wstring engFont = fontLoader.ResolveFontFamilyForLanguage("eng");
+        CMM_EXPECT(!zhoCnFont.empty());
+        CMM_EXPECT(!engFont.empty());
+        std::printf("[PASS] TestFontLoaderLanguageResolution (fallback: zho-cn=%ls, eng=%ls)\n",
+                    zhoCnFont.c_str(), engFont.c_str());
+    }
+
+    fontLoader.Shutdown();
+    dwriteFactory->Release();
+    return 0;
+}
+
+int TestOverlayInputStateMachine() {
+    auto& input = cmm::OverlayInput::Instance();
+    input.Reset();
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::ToggleOpen);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::BackOrClose);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_UP, 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NavUp);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_DOWN, 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NavDown);
+
+    // 对齐游戏 inputmap_common.xml：恢复默认 = R（SettingViewUiCommonY），选择 = F / Space
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'R', 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::ResetDefault);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::Activate);
+
+    // 鼠标侧键 XBUTTON1 返回/关闭（MainMenuMouseClose）
+    input.HandleWin32Message(nullptr, WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON1), 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::BackOrClose);
+
+    // 游戏设置 WASD 移动焦点（SettingViewMoveItemAxis）
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'W', 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NavUp);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NavDown);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'A', 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NavLeft);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'D', 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NavRight);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'Q', 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::PrevTab);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'E', 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NextTab);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'Z', 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::PrevTab);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'C', 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NextTab);
+
+    input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, 0, MAKELPARAM(100, 200));
+    const auto mouse = input.GetMouseStateAndClearEvents();
+    CMM_EXPECT(mouse.leftClicked == true);
+    CMM_EXPECT(mouse.leftDown == true);
+    CMM_EXPECT(mouse.x == 100.0f);
+    CMM_EXPECT(mouse.y == 200.0f);
+
+    std::printf("[PASS] TestOverlayInputStateMachine\n");
+    return 0;
+}
+
+int TestTextEditMultilineAndViewportScaling() {
+    // 1. 验证响应式视口缩放（16:10 不留上下黑边，21:9 限宽 2520 居中）
+    const auto vp1610 = cmm::ui::ComputeViewportMetrics(1920.0f, 1200.0f);
+    CMM_EXPECT(std::fabs(vp1610.scale - 1.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.viewH - 1200.0f) < 0.001f);
+    CMM_EXPECT(vp1610.originY == 0.0f);
+    CMM_EXPECT(vp1610.ListHeight() > 800.0f);
+
+    const auto vp219 = cmm::ui::ComputeViewportMetrics(3440.0f, 1440.0f);
+    CMM_EXPECT(std::fabs(vp219.scale - (1440.0f / 1080.0f)) < 0.001f);
+    CMM_EXPECT(std::fabs(vp219.viewW - 2520.0f) < 0.001f);
+    CMM_EXPECT(vp219.originX > 0.0f);
+
+    // 2. 验证文本编辑无双重退格（WM_KEYDOWN VK_BACK + WM_CHAR '\b' 只计一次退格）
+    auto& input = cmm::OverlayInput::Instance();
+    input.Reset();
+    input.SetTextEditing(true, false);
+    input.HandleWin32Message(nullptr, WM_CHAR, L'A', 0);
+    input.HandleWin32Message(nullptr, WM_CHAR, L'中', 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_BACK, 0);
+    input.HandleWin32Message(nullptr, WM_CHAR, L'\b', 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_LEFT, 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
+    const auto ev = input.ConsumeTextEditEvents();
+    CMM_EXPECT(ev.appendedUtf8 == "A\xE4\xB8\xAD");
+    CMM_EXPECT(ev.backspaceCount == 1);
+    CMM_EXPECT(ev.confirm == true);
+
+    // 3. 验证多行模式 Enter 产生换行而非直接提交
+    input.SetTextEditing(true, true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
+    const auto mlEv = input.ConsumeTextEditEvents();
+    CMM_EXPECT(mlEv.confirm == false);
+    CMM_EXPECT(!mlEv.keyEvents.empty() && mlEv.keyEvents[0].action == cmm::TextKeyAction::InsertNewline);
+    input.SetTextEditing(false, false);
+
+    std::printf("[PASS] TestTextEditMultilineAndViewportScaling\n");
+    return 0;
+}
+
+int TestOverlayAtlasResourceLoading() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    ID2D1Factory* d2dFactory = nullptr;
+    D2D1_FACTORY_OPTIONS opt{};
+    HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), &opt, reinterpret_cast<void**>(&d2dFactory));
+    CMM_EXPECT(SUCCEEDED(hr) && d2dFactory != nullptr);
+
+    // 使用 Direct2D DCRenderTarget 进行无 GPU 纯内存测试
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
+    );
+
+    ID2D1DCRenderTarget* dcRt = nullptr;
+    hr = d2dFactory->CreateDCRenderTarget(&props, &dcRt);
+    CMM_EXPECT(SUCCEEDED(hr) && dcRt != nullptr);
+
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = CreateCompatibleDC(screenDc);
+    HBITMAP memBmp = CreateCompatibleBitmap(screenDc, 64, 64);
+    SelectObject(memDc, memBmp);
+
+    RECT rc{0, 0, 64, 64};
+    hr = dcRt->BindDC(memDc, &rc);
+    CMM_EXPECT(SUCCEEDED(hr));
+
+    HMODULE self = GetModuleHandleW(nullptr);
+    const bool ok = cmm::OverlayAssets::Instance().LoadResources(dcRt, self);
+    CMM_EXPECT(ok == true);
+
+    for (int i = 0; i < static_cast<int>(cmm::AtlasId::Count); ++i) {
+        ID2D1Bitmap* bmp = cmm::OverlayAssets::Instance().GetAtlas(static_cast<cmm::AtlasId>(i));
+        CMM_EXPECT(bmp != nullptr);
+        const auto sz = bmp->GetPixelSize();
+        CMM_EXPECT(sz.width > 0 && sz.height > 0);
+    }
+
+    cmm::OverlayAssets::Instance().ReleaseResources();
+
+    dcRt->Release();
+    d2dFactory->Release();
+    DeleteObject(memBmp);
+    DeleteDC(memDc);
+    ReleaseDC(nullptr, screenDc);
+
+    CoUninitialize();
+    std::printf("[PASS] TestOverlayAtlasResourceLoading (all 5 atlases loaded successfully)\n");
+    return 0;
+}
+
+int TestOverlayTwoLevelNavigationAndMouseHitTest() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    // 注册一个测试模组以验证两级列表 -> 详情 -> 页签切换 -> 返回列表 -> 鼠标点击进入详情
+    cmm::ModRegistry::Instance().Clear();
+    wchar_t exe_dir[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
+    std::wstring path(exe_dir);
+    size_t slash = path.find_last_of(L"\\/");
+    std::wstring sample_path = (slash != std::wstring::npos ? path.substr(0, slash + 1) : L"") + L"sample_mod.asi";
+    HMODULE sample_mod = LoadLibraryW(sample_path.c_str());
+    CMM_EXPECT(sample_mod != nullptr);
+    for (int wait = 0; wait < 50 && cmm::ModRegistry::Instance().GetModCount() == 0; ++wait) {
+        Sleep(20);
+    }
+    CMM_EXPECT(cmm::ModRegistry::Instance().GetModCount() == 1);
+
+    ID2D1Factory* d2dFactory = nullptr;
+    IDWriteFactory* dwriteFactory = nullptr;
+    D2D1_FACTORY_OPTIONS opt{};
+    CMM_EXPECT(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), &opt, reinterpret_cast<void**>(&d2dFactory))));
+    CMM_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwriteFactory))));
+
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
+    );
+    ID2D1DCRenderTarget* dcRt = nullptr;
+    CMM_EXPECT(SUCCEEDED(d2dFactory->CreateDCRenderTarget(&props, &dcRt)));
+
+    HDC memDc = CreateCompatibleDC(nullptr);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = 1920;
+    bi.bmiHeader.biHeight = -1080;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(memDc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ prev = SelectObject(memDc, dib);
+    RECT rc{0, 0, 1920, 1080};
+    CMM_EXPECT(SUCCEEDED(dcRt->BindDC(memDc, &rc)));
+
+    auto& renderer = cmm::OverlayRenderer::Instance();
+    auto& input = cmm::OverlayInput::Instance();
+    renderer.Initialize(dcRt, dwriteFactory, GetModuleHandleW(nullptr));
+    cmm::I18nManager::Instance().SetActiveLanguage("zho-cn");
+    renderer.ReturnToModList();
+    input.Reset();
+
+    auto renderOnce = [&]() -> bool {
+        dcRt->BeginDraw();
+        const bool keep = renderer.RenderFrame(dcRt, 1920.0f, 1080.0f, "zho-cn");
+        dcRt->EndDraw();
+        return keep;
+    };
+
+    // 初始位于模组列表页
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(renderer.IsInDetail() == false);
+
+    // 键盘 Enter 进入模组详情页
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(renderer.IsInDetail() == true);
+    CMM_EXPECT(renderer.GetCurrentTabIndex() == 0);
+
+    // E 键切换到下一个页签
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'E', 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(renderer.GetCurrentTabIndex() == 1);
+
+    // Esc 返回模组列表页
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(renderer.IsInDetail() == false);
+
+    // 鼠标直接点击第一行模组（x=300, y=165）进入模组详情页
+    input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, 0, MAKELPARAM(300, 165));
+    input.HandleWin32Message(nullptr, WM_LBUTTONUP, 0, MAKELPARAM(300, 165));
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(renderer.IsInDetail() == true);
+
+    // 右键返回列表，再次 Esc 关闭菜单
+    input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(renderer.IsInDetail() == false);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(renderOnce() == false);
+
+    renderer.Release();
+    dcRt->Release();
+    dwriteFactory->Release();
+    d2dFactory->Release();
+    SelectObject(memDc, prev);
+    DeleteObject(dib);
+    DeleteDC(memDc);
+    FreeLibrary(sample_mod);
+    CoUninitialize();
+
+    std::printf("[PASS] TestOverlayTwoLevelNavigationAndMouseHitTest\n");
+    return 0;
+}
+
+// 临时复现：模拟游戏内真实环境（真实游戏目录字体 + 1920x1200 + 自定义字体集渲染首帧）
+int TestReproGameFontRenderFrame() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    cmm::ModRegistry::Instance().Clear();
+    wchar_t exe_dir[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
+    std::wstring path(exe_dir);
+    size_t slash = path.find_last_of(L"\\/");
+    std::wstring sample_path = (slash != std::wstring::npos ? path.substr(0, slash + 1) : L"") + L"sample_mod.asi";
+    HMODULE sample_mod = LoadLibraryW(sample_path.c_str());
+    CMM_EXPECT(sample_mod != nullptr);
+    for (int wait = 0; wait < 50 && cmm::ModRegistry::Instance().GetModCount() == 0; ++wait) {
+        Sleep(20);
+    }
+    CMM_EXPECT(cmm::ModRegistry::Instance().GetModCount() == 1);
+
+    ID2D1Factory* d2dFactory = nullptr;
+    IDWriteFactory* dwriteFactory = nullptr;
+    D2D1_FACTORY_OPTIONS opt{};
+    CMM_EXPECT(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, __uuidof(ID2D1Factory), &opt, reinterpret_cast<void**>(&d2dFactory))));
+    CMM_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwriteFactory))));
+
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
+    );
+    ID2D1DCRenderTarget* dcRt = nullptr;
+    CMM_EXPECT(SUCCEEDED(d2dFactory->CreateDCRenderTarget(&props, &dcRt)));
+
+    HDC memDc = CreateCompatibleDC(nullptr);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = 1920;
+    bi.bmiHeader.biHeight = -1200;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(memDc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    CMM_EXPECT(dib != nullptr && bits != nullptr);
+    HGDIOBJ prev = SelectObject(memDc, dib);
+    RECT rc{0, 0, 1920, 1200};
+    CMM_EXPECT(SUCCEEDED(dcRt->BindDC(memDc, &rc)));
+
+    auto& renderer = cmm::OverlayRenderer::Instance();
+    auto& input = cmm::OverlayInput::Instance();
+    renderer.Initialize(dcRt, dwriteFactory, GetModuleHandleW(nullptr));
+
+    // 关键：与游戏内一致，使用真实游戏目录索引字体归档，走自定义内存字体集路径
+    const std::filesystem::path gameRoot(L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Crimson Desert");
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(gameRoot / L"0012\\0.pamt", ec)) {
+        cmm::FontLoader::Instance().Initialize(nullptr, dwriteFactory, gameRoot);
+    }
+
+    cmm::I18nManager::Instance().SetActiveLanguage("zho-cn");
+    renderer.ReturnToModList();
+    input.Reset();
+
+    const bool dumpFrames = std::getenv("CMM_DUMP_FRAMES") != nullptr;
+    const std::filesystem::path dumpDir = std::filesystem::path(exe_dir).parent_path() / L"frames";
+    if (dumpFrames) {
+        std::filesystem::create_directories(dumpDir, ec);
+    }
+    char dumpPath[512]{};
+    if (dumpFrames) {
+        std::snprintf(dumpPath, sizeof(dumpPath), "%s\\cmm_frame_list.png", dumpDir.string().c_str());
+    }
+    for (int frame = 0; frame < 5; ++frame) {
+        dcRt->BeginDraw();
+        const bool keep = renderer.RenderFrame(dcRt, 1920.0f, 1200.0f, "zho-cn");
+        dcRt->EndDraw();
+        CMM_EXPECT(keep == true);
+        std::printf("[REPRO] frame %d rendered ok\n", frame);
+    }
+    if (dumpFrames) DumpDibAsPng(dumpPath, bits, 1920, 1200);
+
+    // 进入详情页并切换到“常规”页签再渲染几帧
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'E', 0);
+    input.HandleWin32Message(nullptr, WM_KEYUP, 'E', 0);
+    for (int frame = 0; frame < 5; ++frame) {
+        dcRt->BeginDraw();
+        const bool keep = renderer.RenderFrame(dcRt, 1920.0f, 1200.0f, "zho-cn");
+        dcRt->EndDraw();
+        CMM_EXPECT(keep == true);
+        std::printf("[REPRO] detail frame %d rendered ok\n", frame);
+    }
+    if (dumpFrames) {
+        std::snprintf(dumpPath, sizeof(dumpPath), "%s\\cmm_frame_detail.png", dumpDir.string().c_str());
+        DumpDibAsPng(dumpPath, bits, 1920, 1200);
+    }
+
+    // 切到 Visuals 页签（gauge 滑条 / dropdown 圆点 / 颜色通道）再渲染几帧
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'E', 0);
+    input.HandleWin32Message(nullptr, WM_KEYUP, 'E', 0);
+    for (int frame = 0; frame < 2; ++frame) {
+        dcRt->BeginDraw();
+        renderer.RenderFrame(dcRt, 1920.0f, 1200.0f, "zho-cn");
+        dcRt->EndDraw();
+    }
+    if (dumpFrames) {
+        std::snprintf(dumpPath, sizeof(dumpPath), "%s\\cmm_frame_visuals.png", dumpDir.string().c_str());
+        DumpDibAsPng(dumpPath, bits, 1920, 1200);
+    }
+
+    renderer.Release();
+    dcRt->Release();
+    dwriteFactory->Release();
+    d2dFactory->Release();
+    SelectObject(memDc, prev);
+    DeleteObject(dib);
+    DeleteDC(memDc);
+    FreeLibrary(sample_mod);
+    CoUninitialize();
+    std::printf("[PASS] TestReproGameFontRenderFrame\n");
+    return 0;
+}
+
+// 验证 C API (ABI v1) 契约及严格的版本号防御性检查（未发布的初版必须严格为 1u）
+int TestModSettingsAbiVersionAndRegistrationContract() {
+    static_assert(CRIMSON_MOD_SETTINGS_ABI_VERSION == 1u, "CRIMSON_MOD_SETTINGS_ABI_VERSION must strictly be 1u for the unreleased v1 ABI");
+    CMM_EXPECT(CRIMSON_MOD_SETTINGS_ABI_VERSION == 1u);
+
+    auto& registry = cmm::ModRegistry::Instance();
+    const std::string testModId = "test_abi_guard_mod";
+    registry.UnregisterMod(testModId);
+
+    CrimsonModRegistration reg{};
+    reg.mod_id = testModId.c_str();
+    reg.fallback_name = "Test ABI Guard Mod";
+
+    // 1. 验证错误的 ABI 版本（如 0、旧假设 2、非法值 0xFFFFFFFF）必须被拒绝 (fail closed)
+    reg.abi_version = 0u;
+    CMM_EXPECT(registry.RegisterMod(&reg) == false);
+
+    reg.abi_version = 2u;
+    CMM_EXPECT(registry.RegisterMod(&reg) == false);
+
+    reg.abi_version = 0xFFFFFFFFu;
+    CMM_EXPECT(registry.RegisterMod(&reg) == false);
+
+    // 2. 验证正确的 ABI v1 (1u) 正常注册
+    reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    CMM_EXPECT(registry.RegisterMod(&reg) == true);
+
+    // 3. 校验注册后能被查找到，并能安全注销
+    CMM_EXPECT(registry.UnregisterMod(testModId) == true);
+    CMM_EXPECT(registry.UnregisterMod(testModId) == false);
+
+    std::printf("[PASS] TestModSettingsAbiVersionAndRegistrationContract (ABI v1 strictly enforced)\n");
+    return 0;
+}
+
+} // namespace
+
+int main() {
+    if (TestModSettingsAbiVersionAndRegistrationContract() != 0) return 1;
+    if (TestModDiscoveryUiAndCallbacks() != 0) return 1;
+    if (TestHostConfigPersistence() != 0) return 1;
+    if (TestHostSessionLog() != 0) return 1;
+    if (TestOverlaySpriteCatalog() != 0) return 1;
+    if (TestFontLoaderLanguageResolution() != 0) return 1;
+    if (TestOverlayInputStateMachine() != 0) return 1;
+    if (TestTextEditMultilineAndViewportScaling() != 0) return 1;
+    if (TestOverlayAtlasResourceLoading() != 0) return 1;
+    if (TestOverlayTwoLevelNavigationAndMouseHitTest() != 0) return 1;
+    if (TestReproGameFontRenderFrame() != 0) return 1;
+    std::printf("All Crimson Mod Menu tests passed.\n");
+    return 0;
+}

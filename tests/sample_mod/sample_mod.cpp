@@ -1,0 +1,473 @@
+#include "crimson_mod_menu.hpp"
+
+#include <cstring>
+#include <deque>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+bool g_route_enabled = true;
+float g_route_opacity = 0.85f;
+int g_route_style = 1;
+int g_preset_mode = 0;
+int g_scale_num = 100;
+std::string g_label = "Crimson";
+std::string g_notes = "Line 1\nLine 2";
+std::string g_date = "2026-11-21";
+std::string g_time = "11:30:00";
+std::string g_hotkey = "Pad:196608"; // LT (65536) | RT (131072) 组合键示例
+
+int g_reset_clicked_count = 0;
+int g_save_called_count = 0;
+int g_button_handler_count = 0;
+int g_activated_handler_count = 0;
+int g_dynamic_click_count = 0;
+CrimsonColorRGBA g_route_color = { 255, 210, 146, 255 };
+
+// 填充虚假设置的状态缓存（按 key 保存，切换页签或语言时保持状态）
+struct FillerState {
+    bool b = false;
+    int i = 0;
+    float f = 0.5f;
+    std::string s;
+    CrimsonColorRGBA c{ 249, 213, 152, 255 };
+};
+std::unordered_map<std::string, FillerState> g_filler_states;
+
+bool IsZhCn(const char* lang) {
+    return lang && (std::strcmp(lang, "zho-cn") == 0 || std::strcmp(lang, "zh-cn") == 0);
+}
+
+int SampleGetModInfo(const char* lang_code, CrimsonModInfo* out_info, void*) {
+    if (!out_info) return 0;
+    if (IsZhCn(lang_code)) {
+        out_info->mod_name = "示例导航模组";
+        out_info->mod_description = "演示按需懒加载、6页签 500+ 设置项、全控件类型与动态选项标题的模组示例。";
+    } else {
+        out_info->mod_name = "Sample Navigation Mod";
+        out_info->mod_description = "Demonstrates lazy-loaded 6 tabs, 500+ settings, all control types, and dynamic titles.";
+    }
+    return 1;
+}
+
+int SampleGetHomepage(const char* lang_code, CrimsonModHomepage* out_hp, void*) {
+    if (!out_hp) return 0;
+    if (IsZhCn(lang_code)) {
+        out_hp->title = "主页";
+        out_hp->summary = "欢迎使用示例导航模组 v1.0.0。\n\n本模组包含 6 个页签与 500+ 填充设置项，覆盖全部原生控件类型与动态标题更新。";
+    } else {
+        out_hp->title = "Home";
+        out_hp->summary = "Welcome to Sample Navigation Mod v1.0.0.\n\nIncludes 6 tabs and 500+ filler settings covering all control types and dynamic titles.";
+    }
+    return 1;
+}
+
+int SampleGetTabs(const char* lang_code, CrimsonModTabList* out_tabs, void*) {
+    if (!out_tabs) return 0;
+    static thread_local CrimsonModTabDescriptor s_tabs[6];
+    if (IsZhCn(lang_code)) {
+        s_tabs[0] = { "tab_general",    "常规" };
+        s_tabs[1] = { "tab_visuals",    "视觉效果" };
+        s_tabs[2] = { "tab_gameplay",   "玩法与战斗" };
+        s_tabs[3] = { "tab_world",      "世界与导航" };
+        s_tabs[4] = { "tab_audio_perf", "音频与性能" };
+        s_tabs[5] = { "tab_about",      "关于与许可证" };
+    } else {
+        s_tabs[0] = { "tab_general",    "General" };
+        s_tabs[1] = { "tab_visuals",    "Visuals" };
+        s_tabs[2] = { "tab_gameplay",   "Gameplay" };
+        s_tabs[3] = { "tab_world",      "World & Nav" };
+        s_tabs[4] = { "tab_audio_perf", "Audio & Perf" };
+        s_tabs[5] = { "tab_about",      "About" };
+    }
+    out_tabs->tabs = s_tabs;
+    out_tabs->tab_count = 6;
+    return 1;
+}
+
+// 辅助函数：生成大批量填充设置项，覆盖全部 13 种控件类型
+void AppendFillerItems(
+    std::vector<CrimsonModSettingItem>& items,
+    std::deque<std::string>& pool,
+    const char* prefix,
+    const char* label_zh,
+    const char* label_en,
+    int count,
+    bool zh
+) {
+    static const char* kOptsZh[] = { "低", "中", "高", "极高" };
+    static const char* kOptsEn[] = { "Low", "Medium", "High", "Ultra" };
+    auto intern = [&](std::string s) -> const char* {
+        pool.push_back(std::move(s));
+        return pool.back().c_str();
+    };
+
+    for (int idx = 1; idx <= count; ++idx) {
+        const std::string key = std::string(prefix) + ".Item_" + std::to_string(idx);
+        const char* kPtr = intern(key);
+        const std::string titleStr = std::string(zh ? label_zh : label_en) + " #" + std::to_string(idx);
+        const char* tPtr = intern(titleStr);
+        const std::string descStr = std::string(zh ? "压力测试与 UI 一致性验证填充项：" : "UI stress-test & consistency filler item: ") + key;
+        const char* dPtr = intern(descStr);
+
+        auto& st = g_filler_states[key];
+        const int kind = (idx - 1) % 12;
+        CrimsonModSettingItem item{};
+        switch (kind) {
+            case 0:
+                if (st.s.empty()) { st.b = (idx % 2 == 0); st.s = "init"; }
+                item = crimson::Toggle(kPtr, tPtr, (idx % 2 == 0), dPtr);
+                item.current_value = crimson::Value(st.b);
+                break;
+            case 1:
+                if (st.s.empty()) { st.f = 0.25f + 0.05f * static_cast<float>(idx % 15); st.s = "init"; }
+                item = crimson::Slider(kPtr, tPtr, 0.50f, 0.0f, 1.0f, 0.05f, "%.2f", dPtr);
+                item.current_value = crimson::Value(st.f);
+                break;
+            case 2:
+                if (st.s.empty()) { st.i = 10 + (idx % 90); st.s = "init"; }
+                item = crimson::IntSlider(kPtr, tPtr, 50, 0, 100, 5, "%d%%", dPtr);
+                item.current_value = crimson::Value(st.i);
+                break;
+            case 3:
+                if (st.s.empty()) { st.i = 100 + idx; st.s = "init"; }
+                item = crimson::Number(kPtr, tPtr, 100.0f, 0.0f, 999.0f, 1.0f, true, "%d", dPtr);
+                item.current_value = crimson::Value(st.i);
+                break;
+            case 4:
+                if (st.s.empty()) { st.i = idx % 4; st.s = "init"; }
+                item = crimson::Dropdown(kPtr, tPtr, 1, zh ? kOptsZh : kOptsEn, dPtr);
+                item.current_value = crimson::Value(st.i);
+                break;
+            case 5:
+                if (st.s.empty()) { st.i = idx % 4; st.s = "init"; }
+                item = crimson::EnumButton(kPtr, tPtr, 0, zh ? kOptsZh : kOptsEn, zh ? "应用" : "Apply", dPtr);
+                item.current_value = crimson::Value(st.i);
+                break;
+            case 6:
+                item = crimson::Button(kPtr, tPtr, zh ? "执行" : "Run", dPtr);
+                break;
+            case 7:
+                if (st.s.empty()) { st.s = std::string("Sample_") + std::to_string(idx); }
+                item = crimson::Text(kPtr, tPtr, intern(st.s), 64, dPtr);
+                item.current_value = crimson::Value(intern(st.s));
+                break;
+            case 8:
+                if (st.s.empty()) { st.s = std::string("Note ") + std::to_string(idx) + "\nDetail line"; }
+                item = crimson::MultilineText(kPtr, tPtr, intern(st.s), 256, dPtr);
+                item.current_value = crimson::Value(intern(st.s));
+                break;
+            case 9:
+                if (st.s.empty()) { st.s = "2026-11-21"; }
+                item = crimson::Date(kPtr, tPtr, "2026-11-21", dPtr);
+                item.current_value = crimson::Value(intern(st.s));
+                break;
+            case 10:
+                if (st.s.empty()) { st.s = "12:30:00"; }
+                item = crimson::Time(kPtr, tPtr, "12:30:00", dPtr);
+                item.current_value = crimson::Value(intern(st.s));
+                break;
+            case 11:
+            default:
+                if (idx % 24 == 12) {
+                    if (st.s.empty()) { st.s = "Key:0+116"; st.c = { 249, 213, 152, 255 }; }
+                    item = crimson::Keybind(kPtr, tPtr, "Key:0+116", dPtr);
+                    item.current_value = crimson::Value(intern(st.s));
+                } else {
+                    if (st.s.empty()) {
+                        st.s = "init";
+                        st.c = {
+                            static_cast<uint8_t>(80 + (idx * 17) % 175),
+                            static_cast<uint8_t>(90 + (idx * 29) % 165),
+                            static_cast<uint8_t>(100 + (idx * 43) % 155),
+                            255
+                        };
+                    }
+                    item = crimson::Color(kPtr, tPtr, st.c, dPtr);
+                    item.current_value = crimson::Value(st.c);
+                }
+                break;
+        }
+        items.push_back(item);
+    }
+}
+
+int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabContent* out_content, void*) {
+    if (!tab_key || !out_content) return 0;
+    const bool zh = IsZhCn(lang_code);
+
+    static const char* kRouteStyles[] = { "Classic Gold", "Crimson Red", "Azure Blue" };
+    static const char* kPresetModes[] = { "Balanced", "Performance", "Minimal" };
+    static thread_local std::deque<std::string> s_pool;
+    static thread_local std::vector<CrimsonModSettingItem> s_items;
+    static thread_local std::vector<CrimsonModSection> s_sections;
+    s_pool.clear();
+    s_items.clear();
+    s_sections.clear();
+
+    auto intern = [&](std::string s) -> const char* {
+        s_pool.push_back(std::move(s));
+        return s_pool.back().c_str();
+    };
+
+    if (std::strcmp(tab_key, "tab_general") == 0) {
+        auto it0 = crimson::Toggle("General.Enabled", zh ? "启用路线覆盖层" : "Enable Route Overlay", true,
+                                   zh ? "在小地图与世界地图上显示导航指引。" : "Shows navigation guidance on the minimap and world map.");
+        it0.current_value = crimson::Value(g_route_enabled);
+        s_items.push_back(it0);
+
+        s_items.push_back(crimson::Button("General.ResetAll", zh ? "恢复默认" : "Reset Defaults", "Reset",
+                                          zh ? "将所有示例模组设置恢复为默认值。" : "Restores all sample mod settings to defaults."));
+
+        auto it2 = crimson::Number("General.Scale", zh ? "渲染缩放 (%)" : "Render Scale (%)", 100.0f, 50.0f, 200.0f, 5.0f, true, "%d%%",
+                                   zh ? "支持左右步进或直接输入数字。" : "Supports stepping or direct numeric input.");
+        it2.current_value = crimson::Value(g_scale_num);
+        s_items.push_back(it2);
+
+        auto it3 = crimson::EnumButton("General.Preset", "Preset Mode (Enum+Button)", 0, kPresetModes, "Run",
+                                       zh ? "枚举切换与快捷执行按钮示例。" : "Enum slider with inline action button.");
+        it3.current_value = crimson::Value(g_preset_mode);
+        s_items.push_back(it3);
+
+        auto it4 = crimson::Text("General.Label", zh ? "自定义标签 (单行文本)" : "Custom Label (Text)", "Crimson", 32,
+                                 zh ? "单行文本输入框示例（无边框无背景）。" : "Single-line borderless text input.");
+        it4.current_value = crimson::Value(g_label.c_str());
+        s_items.push_back(it4);
+
+        auto it5 = crimson::MultilineText("General.Notes", zh ? "备注 (多行文本)" : "Notes (Multiline)", "Line 1\nLine 2", 512,
+                                          zh ? "支持 Enter 换行、IME 与剪贴板的多行文本。" : "Multiline text input with IME & clipboard.");
+        it5.current_value = crimson::Value(g_notes.c_str());
+        s_items.push_back(it5);
+
+        auto it6 = crimson::Date("General.Date", zh ? "计划日期" : "Schedule Date", "2026-11-21",
+                                 zh ? "点击或左右调整年/月/日。" : "Adjust YYYY-MM-DD segments or edit directly.");
+        it6.current_value = crimson::Value(g_date.c_str());
+        s_items.push_back(it6);
+
+        auto it7 = crimson::Time("General.Time", zh ? "计划时间" : "Schedule Time", "11:30:00",
+                                 zh ? "点击或左右调整时/分/秒。" : "Adjust HH:MM:SS segments or edit directly.");
+        it7.current_value = crimson::Value(g_time.c_str());
+        s_items.push_back(it7);
+
+        auto it8 = crimson::Keybind("General.Hotkey", zh ? "切换覆盖层快捷键" : "Toggle Overlay Key", "Pad:65536+131072",
+                                    zh ? "支持组合键与手柄按键图标展示。" : "Keyboard/gamepad combo hotkey preview & capture.");
+        it8.current_value = crimson::Value(g_hotkey.c_str());
+        s_items.push_back(it8);
+
+        // 动态标题示例项
+        const std::string dynTitle = zh
+            ? ("动态状态标题 [覆盖层: " + std::string(g_route_enabled ? "开启" : "关闭") + " | 计数: " + std::to_string(g_dynamic_click_count) + "]")
+            : ("Dynamic Status Title [Overlay: " + std::string(g_route_enabled ? "ON" : "OFF") + " | Hits: " + std::to_string(g_dynamic_click_count) + "]");
+        s_items.push_back(crimson::Button(
+            "General.DynamicTitle",
+            intern(dynTitle),
+            zh ? "刷新标题" : "Refresh",
+            zh ? "点击此按钮或切换上方开关时，将通过 CrimsonModMenu_SetItemTitle 实时更新此项标题。"
+               : "Clicking this button or toggling above updates this title live via CrimsonModMenu_SetItemTitle."));
+
+        AppendFillerItems(s_items, s_pool, "General.Filler", "常规测试项", "General Filler", 90, zh);
+
+        s_sections.push_back({ "sec_core", zh ? "核心选项" : "Core Options", s_items.data(), 10 });
+        s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + 10, 45 });
+        s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90)" : "General Batch B (46-90)", s_items.data() + 55, 45 });
+    } else if (std::strcmp(tab_key, "tab_visuals") == 0) {
+        auto v0 = crimson::Slider("Visuals.Opacity", zh ? "路线透明度" : "Line Opacity", 0.85f, 0.1f, 1.0f, 0.05f, "%.2f",
+                                  zh ? "调整导航线的透明度 (0.1 - 1.0)。" : "Adjusts transparency of the rendered route line (0.1 - 1.0).");
+        v0.current_value = crimson::Value(g_route_opacity);
+        s_items.push_back(v0);
+
+        auto v1 = crimson::Dropdown("Visuals.Style", zh ? "颜色主题" : "Color Theme", 1, kRouteStyles,
+                                    zh ? "选择导航标记的主色调预设。" : "Selects the primary color preset for navigation markers.");
+        v1.current_value = crimson::Value(g_route_style);
+        s_items.push_back(v1);
+
+        auto v2 = crimson::Color("Visuals.Color", zh ? "路线颜色" : "Route Color", { 255, 210, 146, 255 },
+                                 zh ? "展开可调节 RGBA 通道与十六进制颜色。" : "Expands to R/G/B/A sliders and native Hex input.");
+        v2.current_value = crimson::Value(g_route_color);
+        s_items.push_back(v2);
+
+        AppendFillerItems(s_items, s_pool, "Visuals.Filler", "视觉测试项", "Visuals Filler", 100, zh);
+
+        s_sections.push_back({ "sec_appearance", zh ? "外观设置" : "Appearance", s_items.data(), 3 });
+        s_sections.push_back({ "sec_vis_filler_a", zh ? "着色与材质测试 (1-50)" : "Shader & Material Batch A", s_items.data() + 3, 50 });
+        s_sections.push_back({ "sec_vis_filler_b", zh ? "着色与材质测试 (51-100)" : "Shader & Material Batch B", s_items.data() + 53, 50 });
+    } else if (std::strcmp(tab_key, "tab_gameplay") == 0) {
+        AppendFillerItems(s_items, s_pool, "Gameplay.Filler", "战斗与操作项", "Gameplay Option", 105, zh);
+        s_sections.push_back({ "sec_gp_a", zh ? "战斗辅助 (1-55)" : "Combat Assist (1-55)", s_items.data(), 55 });
+        s_sections.push_back({ "sec_gp_b", zh ? "探索与交互 (56-105)" : "Exploration & Interaction (56-105)", s_items.data() + 55, 50 });
+    } else if (std::strcmp(tab_key, "tab_world") == 0) {
+        AppendFillerItems(s_items, s_pool, "World.Filler", "地图与导航项", "World & Nav Option", 105, zh);
+        s_sections.push_back({ "sec_world_a", zh ? "世界地图标记 (1-55)" : "World Map Markers (1-55)", s_items.data(), 55 });
+        s_sections.push_back({ "sec_world_b", zh ? "路径规划参数 (56-105)" : "Pathfinding Params (56-105)", s_items.data() + 55, 50 });
+    } else if (std::strcmp(tab_key, "tab_audio_perf") == 0) {
+        AppendFillerItems(s_items, s_pool, "AudioPerf.Filler", "性能与音频项", "Audio & Perf Option", 105, zh);
+        s_sections.push_back({ "sec_ap_a", zh ? "帧率与渲染管线 (1-55)" : "Framerate & Pipeline (1-55)", s_items.data(), 55 });
+        s_sections.push_back({ "sec_ap_b", zh ? "音效与反馈 (56-105)" : "Audio & Feedback (56-105)", s_items.data() + 55, 50 });
+    } else if (std::strcmp(tab_key, "tab_about") == 0) {
+        s_items.push_back(crimson::LongText("About.License", zh ? "MIT 许可证与压力测试说明" : "MIT License & Stress Test Info",
+                                            zh ? "示例导航模组 v1.0.0\n版权所有 (c) 2026 Crimson Team。\n本模组共注册 6 个页签、超过 500 个设置项，覆盖全部原生控件与动态标题刷新。"
+                                               : "Sample Navigation Mod v1.0.0\nCopyright (c) 2026 Crimson Team.\nRegisters 6 tabs and 500+ settings covering all controls and dynamic title updates."));
+        AppendFillerItems(s_items, s_pool, "About.Filler", "诊断与统计项", "Diagnostic Item", 20, zh);
+        s_sections.push_back({ "sec_about", zh ? "关于" : "About", s_items.data(), 1 });
+        s_sections.push_back({ "sec_about_diag", zh ? "扩展信息" : "Extended Info", s_items.data() + 1, 20 });
+    } else {
+        return 0;
+    }
+
+    out_content->sections = s_sections.data();
+    out_content->section_count = static_cast<uint32_t>(s_sections.size());
+    return 1;
+}
+
+void UpdateDynamicTitle() {
+    const std::string title = "Dynamic Status Title [Overlay: " + std::string(g_route_enabled ? "ON" : "OFF") +
+                              " | Hits: " + std::to_string(g_dynamic_click_count) + "]";
+    crimson::SetItemTitle("sample_nav_mod", "tab_general", "General.DynamicTitle", title.c_str());
+}
+
+void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingValue* new_value, void*) {
+    if (!key || !new_value) return;
+    if (std::strcmp(key, "General.Enabled") == 0 && new_value->type == CRIMSON_VALUE_BOOL) {
+        g_route_enabled = (new_value->bool_val != 0);
+        UpdateDynamicTitle();
+    } else if (std::strcmp(key, "General.Scale") == 0 && new_value->type == CRIMSON_VALUE_INT) {
+        g_scale_num = new_value->int_val;
+    } else if (std::strcmp(key, "General.Preset") == 0 && new_value->type == CRIMSON_VALUE_INT) {
+        g_preset_mode = new_value->int_val;
+    } else if (std::strcmp(key, "General.Label") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        g_label = new_value->str_val ? new_value->str_val : "";
+    } else if (std::strcmp(key, "General.Notes") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        g_notes = new_value->str_val ? new_value->str_val : "";
+    } else if (std::strcmp(key, "General.Date") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        g_date = new_value->str_val ? new_value->str_val : "";
+    } else if (std::strcmp(key, "General.Time") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        g_time = new_value->str_val ? new_value->str_val : "";
+    } else if (std::strcmp(key, "General.Hotkey") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        g_hotkey = new_value->str_val ? new_value->str_val : "";
+    } else if (std::strcmp(key, "Visuals.Opacity") == 0 && new_value->type == CRIMSON_VALUE_FLOAT) {
+        g_route_opacity = new_value->float_val;
+    } else if (std::strcmp(key, "Visuals.Style") == 0 && new_value->type == CRIMSON_VALUE_INT) {
+        g_route_style = new_value->int_val;
+    } else if (std::strcmp(key, "Visuals.Color") == 0 && new_value->type == CRIMSON_VALUE_COLOR) {
+        g_route_color = new_value->color_val;
+    } else {
+        auto& st = g_filler_states[key];
+        st.s = "init";
+        if (new_value->type == CRIMSON_VALUE_BOOL) st.b = (new_value->bool_val != 0);
+        else if (new_value->type == CRIMSON_VALUE_INT) st.i = new_value->int_val;
+        else if (new_value->type == CRIMSON_VALUE_FLOAT) st.f = new_value->float_val;
+        else if (new_value->type == CRIMSON_VALUE_STRING) st.s = new_value->str_val ? new_value->str_val : "";
+        else if (new_value->type == CRIMSON_VALUE_COLOR) st.c = new_value->color_val;
+    }
+}
+
+void SampleOnButtonClicked(const char*, const char* key, void*) {
+    if (!key) return;
+    if (std::strcmp(key, "General.ResetAll") == 0) {
+        ++g_reset_clicked_count;
+    } else if (std::strcmp(key, "General.DynamicTitle") == 0) {
+        ++g_dynamic_click_count;
+        UpdateDynamicTitle();
+    }
+}
+
+void SampleRegisteredButtonCb(const char*, const char*, void*) {
+    ++g_button_handler_count;
+}
+
+void SampleRegisteredActivatedCb(const char*, const char*, const char*, void*) {
+    ++g_activated_handler_count;
+}
+
+void SampleResetDefaults(const char* tab_key, void*) {
+    if (!tab_key || std::strcmp(tab_key, "tab_general") == 0) {
+        g_route_enabled = true;
+        g_scale_num = 100;
+        g_preset_mode = 0;
+        g_label = "Crimson";
+        g_notes = "Line 1\nLine 2";
+        g_date = "2026-11-21";
+        g_time = "11:30:00";
+        g_hotkey = "Pad:196608";
+    }
+    if (!tab_key || std::strcmp(tab_key, "tab_visuals") == 0) {
+        g_route_opacity = 0.85f;
+        g_route_style = 1;
+        g_route_color = { 255, 210, 146, 255 };
+    }
+}
+
+void SampleSaveSettings(void*) {
+    ++g_save_called_count;
+}
+
+HANDLE g_stop_event = nullptr;
+HANDLE g_reg_thread = nullptr;
+
+DWORD WINAPI RegisterWorker(void*) {
+    CrimsonModRegistration reg{};
+    reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.mod_id = "sample_nav_mod";
+    reg.fallback_name = "Sample Navigation Mod";
+    reg.mod_version = "1.0.0";
+    reg.mod_author = "Crimson Team";
+    reg.has_homepage = 1;
+    reg.get_mod_info = &SampleGetModInfo;
+    reg.get_tabs = &SampleGetTabs;
+    reg.get_tab_content = &SampleGetTabContent;
+    reg.get_homepage = &SampleGetHomepage;
+    reg.on_setting_changed = &SampleOnSettingChanged;
+    reg.on_button_clicked = &SampleOnButtonClicked;
+    reg.reset_defaults = &SampleResetDefaults;
+    reg.save_settings = &SampleSaveSettings;
+
+    for (int i = 0; i < 100; ++i) {
+        if (crimson::Register(&reg)) {
+            crimson::RegisterButton("sample_nav_mod", "General.ResetAll", &SampleRegisteredButtonCb);
+            crimson::RegisterItemActivated("sample_nav_mod", "General.Enabled", &SampleRegisteredActivatedCb);
+            return 0;
+        }
+        if (WaitForSingleObject(g_stop_event, 100) != WAIT_TIMEOUT) return 0;
+    }
+    return 0;
+}
+
+} // namespace
+
+extern "C" {
+
+__declspec(dllexport) int SampleMod_GetLastState(bool* out_enabled, float* out_opacity, int* out_style, int* out_reset_count) {
+    if (out_enabled) *out_enabled = g_route_enabled;
+    if (out_opacity) *out_opacity = g_route_opacity;
+    if (out_style) *out_style = g_route_style;
+    if (out_reset_count) *out_reset_count = g_reset_clicked_count;
+    return g_save_called_count;
+}
+
+__declspec(dllexport) void SampleMod_GetExtraCounts(int* out_btn_handler, int* out_act_handler) {
+    if (out_btn_handler) *out_btn_handler = g_button_handler_count;
+    if (out_act_handler) *out_act_handler = g_activated_handler_count;
+}
+
+} // extern "C"
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(module);
+        g_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (g_stop_event) {
+            g_reg_thread = CreateThread(nullptr, 0, RegisterWorker, nullptr, 0, nullptr);
+        }
+    } else if (reason == DLL_PROCESS_DETACH && !reserved) {
+        if (g_stop_event) SetEvent(g_stop_event);
+        if (g_reg_thread) {
+            WaitForSingleObject(g_reg_thread, 2000);
+            CloseHandle(g_reg_thread);
+        }
+        if (g_stop_event) CloseHandle(g_stop_event);
+        crimson::Unregister("sample_nav_mod");
+    }
+    return TRUE;
+}

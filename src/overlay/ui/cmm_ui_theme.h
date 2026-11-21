@@ -1,0 +1,245 @@
+#pragma once
+
+#include <d2d1_1.h>
+#include <dwrite.h>
+#include <windows.h>
+
+#include <cmath>
+#include <string>
+
+namespace cmm::ui {
+
+// 视口响应式缩放度量（对齐 gamecommon.css .ui-view-max-size-21-9 + 顶/底锚定）
+struct ViewportMetrics {
+    float screenW = 1920.0f;
+    float screenH = 1080.0f;
+    float scale   = 1.0f;
+    float viewW   = 1920.0f; // 逻辑宽度（21:9 上限 2520px）
+    float viewH   = 1080.0f; // 逻辑高度（16:10 为 1200px，不留上下黑边）
+    float originX = 0.0f;    // 物理像素水平居中偏移
+    float originY = 0.0f;    // 物理像素垂直偏移（恒为 0，顶底紧贴屏幕）
+
+    float ListTop() const noexcept     { return 140.0f; }
+    float ListBottom() const noexcept  { return std::floor(viewH - 140.0f); }
+    float ListHeight() const noexcept  { return std::max(240.0f, ListBottom() - ListTop()); }
+    float DescLeft() const noexcept    { return std::floor(viewW - 120.0f - 455.0f); }
+    float DecoVerX() const noexcept    { return std::floor(viewW - 100.0f); }
+    float DecoVerH() const noexcept    { return std::max(240.0f, viewH - 300.0f); }
+    float DecoHorY() const noexcept    { return std::floor(viewH - 130.0f); }
+    float DecoHorRight() const noexcept{ return std::floor(viewW - 110.0f); }
+    float KeyguideY() const noexcept   { return std::floor(viewH - 86.0f); }
+    float KeyguideRight() const noexcept { return std::floor(viewW - 87.0f); }
+    float BottomFadeTop() const noexcept { return std::floor(viewH - 145.0f); }
+
+    // 逻辑坐标 <-> 客户区物理像素坐标转换（用于鼠标命中与 IME 候选窗定位）
+    float ScreenToVirtualX(float sx) const noexcept { return (sx - originX) / scale; }
+    float ScreenToVirtualY(float sy) const noexcept { return (sy - originY) / scale; }
+    int   VirtualToClientX(float vx) const noexcept { return static_cast<int>(std::lround(vx * scale + originX)); }
+    int   VirtualToClientY(float vy) const noexcept { return static_cast<int>(std::lround(vy * scale + originY)); }
+};
+
+inline ViewportMetrics ComputeViewportMetrics(float screenW, float screenH) noexcept {
+    ViewportMetrics m{};
+    m.screenW = std::max(1.0f, screenW);
+    m.screenH = std::max(1.0f, screenH);
+    m.scale = std::min(m.screenW / 1920.0f, m.screenH / 1080.0f);
+    if (m.scale < 0.25f) m.scale = 0.25f;
+    m.viewW = std::min(m.screenW / m.scale, 2520.0f);
+    m.viewH = m.screenH / m.scale;
+    m.originX = std::floor((m.screenW - m.viewW * m.scale) * 0.5f);
+    m.originY = 0.0f;
+    return m;
+}
+
+// 游戏原生 SettingsView / Tabbar / Selection / CdCommon / Gauge 固定尺寸常量
+namespace Layout {
+    constexpr float kDesignW         = 1920.0f;
+    constexpr float kDesignH         = 1080.0f;
+
+    // 顶部二级页签栏（Tabbar.SubDepthMenuList: top:78px, left:50px）
+    constexpr float kTabbarLeft      = 50.0f;
+    constexpr float kTabbarTop       = 78.0f;
+    constexpr float kTabbarHeight    = 40.0f;
+    constexpr float kTabKeyguideSize = 34.0f;
+    constexpr float kTabMinWidth     = 148.0f;
+    constexpr float kTabMaxWidth     = 240.0f;
+    constexpr float kTabLineY        = 126.0f;
+
+    // 左侧设置列表（.setting-container left:100px width:1000px）
+    constexpr float kListLeft        = 100.0f;
+    constexpr float kListTop         = 140.0f;
+    constexpr float kListWidth       = 1000.0f;
+
+    // 设置行尺寸（.setting-*-item-wrap height:53px, margin: 2px 0）
+    constexpr float kRowHeight       = 53.0f;
+    constexpr float kMultilineRowH   = 118.0f;
+    constexpr float kRowGap          = 4.0f;
+    constexpr float kControlColW     = 400.0f;
+    constexpr float kArrowW          = 24.0f;
+    constexpr float kArrowH          = 33.0f;
+    constexpr float kArrowMargin     = 30.0f;
+    constexpr float kGaugeWidth      = 150.0f;
+    constexpr float kGaugeHeight     = 5.0f;   // gauge.css: .common-gauge-bar-wrap height: 5px
+
+    // 右侧说明区（.setting-desc-wrap width:455px）
+    constexpr float kDescTop         = 140.0f;
+    constexpr float kDescWidth       = 455.0f;
+    constexpr float kDecoVerTop      = 127.0f;
+    constexpr float kDecoHorWidth    = 500.0f;
+
+    // 底部按键提示栏（.keyguide-horizontal-section）
+    constexpr float kKeyguideBarH    = 40.0f;
+    constexpr float kKeyguideIconH   = 34.0f;
+} // namespace Layout
+
+// 游戏原生配色与预创建 D2D/DWrite 主题资源（零逐帧分配）
+class UiTheme {
+public:
+    UiTheme() = default;
+    ~UiTheme() { Release(); }
+
+    UiTheme(const UiTheme&) = delete;
+    UiTheme& operator=(const UiTheme&) = delete;
+
+    void EnsureResources(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFactory,
+                         HMODULE selfModule, const std::string& langCode);
+    void Release();
+
+    void DrawTextShadowed(ID2D1RenderTarget* dc, const std::wstring& text,
+                          IDWriteTextFormat* fmt, const D2D1_RECT_F& rect, ID2D1Brush* fg) const;
+
+    void DrawTextStroked(ID2D1RenderTarget* dc, const std::wstring& text,
+                         IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
+                         ID2D1Brush* fg, bool shadow3) const;
+
+    float MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt, float maxWidth = 1000.0f) const;
+
+    void DrawHorizontalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
+                                float height, const D2D1_COLOR_F& centerColor) const;
+    void DrawVerticalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
+                              float height, const D2D1_COLOR_F& topColor) const;
+
+    // 画刷访问器
+    ID2D1SolidColorBrush* Gold() const noexcept          { return m_goldBrush; }        // #f9d598
+    ID2D1SolidColorBrush* Yellow() const noexcept        { return m_yellowBrush; }      // #ffd292
+    ID2D1SolidColorBrush* TabUnderline() const noexcept  { return m_tabUnderlineBrush; }// #ffd871
+    ID2D1SolidColorBrush* Beige() const noexcept         { return m_beigeBrush; }       // #ffe7c2
+    ID2D1SolidColorBrush* GoldDim() const noexcept       { return m_goldDimBrush; }     // #f9d598 @ 45%
+    ID2D1SolidColorBrush* FocusWash() const noexcept     { return m_focusWashBrush; }   // #f9d598 @ 10%
+    ID2D1SolidColorBrush* White() const noexcept         { return m_whiteBrush; }       // #f6f0f0
+    ID2D1SolidColorBrush* WhiteSoft() const noexcept     { return m_whiteSoftBrush; }   // #f6f0f0 @ 68%
+    ID2D1SolidColorBrush* PureWhite() const noexcept     { return m_pureWhiteBrush; }   // #ffffff
+    ID2D1SolidColorBrush* Shadow() const noexcept        { return m_shadowBrush; }      // #181818 核心阴影
+    ID2D1SolidColorBrush* ShadowSoft() const noexcept    { return m_shadowSoftBrush; }  // #181818 1px 柔边光晕
+    ID2D1SolidColorBrush* Stroke() const noexcept        { return m_strokeBrush; }      // #000000 @ 45%
+    ID2D1SolidColorBrush* TextDim() const noexcept       { return m_textDimBrush; }     // #acacac
+    ID2D1SolidColorBrush* DotGray() const noexcept       { return m_dotGrayBrush; }     // #9e9e9e
+    ID2D1SolidColorBrush* Disabled() const noexcept      { return m_disabledBrush; }    // #515151
+    ID2D1SolidColorBrush* Backdrop() const noexcept      { return m_backdropBrush; }    // #171717 @ 80%
+    ID2D1SolidColorBrush* SlotBg() const noexcept        { return m_slotBgBrush; }      // #252423 @ 65%
+    ID2D1SolidColorBrush* TrackBg() const noexcept       { return m_trackBgBrush; }     // #1c1b1a @ 88%
+    ID2D1SolidColorBrush* DecoLine() const noexcept      { return m_decoLineBrush; }    // #f6f0f0 @ 24%
+    ID2D1SolidColorBrush* ScrollTrack() const noexcept   { return m_scrollTrackBrush; } // rgba(229,210,201,0.2)
+    ID2D1SolidColorBrush* GaugeBorder() const noexcept   { return m_gaugeBorderBrush; } // #6c6c6c (gauge.css)
+    ID2D1SolidColorBrush* GaugeFill() const noexcept     { return m_gaugeFillBrush; }   // #f3f0e1 (gauge.css)
+    ID2D1SolidColorBrush* GaugeBack() const noexcept     { return m_gaugeBackBrush; }   // #101010
+    ID2D1SolidColorBrush* EditBg() const noexcept        { return m_editBgBrush; }      // #353535 (cdcommon.css)
+    ID2D1SolidColorBrush* EditBorder() const noexcept    { return m_editBorderBrush; }  // #535353 (cdcommon.css)
+    ID2D1SolidColorBrush* EditText() const noexcept      { return m_editTextBrush; }    // #c8c8c8 (cdcommon.css)
+    ID2D1SolidColorBrush* EditSelection() const noexcept { return m_editSelBrush; }     // #f19408 @ 35%
+    ID2D1SolidColorBrush* Orange() const noexcept        { return m_orangeBrush; }      // #f19408 (cdcommon.css)
+    ID2D1SolidColorBrush* DimOverlay() const noexcept    { return m_dimOverlayBrush; }  // #171717 @ 65%
+    ID2D1SolidColorBrush* Swatch() const noexcept        { return m_swatchBrush; }
+    ID2D1SolidColorBrush* BorderDark() const noexcept    { return m_borderDarkBrush; }   // 聚焦边框暗金颗粒
+    ID2D1SolidColorBrush* BorderBright() const noexcept  { return m_borderBrightBrush; } // 聚焦边框亮金高光颗粒
+    ID2D1SolidColorBrush* FocusInk() const noexcept      { return m_focusInkBrush; }     // #eed6a6 聚焦水墨光晕
+    ID2D1SolidColorBrush* HoverDiagTint() const noexcept { return m_hoverDiagTintBrush; }// #f1e9da 悬停斜纹着色
+    ID2D1SolidColorBrush* PureBlack() const noexcept     { return m_pureBlackBrush; }    // #000000 分页点外框
+    ID2D1LinearGradientBrush* BottomFadeBrush(float bottomY) const noexcept;
+    ID2D1LinearGradientBrush* RowDiagMaskBrush() const noexcept { return m_rowDiagMaskBrush; }
+    ID2D1LinearGradientBrush* FocusInkMaskBrush() const noexcept { return m_focusInkMaskBrush; }
+
+    // 文本格式访问器
+    IDWriteFactory*    DWriteFactory() const noexcept      { return m_dwriteFactory; }
+    IDWriteTextFormat* FormatTab() const noexcept          { return m_formatTab; }
+    IDWriteTextFormat* FormatSection() const noexcept      { return m_formatSection; }
+    IDWriteTextFormat* FormatItem() const noexcept         { return m_formatItem; }
+    IDWriteTextFormat* FormatValue() const noexcept        { return m_formatValue; }
+    IDWriteTextFormat* FormatValueLeft() const noexcept    { return m_formatValueLeft; }
+    IDWriteTextFormat* FormatDescTitle() const noexcept    { return m_formatDescTitle; }
+    IDWriteTextFormat* FormatDescBody() const noexcept     { return m_formatDescBody; }
+    IDWriteTextFormat* FormatSmall() const noexcept        { return m_formatSmall; }
+    IDWriteTextFormat* FormatVersion() const noexcept      { return m_formatVersion; }
+    IDWriteTextFormat* FormatKeyguide() const noexcept     { return m_formatKeyguide; }
+    IDWriteTextFormat* FormatEdit() const noexcept         { return m_formatEdit; }
+    IDWriteTextFormat* FormatEditMultiline() const noexcept{ return m_formatEditMultiline; }
+
+private:
+    void CreateBrushes(ID2D1RenderTarget* dc);
+    void ReleaseBrushes();
+    void CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string& langCode);
+    void ReleaseTextFormats();
+
+    ID2D1RenderTarget*      m_dc = nullptr;
+    IDWriteFactory*         m_dwriteFactory = nullptr;
+    IDWriteRenderingParams* m_textRenderingParams = nullptr;
+
+    ID2D1SolidColorBrush* m_goldBrush = nullptr;
+    ID2D1SolidColorBrush* m_yellowBrush = nullptr;
+    ID2D1SolidColorBrush* m_tabUnderlineBrush = nullptr;
+    ID2D1SolidColorBrush* m_beigeBrush = nullptr;
+    ID2D1SolidColorBrush* m_goldDimBrush = nullptr;
+    ID2D1SolidColorBrush* m_focusWashBrush = nullptr;
+    ID2D1SolidColorBrush* m_whiteBrush = nullptr;
+    ID2D1SolidColorBrush* m_whiteSoftBrush = nullptr;
+    ID2D1SolidColorBrush* m_pureWhiteBrush = nullptr;
+    ID2D1SolidColorBrush* m_shadowBrush = nullptr;
+    ID2D1SolidColorBrush* m_shadowSoftBrush = nullptr;
+    ID2D1SolidColorBrush* m_strokeBrush = nullptr;
+    ID2D1SolidColorBrush* m_textDimBrush = nullptr;
+    ID2D1SolidColorBrush* m_dotGrayBrush = nullptr;
+    ID2D1SolidColorBrush* m_disabledBrush = nullptr;
+    ID2D1SolidColorBrush* m_backdropBrush = nullptr;
+    ID2D1SolidColorBrush* m_slotBgBrush = nullptr;
+    ID2D1SolidColorBrush* m_trackBgBrush = nullptr;
+    ID2D1SolidColorBrush* m_decoLineBrush = nullptr;
+    ID2D1SolidColorBrush* m_scrollTrackBrush = nullptr;
+    ID2D1SolidColorBrush* m_gaugeBorderBrush = nullptr;
+    ID2D1SolidColorBrush* m_gaugeFillBrush = nullptr;
+    ID2D1SolidColorBrush* m_gaugeBackBrush = nullptr;
+    ID2D1SolidColorBrush* m_editBgBrush = nullptr;
+    ID2D1SolidColorBrush* m_editBorderBrush = nullptr;
+    ID2D1SolidColorBrush* m_editTextBrush = nullptr;
+    ID2D1SolidColorBrush* m_editSelBrush = nullptr;
+    ID2D1SolidColorBrush* m_orangeBrush = nullptr;
+    ID2D1SolidColorBrush* m_dimOverlayBrush = nullptr;
+    ID2D1SolidColorBrush* m_swatchBrush = nullptr;
+    ID2D1SolidColorBrush* m_borderDarkBrush = nullptr;
+    ID2D1SolidColorBrush* m_borderBrightBrush = nullptr;
+    ID2D1SolidColorBrush* m_focusInkBrush = nullptr;
+    ID2D1SolidColorBrush* m_hoverDiagTintBrush = nullptr;
+    ID2D1SolidColorBrush* m_pureBlackBrush = nullptr;
+
+    ID2D1LinearGradientBrush* m_bottomFadeBrush = nullptr;
+    ID2D1LinearGradientBrush* m_rowDiagMaskBrush = nullptr;
+    ID2D1LinearGradientBrush* m_focusInkMaskBrush = nullptr;
+
+    IDWriteTextFormat*    m_formatTab = nullptr;
+    IDWriteTextFormat*    m_formatSection = nullptr;
+    IDWriteTextFormat*    m_formatItem = nullptr;
+    IDWriteTextFormat*    m_formatValue = nullptr;
+    IDWriteTextFormat*    m_formatValueLeft = nullptr;
+    IDWriteTextFormat*    m_formatDescTitle = nullptr;
+    IDWriteTextFormat*    m_formatDescBody = nullptr;
+    IDWriteTextFormat*    m_formatSmall = nullptr;
+    IDWriteTextFormat*    m_formatVersion = nullptr;
+    IDWriteTextFormat*    m_formatKeyguide = nullptr;
+    IDWriteTextFormat*    m_formatEdit = nullptr;
+    IDWriteTextFormat*    m_formatEditMultiline = nullptr;
+
+    std::string           m_lastLangCode;
+    std::wstring          m_currentFontFamily;
+    IDWriteFontCollection* m_lastFontCollection = nullptr;
+};
+
+} // namespace cmm::ui
