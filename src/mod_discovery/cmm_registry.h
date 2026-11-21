@@ -404,6 +404,9 @@ public:
     // 立即刷新模组列表
     // Immediately refresh the mod list
     void RefreshModList();
+    // 实时彻底更新设置项的完整数据（类型、值、约束、标题、说明、可见性与只读态等）
+    // Thoroughly update a setting item's complete data at runtime (type, value, constraints, title, description, visibility, etc.)
+    bool UpdateItem(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonModSettingItem& new_item);
     // 实时修改设置项标题
     // Update a setting item's title at runtime
     bool SetItemTitle(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const std::string& new_title);

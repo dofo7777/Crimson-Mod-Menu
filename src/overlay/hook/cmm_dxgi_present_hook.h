@@ -74,6 +74,13 @@ public:
     // Bitmask of hooked swap-chain methods (diagnostics)
     std::uint32_t GetSwapChainHookMask() const noexcept;
 
+    // 获取当前色彩模式：0=SDR, 1=scRGB (FP16), 2=HDR10_PQ (10-bit)
+    // Get current color mode: 0=SDR, 1=scRGB (FP16), 2=HDR10_PQ (10-bit)
+    int GetColorMode() const noexcept;
+    // 获取 HDR 参考白电平亮度（nits）
+    // Get HDR reference paper white luminance (in nits)
+    float GetPaperWhiteNits() const noexcept;
+
 private:
     DxgiPresentHookEngine() = default;
     ~DxgiPresentHookEngine() { Stop(); }

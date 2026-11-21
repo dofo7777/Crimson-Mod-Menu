@@ -303,6 +303,42 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(std::strcmp(queryItems[0].item_key, "General.Enabled") == 0);
     CMM_EXPECT(queryItems[0].is_focused == 1);
 
+    // 5. 测试选项彻底修改（UpdateItem）功能
+    // 5. Test thorough item update (UpdateItem) capability
+    // 点击 General.TransformItem (item 14) 触发变形为滑块
+    // Click General.TransformItem (item 14) to transform into a slider
+    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 14, 0));
+    auto snap = registry.GetModsSnapshot();
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].control_type == CRIMSON_CONTROL_SLIDER);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].min_value == 0.0f);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].max_value == 100.0f);
+
+    // 再次点击 General.TransformItem 变形为下拉框
+    // Click General.TransformItem again to transform into a dropdown
+    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 14, 0));
+    snap = registry.GetModsSnapshot();
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].control_type == CRIMSON_CONTROL_DROPDOWN);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].options.size() == 3);
+
+    // 直接通过 C API CrimsonModMenu_UpdateItem 彻底变更为颜色选择器
+    // Thoroughly update to a color picker directly via the C API CrimsonModMenu_UpdateItem
+    CrimsonModSettingItem colorItem{};
+    colorItem.key = "General.DynamicItem";
+    colorItem.title = "已变更为颜色项";
+    colorItem.description = "通过 C API 全量更新";
+    colorItem.control_type = CRIMSON_CONTROL_COLOR;
+    colorItem.current_value.type = CRIMSON_VALUE_COLOR;
+    colorItem.current_value.color_val = { 255, 128, 64, 255 };
+    CMM_EXPECT(CrimsonModMenu_UpdateItem("sample_nav_mod", "tab_general", "General.DynamicItem", &colorItem) == 1);
+    snap = registry.GetModsSnapshot();
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].control_type == CRIMSON_CONTROL_COLOR);
+    CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].current_value.color_val.r == 255);
+
+    // 校验文本绘制接口在非法/空参数时的安全返回
+    // Verify text drawing APIs return safely on invalid/null arguments
+    CMM_EXPECT(CrimsonModMenu_DrawTextUtf8(nullptr, "test", 0, 0, 100, 20, 18.0f, nullptr, 0) == 0);
+    CMM_EXPECT(CrimsonModMenu_DrawTextWide(nullptr, L"test", 0, 0, 100, 20, 18.0f, nullptr, 0) == 0);
+
     FreeLibrary(sample_mod);
     CMM_EXPECT(cmm::ModRegistry::Instance().GetModCount() == 0);
     std::printf("[PASS] TestModDiscoveryUiAndCallbacks\n");
@@ -868,6 +904,29 @@ int TestReproGameFontRenderFrame() {
         std::snprintf(dumpPath, sizeof(dumpPath), "%s\\cmm_frame_visuals.png", dumpDir.string().c_str());
         DumpDibAsPng(dumpPath, bits, 1920, 1200);
     }
+
+    // 验证叠加层与宿主原生文字绘制接口在真实 D2D 渲染目标上的渲染
+    // Verify overlay and host-exported native text drawing APIs on a real D2D render target
+    dcRt->BeginDraw();
+    CrimsonColorRGBA goldText{ static_cast<uint8_t>(237), static_cast<uint8_t>(201), static_cast<uint8_t>(125), static_cast<uint8_t>(255) };
+    const int utf8Ok = CrimsonModMenu_DrawTextUtf8(dcRt, "Overlay Text Render Test", 100.0f, 100.0f, 400.0f, 30.0f, 18.0f, &goldText, 1);
+    const int wideOk = CrimsonModMenu_DrawTextWide(dcRt, L"宽字符叠加层文字测试 (带原生 2px 阴影)", 100.0f, 140.0f, 400.0f, 30.0f, 18.0f, &goldText, 1);
+    dcRt->EndDraw();
+    CMM_EXPECT(utf8Ok == 1);
+    CMM_EXPECT(wideOk == 1);
+
+    // 验证第三方模组通过叠加层绘制包含图元、文字与 HDR 信息的完整 HUD
+    // Verify third-party mod rendering full HUD containing primitives, text and HDR info via overlay
+    CrimsonOverlayRenderContext octx{};
+    octx.d2d1_render_target = dcRt;
+    octx.dwrite_factory = dwriteFactory;
+    octx.width = 1920.0f;
+    octx.height = 1200.0f;
+    octx.hdr_mode = 2; // HDR10 PQ
+    octx.paper_white_nits = 400.0f;
+    dcRt->BeginDraw();
+    cmm::ModRegistry::Instance().RenderOverlayLayers(octx);
+    dcRt->EndDraw();
 
     renderer.Release();
     dcRt->Release();

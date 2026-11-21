@@ -105,6 +105,13 @@ bool Overlay::Start(HMODULE selfModule) {
         oCtx.width = width;
         oCtx.height = height;
         oCtx.menu_open = IsOpen() ? 1 : 0;
+        oCtx.hdr_mode = hook::DxgiPresentHookEngine::Instance().GetColorMode();
+        oCtx.paper_white_nits = hook::DxgiPresentHookEngine::Instance().GetPaperWhiteNits();
+        const std::string lang = I18nManager::Instance().GetActiveLanguage();
+        oCtx.font_collection = FontLoader::Instance().GetFontCollection();
+        static std::wstring s_cachedFontFamily;
+        s_cachedFontFamily = FontLoader::Instance().ResolveFontFamilyForLanguage(lang);
+        oCtx.font_family_name = s_cachedFontFamily.c_str();
         ModRegistry::Instance().RenderOverlayLayers(oCtx);
 
         // 若菜单处于打开状态，在最上层绘制模组菜单 UI

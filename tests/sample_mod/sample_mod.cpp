@@ -2,6 +2,10 @@
 // Sample navigation mod DLL: demo mod exercising 6 tabs, 500+ filler settings, all control types and dynamic title updates
 #include "crimson_mod_menu.hpp"
 
+#include <d2d1.h>
+#include <d2d1helper.h>
+
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <string>
@@ -31,6 +35,7 @@ int g_save_called_count = 0;
 int g_button_handler_count = 0;
 int g_activated_handler_count = 0;
 int g_dynamic_click_count = 0;
+int g_transform_click_count = 0;
 CrimsonColorRGBA g_route_color = { 255, 210, 146, 255 };
 
 // 新生命周期回调计数器（全量保存快照、自绘行、第三层自绘页面与叠加层）
@@ -351,13 +356,31 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
                                             zh ? "本条目高度由模组决定，内容完全由模组自绘。"
                                                : "Height determined by mod, contents fully custom-rendered."));
 
+        // 可变形动态设置项测试（初始为开关）
+        // Thoroughly transformable dynamic setting item demo (toggle initially)
+        auto dynItem = crimson::Toggle("General.DynamicItem",
+                                       zh ? "动态可变选项 (当前: 开关)" : "Dynamic Item (Current: Toggle)",
+                                       true,
+                                       zh ? "点击下方按钮将调用 UpdateItem 彻底修改为滑块或下拉框。"
+                                          : "Clicking the button below will thoroughly transform this via UpdateItem.");
+        dynItem.current_value = crimson::Value(true);
+        s_items.push_back(dynItem);
+
+        // 触发彻底变形更新的按钮
+        // Button triggering thorough item update
+        s_items.push_back(crimson::Button("General.TransformItem",
+                                          zh ? "彻底修改选项数据" : "Thoroughly Transform Item",
+                                          zh ? "变形" : "Transform",
+                                          zh ? "调用 CrimsonModMenu_UpdateItem 实时修改类型、值、约束与标题等全量数据。"
+                                             : "Calls CrimsonModMenu_UpdateItem live to modify type, value, constraints, title, etc."));
+
         AppendFillerItems(s_items, s_pool, "General.Filler", "常规测试项", "General Filler", 90, zh);
 
-        // 切分为 3 个分区：13 个核心项加两批填充项（分区指针指向 s_items 内部）
-        // Split into 3 sections: 13 core items plus two filler batches (section pointers point into s_items)
-        s_sections.push_back({ "sec_core", zh ? "核心选项" : "Core Options", s_items.data(), 13 });
-        s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + 13, 45 });
-        s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90)" : "General Batch B (46-90)", s_items.data() + 58, 45 });
+        // 切分为 3 个分区：15 个核心项加两批填充项（分区指针指向 s_items 内部）
+        // Split into 3 sections: 15 core items plus two filler batches (section pointers point into s_items)
+        s_sections.push_back({ "sec_core", zh ? "核心选项" : "Core Options", s_items.data(), 15 });
+        s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + 15, 45 });
+        s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90)" : "General Batch B (46-90)", s_items.data() + 60, 45 });
     // 视觉页签：透明度、颜色主题与自定义颜色
     // Visuals tab: opacity, color theme and custom color
     } else if (std::strcmp(tab_key, "tab_visuals") == 0) {
@@ -516,14 +539,57 @@ void SampleCustomPageExit(const char*, void*) {
     ++g_custom_page_exit_count;
 }
 
-// 游戏画面叠加层绘制回调
-// Game screen overlay render callback
-void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext*, void*) {
+// 游戏画面叠加层绘制回调：演示 Direct2D 原生图元绘制、游戏字体渲染与 HDR 颜色模式适配
+// Game screen overlay render callback: demonstrates Direct2D primitive drawing, game font text and HDR color mode adaptation
+void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext* ctx, void*) {
     ++g_overlay_render_count;
+    if (!ctx || !ctx->d2d1_render_target || !g_route_enabled) return;
+
+    auto dc = static_cast<ID2D1RenderTarget*>(ctx->d2d1_render_target);
+
+    // [GameCSS] itemlist.css:40 .list-item-hover-bg 半透明底板与金边
+    // [GameCSS] itemlist.css:40 .list-item-hover-bg semi-transparent backplate with gold border
+    ID2D1SolidColorBrush* bgBrush = nullptr;
+    ID2D1SolidColorBrush* borderBrush = nullptr;
+    if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0x0c0b0a, 0.85f), &bgBrush)) && bgBrush &&
+        SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0xcba872, 0.90f), &borderBrush)) && borderBrush) {
+
+        D2D1_ROUNDED_RECT cardRect{ D2D1::RectF(50.0f, 50.0f, 440.0f, 180.0f), 4.0f, 4.0f };
+        dc->FillRoundedRectangle(cardRect, bgBrush);
+        dc->DrawRoundedRectangle(cardRect, borderBrush, 1.5f);
+
+        // 使用宿主导出的原生文字函数在叠加层上绘制文字（带原生 2px 阴影）
+        // Render text on the overlay using host-exported native text functions (with native 2px shadow)
+        CrimsonColorRGBA gold{ 237, 201, 125, 255 };
+        CrimsonColorRGBA white{ 242, 242, 242, 255 };
+        CrimsonColorRGBA green{ 115, 217, 115, 255 };
+
+        crimson::DrawText(ctx->d2d1_render_target, "[Sample Nav Mod] Route Overlay Active", 65.0f, 60.0f, 360.0f, 26.0f, 18.0f, &gold, true);
+
+        // 显示 HDR 颜色模式信息（0=SDR, 1=scRGB, 2=HDR10 PQ）
+        // Display HDR color mode information (0=SDR, 1=scRGB, 2=HDR10 PQ)
+        const char* hdrDesc = "Color Space: SDR sRGB (Standard)";
+        if (ctx->hdr_mode == 1) {
+            hdrDesc = "Color Space: HDR scRGB (FP16 Linear)";
+        } else if (ctx->hdr_mode == 2) {
+            hdrDesc = "Color Space: HDR10 PQ (10-bit UNORM)";
+        }
+        crimson::DrawText(ctx->d2d1_render_target, hdrDesc, 65.0f, 92.0f, 360.0f, 22.0f, 15.0f, &white, true);
+
+        char nitsBuf[64];
+        std::snprintf(nitsBuf, sizeof(nitsBuf), "Paper White: %.0f nits | Style: %d", ctx->paper_white_nits, g_route_style);
+        crimson::DrawText(ctx->d2d1_render_target, nitsBuf, 65.0f, 120.0f, 360.0f, 22.0f, 14.0f, &green, true);
+
+        // 绘制高亮路径示意线（验证 D2D 矢量图元在 HDR 全屏合成管线下的正确合成）
+        // Draw highlighted route line (verifies correct compositing of D2D vector primitives under HDR fullscreen pipeline)
+        dc->DrawLine(D2D1::Point2F(65.0f, 154.0f), D2D1::Point2F(425.0f, 154.0f), borderBrush, 2.0f);
+    }
+    if (bgBrush) bgBrush->Release();
+    if (borderBrush) borderBrush->Release();
 }
 
-// 导出回调：按钮点击计数并刷新动态标题，或打开第三层完全自绘页面
-// Exported callback: count button clicks, refresh dynamic title, or open the third-level custom page
+// 导出回调：按钮点击计数并刷新动态标题，或打开第三层完全自绘页面，或彻底变形设置项
+// Exported callback: count clicks, update dynamic title, open 3rd page, or thoroughly transform setting item
 void SampleOnButtonClicked(const char*, const char* key, void*) {
     if (!key) return;
     if (std::strcmp(key, "General.ResetAll") == 0) {
@@ -531,6 +597,26 @@ void SampleOnButtonClicked(const char*, const char* key, void*) {
     } else if (std::strcmp(key, "General.DynamicTitle") == 0) {
         ++g_dynamic_click_count;
         UpdateDynamicTitle();
+    } else if (std::strcmp(key, "General.TransformItem") == 0) {
+        // 调用 UpdateItem 彻底修改一个选项的所有数据（类型、值、约束、标题、说明等）
+        // Call UpdateItem to thoroughly modify all data of an option (type, value, constraints, title, desc, etc.)
+        ++g_transform_click_count;
+        static const char* kDynamicOptions[] = { "Mode Alpha", "Mode Beta", "Mode Gamma" };
+        if (g_transform_click_count % 2 == 1) {
+            auto slider = crimson::Slider("General.DynamicItem",
+                                          "动态选项 (已实时变更为浮点滑块)",
+                                          75.0f, 0.0f, 100.0f, 2.5f, "%.1f",
+                                          "已通过 UpdateItem 彻底修改为滑块类型与全新数值约束！");
+            slider.current_value = crimson::Value(75.0f);
+            crimson::UpdateItem("sample_nav_mod", "tab_general", "General.DynamicItem", slider);
+        } else {
+            auto drop = crimson::Dropdown("General.DynamicItem",
+                                          "动态选项 (已实时变更为下拉枚举)",
+                                          1, kDynamicOptions,
+                                          "已通过 UpdateItem 彻底修改为下拉框类型与枚举选项！");
+            drop.current_value = crimson::Value(1);
+            crimson::UpdateItem("sample_nav_mod", "tab_general", "General.DynamicItem", drop);
+        }
     } else if (std::strcmp(key, "General.OpenCustomPage") == 0) {
         CrimsonModCustomPageCallbacks cbs{};
         cbs.on_enter = &SampleCustomPageEnter;

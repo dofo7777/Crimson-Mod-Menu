@@ -10,6 +10,12 @@ target_include_directories(sample_mod PRIVATE
     ${CMAKE_SOURCE_DIR}/include
 )
 
+# 链接 Direct2D 库用于自绘叠加层
+# Link Direct2D library for custom overlay rendering
+target_link_libraries(sample_mod PRIVATE
+    d2d1
+)
+
 # 输出文件名为 sample_mod.asi（无 lib 前缀、.asi 后缀）
 # Output file name sample_mod.asi (no lib prefix, .asi suffix)
 set_target_properties(sample_mod PROPERTIES

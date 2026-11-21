@@ -187,39 +187,98 @@ public:
 
     // 画刷访问器
     // Brush accessors
-    ID2D1SolidColorBrush* Gold() const noexcept          { return m_goldBrush; }        // #f9d598
-    ID2D1SolidColorBrush* Yellow() const noexcept        { return m_yellowBrush; }      // #ffd292
-    ID2D1SolidColorBrush* TabUnderline() const noexcept  { return m_tabUnderlineBrush; }// #ffd871
-    ID2D1SolidColorBrush* Beige() const noexcept         { return m_beigeBrush; }       // #ffe7c2
-    ID2D1SolidColorBrush* GoldDim() const noexcept       { return m_goldDimBrush; }     // #f9d598 @ 45%
-    ID2D1SolidColorBrush* FocusWash() const noexcept     { return m_focusWashBrush; }   // #f9d598 @ 10%
-    ID2D1SolidColorBrush* White() const noexcept         { return m_whiteBrush; }       // #f6f0f0
-    ID2D1SolidColorBrush* WhiteSoft() const noexcept     { return m_whiteSoftBrush; }   // #f6f0f0 @ 68%
-    ID2D1SolidColorBrush* WhiteDim() const noexcept      { return m_whiteSoftBrush; }   // 柔白画刷别名
-                                                                                        // Soft white brush alias
-    ID2D1SolidColorBrush* PureWhite() const noexcept     { return m_pureWhiteBrush; }   // #ffffff
-    ID2D1SolidColorBrush* Shadow() const noexcept        { return m_shadowBrush; }      // #181818 核心阴影
-                                                                            // #181818 core shadow
-    ID2D1SolidColorBrush* ShadowSoft() const noexcept    { return m_shadowSoftBrush; }  // #181818 1px 柔边光晕
-                                                                            // #181818 1px soft edge halo
-    ID2D1SolidColorBrush* Stroke() const noexcept        { return m_strokeBrush; }      // #000000 @ 45%
-    ID2D1SolidColorBrush* TextDim() const noexcept       { return m_textDimBrush; }     // #acacac
-    ID2D1SolidColorBrush* DotGray() const noexcept       { return m_dotGrayBrush; }     // #9e9e9e
-    ID2D1SolidColorBrush* Disabled() const noexcept      { return m_disabledBrush; }    // #515151
-    ID2D1SolidColorBrush* Backdrop() const noexcept      { return m_backdropBrush; }    // #171717 @ 80%
-    ID2D1SolidColorBrush* SlotBg() const noexcept        { return m_slotBgBrush; }      // #252423 @ 65%
-    ID2D1SolidColorBrush* TrackBg() const noexcept       { return m_trackBgBrush; }     // #1c1b1a @ 88%
-    ID2D1SolidColorBrush* DecoLine() const noexcept      { return m_decoLineBrush; }    // #f6f0f0 @ 24%
-    ID2D1SolidColorBrush* ScrollTrack() const noexcept   { return m_scrollTrackBrush; } // rgba(229,210,201,0.2)
-    ID2D1SolidColorBrush* GaugeBorder() const noexcept   { return m_gaugeBorderBrush; } // #6c6c6c (gauge.css)
-    ID2D1SolidColorBrush* GaugeFill() const noexcept     { return m_gaugeFillBrush; }   // #f3f0e1 (gauge.css)
-    ID2D1SolidColorBrush* GaugeBack() const noexcept     { return m_gaugeBackBrush; }   // #101010
-    ID2D1SolidColorBrush* EditBg() const noexcept        { return m_editBgBrush; }      // #353535 (cdcommon.css)
-    ID2D1SolidColorBrush* EditBorder() const noexcept    { return m_editBorderBrush; }  // #535353 (cdcommon.css)
-    ID2D1SolidColorBrush* EditText() const noexcept      { return m_editTextBrush; }    // #c8c8c8 (cdcommon.css)
-    ID2D1SolidColorBrush* EditSelection() const noexcept { return m_editSelBrush; }     // #f19408 @ 35%
-    ID2D1SolidColorBrush* Orange() const noexcept        { return m_orangeBrush; }      // #f19408 (cdcommon.css)
-    ID2D1SolidColorBrush* DimOverlay() const noexcept    { return m_dimOverlayBrush; }  // #171717 @ 65%
+    // 金色主色画刷（#f9d598）
+    // Primary gold brush (#f9d598)
+    ID2D1SolidColorBrush* Gold() const noexcept          { return m_goldBrush; }
+    // 黄色强调画刷（#ffd292）
+    // Yellow accent brush (#ffd292)
+    ID2D1SolidColorBrush* Yellow() const noexcept        { return m_yellowBrush; }
+    // 页签下划线画刷（#ffd871）
+    // Tab underline brush (#ffd871)
+    ID2D1SolidColorBrush* TabUnderline() const noexcept  { return m_tabUnderlineBrush; }
+    // 米色画刷（#ffe7c2）
+    // Beige brush (#ffe7c2)
+    ID2D1SolidColorBrush* Beige() const noexcept         { return m_beigeBrush; }
+    // 暗金色画刷（#f9d598 45%）
+    // Dim gold brush (#f9d598 @ 45%)
+    ID2D1SolidColorBrush* GoldDim() const noexcept       { return m_goldDimBrush; }
+    // 聚焦微光底刷（#f9d598 8%）
+    // Focus wash brush (#f9d598 @ 8%)
+    ID2D1SolidColorBrush* FocusWash() const noexcept     { return m_focusWashBrush; }
+    // 主白色画刷（#f6f0f0）
+    // Main white brush (#f6f0f0)
+    ID2D1SolidColorBrush* White() const noexcept         { return m_whiteBrush; }
+    // 柔白画刷（#f6f0f0 70%）
+    // Soft white brush (#f6f0f0 @ 70%)
+    ID2D1SolidColorBrush* WhiteSoft() const noexcept     { return m_whiteSoftBrush; }
+    // 柔白画刷别名
+    // Soft white brush alias
+    ID2D1SolidColorBrush* WhiteDim() const noexcept      { return m_whiteSoftBrush; }
+    // 纯白色画刷（#ffffff）
+    // Pure white brush (#ffffff)
+    ID2D1SolidColorBrush* PureWhite() const noexcept     { return m_pureWhiteBrush; }
+    // 核心阴影画刷（#181818）
+    // Core shadow brush (#181818)
+    ID2D1SolidColorBrush* Shadow() const noexcept        { return m_shadowBrush; }
+    // 柔边光晕画刷（#181818）
+    // Soft edge halo brush (#181818)
+    ID2D1SolidColorBrush* ShadowSoft() const noexcept    { return m_shadowSoftBrush; }
+    // 描边黑画刷（#000000 45%）
+    // Stroke black brush (#000000 @ 45%)
+    ID2D1SolidColorBrush* Stroke() const noexcept        { return m_strokeBrush; }
+    // 次级文本灰画刷（#acacac）
+    // Secondary text gray brush (#acacac)
+    ID2D1SolidColorBrush* TextDim() const noexcept       { return m_textDimBrush; }
+    // 圆点灰画刷（#9e9e9e）
+    // Dot gray brush (#9e9e9e)
+    ID2D1SolidColorBrush* DotGray() const noexcept       { return m_dotGrayBrush; }
+    // 禁用灰画刷（#515151）
+    // Disabled gray brush (#515151)
+    ID2D1SolidColorBrush* Disabled() const noexcept      { return m_disabledBrush; }
+    // 全屏暗色背景遮罩画刷（#171717 96%）
+    // Full-screen dark backdrop overlay brush (#171717 @ 96%)
+    ID2D1SolidColorBrush* Backdrop() const noexcept      { return m_backdropBrush; }
+    // 插槽背景画刷（#252423 65%）
+    // Slot background brush (#252423 @ 65%)
+    ID2D1SolidColorBrush* SlotBg() const noexcept        { return m_slotBgBrush; }
+    // 轨道背景画刷（#1c1b1a 88%）
+    // Track background brush (#1c1b1a @ 88%)
+    ID2D1SolidColorBrush* TrackBg() const noexcept       { return m_trackBgBrush; }
+    // 装饰线画刷（#f6f0f0 24%）
+    // Deco line brush (#f6f0f0 @ 24%)
+    ID2D1SolidColorBrush* DecoLine() const noexcept      { return m_decoLineBrush; }
+    // 滚动条轨道画刷
+    // Scrollbar track brush
+    ID2D1SolidColorBrush* ScrollTrack() const noexcept   { return m_scrollTrackBrush; }
+    // 量规边框画刷（#6c6c6c）
+    // Gauge border brush (#6c6c6c)
+    ID2D1SolidColorBrush* GaugeBorder() const noexcept   { return m_gaugeBorderBrush; }
+    // 量规填充画刷（#f3f0e1）
+    // Gauge fill brush (#f3f0e1)
+    ID2D1SolidColorBrush* GaugeFill() const noexcept     { return m_gaugeFillBrush; }
+    // 量规槽底画刷（#101010）
+    // Gauge trough background brush (#101010)
+    ID2D1SolidColorBrush* GaugeBack() const noexcept     { return m_gaugeBackBrush; }
+    // 编辑框背景画刷（#353535）
+    // Edit box background brush (#353535)
+    ID2D1SolidColorBrush* EditBg() const noexcept        { return m_editBgBrush; }
+    // 编辑框边框画刷（#535353）
+    // Edit box border brush (#535353)
+    ID2D1SolidColorBrush* EditBorder() const noexcept    { return m_editBorderBrush; }
+    // 编辑框文字画刷（#c8c8c8）
+    // Edit box text brush (#c8c8c8)
+    ID2D1SolidColorBrush* EditText() const noexcept      { return m_editTextBrush; }
+    // 编辑选区高亮画刷（#f19408 35%）
+    // Edit selection highlight brush (#f19408 @ 35%)
+    ID2D1SolidColorBrush* EditSelection() const noexcept { return m_editSelBrush; }
+    // 橙色强调画刷（#f19408）
+    // Orange accent brush (#f19408)
+    ID2D1SolidColorBrush* Orange() const noexcept        { return m_orangeBrush; }
+    // 只读遮罩画刷（#171717 65%）
+    // Read-only dim overlay brush (#171717 @ 65%)
+    ID2D1SolidColorBrush* DimOverlay() const noexcept    { return m_dimOverlayBrush; }
+    // 调色板画刷
+    // Color swatch brush
     ID2D1SolidColorBrush* Swatch() const noexcept        { return m_swatchBrush; }
     ID2D1SolidColorBrush* BorderDark() const noexcept    { return m_borderDarkBrush; }   // 聚焦边框暗金颗粒
                                                                                 // Dark-gold grain of the focused border

@@ -247,6 +247,54 @@ void SafeInvokeActivatedHandler(CrimsonModItemActivatedFn fn, const char* mod_id
     }
 }
 
+// 将单个 C 风格设置项描述解析为内部 RegisteredItem
+// Parse a single C-style setting item descriptor into an internal RegisteredItem
+bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) {
+    if (!c_item.key || c_item.key[0] == '\0') return false;
+
+    item.key = c_item.key;
+    item.title = c_item.title ? SafeStr(c_item.title) : item.key;
+    item.description = SafeStr(c_item.description);
+    item.control_type = c_item.control_type;
+    item.default_value = OwnedSettingValue::FromC(c_item.default_value);
+    item.current_value = OwnedSettingValue::FromC(c_item.current_value);
+    if (item.current_value.type == CRIMSON_VALUE_NONE) {
+        item.current_value = item.default_value;
+    }
+    if (!IsCompatibleBindingValue(item.control_type, item.default_value.str_val)) {
+        item.default_value.str_val.clear();
+    }
+    if (!IsCompatibleBindingValue(item.control_type, item.current_value.str_val)) {
+        item.current_value.str_val.clear();
+    }
+
+    item.min_value = c_item.constraints.min_value;
+    item.max_value = c_item.constraints.max_value;
+    item.step = (c_item.constraints.step > 0.0f) ? c_item.constraints.step : 1.0f;
+    item.is_integer = (c_item.constraints.is_integer != 0);
+    item.value_format = SafeStr(c_item.constraints.value_format);
+    item.options.clear();
+    if (c_item.constraints.option_count > 256) return false;
+    if (c_item.constraints.options && c_item.constraints.option_count > 0) {
+        for (std::uint32_t o = 0; o < c_item.constraints.option_count; ++o) {
+            item.options.push_back(SafeStr(c_item.constraints.options[o]));
+        }
+    }
+    const std::uint32_t defMaxLen = (item.control_type == CRIMSON_CONTROL_MULTILINE_TEXT) ? 1024u : 64u;
+    item.max_length = c_item.constraints.max_length ? std::min(c_item.constraints.max_length, 4094u) : defMaxLen;
+    item.placeholder = SafeStr(c_item.constraints.placeholder);
+    item.button_text = SafeStr(c_item.constraints.button_text);
+    item.custom_height = (c_item.constraints.custom_height > 0.0f)
+                             ? std::clamp(c_item.constraints.custom_height, 24.0f, 600.0f)
+                             : 64.0f;
+    item.read_only = (c_item.read_only != 0);
+    item.hidden = (c_item.hidden != 0);
+
+    if (!SafeIniName(item.key) || !ValidControlType(item.control_type)) return false;
+    if (!SafeFormat(item.value_format, item.is_integer)) item.value_format.clear();
+    return true;
+}
+
 // 把 Mod 返回的 C 风格页签内容解析为内部 RegisteredSection 列表，并做安全上限校验
 // Parse the mod's C-style tab content into internal RegisteredSection lists with safety caps
 bool ParseSections(const CrimsonModTabContent& content, std::vector<RegisteredSection>& out_sections) {
@@ -277,70 +325,19 @@ bool ParseSections(const CrimsonModTabContent& content, std::vector<RegisteredSe
             if (!c_item.key || c_item.key[0] == '\0') continue;
 
             RegisteredItem item;
-            item.key = c_item.key;
-            // 标题缺省时回退为 key
-            // Fall back to the key when the title is missing
-            item.title = c_item.title ? SafeStr(c_item.title) : item.key;
-            item.description = SafeStr(c_item.description);
-            item.control_type = c_item.control_type;
-            item.default_value = OwnedSettingValue::FromC(c_item.default_value);
-            item.current_value = OwnedSettingValue::FromC(c_item.current_value);
-            // 当前值缺失时回退到默认值
-            // Fall back to the default value when the current value is missing
-            if (item.current_value.type == CRIMSON_VALUE_NONE) {
-                item.current_value = item.default_value;
-            }
-            // 默认值与控件类型不兼容（如键盘绑定含手柄键）时清空
-            // Clear the default value when incompatible with the control type (e.g. a keyboard bind containing a gamepad key)
-            if (!IsCompatibleBindingValue(item.control_type, item.default_value.str_val)) {
-                item.default_value.str_val.clear();
-            }
-            if (!IsCompatibleBindingValue(item.control_type, item.current_value.str_val)) {
-                item.current_value.str_val.clear();
-            }
-
-            item.min_value = c_item.constraints.min_value;
-            item.max_value = c_item.constraints.max_value;
-            // step 非正时回退为 1
-            // Fall back to step = 1 when non-positive
-            item.step = (c_item.constraints.step > 0.0f) ? c_item.constraints.step : 1.0f;
-            item.is_integer = (c_item.constraints.is_integer != 0);
-            item.value_format = SafeStr(c_item.constraints.value_format);
-            // 选项数量硬上限 256，防止恶意 Mod 夸大
-            // Hard cap of 256 options to guard against malicious mods
-            if (c_item.constraints.option_count > 256) return false;
-            if (c_item.constraints.options && c_item.constraints.option_count > 0) {
-                for (std::uint32_t o = 0; o < c_item.constraints.option_count; ++o) {
-                    item.options.push_back(SafeStr(c_item.constraints.options[o]));
-                }
-            }
-            // 文本长度上限：多行文本默认 1024，其余默认 64，且一律封顶 4094
-            // Text length caps: default 1024 for multiline text, 64 otherwise, hard-capped at 4094
-            const std::uint32_t defMaxLen = (item.control_type == CRIMSON_CONTROL_MULTILINE_TEXT) ? 1024u : 64u;
-            item.max_length = c_item.constraints.max_length ? std::min(c_item.constraints.max_length, 4094u) : defMaxLen;
-            item.placeholder = SafeStr(c_item.constraints.placeholder);
-            item.button_text = SafeStr(c_item.constraints.button_text);
-            // 自绘行高：未指定时 64，合法区间钳制到 [24, 600]
-            // Custom row height: 64 when unspecified, clamped to [24, 600]
-            item.custom_height = (c_item.constraints.custom_height > 0.0f)
-                                     ? std::clamp(c_item.constraints.custom_height, 24.0f, 600.0f)
-                                     : 64.0f;
-            item.read_only = (c_item.read_only != 0);
-            item.hidden = (c_item.hidden != 0);
-
-            // 总行数上限 512、key 必须是安全 INI 名称、禁止重复 key、控件类型必须合法，任一失败都拒绝整个页签内容
-            // Row cap 512, key must be a safe INI name, duplicate keys rejected, control type must be valid; any failure rejects the whole tab content
-            const bool safeName = SafeIniName(item.key);
-            const bool uniqueKey = keys.insert(item.key).second;
-            const bool validCtrl = ValidControlType(item.control_type);
-            if (++rows > 512 || !safeName || !uniqueKey || !validCtrl) {
-                LogWarn("ParseSections item check failed: rows=%zu safe=%d unique=%d validCtrl=%d type=%d key='%s'",
-                        rows, (int)safeName, (int)uniqueKey, (int)validCtrl, (int)item.control_type, item.key.c_str());
+            if (!ParseSingleItem(c_item, item)) {
+                LogWarn("ParseSections item check failed for key '%s'", c_item.key);
                 return false;
             }
-            // 非法的格式化串直接清空，保证后续 snprintf 安全
-            // Clear invalid format strings so later snprintf calls stay safe
-            if (!SafeFormat(item.value_format, item.is_integer)) item.value_format.clear();
+
+            // 总行数上限 512、禁止重复 key
+            // Row cap 512, duplicate keys rejected
+            const bool uniqueKey = keys.insert(item.key).second;
+            if (++rows > 512 || !uniqueKey) {
+                LogWarn("ParseSections item check failed: rows=%zu unique=%d key='%s'",
+                        rows, (int)uniqueKey, item.key.c_str());
+                return false;
+            }
             sec.items.push_back(std::move(item));
         }
         out_sections.push_back(std::move(sec));
@@ -704,6 +701,41 @@ void ModRegistry::RefreshModList() {
         m.info_loaded = false;
     }
     ++m_revision;
+}
+
+// 运行时彻底更新条目完整数据（类型、约束、值、标题、说明、可见性等）
+// Update an item's complete data at runtime (type, constraints, value, title, description, visibility, etc.)
+bool ModRegistry::UpdateItem(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonModSettingItem& new_item) {
+    if (mod_id.empty() || item_key.empty()) return false;
+
+    CrimsonModSettingItem itemCopy = new_item;
+    if (!itemCopy.key || itemCopy.key[0] == '\0') {
+        itemCopy.key = item_key.c_str();
+    }
+
+    RegisteredItem parsedItem;
+    if (!ParseSingleItem(itemCopy, parsedItem)) {
+        LogWarn("UpdateItem: failed to parse/validate item '%s' for mod '%s'", item_key.c_str(), mod_id.c_str());
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& m : m_mods) {
+        if (m.mod_id != mod_id) continue;
+        for (auto& t : m.tabs) {
+            if (!tab_key.empty() && t.key != tab_key) continue;
+            for (auto& s : t.sections) {
+                for (auto& item : s.items) {
+                    if (item.key == item_key) {
+                        item = std::move(parsedItem);
+                        ++m_revision;
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
 }
 
 // 运行时修改条目标题（tab_key 为空表示跨页签查找）
@@ -1787,6 +1819,13 @@ CRIMSON_HOST_API int CrimsonModMenu_RefreshTab(const char* mod_id, const char* t
 // C API: refresh the whole mod list info
 CRIMSON_HOST_API void CrimsonModMenu_RefreshModList(void) {
     cmm::ModRegistry::Instance().RefreshModList();
+}
+
+// C API：运行时彻底修改设置项的全部属性与数据（合并更新类型、值、约束、标题、说明等）
+// C API: thoroughly update all properties and data of a setting item at runtime (merged update of type, value, constraints, title, description, etc.)
+CRIMSON_HOST_API int CrimsonModMenu_UpdateItem(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonModSettingItem* new_item) {
+    if (!mod_id || !item_key || !new_item) return 0;
+    return cmm::ModRegistry::Instance().UpdateItem(mod_id, tab_key ? tab_key : "", item_key, *new_item) ? 1 : 0;
 }
 
 // C API：运行时修改条目标题

@@ -117,51 +117,86 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     // [GameCSS] cdcommon_font.css:62 #f6f0f0 main white
     dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.70f), &m_whiteSoftBrush);   // [GameCSS] tabbar.css:85 opacity: 0.7 白色 70% 透明
     // [GameCSS] tabbar.css:85 opacity: 0.7 white at 0.7 opacity
-    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_pureWhiteBrush);                                     // [GameCSS] tabbar.css:75, cdcommon.css:157 #ffffff 纯白
-    // [GameCSS] tabbar.css:75, cdcommon.css:157 #ffffff pure white
-    // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 文字阴影
-    // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 text shadow
+    // [GameCSS] tabbar.css:75, cdcommon.css:157 #ffffff 纯白画刷
+    // [GameCSS] tabbar.css:75, cdcommon.css:157 #ffffff pure white brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_pureWhiteBrush);
+    // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 文字核心阴影画刷
+    // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 text shadow core brush
     dc->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.85f), &m_shadowBrush);
+    // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 文字柔边阴影画刷
+    // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 text shadow soft brush
     dc->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.145f), &m_shadowSoftBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f), &m_strokeBrush);                                       // [GameCSS] keyguide.css:27 #00000066 描边黑 40%
-    // [GameCSS] keyguide.css:27 #00000066 stroke black at 40% alpha
-    dc->CreateSolidColorBrush(D2D1::ColorF(172.0f / 255.0f, 172.0f / 255.0f, 172.0f / 255.0f, 1.0f), &m_textDimBrush);      // [GameCSS] settingsview.css:55 #acacac 次级文本灰
-    // [GameCSS] settingsview.css:55 #acacac secondary text gray
-    dc->CreateSolidColorBrush(D2D1::ColorF(158.0f / 255.0f, 158.0f / 255.0f, 158.0f / 255.0f, 1.0f), &m_dotGrayBrush);      // [GameCSS] selection.css:23 #9e9e9e 圆点灰
-    // [GameCSS] selection.css:23 #9e9e9e dot gray
-    dc->CreateSolidColorBrush(D2D1::ColorF(81.0f / 255.0f, 81.0f / 255.0f, 81.0f / 255.0f, 1.0f), &m_disabledBrush);        // [GameCSS] settingsview.css:44 #515151 禁用灰
-    // [GameCSS] settingsview.css:44 #515151 disabled gray
-    dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.88f), &m_backdropBrush);       // [GameCSS] settingsview.css:57 #171717 (0.88 遮蔽底层游戏界面) 背景遮罩
-    // [GameCSS] settingsview.css:57 #171717 (0.88 alpha dims the underlying game UI) backdrop overlay
-    dc->CreateSolidColorBrush(D2D1::ColorF(37.0f / 255.0f, 36.0f / 255.0f, 35.0f / 255.0f, 0.65f), &m_slotBgBrush);         // #252423 插槽背景
-    // #252423 slot background
+    // [GameCSS] keyguide.css:27 #00000066 描边黑画刷 40%
+    // [GameCSS] keyguide.css:27 #00000066 stroke black brush at 40% alpha
+    dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f), &m_strokeBrush);
+    // [GameCSS] settingsview.css:55 #acacac 次级文本灰画刷
+    // [GameCSS] settingsview.css:55 #acacac secondary text gray brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(172.0f / 255.0f, 172.0f / 255.0f, 172.0f / 255.0f, 1.0f), &m_textDimBrush);
+    // [GameCSS] selection.css:23 #9e9e9e 圆点灰画刷
+    // [GameCSS] selection.css:23 #9e9e9e dot gray brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(158.0f / 255.0f, 158.0f / 255.0f, 158.0f / 255.0f, 1.0f), &m_dotGrayBrush);
+    // [GameCSS] settingsview.css:44 #515151 禁用灰画刷
+    // [GameCSS] settingsview.css:44 #515151 disabled gray brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(81.0f / 255.0f, 81.0f / 255.0f, 81.0f / 255.0f, 1.0f), &m_disabledBrush);
+    // [GameCSS] settingsview.css:57 #171717 (0.96 深度遮蔽底层游戏界面与暂停菜单) 背景遮罩画刷
+    // [GameCSS] settingsview.css:57 #171717 (0.96 alpha deeply dims underlying game UI and pause menu) backdrop overlay brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.96f), &m_backdropBrush);
+    // [GameCSS] settingsview.css:63 #252423 插槽背景画刷
+    // [GameCSS] settingsview.css:63 #252423 slot background brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(37.0f / 255.0f, 36.0f / 255.0f, 35.0f / 255.0f, 0.65f), &m_slotBgBrush);
+    // [GameCSS] settingsview.css:74 #1c1b1a 轨道背景画刷
+    // [GameCSS] settingsview.css:74 #1c1b1a track background brush
     dc->CreateSolidColorBrush(D2D1::ColorF(26.0f / 255.0f, 25.0f / 255.0f, 24.0f / 255.0f, 0.88f), &m_trackBgBrush);
+    // [GameCSS] cdcommon.css:46 #f6f0f0 装饰线画刷 24%
+    // [GameCSS] cdcommon.css:46 #f6f0f0 deco line brush at 24% alpha
     dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.24f), &m_decoLineBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(229.0f / 255.0f, 210.0f / 255.0f, 201.0f / 255.0f, 0.20f), &m_scrollTrackBrush); // cdcommon.css vscroll-track 滚动条轨道
-    // cdcommon.css vscroll-track scrollbar track
-    dc->CreateSolidColorBrush(D2D1::ColorF(108.0f / 255.0f, 108.0f / 255.0f, 108.0f / 255.0f, 1.0f), &m_gaugeBorderBrush);  // #6c6c6c (gauge.css) 量规边框
-    // #6c6c6c (gauge.css) gauge border
-    dc->CreateSolidColorBrush(D2D1::ColorF(243.0f / 255.0f, 240.0f / 255.0f, 225.0f / 255.0f, 1.0f), &m_gaugeFillBrush);    // #f3f0e1 (gauge.css) 量规填充
-    // #f3f0e1 (gauge.css) gauge fill
+    // [GameCSS] cdcommon.css vscroll-track 滚动条轨道画刷
+    // [GameCSS] cdcommon.css vscroll-track scrollbar track brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(229.0f / 255.0f, 210.0f / 255.0f, 201.0f / 255.0f, 0.20f), &m_scrollTrackBrush);
+    // [GameCSS] gauge.css:26 #6c6c6c 量规边框画刷
+    // [GameCSS] gauge.css:26 #6c6c6c gauge border brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(108.0f / 255.0f, 108.0f / 255.0f, 108.0f / 255.0f, 1.0f), &m_gaugeBorderBrush);
+    // [GameCSS] gauge.css:32 #f3f0e1 量规填充画刷
+    // [GameCSS] gauge.css:32 #f3f0e1 gauge fill brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(243.0f / 255.0f, 240.0f / 255.0f, 225.0f / 255.0f, 1.0f), &m_gaugeFillBrush);
+    // [GameCSS] gauge.css:18 #101010 量规槽底画刷
+    // [GameCSS] gauge.css:18 #101010 gauge trough background brush
     dc->CreateSolidColorBrush(D2D1::ColorF(16.0f / 255.0f, 16.0f / 255.0f, 16.0f / 255.0f, 1.0f), &m_gaugeBackBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(53.0f / 255.0f, 53.0f / 255.0f, 53.0f / 255.0f, 1.0f), &m_editBgBrush);          // #353535 (cdcommon.css) 编辑框背景
-    // #353535 (cdcommon.css) edit box background
-    dc->CreateSolidColorBrush(D2D1::ColorF(83.0f / 255.0f, 83.0f / 255.0f, 83.0f / 255.0f, 1.0f), &m_editBorderBrush);      // #535353 (cdcommon.css) 编辑框边框
-    // #535353 (cdcommon.css) edit box border
-    dc->CreateSolidColorBrush(D2D1::ColorF(200.0f / 255.0f, 200.0f / 255.0f, 200.0f / 255.0f, 1.0f), &m_editTextBrush);     // #c8c8c8 (cdcommon.css) 编辑框文字
-    // #c8c8c8 (cdcommon.css) edit box text color
-    dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 148.0f / 255.0f, 8.0f / 255.0f, 0.35f), &m_editSelBrush);       // 选区高亮
-    // selection highlight
-    dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 148.0f / 255.0f, 8.0f / 255.0f, 1.0f), &m_orangeBrush);         // #f19408 (cdcommon.css) 橙色强调
-    // #f19408 (cdcommon.css) orange accent
+    // [GameCSS] cdcommon.css:140 #353535 编辑框背景画刷
+    // [GameCSS] cdcommon.css:140 #353535 edit box background brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(53.0f / 255.0f, 53.0f / 255.0f, 53.0f / 255.0f, 1.0f), &m_editBgBrush);
+    // [GameCSS] cdcommon.css:142 #535353 编辑框边框画刷
+    // [GameCSS] cdcommon.css:142 #535353 edit box border brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(83.0f / 255.0f, 83.0f / 255.0f, 83.0f / 255.0f, 1.0f), &m_editBorderBrush);
+    // [GameCSS] cdcommon.css:144 #c8c8c8 编辑框文字画刷
+    // [GameCSS] cdcommon.css:144 #c8c8c8 edit box text brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(200.0f / 255.0f, 200.0f / 255.0f, 200.0f / 255.0f, 1.0f), &m_editTextBrush);
+    // 选区高亮画刷
+    // Selection highlight brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 148.0f / 255.0f, 8.0f / 255.0f, 0.35f), &m_editSelBrush);
+    // [GameCSS] cdcommon.css:160 #f19408 橙色强调画刷
+    // [GameCSS] cdcommon.css:160 #f19408 orange accent brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 148.0f / 255.0f, 8.0f / 255.0f, 1.0f), &m_orangeBrush);
+    // [GameCSS] settingsview.css:57 #171717 只读遮罩画刷 65%
+    // [GameCSS] settingsview.css:57 #171717 read-only dim overlay brush at 65% alpha
     dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.65f), &m_dimOverlayBrush);
+    // 取色板复用画刷
+    // Color swatch reusable brush
     dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_swatchBrush);
+    // 聚焦边框暗金颗粒画刷
+    // Focused border dark-gold grain brush
     dc->CreateSolidColorBrush(D2D1::ColorF(88.0f / 255.0f, 62.0f / 255.0f, 28.0f / 255.0f, 0.85f), &m_borderDarkBrush);
+    // 聚焦边框亮金高光颗粒画刷
+    // Focused border bright-gold highlight grain brush
     dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 248.0f / 255.0f, 214.0f / 255.0f, 0.65f), &m_borderBrightBrush);
-    dc->CreateSolidColorBrush(D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 1.0f), &m_focusInkBrush); // #eed6a6 聚焦墨色
-    // #eed6a6 focus ink
-    dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 233.0f / 255.0f, 218.0f / 255.0f, 1.0f), &m_hoverDiagTintBrush); // #f1e9da 悬停斜纹淡化色
-    // #f1e9da hover diagonal tint
+    // [GameCSS] itemlist.css:37 #eed6a6 聚焦墨色画刷
+    // [GameCSS] itemlist.css:37 #eed6a6 focus ink brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 1.0f), &m_focusInkBrush);
+    // [GameCSS] itemlist.css:40 #f1e9da 悬停斜纹淡化着色画刷
+    // [GameCSS] itemlist.css:40 #f1e9da hover diagonal tint brush
+    dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 233.0f / 255.0f, 218.0f / 255.0f, 1.0f), &m_hoverDiagTintBrush);
+    // 分页点外框纯黑画刷
+    // Page dot outline pure black brush
     dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), &m_pureBlackBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_lineBrush);
 

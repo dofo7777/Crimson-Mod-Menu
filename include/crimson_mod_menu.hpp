@@ -282,30 +282,6 @@ inline void RefreshModList() {
     if (fn) fn();
 }
 
-// 实时修改设置项标题
-// Update a setting item's title at runtime
-inline bool SetItemTitle(const char* mod_id, const char* tab_key, const char* item_key, const char* new_title) {
-    HMODULE host = detail::HostModule();
-    auto fn = host ? reinterpret_cast<CrimsonModMenuSetItemTitleFn>(GetProcAddress(host, "CrimsonModMenu_SetItemTitle")) : nullptr;
-    return fn ? (fn(mod_id, tab_key, item_key, new_title) != 0) : false;
-}
-
-// 实时修改设置项说明
-// Update a setting item's description at runtime
-inline bool SetItemDescription(const char* mod_id, const char* tab_key, const char* item_key, const char* new_desc) {
-    HMODULE host = detail::HostModule();
-    auto fn = host ? reinterpret_cast<CrimsonModMenuSetItemDescriptionFn>(GetProcAddress(host, "CrimsonModMenu_SetItemDescription")) : nullptr;
-    return fn ? (fn(mod_id, tab_key, item_key, new_desc) != 0) : false;
-}
-
-// 实时更新设置项当前值
-// Update a setting item's current value at runtime
-inline bool SetItemValue(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonSettingValue& new_value) {
-    HMODULE host = detail::HostModule();
-    auto fn = host ? reinterpret_cast<CrimsonModMenuSetItemValueFn>(GetProcAddress(host, "CrimsonModMenu_SetItemValue")) : nullptr;
-    return fn ? (fn(mod_id, tab_key, item_key, &new_value) != 0) : false;
-}
-
 // 为按钮项注册触发回调
 // Register a click callback for a button item
 inline bool RegisterButton(const char* mod_id, const char* item_key, CrimsonModButtonCallbackFn cb, void* user_data = nullptr) {
@@ -338,28 +314,12 @@ inline bool UpdateTabContent(const char* mod_id, const char* tab_key, const Crim
     return fn ? (fn(mod_id, tab_key, new_content) != 0) : false;
 }
 
-// 实时设置配置项可见性
-// Set a setting item's visibility at runtime
-inline bool SetItemVisible(const char* mod_id, const char* tab_key, const char* item_key, bool visible) {
-    HMODULE host = detail::HostModule();
-    auto fn = host ? reinterpret_cast<CrimsonModMenuSetItemVisibleFn>(GetProcAddress(host, "CrimsonModMenu_SetItemVisible")) : nullptr;
-    return fn ? (fn(mod_id, tab_key, item_key, visible ? 1 : 0) != 0) : false;
-}
-
 // 实时设置配置分组可见性
 // Set a section's visibility at runtime
 inline bool SetSectionVisible(const char* mod_id, const char* tab_key, const char* section_key, bool visible) {
     HMODULE host = detail::HostModule();
     auto fn = host ? reinterpret_cast<CrimsonModMenuSetSectionVisibleFn>(GetProcAddress(host, "CrimsonModMenu_SetSectionVisible")) : nullptr;
     return fn ? (fn(mod_id, tab_key, section_key, visible ? 1 : 0) != 0) : false;
-}
-
-// 实时修改自绘配置行高度（宽度由宿主统一控制）
-// Adjust a custom-drawn row's height at runtime (width stays host-controlled)
-inline bool SetCustomRowHeight(const char* mod_id, const char* tab_key, const char* item_key, float height) {
-    HMODULE host = detail::HostModule();
-    auto fn = host ? reinterpret_cast<CrimsonModMenuSetCustomRowHeightFn>(GetProcAddress(host, "CrimsonModMenu_SetCustomRowHeight")) : nullptr;
-    return fn ? (fn(mod_id, tab_key, item_key, height) != 0) : false;
 }
 
 // 打开第三层模组完全自绘页面（完整接管键盘/手柄/鼠标生命周期）
@@ -424,6 +384,68 @@ inline bool SetOverlayLayerEnabled(const char* mod_id, const char* layer_id, boo
     HMODULE host = detail::HostModule();
     auto fn = host ? reinterpret_cast<CrimsonModMenuSetOverlayLayerEnabledFn>(GetProcAddress(host, "CrimsonModMenu_SetOverlayLayerEnabled")) : nullptr;
     return fn ? (fn(mod_id, layer_id, enabled ? 1 : 0) != 0) : false;
+}
+
+// 实时彻底更新设置项的完整数据（类型、值、约束、标题、说明、可见性与只读等）
+// Thoroughly update a setting item's complete data at runtime (type, value, constraints, title, description, visibility, etc.)
+inline bool UpdateItem(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonModSettingItem& new_item) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuUpdateItemFn>(GetProcAddress(host, "CrimsonModMenu_UpdateItem")) : nullptr;
+    return fn ? (fn(mod_id, tab_key, item_key, &new_item) != 0) : false;
+}
+
+// 在叠加层上使用游戏原生字体绘制 UTF-8 文本（支持自定义字号、颜色、原生阴影开关、对齐方式与自定义字体族）
+// Render UTF-8 text on the overlay using the game's native font (supports custom size, color, shadow toggle, alignment, and custom font family)
+inline bool DrawText(void* d2d1_render_target, const char* text_utf8, float x, float y, float width, float height,
+                     float font_size = 18.0f, const CrimsonColorRGBA* color = nullptr, bool shadowed = true,
+                     int align = 0, int valign = 1, const wchar_t* custom_font = nullptr) {
+    HMODULE host = detail::HostModule();
+    CrimsonDrawTextParams params{};
+    params.font_size = font_size;
+    params.color = color;
+    params.shadowed = shadowed ? 1 : 0;
+    params.text_alignment = align;
+    params.paragraph_alignment = valign;
+    params.custom_font_family = custom_font;
+    auto fnEx = host ? reinterpret_cast<CrimsonModMenuDrawTextUtf8ExFn>(GetProcAddress(host, "CrimsonModMenu_DrawTextUtf8Ex")) : nullptr;
+    if (fnEx) return fnEx(d2d1_render_target, text_utf8, x, y, width, height, &params) != 0;
+    auto fn = host ? reinterpret_cast<CrimsonModMenuDrawTextUtf8Fn>(GetProcAddress(host, "CrimsonModMenu_DrawTextUtf8")) : nullptr;
+    return fn ? (fn(d2d1_render_target, text_utf8, x, y, width, height, font_size, color, shadowed ? 1 : 0) != 0) : false;
+}
+
+// 在叠加层上使用游戏原生字体绘制宽字符文本（支持自定义字号、颜色、原生阴影开关、对齐方式与自定义字体族）
+// Render wide-character text on the overlay using the game's native font (supports custom size, color, shadow toggle, alignment, and custom font family)
+inline bool DrawText(void* d2d1_render_target, const wchar_t* text_wide, float x, float y, float width, float height,
+                     float font_size = 18.0f, const CrimsonColorRGBA* color = nullptr, bool shadowed = true,
+                     int align = 0, int valign = 1, const wchar_t* custom_font = nullptr) {
+    HMODULE host = detail::HostModule();
+    CrimsonDrawTextParams params{};
+    params.font_size = font_size;
+    params.color = color;
+    params.shadowed = shadowed ? 1 : 0;
+    params.text_alignment = align;
+    params.paragraph_alignment = valign;
+    params.custom_font_family = custom_font;
+    auto fnEx = host ? reinterpret_cast<CrimsonModMenuDrawTextWideExFn>(GetProcAddress(host, "CrimsonModMenu_DrawTextWideEx")) : nullptr;
+    if (fnEx) return fnEx(d2d1_render_target, text_wide, x, y, width, height, &params) != 0;
+    auto fn = host ? reinterpret_cast<CrimsonModMenuDrawTextWideFn>(GetProcAddress(host, "CrimsonModMenu_DrawTextWide")) : nullptr;
+    return fn ? (fn(d2d1_render_target, text_wide, x, y, width, height, font_size, color, shadowed ? 1 : 0) != 0) : false;
+}
+
+// 通过扩展参数结构体在叠加层上绘制 UTF-8 文本
+// Render UTF-8 text on the overlay using the extended parameter struct
+inline bool DrawText(void* d2d1_render_target, const char* text_utf8, float x, float y, float width, float height, const CrimsonDrawTextParams& params) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuDrawTextUtf8ExFn>(GetProcAddress(host, "CrimsonModMenu_DrawTextUtf8Ex")) : nullptr;
+    return fn ? (fn(d2d1_render_target, text_utf8, x, y, width, height, &params) != 0) : false;
+}
+
+// 通过扩展参数结构体在叠加层上绘制宽字符文本
+// Render wide-character text on the overlay using the extended parameter struct
+inline bool DrawText(void* d2d1_render_target, const wchar_t* text_wide, float x, float y, float width, float height, const CrimsonDrawTextParams& params) {
+    HMODULE host = detail::HostModule();
+    auto fn = host ? reinterpret_cast<CrimsonModMenuDrawTextWideExFn>(GetProcAddress(host, "CrimsonModMenu_DrawTextWideEx")) : nullptr;
+    return fn ? (fn(d2d1_render_target, text_wide, x, y, width, height, &params) != 0) : false;
 }
 
 } // namespace crimson

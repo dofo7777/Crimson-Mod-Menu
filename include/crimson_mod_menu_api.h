@@ -21,35 +21,43 @@ extern "C" {
 //      Immediately refresh the given mod and tab (tab_key == NULL refreshes the tab list and current tab)
 //   4. CrimsonModMenu_RefreshModList      立即刷新模组列表信息
 //      Immediately refresh the mod list info
-//   5. CrimsonModMenu_SetItemTitle        实时修改设置项标题
-//      Update a setting item's title at runtime
-//   6. CrimsonModMenu_SetItemDescription  实时修改设置项说明
-//      Update a setting item's description at runtime
-//   7. CrimsonModMenu_SetItemValue        实时更新设置项当前值
-//      Update a setting item's current value at runtime
-//   8. CrimsonModMenu_RegisterButton      注册按钮触发回调
+//   5. CrimsonModMenu_UpdateItem          实时合并修改设置项的所有数据（彻底修改选项的类型、值、约束、标题、说明、可见性与只读等）
+//      Atomically update all data of a setting item at runtime (thoroughly modifies type, value, constraints, title, etc.)
+//   6. CrimsonModMenu_RegisterButton      注册按钮触发回调
 //      Register a button click callback
-//   9. CrimsonModMenu_RegisterItemActivated 注册设置项激活事件回调
+//   7. CrimsonModMenu_RegisterItemActivated 注册设置项激活事件回调
 //      Register a setting-item activation callback
-//  10. CrimsonModMenu_UpdateTabs          实时标记页签列表需要更新（仅在菜单打开且为当前模组时刷新）
+//   8. CrimsonModMenu_UpdateTabs          实时标记页签列表需要更新（仅在菜单打开且为当前模组时刷新）
 //      Mark the tab list as needing an update (applied only while the menu is open for the current mod)
-//  11. CrimsonModMenu_UpdateTabContent    实时更新任意页签的配置类别与内容（非当前页或未打开时不触发渲染）
+//   9. CrimsonModMenu_UpdateTabContent    实时更新任意页签的配置类别与内容（非当前页或未打开时不触发渲染）
 //      Update any tab's sections and content at runtime (no render unless it is the current tab with the menu open)
-//  12. CrimsonModMenu_SetItemVisible      实时设置配置项可见性
-//      Set a setting item's visibility at runtime
-//  13. CrimsonModMenu_SetSectionVisible   实时设置配置分组可见性
+//  10. CrimsonModMenu_SetSectionVisible   实时设置配置分组可见性
 //      Set a section's visibility at runtime
-//  14. CrimsonModMenu_SetCustomRowHeight  实时修改自绘配置行高度（宽度由宿主统一控制）
-//      Adjust a custom row's height at runtime (width stays host-controlled)
-//  15. CrimsonModMenu_OpenCustomPage      打开第三层模组完全自绘页面（完整接管键盘、手柄、鼠标生命周期）
+//  11. CrimsonModMenu_OpenCustomPage      打开第三层模组完全自绘页面（完整接管键盘、手柄、鼠标生命周期）
 //      Open a third-level fully custom page (takes over the keyboard, gamepad and mouse lifecycle)
-//  16. CrimsonModMenu_CloseCustomPage     关闭第三层自定义页面返回设置页
+//  12. CrimsonModMenu_CloseCustomPage     关闭第三层自定义页面返回设置页
 //      Close the third-level custom page and return to the settings page
-//  17. CrimsonModMenu_GetVisibleItems     查询当前屏幕上实际可见的配置项列表
+//  13. CrimsonModMenu_GetVisibleItems     查询当前屏幕上实际可见的配置项列表
 //      Query the setting items actually visible on screen right now
-//  18. CrimsonModMenu_IsMenuOpen          查询模组菜单当前是否处于打开状态
+//  14. CrimsonModMenu_IsMenuOpen          查询模组菜单当前是否处于打开状态
 //      Query whether the mod menu is currently open
-//  19. CrimsonModMenu_Shutdown            卸载前停止宿主
+//  15. CrimsonModMenu_RegisterOverlayLayer 注册游戏画面自绘叠加层
+//      Register a game screen custom-drawn overlay layer
+//  16. CrimsonModMenu_UnregisterOverlayLayer 注销游戏画面叠加层
+//      Unregister a game screen overlay layer
+//  17. CrimsonModMenu_SetOverlayLayerOrder 调整叠加层的绘制层级
+//      Set the z-order of an overlay layer
+//  18. CrimsonModMenu_SetOverlayLayerEnabled 启用或禁用指定的叠加层
+//      Enable or disable an overlay layer
+//  19. CrimsonModMenu_DrawTextUtf8        在叠加层使用游戏原生字体绘制 UTF-8 文本（支持开关阴影与自定颜色字号）
+//      Draw UTF-8 text on the overlay using the game's native font (supports shadow toggle and custom color/size)
+//  20. CrimsonModMenu_DrawTextWide        在叠加层使用游戏原生字体绘制宽字符文本（支持开关阴影与自定颜色字号）
+//      Draw wide-character text on the overlay using the game's native font (supports shadow toggle and custom color/size)
+//  21. CrimsonModMenu_DrawTextUtf8Ex      通过扩展参数在叠加层绘制 UTF-8 文本（支持对齐方式与自定字体族）
+//      Draw UTF-8 text on the overlay via extended params (supports alignment and custom font family)
+//  22. CrimsonModMenu_DrawTextWideEx      通过扩展参数在叠加层绘制宽字符文本（支持对齐方式与自定字体族）
+//      Draw wide-character text on the overlay via extended params (supports alignment and custom font family)
+//  23. CrimsonModMenu_Shutdown            卸载前停止宿主
 //      Stop the host before unloading
 
 // 当前 ABI 版本号；注册时 reg->abi_version 必须等于该值
@@ -500,17 +508,48 @@ typedef struct CrimsonVisibleItemInfo {
 // 游戏叠加层绘制上下文（每帧直接绘制到游戏画面，不接管键鼠手柄输入）
 // Game overlay render context (drawn onto the game frame every frame; no keyboard/mouse/gamepad capture)
 typedef struct CrimsonOverlayRenderContext {
-    void*   d2d1_render_target;             // ID2D1RenderTarget*
-                                            // ID2D1RenderTarget*
-    void*   dwrite_factory;                 // IDWriteFactory*
-                                            // IDWriteFactory*
-    float   width;                          // 屏幕宽度（像素）
-                                            // Screen width in pixels
-    float   height;                         // 屏幕高度（像素）
-                                            // Screen height in pixels
-    int     menu_open;                      // 1 表示 Mod Menu 当前处于打开状态（Mod Menu 始终绘制在最顶层）
-                                            // 1 = the Mod Menu is currently open (the Mod Menu always draws on the topmost layer)
+    void*          d2d1_render_target;             // ID2D1RenderTarget*
+                                                   // ID2D1RenderTarget*
+    void*          dwrite_factory;                 // IDWriteFactory*
+                                                   // IDWriteFactory*
+    float          width;                          // 屏幕宽度（像素）
+                                                   // Screen width in pixels
+    float          height;                         // 屏幕高度（像素）
+                                                   // Screen height in pixels
+    int            menu_open;                      // 1 表示 Mod Menu 当前处于打开状态（Mod Menu 始终绘制在最顶层）
+                                                   // 1 = the Mod Menu is currently open (the Mod Menu always draws on the topmost layer)
+    int            hdr_mode;                       // 色彩模式：0=SDR, 1=scRGB (FP16), 2=HDR10 PQ (10-bit)
+                                                   // Color mode: 0=SDR, 1=scRGB (FP16), 2=HDR10 PQ (10-bit)
+    float          paper_white_nits;               // HDR 参考白电平亮度（nits，如 200.0f - 500.0f）
+                                                   // HDR reference paper white luminance (nits, e.g. 200.0f - 500.0f)
+    void*          font_collection;                // IDWriteFontCollection* 游戏原生字体集（若已加载）
+                                                   // IDWriteFontCollection* game native font collection (if loaded)
+    const wchar_t* font_family_name;               // 当前激活语言推荐的游戏字体族名称
+                                                   // Recommended game font family name for the current active language
 } CrimsonOverlayRenderContext;
+
+// 文本绘制可选扩展参数（全零初始化时使用默认配置）
+// Optional extended text drawing parameters (zero-initialization uses default styling)
+typedef struct CrimsonDrawTextParams {
+    // 字号（<=0 时默认 18.0f，对齐 tabbar/keyguide 原生字号）
+    // Font size (<=0 defaults to 18.0f, aligned with tabbar/keyguide native size)
+    float                   font_size;
+    // 文字颜色（NULL 时默认纯白 #ffffff）
+    // Text color (NULL defaults to pure white #ffffff)
+    const CrimsonColorRGBA* color;
+    // 是否开启投影（1=开启 2px #181818 原生阴影，0=关闭阴影）
+    // Whether to enable shadow (1=enable 2px #181818 native shadow, 0=disable shadow)
+    int                     shadowed;
+    // 水平对齐：0=左对齐 (Leading), 1=居中 (Center), 2=右对齐 (Trailing)
+    // Horizontal alignment: 0=Leading/Left, 1=Center, 2=Trailing/Right
+    int                     text_alignment;
+    // 垂直对齐：0=顶对齐 (Near), 1=居中 (Center), 2=底对齐 (Far)
+    // Vertical alignment: 0=Near/Top, 1=Center, 2=Far/Bottom
+    int                     paragraph_alignment;
+    // 可选自定义字体族名称（NULL 时自动绑定游戏原生提取字体）
+    // Optional custom font family name (NULL auto-binds extracted game font)
+    const wchar_t*          custom_font_family;
+} CrimsonDrawTextParams;
 
 // 叠加层每帧绘制回调签名
 // Per-frame overlay layer render callback signature
@@ -649,16 +688,12 @@ CRIMSON_HOST_API int  CrimsonModMenu_Register(const CrimsonModRegistration* reg)
 CRIMSON_HOST_API int  CrimsonModMenu_Unregister(const char* mod_id);
 CRIMSON_HOST_API int  CrimsonModMenu_RefreshTab(const char* mod_id, const char* tab_key);
 CRIMSON_HOST_API void CrimsonModMenu_RefreshModList(void);
-CRIMSON_HOST_API int  CrimsonModMenu_SetItemTitle(const char* mod_id, const char* tab_key, const char* item_key, const char* new_title);
-CRIMSON_HOST_API int  CrimsonModMenu_SetItemDescription(const char* mod_id, const char* tab_key, const char* item_key, const char* new_description);
-CRIMSON_HOST_API int  CrimsonModMenu_SetItemValue(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonSettingValue* new_value);
+CRIMSON_HOST_API int  CrimsonModMenu_UpdateItem(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonModSettingItem* new_item);
 CRIMSON_HOST_API int  CrimsonModMenu_RegisterButton(const char* mod_id, const char* item_key, CrimsonModButtonCallbackFn fn, void* user_data);
 CRIMSON_HOST_API int  CrimsonModMenu_RegisterItemActivated(const char* mod_id, const char* item_key, CrimsonModItemActivatedFn fn, void* user_data);
 CRIMSON_HOST_API int  CrimsonModMenu_UpdateTabs(const char* mod_id);
 CRIMSON_HOST_API int  CrimsonModMenu_UpdateTabContent(const char* mod_id, const char* tab_key, const CrimsonModTabContent* new_content);
-CRIMSON_HOST_API int  CrimsonModMenu_SetItemVisible(const char* mod_id, const char* tab_key, const char* item_key, int visible);
 CRIMSON_HOST_API int  CrimsonModMenu_SetSectionVisible(const char* mod_id, const char* tab_key, const char* section_key, int visible);
-CRIMSON_HOST_API int  CrimsonModMenu_SetCustomRowHeight(const char* mod_id, const char* tab_key, const char* item_key, float height);
 CRIMSON_HOST_API int  CrimsonModMenu_OpenCustomPage(const char* mod_id, const char* page_id, const CrimsonModCustomPageCallbacks* callbacks, void* user_data);
 CRIMSON_HOST_API int  CrimsonModMenu_CloseCustomPage(const char* mod_id);
 CRIMSON_HOST_API int  CrimsonModMenu_GetVisibleItems(const char* mod_id, CrimsonVisibleItemInfo* out_items, uint32_t max_count, uint32_t* out_total_count);
@@ -667,6 +702,10 @@ CRIMSON_HOST_API int  CrimsonModMenu_RegisterOverlayLayer(const char* mod_id, co
 CRIMSON_HOST_API int  CrimsonModMenu_UnregisterOverlayLayer(const char* mod_id, const char* layer_id);
 CRIMSON_HOST_API int  CrimsonModMenu_SetOverlayLayerOrder(const char* mod_id, const char* layer_id, int32_t z_order);
 CRIMSON_HOST_API int  CrimsonModMenu_SetOverlayLayerEnabled(const char* mod_id, const char* layer_id, int enabled);
+CRIMSON_HOST_API int  CrimsonModMenu_DrawTextUtf8(void* d2d1_render_target, const char* text_utf8, float x, float y, float width, float height, float font_size, const CrimsonColorRGBA* color, int shadowed);
+CRIMSON_HOST_API int  CrimsonModMenu_DrawTextWide(void* d2d1_render_target, const wchar_t* text_wide, float x, float y, float width, float height, float font_size, const CrimsonColorRGBA* color, int shadowed);
+CRIMSON_HOST_API int  CrimsonModMenu_DrawTextUtf8Ex(void* d2d1_render_target, const char* text_utf8, float x, float y, float width, float height, const CrimsonDrawTextParams* params);
+CRIMSON_HOST_API int  CrimsonModMenu_DrawTextWideEx(void* d2d1_render_target, const wchar_t* text_wide, float x, float y, float width, float height, const CrimsonDrawTextParams* params);
 CRIMSON_HOST_API void CrimsonModMenu_Shutdown(void);
 
 // 与上面各宿主导出函数一一对应的函数指针类型，供客户端封装层使用
@@ -675,16 +714,12 @@ typedef int  (*CrimsonModMenuRegisterFn)(const CrimsonModRegistration* reg);
 typedef int  (*CrimsonModMenuUnregisterFn)(const char* mod_id);
 typedef int  (*CrimsonModMenuRefreshTabFn)(const char* mod_id, const char* tab_key);
 typedef void (*CrimsonModMenuRefreshModListFn)(void);
-typedef int  (*CrimsonModMenuSetItemTitleFn)(const char* mod_id, const char* tab_key, const char* item_key, const char* new_title);
-typedef int  (*CrimsonModMenuSetItemDescriptionFn)(const char* mod_id, const char* tab_key, const char* item_key, const char* new_description);
-typedef int  (*CrimsonModMenuSetItemValueFn)(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonSettingValue* new_value);
+typedef int  (*CrimsonModMenuUpdateItemFn)(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonModSettingItem* new_item);
 typedef int  (*CrimsonModMenuRegisterButtonFn)(const char* mod_id, const char* item_key, CrimsonModButtonCallbackFn fn, void* user_data);
 typedef int  (*CrimsonModMenuRegisterItemActivatedFn)(const char* mod_id, const char* item_key, CrimsonModItemActivatedFn fn, void* user_data);
 typedef int  (*CrimsonModMenuUpdateTabsFn)(const char* mod_id);
 typedef int  (*CrimsonModMenuUpdateTabContentFn)(const char* mod_id, const char* tab_key, const CrimsonModTabContent* new_content);
-typedef int  (*CrimsonModMenuSetItemVisibleFn)(const char* mod_id, const char* tab_key, const char* item_key, int visible);
 typedef int  (*CrimsonModMenuSetSectionVisibleFn)(const char* mod_id, const char* tab_key, const char* section_key, int visible);
-typedef int  (*CrimsonModMenuSetCustomRowHeightFn)(const char* mod_id, const char* tab_key, const char* item_key, float height);
 typedef int  (*CrimsonModMenuOpenCustomPageFn)(const char* mod_id, const char* page_id, const CrimsonModCustomPageCallbacks* callbacks, void* user_data);
 typedef int  (*CrimsonModMenuCloseCustomPageFn)(const char* mod_id);
 typedef int  (*CrimsonModMenuGetVisibleItemsFn)(const char* mod_id, CrimsonVisibleItemInfo* out_items, uint32_t max_count, uint32_t* out_total_count);
@@ -693,6 +728,10 @@ typedef int  (*CrimsonModMenuRegisterOverlayLayerFn)(const char* mod_id, const c
 typedef int  (*CrimsonModMenuUnregisterOverlayLayerFn)(const char* mod_id, const char* layer_id);
 typedef int  (*CrimsonModMenuSetOverlayLayerOrderFn)(const char* mod_id, const char* layer_id, int32_t z_order);
 typedef int  (*CrimsonModMenuSetOverlayLayerEnabledFn)(const char* mod_id, const char* layer_id, int enabled);
+typedef int  (*CrimsonModMenuDrawTextUtf8Fn)(void* d2d1_render_target, const char* text_utf8, float x, float y, float width, float height, float font_size, const CrimsonColorRGBA* color, int shadowed);
+typedef int  (*CrimsonModMenuDrawTextWideFn)(void* d2d1_render_target, const wchar_t* text_wide, float x, float y, float width, float height, float font_size, const CrimsonColorRGBA* color, int shadowed);
+typedef int  (*CrimsonModMenuDrawTextUtf8ExFn)(void* d2d1_render_target, const char* text_utf8, float x, float y, float width, float height, const CrimsonDrawTextParams* params);
+typedef int  (*CrimsonModMenuDrawTextWideExFn)(void* d2d1_render_target, const wchar_t* text_wide, float x, float y, float width, float height, const CrimsonDrawTextParams* params);
 
 #ifdef __cplusplus
 }

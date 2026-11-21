@@ -103,6 +103,12 @@ public:
     UINT GetWidth() const noexcept { return m_width; }
     UINT GetHeight() const noexcept { return m_height; }
     bool IsGpuSubmitFailed() const noexcept { return m_gpuSubmitFailed.load(std::memory_order_acquire); }
+    // 获取当前色彩模式：0=SDR, 1=scRGB (FP16), 2=HDR10_PQ (10-bit)
+    // Get current color mode: 0=SDR, 1=scRGB (FP16), 2=HDR10_PQ (10-bit)
+    int GetColorMode() const noexcept { return static_cast<int>(m_colorMode + 0.1f); }
+    // 获取 HDR 参考白电平亮度（nits）
+    // Get HDR reference paper white luminance (in nits)
+    float GetPaperWhiteNits() const noexcept { return m_sdrWhiteNits; }
 
 private:
     // 释放软件 DIB 资源

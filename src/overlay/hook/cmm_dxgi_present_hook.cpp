@@ -1289,6 +1289,18 @@ std::uint32_t DxgiPresentHookEngine::GetSwapChainHookMask() const noexcept {
     return g_dxgiSwapChainHookStatusMask.load(std::memory_order_acquire);
 }
 
+// 获取当前色彩模式：0=SDR, 1=scRGB (FP16), 2=HDR10_PQ (10-bit)
+// Get current color mode: 0=SDR, 1=scRGB (FP16), 2=HDR10_PQ (10-bit)
+int DxgiPresentHookEngine::GetColorMode() const noexcept {
+    return g_backend.GetColorMode();
+}
+
+// 获取 HDR 参考白电平亮度（nits）
+// Get HDR reference paper white luminance (in nits)
+float DxgiPresentHookEngine::GetPaperWhiteNits() const noexcept {
+    return g_backend.GetPaperWhiteNits();
+}
+
 // 停止钩子引擎：逆序卸载全部钩子、等待回调排空、释放后端与捕获表
 // Stop the hook engine: uninstall all hooks in reverse order, drain in-flight callbacks, release the backend and capture table
 void DxgiPresentHookEngine::Stop() {
