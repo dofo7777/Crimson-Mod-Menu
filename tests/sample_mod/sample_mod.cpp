@@ -19,7 +19,7 @@ namespace {
 
 // 模组示例状态（模拟各设置项的当前值）
 // Sample mod state (simulated current values of the settings)
-bool g_route_enabled = true;
+bool g_route_enabled = false;
 float g_route_opacity = 0.85f;
 int g_route_style = 1;
 int g_preset_mode = 0;
@@ -290,7 +290,7 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
     // 常规页签：覆盖全部原生控件类型
     // General tab: covers every native control type
     if (std::strcmp(tab_key, "tab_general") == 0) {
-        auto it0 = crimson::Toggle("General.Enabled", zh ? "启用路线覆盖层" : "Enable Route Overlay", true,
+        auto it0 = crimson::Toggle("General.Enabled", zh ? "启用路线覆盖层" : "Enable Route Overlay", false,
                                    zh ? "在小地图与世界地图上显示导航指引。" : "Shows navigation guidance on the minimap and world map.");
         it0.current_value = crimson::Value(g_route_enabled);
         s_items.push_back(it0);
@@ -471,6 +471,7 @@ void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingVa
     if (!key || !new_value) return;
     if (std::strcmp(key, "General.Enabled") == 0 && new_value->type == CRIMSON_VALUE_BOOL) {
         g_route_enabled = (new_value->bool_val != 0);
+        crimson::SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", g_route_enabled);
         UpdateDynamicTitle();
     } else if (std::strcmp(key, "General.Scale") == 0 && new_value->type == CRIMSON_VALUE_INT) {
         g_scale_num = new_value->int_val;
@@ -735,7 +736,8 @@ void SampleRegisteredActivatedCb(const char*, const char*, const char*, void*) {
 // Exported callback: restore defaults (null tab_key means all tabs)
 void SampleResetDefaults(const char* tab_key, void*) {
     if (!tab_key || std::strcmp(tab_key, "tab_general") == 0) {
-        g_route_enabled = true;
+        g_route_enabled = false;
+        crimson::SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", false);
         g_scale_num = 100;
         g_preset_mode = 0;
         g_label = "Crimson";
@@ -791,16 +793,38 @@ DWORD WINAPI RegisterWorker(void*) {
 
     // 最多重试 100 次，每次间隔 100ms
     // Retry up to 100 times with a 100ms interval
+    bool registered = false;
     for (int i = 0; i < 100; ++i) {
         if (crimson::Register(&reg)) {
             crimson::RegisterButton("sample_nav_mod", "General.ResetAll", &SampleRegisteredButtonCb);
             crimson::RegisterItemActivated("sample_nav_mod", "General.Enabled", &SampleRegisteredActivatedCb);
             crimson::RegisterOverlayLayer("sample_nav_mod", "sample_route_overlay", "Route Overlay", 10, &SampleOverlayRender, nullptr);
-            return 0;
+            registered = true;
+            break;
         }
         // 收到停止信号（或等待出错）立即退出
         // Exit immediately when the stop event is signaled (or the wait fails)
         if (WaitForSingleObject(g_stop_event, 100) != WAIT_TIMEOUT) return 0;
+    }
+    if (!registered) return 0;
+
+    // 后台热键轮询：在菜单关闭时监听 F2 切换路线叠加层显示状态
+    // Background hotkey polling: poll F2 while menu is closed to toggle route overlay
+    bool prevKeyDown = false;
+    while (WaitForSingleObject(g_stop_event, 25) == WAIT_TIMEOUT) {
+        // 菜单打开时不响应独立叠加层热键
+        // Do not respond to standalone overlay hotkeys while the menu is open
+        if (crimson::IsMenuOpen()) {
+            prevKeyDown = false;
+            continue;
+        }
+        const bool keyDown = (GetAsyncKeyState(VK_F2) & 0x8000) != 0;
+        if (keyDown && !prevKeyDown) {
+            g_route_enabled = !g_route_enabled;
+            crimson::SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", g_route_enabled);
+            UpdateDynamicTitle();
+        }
+        prevKeyDown = keyDown;
     }
     return 0;
 }

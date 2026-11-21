@@ -201,6 +201,16 @@ inline CrimsonModSettingItem EmptyRow(const char* key, const char* title, const 
     return i;
 }
 
+// 构造原生排序项控件（原生支持上下移动调整次序与开关启用）
+// Build a native reorder item control (native support for moving up/down and toggling enabled state)
+inline CrimsonModSettingItem ReorderItem(const char* key, const char* title, bool enabled, int32_t order_idx, int32_t order_tot, const char* desc = nullptr) {
+    auto i = Item(CRIMSON_CONTROL_REORDER_ITEM, key, title, Value(enabled));
+    i.description = desc;
+    i.constraints.order_index = order_idx;
+    i.constraints.order_total = order_tot;
+    return i;
+}
+
 // 按键绑定描述：gamepad=true 为手柄绑定，否则为键盘绑定（code=VK 码，modifiers=0..7 修饰键位掩码）
 // Binding descriptor: gamepad=true means a gamepad binding, otherwise keyboard (code=VK, modifiers=0..7 modifier bitmask)
 struct Binding { bool gamepad = false; unsigned code = 0, modifiers = 0; };

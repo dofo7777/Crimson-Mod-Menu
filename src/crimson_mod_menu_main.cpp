@@ -536,50 +536,32 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         static thread_local std::vector<CrimsonModSettingItem> s_layer_items;
         static thread_local std::vector<std::string> s_layer_keys;
         static thread_local std::vector<std::string> s_layer_titles;
-        static thread_local std::vector<std::string> s_order_titles;
         static thread_local CrimsonModSection s_overlay_section;
         s_layer_items.clear();
         s_layer_keys.clear();
         s_layer_titles.clear();
-        s_order_titles.clear();
-        s_layer_items.reserve(layers.size() * 2);
-        s_layer_keys.reserve(layers.size() * 2);
-        s_layer_titles.reserve(layers.size() * 2);
-        s_order_titles.reserve(layers.size() * 2);
+        s_layer_items.reserve(layers.size());
+        s_layer_keys.reserve(layers.size());
+        s_layer_titles.reserve(layers.size());
 
         const bool zh = (lang_code && (std::strstr(lang_code, "zh") || std::strstr(lang_code, "zho")));
-        for (const auto& l : layers) {
-            // 开关项：启用/禁用该叠加层
-            // Toggle item: enable/disable this overlay layer
-            std::string enableKey = "Overlay.Enabled." + l.mod_id + ":" + l.layer_id;
-            std::string enableTitle = l.display_name + " [" + l.mod_id + "]";
-            s_layer_keys.push_back(std::move(enableKey));
-            s_layer_titles.push_back(std::move(enableTitle));
+        const int32_t totalLayers = static_cast<int32_t>(layers.size());
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            const auto& l = layers[i];
+            std::string key = "Overlay.Layer:" + l.mod_id + ":" + l.layer_id;
+            std::string title = l.display_name + " [" + l.mod_id + "]";
+            s_layer_keys.push_back(std::move(key));
+            s_layer_titles.push_back(std::move(title));
 
-            auto toggleItem = crimson::Toggle(
+            auto item = crimson::ReorderItem(
                 s_layer_keys.back().c_str(),
                 s_layer_titles.back().c_str(),
                 l.enabled,
-                zh ? "开启或关闭该 Mod 画面叠加层的屏幕实时渲染。" : "Toggle live screen rendering for this mod overlay layer.");
-            toggleItem.current_value = crimson::Value(l.enabled);
-            s_layer_items.push_back(toggleItem);
-
-            // 排序项：调整该叠加层的渲染层级（Z-Order，数值越大越靠顶层）
-            // Order item: adjust the overlay layer render level (Z-Order, higher renders on top)
-            std::string orderKey = "Overlay.Order." + l.mod_id + ":" + l.layer_id;
-            std::string orderTitle = zh ? "  渲染层级 (Z-Order 排序)" : "  Render Order (Z-Order)";
-            s_layer_keys.push_back(std::move(orderKey));
-            s_order_titles.push_back(std::move(orderTitle));
-
-            auto orderItem = crimson::Number(
-                s_layer_keys.back().c_str(),
-                s_order_titles.back().c_str(),
-                static_cast<float>(l.z_order),
-                -1000.0f, 1000.0f, 1.0f, true, "%d",
-                zh ? "叠加层渲染排序优先级。数值越小越靠底，数值越大越靠顶层显示。"
-                   : "Overlay layer render order priority. Lower numbers render below, higher numbers render on top.");
-            orderItem.current_value = crimson::Value(l.z_order);
-            s_layer_items.push_back(orderItem);
+                static_cast<int32_t>(i),
+                totalLayers,
+                zh ? "方向键或点击 ▲/▼ 调整图层排序次序，点击开关启用或关闭实时渲染。"
+                   : "Adjust render layer order via arrow keys or ▲/▼, click switch to toggle live rendering.");
+            s_layer_items.push_back(item);
         }
 
         s_overlay_section = {
@@ -688,6 +670,15 @@ void SelfOnSettingChanged(const char*, const char* key, const CrimsonSettingValu
     // Auto-save toggle changed: persist it to the config
     } else if (std::strcmp(key, "General.AutoSave") == 0 && val->type == CRIMSON_VALUE_BOOL) {
         cmm::HostConfigStore::Instance().UpdateAutoSave(val->bool_val != 0);
+    // 叠加层开关与排序：原生排序控件组响应
+    // Overlay toggle and order: native reorder control group response
+    } else if (std::strncmp(key, "Overlay.Layer:", 14) == 0 && val->type == CRIMSON_VALUE_BOOL) {
+        const char* sub = key + 14;
+        if (const char* colon = std::strchr(sub, ':')) {
+            std::string mod_id(sub, colon);
+            std::string layer_id(colon + 1);
+            cmm::ModRegistry::Instance().SetOverlayLayerEnabled(mod_id, layer_id, val->bool_val != 0);
+        }
     // 叠加层开关：启用/禁用 Mod 屏幕叠加层
     // Overlay toggle: enable/disable mod screen overlay layer
     } else if (std::strncmp(key, "Overlay.Enabled.", 16) == 0 && val->type == CRIMSON_VALUE_BOOL) {

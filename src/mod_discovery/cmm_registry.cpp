@@ -26,10 +26,10 @@ std::string SafeStr(const char* s) {
     return s ? std::string(s) : std::string();
 }
 
-// 校验控件类型是否落在合法枚举区间 [TOGGLE, EMPTY_ROW]
-// Check the control type is within the valid enum range [TOGGLE, EMPTY_ROW]
+// 校验控件类型是否落在合法枚举区间 [TOGGLE, REORDER_ITEM]
+// Check the control type is within the valid enum range [TOGGLE, REORDER_ITEM]
 bool ValidControlType(CrimsonControlType t) noexcept {
-    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_EMPTY_ROW;
+    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_REORDER_ITEM;
 }
 
 // 校验绑定字符串与控件类型是否匹配（键盘绑定不能含手柄键，手柄绑定反之）
@@ -287,6 +287,8 @@ bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) 
     item.custom_height = (c_item.constraints.custom_height > 0.0f)
                              ? std::clamp(c_item.constraints.custom_height, 24.0f, 600.0f)
                              : 64.0f;
+    item.order_index = c_item.constraints.order_index;
+    item.order_total = c_item.constraints.order_total;
     item.read_only = (c_item.read_only != 0);
     item.hidden = (c_item.hidden != 0);
 
@@ -965,6 +967,21 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
             case CRIMSON_CONTROL_BUTTON:
                 trigger_button = true;
                 break;
+            // 原生排序项：方向键调整次序，点击激活切换开关状态
+            // Native reorder item: arrow keys adjust order, click/activate toggles switch state
+            case CRIMSON_CONTROL_REORDER_ITEM: {
+                if (delta_direction == 0) {
+                    item.current_value.type = CRIMSON_VALUE_BOOL;
+                    item.current_value.bool_val = !item.current_value.bool_val;
+                    value_changed = true;
+                } else {
+                    int nextIdx = item.order_index + (delta_direction < 0 ? -1 : 1);
+                    nextIdx = std::clamp(nextIdx, 0, std::max(0, static_cast<int>(item.order_total - 1)));
+                    item.order_index = nextIdx;
+                    value_changed = true;
+                }
+                break;
+            }
             default:
                 return false;
         }
@@ -1539,6 +1556,45 @@ bool ModRegistry::SetOverlayLayerOrder(const std::string& mod_id, const std::str
     return false;
 }
 
+// 上移或下移叠加层排序（direction < 0 上移，> 0 下移）
+// Move an overlay layer order up or down (direction < 0 moves up, > 0 moves down)
+bool ModRegistry::MoveOverlayLayerOrder(const std::string& mod_id, const std::string& layer_id, int direction) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_overlay_layers.size() <= 1) return false;
+    // 先按当前 z_order 排序
+    // Sort by current z_order first
+    std::stable_sort(m_overlay_layers.begin(), m_overlay_layers.end(), [](const auto& a, const auto& b) {
+        return a.z_order < b.z_order;
+    });
+    // 规整为稠密递增序（步长 10）
+    // Re-normalize to dense increasing sequence (step 10)
+    for (std::size_t i = 0; i < m_overlay_layers.size(); ++i) {
+        m_overlay_layers[i].z_order = static_cast<int>(i) * 10;
+    }
+    // 查找目标层
+    // Locate target layer
+    std::size_t targetIdx = SIZE_MAX;
+    for (std::size_t i = 0; i < m_overlay_layers.size(); ++i) {
+        if (m_overlay_layers[i].mod_id == mod_id && m_overlay_layers[i].layer_id == layer_id) {
+            targetIdx = i;
+            break;
+        }
+    }
+    if (targetIdx == SIZE_MAX) return false;
+    if (direction < 0 && targetIdx > 0) {
+        std::swap(m_overlay_layers[targetIdx], m_overlay_layers[targetIdx - 1]);
+        std::swap(m_overlay_layers[targetIdx].z_order, m_overlay_layers[targetIdx - 1].z_order);
+        ++m_revision;
+        return true;
+    } else if (direction > 0 && targetIdx + 1 < m_overlay_layers.size()) {
+        std::swap(m_overlay_layers[targetIdx], m_overlay_layers[targetIdx + 1]);
+        std::swap(m_overlay_layers[targetIdx].z_order, m_overlay_layers[targetIdx + 1].z_order);
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
 // 启用/禁用叠加层
 // Enable or disable the overlay layer
 bool ModRegistry::SetOverlayLayerEnabled(const std::string& mod_id, const std::string& layer_id, bool enabled) {
@@ -1599,6 +1655,7 @@ std::string ModRegistry::FormatItemValue(const RegisteredItem& item) {
         // 开关显示本地化的 ON/OFF
         // Toggle shows localized ON/OFF
         case CRIMSON_CONTROL_TOGGLE:
+        case CRIMSON_CONTROL_REORDER_ITEM:
             return item.current_value.bool_val
                        ? I18nManager::Instance().GetText("cmm_val_on", "ON")
                        : I18nManager::Instance().GetText("cmm_val_off", "OFF");

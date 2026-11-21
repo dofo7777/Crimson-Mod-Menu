@@ -96,6 +96,10 @@ struct RegisteredItem {
     // 自绘行高度，默认 64
     // Custom row height, default 64
     float                    custom_height = 64.0f;
+    // 排序项次序与总数
+    // Reorder item order index and total count
+    std::int32_t             order_index = 0;
+    std::int32_t             order_total = 0;
     // 是否只读
     // Whether read-only
     bool                     read_only = false;
@@ -540,6 +544,9 @@ public:
     // 调整叠加层 z 序
     // Change an overlay layer's z-order
     bool SetOverlayLayerOrder(const std::string& mod_id, const std::string& layer_id, std::int32_t z_order);
+    // 上移或下移叠加层排序（direction < 0 上移，> 0 下移）
+    // Move an overlay layer order up or down (direction < 0 moves up, > 0 moves down)
+    bool MoveOverlayLayerOrder(const std::string& mod_id, const std::string& layer_id, int direction);
     // 启用或禁用叠加层
     // Enable or disable an overlay layer
     bool SetOverlayLayerEnabled(const std::string& mod_id, const std::string& layer_id, bool enabled);

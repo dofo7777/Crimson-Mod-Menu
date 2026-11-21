@@ -416,6 +416,25 @@ void UiController::SaveCurrentMod(const std::string& langCode) {
 // Adjust a row's value with left/right keys: color channels step by 5, date/time cycle the active segment, others delegate to the registry
 void UiController::AdjustRowValue(DisplayRow& row, int direction) {
     if (row.item.read_only) return;
+    if (row.kind == RowKind::ReorderItem) {
+        // 如果是叠加层项，直接调用 MoveOverlayLayerOrder
+        // If this is an overlay layer item, call MoveOverlayLayerOrder directly
+        if (row.item.key.starts_with("Overlay.Layer:")) {
+            const auto rest = row.item.key.substr(14);
+            const auto sep = rest.find(':');
+            if (sep != std::string::npos) {
+                const std::string modId = rest.substr(0, sep);
+                const std::string layerId = rest.substr(sep + 1);
+                ModRegistry::Instance().MoveOverlayLayerOrder(modId, layerId, direction);
+                AutoSaveActiveMod();
+                return;
+            }
+        }
+        ModRegistry::Instance().InteractWithItem(row.mod_index, row.tab_index, row.sec_index, row.item_index, direction);
+        AutoSaveActiveMod();
+        return;
+    }
+
     if (row.kind == RowKind::ColorChannel) {
         auto val = row.item.current_value;
         val.type = CRIMSON_VALUE_COLOR;
@@ -557,6 +576,19 @@ void UiController::ActivateRow(DisplayRow& row) {
         case RowKind::Button:
         case RowKind::EmptyRow:
         case RowKind::Dropdown:
+        case RowKind::ReorderItem:
+            if (row.item.key.starts_with("Overlay.Layer:")) {
+                const auto rest = row.item.key.substr(14);
+                const auto sep = rest.find(':');
+                if (sep != std::string::npos) {
+                    const std::string modId = rest.substr(0, sep);
+                    const std::string layerId = rest.substr(sep + 1);
+                    const bool nextEn = !row.item.current_value.bool_val;
+                    ModRegistry::Instance().SetOverlayLayerEnabled(modId, layerId, nextEn);
+                    AutoSaveActiveMod();
+                    break;
+                }
+            }
             ModRegistry::Instance().InteractWithItem(row.mod_index, row.tab_index, row.sec_index, row.item_index, 0);
             AutoSaveActiveMod();
             break;
@@ -749,6 +781,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             row.rightArrowBounds = {0, 0, 0, 0};
             row.sliderTrackBounds = {0, 0, 0, 0};
             row.inlineBtnBounds = {0, 0, 0, 0};
+            row.upArrowBounds = {0, 0, 0, 0};
+            row.downArrowBounds = {0, 0, 0, 0};
+            row.toggleBounds = {0, 0, 0, 0};
             continue;
         }
 
@@ -767,6 +802,17 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                                               ctrlRight - 20.0f, full.bottom - 9.0f);
         } else {
             row.inlineBtnBounds = {0, 0, 0, 0};
+        }
+
+        if (row.kind == RowKind::ReorderItem) {
+            const float cy = std::floor(full.top + h * 0.5f);
+            row.upArrowBounds = D2D1::RectF(ctrlLeft + 70.0f, cy - 14.0f, ctrlLeft + 102.0f, cy + 14.0f);
+            row.downArrowBounds = D2D1::RectF(ctrlLeft + 108.0f, cy - 14.0f, ctrlLeft + 140.0f, cy + 14.0f);
+            row.toggleBounds = D2D1::RectF(ctrlRight - 180.0f, cy - 16.0f, ctrlRight - 20.0f, cy + 16.0f);
+        } else {
+            row.upArrowBounds = {0, 0, 0, 0};
+            row.downArrowBounds = {0, 0, 0, 0};
+            row.toggleBounds = {0, 0, 0, 0};
         }
 
         if (row.kind == RowKind::Slider || row.kind == RowKind::ColorChannel) {
@@ -926,11 +972,21 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         const auto kRes = makeKey('R', 15);
         const auto kSel = makeKey('F', 14);
         const auto kSav = makeKey(VK_TAB, 4);
-        const auto kBck = makeKey(VK_ESCAPE, 13);
+        const auto kBck = makeKey(VK_BACK, 13);
+        const auto kCls = makeKey(VK_ESCAPE, 13);
         m_model.keyguides.push_back({ kRes.first, kRes.second, lblRestore, OverlayAction::ResetDefault, {} });
         m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
         m_model.keyguides.push_back({ kSav.first, kSav.second, lblSave, OverlayAction::SaveSettings, {} });
-        m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
+        if (pad) {
+            // 手柄上单 B 键兼具返回与关闭功能，仅显示单个 B 键提示避免重复
+            // Gamepad B button handles both back and close; display a single B button guide to avoid duplicates
+            m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
+        } else {
+            // 键鼠模式分别显示 Backspace 返回与 Esc 关闭
+            // Keyboard/mouse mode displays Backspace for Back and Esc for Close separately
+            m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
+            m_model.keyguides.push_back({ kCls.first, kCls.second, lblClose, OverlayAction::ToggleOpen, {} });
+        }
     }
 
     float curRight = vp.KeyguideRight();
@@ -1353,6 +1409,9 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     if (m_model.inDetail) { ReturnToModList(); return true; }
                     return false;
                 }
+                if (kg.action == OverlayAction::ToggleOpen) {
+                    return false;
+                }
                 if (kg.action == OverlayAction::ResetDefault) { ResetCurrentPageDefaults(langCode); return true; }
                 if (kg.action == OverlayAction::SaveSettings) { SaveCurrentMod(langCode); return true; }
                 if (kg.action == OverlayAction::Activate && m_model.selectedRowIndex < m_model.rows.size()) {
@@ -1365,6 +1424,21 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             auto& row = m_model.rows[i];
             if (!row.IsFocusable() || !PointInRect(mouse.x, mouse.y, row.bounds)) continue;
             m_model.selectedRowIndex = i;
+
+            if (row.kind == RowKind::ReorderItem) {
+                if (PointInRect(mouse.x, mouse.y, row.upArrowBounds)) {
+                    AdjustRowValue(row, -1);
+                    return true;
+                }
+                if (PointInRect(mouse.x, mouse.y, row.downArrowBounds)) {
+                    AdjustRowValue(row, 1);
+                    return true;
+                }
+                if (PointInRect(mouse.x, mouse.y, row.toggleBounds)) {
+                    ActivateRow(row);
+                    return true;
+                }
+            }
 
             if (row.kind == RowKind::Toggle || row.kind == RowKind::Slider || row.kind == RowKind::Number ||
                 row.kind == RowKind::Dropdown || row.kind == RowKind::ColorChannel) {

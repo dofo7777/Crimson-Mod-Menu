@@ -97,8 +97,10 @@ typedef enum CrimsonControlType {
                                        // Gamepad button bind (gamepad input only, incompatible with keyboard binds)
     CRIMSON_CONTROL_CUSTOM_ROW     = 14, // 模组完全自绘配置行（宽度由宿主决定，高度可由模组实时调整）
                                        // Fully custom-drawn row (width host-decided, height adjustable by the mod at runtime)
-    CRIMSON_CONTROL_EMPTY_ROW      = 15  // 空设置行 / 动作行（右侧无控件，类似空白动作按钮；可用于自定动作或排版间隔）
+    CRIMSON_CONTROL_EMPTY_ROW      = 15, // 空设置行 / 动作行（右侧无控件，类似空白动作按钮；可用于自定动作或排版间隔）
                                        // Empty setting row / action row (no right-side control, behaves like a blank action button)
+    CRIMSON_CONTROL_REORDER_ITEM   = 16  // 排序项控件（原生支持上下移动调整次序与开关启用）
+                                       // Reorder item control (native support for up/down ordering and toggle enable)
 } CrimsonControlType;
 
 // 设置值类型枚举
@@ -207,6 +209,15 @@ typedef struct CrimsonSettingConstraints {
     // 自绘行初始高度（用于 CUSTOM_ROW，虚拟 1080p 像素，<=0 时默认 64）
     // Initial custom row height (for CUSTOM_ROW, virtual 1080p pixels, defaults to 64 when <= 0)
     float       custom_height;
+
+    // 排序项约束（用于 REORDER_ITEM）
+    // Reorder item constraints (for REORDER_ITEM)
+    // 当前排序索引（0 起始）
+    // Current order index (0-based)
+    int32_t     order_index;
+    // 列表总项数（用于显示例如 1/3 并限制上下边界）
+    // Total items in list (used to display e.g. 1/3 and clamp bounds)
+    int32_t     order_total;
 } CrimsonSettingConstraints;
 
 // 单个设置项定义（由模组按宿主传入的 lang_code 动态返回本地化文本）

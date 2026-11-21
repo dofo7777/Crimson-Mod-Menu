@@ -210,17 +210,19 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
             ctx.dc->FillRectangle(inner, ctx.theme->FocusWash());
         }
 
-        // [GameCSS] settingsview.css:36-39: border-width: 2px; border-style: solid; border-color: #f9d598; border-radius: 3px;
-        // [GameCSS] settingsview.css:36-39: border-width: 2px; border-style: solid; border-color: #f9d598; border-radius: 3px;
-        // #f9d598 实线外框（border-radius: 3px，2px 精确线宽）
-        // #f9d598 solid outer frame (border-radius: 3px, crisp 2px line width)
-        const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 1.0f, std::floor(row.bounds.top) + 1.0f,
-                                                   std::floor(row.bounds.right) - 1.0f, std::floor(row.bounds.bottom) - 1.0f);
+        // [GameCSS] settingsview.css:36-39: border-width: 4px; border-style: solid; border-color: #f9d598; border-radius: 3px;
+        // [GameCSS] settingsview.css:36-39: border-width: 4px; border-style: solid; border-color: #f9d598; border-radius: 3px;
+        // [GameCSS] itemlist.css:4 .list-item-focus-line: border-width: 4px; border-style: solid; border-color: #f9d598; border-radius: 3px;
+        // [GameCSS] itemlist.css:4 .list-item-focus-line: border-width: 4px; border-style: solid; border-color: #f9d598; border-radius: 3px;
+        // #f9d598 原版实线外框（border-radius: 3px，4px 精确线宽，内缩 2px 使描边精准贴合外边缘）
+        // #f9d598 native solid outer frame (border-radius: 3px, crisp 4px line width, inset by 2px to align stroke)
+        const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 2.0f, std::floor(row.bounds.top) + 2.0f,
+                                                   std::floor(row.bounds.right) - 2.0f, std::floor(row.bounds.bottom) - 2.0f);
         const D2D1_ROUNDED_RECT rounded = D2D1::RoundedRect(borderRect, 3.0f, 3.0f);
         if (ctx.theme->Gold()) {
             const float prevOp = ctx.theme->Gold()->GetOpacity();
             ctx.theme->Gold()->SetOpacity(borderIn);
-            ctx.dc->DrawRoundedRectangle(rounded, ctx.theme->Gold(), 2.0f);
+            ctx.dc->DrawRoundedRectangle(rounded, ctx.theme->Gold(), 4.0f);
             ctx.theme->Gold()->SetOpacity(prevOp);
         }
     }
@@ -448,12 +450,27 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
 void RenderSettingRow(const RenderContext& ctx, std::size_t index, const DisplayRow& row) {
     auto& assets = OverlayAssets::Instance();
 
-    // 分组标题行（同下方设置项字号 19px、白色 #f6f0f0，无左上角 |- 装饰线）
-    // Section header row (same 19px font as setting items below, white #f6f0f0, no top-left |- corner deco line)
+    // [GameHTML] settingsview.html:279-286 <component name="SubCategoryItem" css="setting-subcategory-item-wrap">
+    // [GameHTML] settingsview.html:279-286 <component name="SubCategoryItem" css="setting-subcategory-item-wrap">
+    // [GameCSS] settingsview.css:83-88 #SubCategoryDecoHorLine0 (50px×2px), #SubCategoryDecoVerLine0 (2px×30px), #SubCategoryText font-text-main-yellow (24px #ffd292)
+    // [GameCSS] settingsview.css:83-88 #SubCategoryDecoHorLine0 (50px×2px), #SubCategoryDecoVerLine0 (2px×30px), #SubCategoryText font-text-main-yellow (24px #ffd292)
+    // 分组标题行：黄色 24px 强调标题 + 左上角 L 型装饰线
+    // Section header row: yellow 24px accent title + top-left L-shaped corner deco lines
     if (row.kind == RowKind::Section) {
+        // [GameCSS] settingsview.css:85-86 #SubCategoryDecoHorLine0 (50px×2px), #SubCategoryDecoVerLine0 (2px×30px)
+        // [GameCSS] settingsview.css:85-86 #SubCategoryDecoHorLine0 (50px×2px), #SubCategoryDecoVerLine0 (2px×30px)
+        // L 型角标装饰线（水平 50px×2px，垂直 2px×30px，半透明暖白 0.35）
+        // L-shaped corner deco lines (horiz 50px×2px, vert 2px×30px, translucent warm white @ 0.35 alpha)
+        const float lineX = row.bounds.left + 15.0f;
+        const float lineY = row.bounds.top + 10.0f;
+        ctx.theme->DrawHorizontalFadeLine(ctx.dc, lineX, lineY, 50.0f, 2.0f,
+                                          D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.35f));
+        ctx.theme->DrawVerticalFadeLine(ctx.dc, lineX, lineY, 2.0f, 30.0f,
+                                        D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.35f));
+
         const std::wstring title = Utf8ToWide(row.title_utf8);
-        const D2D1_RECT_F tr = D2D1::RectF(row.bounds.left + 25.0f, row.bounds.top, row.bounds.right - 20.0f, row.bounds.bottom);
-        ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatItem(), tr, ctx.theme->White());
+        const D2D1_RECT_F tr = D2D1::RectF(row.bounds.left + 35.0f, row.bounds.top, row.bounds.right - 20.0f, row.bounds.bottom);
+        ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatSection(), tr, ctx.theme->Yellow());
         return;
     }
 
@@ -547,6 +564,75 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             ctx.theme->DrawTextShadowed(ctx.dc, val, ctx.theme->FormatValue(), vr, pickValueBrush(row.item.read_only));
             const float cx = (row.leftArrowBounds.right + row.rightArrowBounds.left) * 0.5f;
             DrawPaginationDots(ctx, cx, cy + 15.0f, 2u, row.item.current_value.bool_val ? 1 : 0);
+            break;
+        }
+
+        case RowKind::ReorderItem: {
+            // [GameCSS] itemlist.css & selection.css: 原生排序项控件绘制（序号标签 + 上下移动箭头 + 开关胶囊按钮）
+            // [GameCSS] itemlist.css & selection.css: native reorder item rendering (rank badge + up/down arrows + toggle pill)
+            const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
+
+            // 1. 绘制层级序号徽标（例如 "#1"）
+            // 1. Draw layer order rank badge (e.g. "#1")
+            const int rank = row.order_index + 1;
+            const int total = std::max(1, row.order_total);
+            char badgeBuf[32]{};
+            std::snprintf(badgeBuf, sizeof(badgeBuf), "#%d", rank);
+            const std::wstring badgeText = Utf8ToWide(badgeBuf);
+            const D2D1_RECT_F badgeRect = D2D1::RectF(row.controlBounds.left + 8.0f, cy - 14.0f,
+                                                     row.controlBounds.left + 64.0f, cy + 14.0f);
+            ctx.theme->DrawTextShadowed(ctx.dc, badgeText, ctx.theme->FormatValue(), badgeRect,
+                                       focused ? ctx.theme->Gold() : ctx.theme->White());
+
+            // 2. 绘制上下移动箭头按钮
+            // 2. Draw up/down move arrow buttons
+            const bool upDisabled = (row.order_index <= 0) || row.item.read_only;
+            const bool downDisabled = (row.order_index >= total - 1) || row.item.read_only;
+            const bool upHovered = PointInRect(ctx.mouseX, ctx.mouseY, row.upArrowBounds);
+            const bool downHovered = PointInRect(ctx.mouseX, ctx.mouseY, row.downArrowBounds);
+
+            // 上箭头（▲）
+            // Up arrow (▲)
+            ID2D1Brush* upBrush = upDisabled ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
+                                             : (upHovered ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
+                                                          : static_cast<ID2D1Brush*>(ctx.theme->White()));
+            ctx.theme->DrawTextShadowed(ctx.dc, L"▲", ctx.theme->FormatValue(), row.upArrowBounds, upBrush);
+
+            // 下箭头（▼）
+            // Down arrow (▼)
+            ID2D1Brush* downBrush = downDisabled ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
+                                                 : (downHovered ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
+                                                                : static_cast<ID2D1Brush*>(ctx.theme->White()));
+            ctx.theme->DrawTextShadowed(ctx.dc, L"▼", ctx.theme->FormatValue(), row.downArrowBounds, downBrush);
+
+            // 3. 绘制右侧开关胶囊按钮（Pill）
+            // 3. Draw right-side toggle switch pill button
+            const bool pillHovered = PointInRect(ctx.mouseX, ctx.mouseY, row.toggleBounds);
+            const bool isEnabled = (row.item.current_value.bool_val != 0);
+
+            // 胶囊底板与边框（使用已缓存主题画刷，零逐帧 COM 分配）
+            // Pill background and border (uses cached theme brushes, zero per-frame COM allocations)
+            const D2D1_ROUNDED_RECT pillR = D2D1::RoundedRect(row.toggleBounds, 3.0f, 3.0f);
+            if (ctx.theme->SlotBg()) {
+                ctx.dc->FillRoundedRectangle(pillR, ctx.theme->SlotBg());
+            }
+            ID2D1Brush* pillBorder = (focused || pillHovered)
+                ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
+                : (isEnabled ? static_cast<ID2D1Brush*>(ctx.theme->GoldDim())
+                             : static_cast<ID2D1Brush*>(ctx.theme->Disabled()));
+            if (pillBorder) {
+                ctx.dc->DrawRoundedRectangle(pillR, pillBorder, 1.0f);
+            }
+
+            // 状态文字：已启用 / 已禁用
+            // Status text: Enabled / Disabled
+            const std::wstring statusText = isEnabled
+                ? Utf8ToWide(I18nManager::Instance().GetText("cmm_val_on", "ON"))
+                : Utf8ToWide(I18nManager::Instance().GetText("cmm_val_off", "OFF"));
+            ID2D1Brush* textBrush = isEnabled
+                ? ((focused || pillHovered) ? ctx.theme->Gold() : ctx.theme->White())
+                : ctx.theme->Disabled();
+            ctx.theme->DrawTextShadowed(ctx.dc, statusText, ctx.theme->FormatValue(), row.toggleBounds, textBrush);
             break;
         }
 
@@ -1019,12 +1105,15 @@ void RenderDetailsPanel(const RenderContext& ctx) {
 // Renders the bottom keyguide bar: shows capture/edit hints while recording or editing, otherwise draws each keyguide icon+label (with hover glow)
 void RenderKeyguideBar(const RenderContext& ctx) {
     const auto& vp = ctx.viewport;
-    if (auto* fade = ctx.theme->BottomFadeBrush(vp.viewH)) {
-        // 横向覆盖全屏（考虑 21:9 居中扩展）
-        // Spans the full width horizontally (accounting for 21:9 centered letterboxing)
-        const float fullLeft = -vp.originX / vp.scale;
-        const float fullRight = vp.viewW + vp.originX / vp.scale;
-        ctx.dc->FillRectangle(D2D1::RectF(fullLeft, vp.BottomFadeTop(), fullRight, vp.viewH), fade);
+    const float fullLeft = -vp.originX / vp.scale;
+    const float fullTop = -vp.originY / vp.scale;
+    const float fullRight = vp.viewW + vp.originX / vp.scale;
+    const float fullBottom = vp.viewH + vp.originY / vp.scale;
+    const float fadeTop = vp.BottomFadeTop();
+    if (auto* fade = ctx.theme->BottomFadeBrush(fadeTop, fullBottom)) {
+        // 横向与纵向覆盖全屏（适配 21:9 左右与 16:10 上下留白）
+        // Spans full width and height (accommodates 21:9 pillarbox and 16:10 letterbox)
+        ctx.dc->FillRectangle(D2D1::RectF(fullLeft, fadeTop, fullRight, fullBottom), fade);
     }
 
 
@@ -1081,7 +1170,7 @@ void RenderCustomPage(const RenderContext& ctx) {
     OverlayAssets::Instance().DrawSprite(
         ctx.dc, SpriteId::InkRow_Sheet,
         D2D1::RectF(Layout::kListLeft, Layout::kTabbarTop + Layout::kTabbarHeight + 10.0f,
-                    Layout::kDetailsRight, Layout::kKeyguideY - 16.0f),
+                    ctx.viewport.DecoVerX() - 10.0f, ctx.viewport.KeyguideY() - 16.0f),
         0.95f);
 
     CrimsonCustomRenderContext crCtx{};
@@ -1089,8 +1178,8 @@ void RenderCustomPage(const RenderContext& ctx) {
     crCtx.dwrite_factory = ctx.theme->GetDWriteFactory();
     crCtx.left = Layout::kListLeft + 20.0f;
     crCtx.top = Layout::kTabbarTop + Layout::kTabbarHeight + 20.0f;
-    crCtx.right = Layout::kDetailsRight - 20.0f;
-    crCtx.bottom = Layout::kKeyguideY - 26.0f;
+    crCtx.right = ctx.viewport.DecoVerX() - 20.0f;
+    crCtx.bottom = ctx.viewport.KeyguideY() - 26.0f;
     crCtx.mouse_x = ctx.mouseX;
     crCtx.mouse_y = ctx.mouseY;
     crCtx.focused = 1;
@@ -1105,12 +1194,17 @@ void RenderCustomPage(const RenderContext& ctx) {
 // Renders the save-prompt modal (imitating game native modal dialog: dimmed backdrop, gold border panel and Save/Discard/Cancel buttons)
 void RenderSavePromptModal(const RenderContext& ctx) {
     if (!ctx.model->savePrompt.active) return;
+    const auto& vp = ctx.viewport;
+    const float fullLeft = -vp.originX / vp.scale;
+    const float fullTop = -vp.originY / vp.scale;
+    const float fullRight = vp.viewW + vp.originX / vp.scale;
+    const float fullBottom = vp.viewH + vp.originY / vp.scale;
 
     // [GameCSS] cdcommon.css:28 .npc-menu-modal-dimmed { background-color: #192021; opacity: 0.85; }
     // [GameCSS] cdcommon.css:28 .npc-menu-modal-dimmed { background-color: #192021; opacity: 0.85; }
     ID2D1SolidColorBrush* dimBrush = ctx.theme->BrushByColor(D2D1::ColorF(0x19 / 255.0f, 0x20 / 255.0f, 0x21 / 255.0f, 0.85f));
     if (dimBrush) {
-        ctx.dc->FillRectangle(D2D1::RectF(0.0f, 0.0f, ctx.viewport.viewW, ctx.viewport.viewH), dimBrush);
+        ctx.dc->FillRectangle(D2D1::RectF(fullLeft, fullTop, fullRight, fullBottom), dimBrush);
     }
 
     const D2D1_RECT_F& pb = ctx.model->savePrompt.panelBounds;

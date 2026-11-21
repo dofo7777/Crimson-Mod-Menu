@@ -26,12 +26,12 @@ struct ViewportMetrics {
     float scale   = 1.0f;
     float viewW   = 1920.0f; // 逻辑宽度（21:9 上限 2520px）
                              // Logical width (capped at 2520px for 21:9)
-    float viewH   = 1080.0f; // 逻辑高度（16:10 为 1200px，顶底不留黑边）
-                             // Logical height (1200px for 16:10; no letterbox top/bottom)
-    float originX = 0.0f;    // 渲染分辨率水平居中偏移
-                             // Horizontal centering offset of the render resolution
-    float originY = 0.0f;    // 渲染分辨率垂直偏移（恒为 0，顶底对齐屏幕）
-                             // Vertical offset of the render resolution (always 0; top/bottom aligned to the screen)
+    float viewH   = 1080.0f; // 逻辑高度（1080p 参考基准）
+                             // Logical height (1080p reference baseline)
+    float originX = 0.0f;    // 渲染分辨率水平居中偏移（21:9 / 32:9 超宽屏居中）
+                             // Horizontal centering offset (centered for 21:9 / 32:9 ultrawide)
+    float originY = 0.0f;    // 渲染分辨率垂直居中偏移（16:10 / 4:3 窄屏上下居中）
+                             // Vertical centering offset (centered for 16:10 / 4:3 narrow aspect)
 
     // [GameCSS] settingsview.css:26,33,35 .setting-option-wrap (top:140px), .setting-container (left:100px, width:1000px, height:800px), .setting-desc-wrap (right:120px, width:455px)
     // [GameCSS] settingsview.css:26,33,35 对应中文：设置项包裹 top:140px；设置容器 left:100px、宽1000px、高800px；右侧说明区 right:120px、宽455px
@@ -74,8 +74,16 @@ struct ViewportMetrics {
     }
 };
 
-// 由渲染分辨率与客户区尺寸计算视口度量：scale = 屏高/1080（下限 0.25），viewW 上限 2520（21:9 居中）
-// Compute viewport metrics from render size and client size: scale = screenH/1080 (min 0.25), viewW capped at 2520 (21:9 centered)
+// [GameCSS] gamecommon.css:73-78 .ui-view-max-size-21-9 (max-width:2520px, max-height:1080px, top:50%, left:50%, translate(-50%,-50%))
+// [GameCSS] gamecommon.css:73-78 .ui-view-max-size-21-9 (max-width:2520px, max-height:1080px, top:50%, left:50%, translate(-50%,-50%))
+// [GameCSS] gamecommon.css:78 .reference-size (1920px × 1080px)
+// [GameCSS] gamecommon.css:78 .reference-size (1920px x 1080px)
+// 视口度量计算：
+// Viewport metrics computation:
+// 1. 宽屏/超宽屏（宽高比 >= 16:9，如 16:9, 21:9, 32:9）：按 1080p 屏高缩放，宽度在 21:9 上限 2520px 并水平居中
+// 1. Widescreen/Ultrawide (aspect >= 16:9, e.g. 16:9, 21:9, 32:9): scale by 1080p height, width capped at 2520px (21:9) and centered horizontally
+// 2. 窄屏/16:10（宽高比 < 16:9，如 16:10, 4:3, 5:4）：按 1920 设计宽度缩放，保障 1000px 列表与 455px 详情面板不互相挤压，高度 1080px 并在垂直方向居中对齐
+// 2. Narrower/16:10 (aspect < 16:9, e.g. 16:10, 4:3, 5:4): scale by 1920 design width, preserving list/details panel layout, with 1080px height centered vertically
 inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
                                               float clientW = 0.0f, float clientH = 0.0f) noexcept {
     ViewportMetrics m{};
@@ -83,12 +91,27 @@ inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
     m.screenH = std::max(1.0f, renderH);
     m.clientW = (clientW > 1.0f) ? clientW : m.screenW;
     m.clientH = (clientH > 1.0f) ? clientH : m.screenH;
-    m.scale = m.screenH / 1080.0f;
-    if (m.scale < 0.25f) m.scale = 0.25f;
-    m.viewW = std::min(m.screenW / m.scale, 2520.0f);
-    m.viewH = 1080.0f;
-    m.originX = std::floor((m.screenW - m.viewW * m.scale) * 0.5f);
-    m.originY = 0.0f;
+
+    const float aspect = m.screenW / m.screenH;
+    constexpr float kDesignAspect = 1920.0f / 1080.0f; // 16:9 = 1.7777778f
+    // 16:9 基准宽高比
+    // 16:9 design aspect ratio baseline
+
+    if (aspect >= kDesignAspect - 0.001f) {
+        m.scale = m.screenH / 1080.0f;
+        if (m.scale < 0.25f) m.scale = 0.25f;
+        m.viewW = std::min(m.screenW / m.scale, 2520.0f);
+        m.viewH = 1080.0f;
+        m.originX = std::floor((m.screenW - m.viewW * m.scale) * 0.5f);
+        m.originY = 0.0f;
+    } else {
+        m.scale = m.screenW / 1920.0f;
+        if (m.scale < 0.25f) m.scale = 0.25f;
+        m.viewW = 1920.0f;
+        m.viewH = 1080.0f;
+        m.originX = 0.0f;
+        m.originY = std::floor((m.screenH - m.viewH * m.scale) * 0.5f);
+    }
     return m;
 }
 
@@ -300,8 +323,11 @@ public:
         return m_backdropBrush;
     }
 
-    // 底部渐隐渐变画刷（按底部 Y 生成）
-    // Bottom-fade gradient brush (generated for the given bottom Y)
+    // 底部渐隐渐变画刷（按指定起止 Y 生成）
+    // Bottom-fade gradient brush (generated for the given start and end Y)
+    ID2D1LinearGradientBrush* BottomFadeBrush(float startY, float bottomY) const noexcept;
+    // 底部渐隐渐变画刷兼容重载（默认 145px 高渐变带）
+    // Bottom-fade gradient brush compatibility overload (defaults to 145px height band)
     ID2D1LinearGradientBrush* BottomFadeBrush(float bottomY) const noexcept;
     ID2D1LinearGradientBrush* RowDiagMaskBrush() const noexcept { return m_rowDiagMaskBrush; }
     ID2D1LinearGradientBrush* FocusInkMaskBrush() const noexcept { return m_focusInkMaskBrush; }

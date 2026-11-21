@@ -1259,7 +1259,11 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 return true;
             }
             switch (vk) {
-                case VK_ESCAPE:
+                // Esc 键在菜单打开时始终直接关闭菜单（对齐游戏通用交互逻辑）
+                // Esc key always closes the menu directly while open (aligned with game common interaction)
+                case VK_ESCAPE: PushAction(OverlayAction::ToggleOpen); return true;
+                // Backspace 键在详情页返回列表，在根列表关闭菜单
+                // Backspace key returns to list in detail view, or closes menu at root
                 case VK_BACK:   PushAction(OverlayAction::BackOrClose); return true;
                 case VK_UP:
                 case 'W':       PushAction(OverlayAction::NavUp); return true;

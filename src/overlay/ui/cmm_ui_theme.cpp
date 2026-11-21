@@ -259,14 +259,20 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     }
 }
 
-// 按底边 Y 动态调整底部渐变画刷的起止点（145px 高的暗化带）
-// Re-align the bottom fade brush's start/end points to bottomY (a 145px-tall darkening band)
-ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float bottomY) const noexcept {
+// 按起止 Y 动态调整底部渐变画刷的起止点
+// Dynamically adjust the bottom fade brush's start and end points
+ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float startY, float bottomY) const noexcept {
     if (m_bottomFadeBrush) {
-        m_bottomFadeBrush->SetStartPoint(D2D1::Point2F(0.0f, bottomY - 145.0f));
+        m_bottomFadeBrush->SetStartPoint(D2D1::Point2F(0.0f, startY));
         m_bottomFadeBrush->SetEndPoint(D2D1::Point2F(0.0f, bottomY));
     }
     return m_bottomFadeBrush;
+}
+
+// 按底边 Y 动态调整底部渐变画刷的起止点（145px 高的暗化带）
+// Re-align the bottom fade brush's start/end points to bottomY (a 145px-tall darkening band)
+ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float bottomY) const noexcept {
+    return BottomFadeBrush(bottomY - 145.0f, bottomY);
 }
 
 // 按语言解析字体并创建全部 DWrite 文本格式

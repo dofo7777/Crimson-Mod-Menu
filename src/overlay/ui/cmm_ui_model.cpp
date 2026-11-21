@@ -152,6 +152,7 @@ std::string FormatItemValueText(const RegisteredItem& item) {
         // 开关：本地化 ON/OFF
         // Toggle: localized ON/OFF
         case CRIMSON_CONTROL_TOGGLE:
+        case CRIMSON_CONTROL_REORDER_ITEM:
             return item.current_value.bool_val
                        ? I18nManager::Instance().GetText("cmm_val_on", "ON")
                        : I18nManager::Instance().GetText("cmm_val_off", "OFF");
@@ -424,6 +425,12 @@ void UiModel::Rebuild(const std::string& langCode) {
                 case CRIMSON_CONTROL_ENUM_BUTTON: row.kind = RowKind::Dropdown; break;
                 case CRIMSON_CONTROL_BUTTON:      row.kind = RowKind::Button; break;
                 case CRIMSON_CONTROL_EMPTY_ROW:   row.kind = RowKind::EmptyRow; break;
+                case CRIMSON_CONTROL_REORDER_ITEM: {
+                    row.kind = RowKind::ReorderItem;
+                    row.order_index = item.order_index;
+                    row.order_total = item.order_total;
+                    break;
+                }
                 case CRIMSON_CONTROL_KEYBIND:      row.kind = RowKind::Keybind; break;
                 case CRIMSON_CONTROL_GAMEPAD_BIND: row.kind = RowKind::GamepadBind; break;
                 case CRIMSON_CONTROL_TEXT: {

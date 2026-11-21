@@ -109,6 +109,11 @@ void DumpDibAsPng(const char* path, const void* bgra, int w, int h) {
     if (f) { std::fwrite(png.data(), 1, png.size(), f); std::fclose(f); }
 }
 
+// 单元测试使用的伪叠加层渲染回调
+// Dummy overlay render callback used by unit tests
+void DummyOverlayRender(const char* /*layer_id*/, const CrimsonOverlayRenderContext* /*ctx*/, void* /*user_data*/) {
+}
+
 // 测试模组发现、按需加载页签/内容、i18n 多语言切换与交互回调（加载 sample_mod.asi 驱动）
 // Tests mod discovery, on-demand tab/content loading, i18n language switching and interaction callbacks (driven by loading sample_mod.asi)
 int TestModDiscoveryUiAndCallbacks() {
@@ -207,12 +212,12 @@ int TestModDiscoveryUiAndCallbacks() {
     mods = registry.GetModsSnapshot();
     CMM_EXPECT(!mods[0].tabs[1].content_loaded);
 
-    bool enabled = true;
+    bool enabled = false;
     float opacity = 0.0f;
     int style = 0;
     int reset_cnt = 0;
     get_state(&enabled, &opacity, &style, &reset_cnt);
-    CMM_EXPECT(enabled == false);
+    CMM_EXPECT(enabled == true);
     CMM_EXPECT(std::fabs(opacity - 0.90f) < 0.001f);
     CMM_EXPECT(style == 0);
     CMM_EXPECT(reset_cnt == 1);
@@ -228,7 +233,7 @@ int TestModDiscoveryUiAndCallbacks() {
     // Reset the Visuals tab to defaults and verify the General tab is unaffected
     CMM_EXPECT(registry.ResetToDefaults(0, 2));
     get_state(&enabled, &opacity, &style, &reset_cnt);
-    CMM_EXPECT(enabled == false);
+    CMM_EXPECT(enabled == true);
     CMM_EXPECT(std::fabs(opacity - 0.85f) < 0.001f);
     CMM_EXPECT(style == 1);
 
@@ -302,6 +307,10 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(overlay_render == 1);
 
     CMM_EXPECT(registry.SetOverlayLayerOrder("sample_nav_mod", "sample_route_overlay", 99));
+    CMM_EXPECT(registry.RegisterOverlayLayer("sample_nav_mod", "layer_second", "Second Layer", 20, &DummyOverlayRender, nullptr));
+    CMM_EXPECT(registry.MoveOverlayLayerOrder("sample_nav_mod", "layer_second", 1));
+    CMM_EXPECT(registry.MoveOverlayLayerOrder("sample_nav_mod", "layer_second", -1));
+    CMM_EXPECT(registry.UnregisterOverlayLayer("sample_nav_mod", "layer_second"));
     CMM_EXPECT(registry.SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", false));
     CMM_EXPECT(!registry.HasEnabledOverlayLayers());
     CMM_EXPECT(registry.SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", true));
@@ -522,6 +531,9 @@ int TestOverlayInputStateMachine() {
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::ToggleOpen);
 
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::ToggleOpen);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_BACK, 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::BackOrClose);
 
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_UP, 0);
@@ -623,14 +635,42 @@ int TestOverlayInputStateMachine() {
 // 测试响应式视口缩放、屏幕/虚拟坐标映射以及文本编辑（单行/多行、退格去重）事件
 // Tests responsive viewport scaling, screen/virtual coordinate mapping and text-edit events (single/multi-line, backspace de-duplication)
 int TestTextEditMultilineAndViewportScaling() {
-    // 1. 验证响应式视口缩放（按 1080p 高度基准缩放，21:9 限宽 2520 居中）
-    // 1. Verify responsive viewport scaling (scaled to 1080p height baseline, 21:9 width clamped to 2520 and centered)
+    // 1. 验证响应式视口缩放（窄屏按 1920 宽度缩放垂直居中，21:9 限宽 2520 水平居中）
+    // 1. Verify responsive viewport scaling (narrow aspects scaled to 1920 width centered vertically; 21:9 clamped to 2520 centered horizontally)
     const auto vp1610 = cmm::ui::ComputeViewportMetrics(1920.0f, 1200.0f);
-    CMM_EXPECT(std::fabs(vp1610.scale - (1200.0f / 1080.0f)) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.viewW - 1728.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vp1610.scale - 1.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.viewW - 1920.0f) < 0.1f);
     CMM_EXPECT(std::fabs(vp1610.viewH - 1080.0f) < 0.001f);
-    CMM_EXPECT(vp1610.originY == 0.0f);
+    CMM_EXPECT(std::fabs(vp1610.originX - 0.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.originY - 60.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.ListHeight() - 800.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.DescLeft() - 1345.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.DecoVerX() - 1820.0f) < 0.001f);
+
+    // 验证 2560x1600 (2K 16:10)
+    // Verify 2560x1600 (2K 16:10)
+    const auto vp2560x1600 = cmm::ui::ComputeViewportMetrics(2560.0f, 1600.0f);
+    CMM_EXPECT(std::fabs(vp2560x1600.scale - (2560.0f / 1920.0f)) < 0.001f);
+    CMM_EXPECT(std::fabs(vp2560x1600.viewW - 1920.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vp2560x1600.viewH - 1080.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp2560x1600.originX - 0.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp2560x1600.originY - 80.0f) < 0.1f);
+
+    // 验证 1280x800 (Steam Deck 16:10)
+    // Verify 1280x800 (Steam Deck 16:10)
+    const auto vpSteamDeck = cmm::ui::ComputeViewportMetrics(1280.0f, 800.0f);
+    CMM_EXPECT(std::fabs(vpSteamDeck.scale - (1280.0f / 1920.0f)) < 0.001f);
+    CMM_EXPECT(std::fabs(vpSteamDeck.viewW - 1920.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vpSteamDeck.viewH - 1080.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vpSteamDeck.originX - 0.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vpSteamDeck.originY - 40.0f) < 0.1f);
+
+    // 验证 16:10 下鼠标屏幕坐标与虚拟坐标双向变换
+    // Verify two-way mouse coordinate mapping between screen and virtual space under 16:10
+    CMM_EXPECT(std::fabs(vp1610.ScreenToVirtualX(100.0f) - 100.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.ScreenToVirtualY(60.0f + 140.0f) - 140.0f) < 0.001f);
+    CMM_EXPECT(vp1610.VirtualToClientX(100.0f) == 100);
+    CMM_EXPECT(vp1610.VirtualToClientY(140.0f) == 200);
 
     const auto vp219 = cmm::ui::ComputeViewportMetrics(3440.0f, 1440.0f);
     CMM_EXPECT(std::fabs(vp219.scale - (1440.0f / 1080.0f)) < 0.001f);
@@ -807,9 +847,9 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.GetCurrentTabIndex() == 1);
 
-    // Esc 返回模组列表页
-    // Esc returns to the mod list page
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    // Backspace 返回模组列表页
+    // Backspace returns to the mod list page
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_BACK, 0);
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == false);
 
@@ -820,12 +860,14 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == true);
 
-    // 右键返回列表，再次 Esc 关闭菜单
-    // Right-click returns to the list, then Esc closes the menu
+    // 右键返回列表
+    // Right-click returns to the list
     input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == false);
 
+    // Esc 直接关闭菜单
+    // Esc closes the menu directly
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
     CMM_EXPECT(renderOnce() == false);
 

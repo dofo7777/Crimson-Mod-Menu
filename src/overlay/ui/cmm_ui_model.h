@@ -74,7 +74,10 @@ enum class RowKind : std::uint8_t {
     CustomRow,
     // 空设置行（整行可点击，无右侧控件）
     // Empty setting row (entire row clickable, no right-side control)
-    EmptyRow
+    EmptyRow,
+    // 原生排序项（支持上下移动排序与开关启用）
+    // Native reorder item (supports moving up/down in order and toggle switch)
+    ReorderItem
 };
 
 // 单行显示数据（含命中区，坐标基于 1920x1080 设计坐标系）
@@ -112,6 +115,13 @@ struct DisplayRow {
     D2D1_RECT_F    rightArrowBounds{0, 0, 0, 0};
     D2D1_RECT_F    sliderTrackBounds{0, 0, 0, 0};
     D2D1_RECT_F    inlineBtnBounds{0, 0, 0, 0};
+    // 排序项控件专用命中区与次序参数
+    // Hit-test rects and order parameters specific to ReorderItem controls
+    D2D1_RECT_F    upArrowBounds{0, 0, 0, 0};
+    D2D1_RECT_F    downArrowBounds{0, 0, 0, 0};
+    D2D1_RECT_F    toggleBounds{0, 0, 0, 0};
+    int            order_index = 0;
+    int            order_total = 0;
 
     // [GameHTML] itemlist.thtml: Section 行不可聚焦；LongText 可聚焦以便键盘与手柄导航检视
     // [GameHTML] itemlist.thtml: Section rows are not focusable; LongText is focusable for keyboard and gamepad navigation
