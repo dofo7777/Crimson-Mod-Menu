@@ -448,14 +448,14 @@ void UiModel::Rebuild(const std::string& langCode) {
                 case CRIMSON_CONTROL_COLOR:       row.kind = RowKind::ColorHeader; break;
                 case CRIMSON_CONTROL_LONG_TEXT: {
                     row.kind = RowKind::LongText;
-                    // 长文本同样按换行数估算高度
-                    // Long text also estimates height from line count
+                    // 长文本同样按换行数估算高度，支持超长文本（如开源许可协议）在视口内平滑滚动
+                    // Long text also estimates height from line count, supporting long text (such as open-source licenses) to scroll smoothly
                     int lines = 2;
                     for (char c : row.desc_utf8) {
                         if (c == '\n') ++lines;
                     }
                     lines += static_cast<int>(row.desc_utf8.size() / 84u);
-                    row.row_height = std::clamp(48.0f + static_cast<float>(lines) * 26.0f, 96.0f, 360.0f);
+                    row.row_height = std::clamp(48.0f + static_cast<float>(lines) * 26.0f, 96.0f, 4000.0f);
                     break;
                 }
                 // 自定义行：高度取控件声明值并夹紧到 [24, 600]
@@ -553,10 +553,16 @@ void UiModel::ScrollFocusIntoView() {
     // Match the game's focus-scroll-mode="follow": keep a one-row comfort margin instead of flush truncation
     constexpr float kMargin = Layout::kRowHeight + Layout::kRowGap;
     const float listH = std::max(100.0f, visibleListHeight);
-    if (top - kMargin < targetScrollOffset) {
+    if (bottom - top > listH) {
+        // [GameCSS] itemlist.css: 控件高度超出可视视口时，优先对齐顶部舒适边距，避免跳过开头内容
+        // [GameCSS] itemlist.css: When item height exceeds viewport, prioritize aligning to top margin to avoid skipping top content
         targetScrollOffset = std::max(0.0f, top - kMargin);
-    } else if (bottom + kMargin > targetScrollOffset + listH) {
-        targetScrollOffset = bottom + kMargin - listH;
+    } else {
+        if (top - kMargin < targetScrollOffset) {
+            targetScrollOffset = std::max(0.0f, top - kMargin);
+        } else if (bottom + kMargin > targetScrollOffset + listH) {
+            targetScrollOffset = bottom + kMargin - listH;
+        }
     }
     const float maxScroll = std::max(0.0f, totalContentHeight - listH);
     targetScrollOffset = std::clamp(targetScrollOffset, 0.0f, maxScroll);

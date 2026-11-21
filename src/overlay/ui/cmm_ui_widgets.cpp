@@ -407,6 +407,12 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     // Read-only long-text description block
     if (row.kind == RowKind::LongText) {
         assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, row.bounds, 1.0f);
+        const bool focused = (index == ctx.model->selectedRowIndex);
+        if (focused && ctx.theme->Gold()) {
+            // [GameCSS] itemlist.css:50 .list-item-focus 聚焦高亮金边
+            // [GameCSS] itemlist.css:50 .list-item-focus focused gold border
+            ctx.dc->DrawRectangle(row.bounds, ctx.theme->Gold(), 1.5f);
+        }
         std::wstring combined = Utf8ToWide(row.title_utf8);
         const std::wstring body = Utf8ToWide(row.desc_utf8);
         if (!body.empty()) {
@@ -495,9 +501,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             break;
         }
 
-        case RowKind::Number:
-        case RowKind::Date:
-        case RowKind::Time: {
+        case RowKind::Number: {
             const bool editing = ctx.model->isEditingText && (ctx.model->editingRowIndex == index);
             if (editing) {
                 RenderEditBox(ctx, index, row, focused);
@@ -515,13 +519,99 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             const D2D1_RECT_F eb = D2D1::RectF(boxLeft, row.bounds.top, boxRight, row.bounds.bottom);
             const std::wstring val = Utf8ToWide(FormatItemValueText(row.item));
             ctx.theme->DrawTextShadowed(ctx.dc, val, ctx.theme->FormatValue(), eb, pickValueBrush(row.item.read_only));
-            if ((row.kind == RowKind::Date || row.kind == RowKind::Time) && focused && !row.item.read_only && ctx.theme->Gold()) {
-                // 标示当前步进分段（年/月/日 或 时/分/秒）
-                // Marks the current stepping segment (year/month/day or hour/minute/second)
-                const float segW = (eb.right - eb.left) / 3.0f;
-                const float sx = eb.left + static_cast<float>(ctx.model->activeSegment % 3u) * segW + 14.0f;
-                const float uy = std::floor(row.bounds.bottom - 12.0f);
-                ctx.dc->FillRectangle(D2D1::RectF(sx, uy, sx + segW - 28.0f, uy + 1.5f), ctx.theme->Gold());
+            break;
+        }
+
+        case RowKind::Date:
+        case RowKind::Time: {
+            // [GameHTML] selection.thtml:70-75 原生步进式分段选择器（支持手柄左右与A键分段切换，非文本输入框）
+            // [GameHTML] selection.thtml:70-75 Native stepped segmented selector (supports gamepad L/R and A button segment cycling, not an editbox)
+            const bool lh = PointInRect(ctx.mouseX, ctx.mouseY, row.leftArrowBounds);
+            const bool rh = PointInRect(ctx.mouseX, ctx.mouseY, row.rightArrowBounds);
+            DrawArrow(ctx, SpriteId::OptionButton_Left, row.leftArrowBounds, focused, lh, row.item.read_only);
+            DrawArrow(ctx, SpriteId::OptionButton_Right, row.rightArrowBounds, focused, rh, row.item.read_only);
+
+            const float boxLeft = std::floor(row.leftArrowBounds.right + 8.0f);
+            const float boxRight = std::floor(row.rightArrowBounds.left - 8.0f);
+            const bool isDate = (row.kind == RowKind::Date);
+
+            // 分解三段数值与分隔符
+            // Parse three segments and separator
+            std::wstring s0, s1, s2;
+            const std::wstring sep = isDate ? L"-" : L":";
+            if (isDate) {
+                int y = 2026, m = 1, d = 1;
+                std::sscanf(row.item.current_value.str_val.c_str(), "%d-%d-%d", &y, &m, &d);
+                wchar_t b0[16]{}, b1[16]{}, b2[16]{};
+                std::swprintf(b0, std::size(b0), L"%04d", y);
+                std::swprintf(b1, std::size(b1), L"%02d", m);
+                std::swprintf(b2, std::size(b2), L"%02d", d);
+                s0 = b0; s1 = b1; s2 = b2;
+            } else {
+                int hh = 12, mm = 0, ss = 0;
+                std::sscanf(row.item.current_value.str_val.c_str(), "%d:%d:%d", &hh, &mm, &ss);
+                wchar_t b0[16]{}, b1[16]{}, b2[16]{};
+                std::swprintf(b0, std::size(b0), L"%02d", hh);
+                std::swprintf(b1, std::size(b1), L"%02d", mm);
+                std::swprintf(b2, std::size(b2), L"%02d", ss);
+                s0 = b0; s1 = b1; s2 = b2;
+            }
+
+            IDWriteTextFormat* fmt = ctx.theme->FormatValue();
+            const float w0 = ctx.theme->MeasureTextWidth(s0, fmt, 200.0f);
+            const float wSep = ctx.theme->MeasureTextWidth(sep, fmt, 50.0f);
+            const float w1 = ctx.theme->MeasureTextWidth(s1, fmt, 100.0f);
+            const float w2 = ctx.theme->MeasureTextWidth(s2, fmt, 100.0f);
+            const float totalW = w0 + wSep + w1 + wSep + w2;
+
+            const float startX = std::floor(boxLeft + (boxRight - boxLeft - totalW) * 0.5f);
+            const float y0 = row.bounds.top;
+            const float y1 = row.bounds.bottom;
+            const std::uint8_t activeSeg = ctx.model->activeSegment % 3u;
+
+            auto pickSegBrush = [&](std::uint8_t seg) -> ID2D1Brush* {
+                if (row.item.read_only) return ctx.theme->Disabled();
+                if (focused && seg == activeSeg) return ctx.theme->Gold();
+                return ctx.theme->White();
+            };
+
+            // 绘制第 0 段（年或时）
+            // Draw segment 0 (year or hour)
+            const float cx0 = startX;
+            const D2D1_RECT_F r0 = D2D1::RectF(cx0, y0, cx0 + w0, y1);
+            ctx.theme->DrawTextShadowed(ctx.dc, s0, fmt, r0, pickSegBrush(0));
+
+            // 绘制第 1 分隔符
+            // Draw separator 1
+            const float cxSep1 = cx0 + w0;
+            const D2D1_RECT_F rSep1 = D2D1::RectF(cxSep1, y0, cxSep1 + wSep, y1);
+            ctx.theme->DrawTextShadowed(ctx.dc, sep, fmt, rSep1, row.item.read_only ? ctx.theme->Disabled() : ctx.theme->WhiteSoft());
+
+            // 绘制第 1 段（月或分）
+            // Draw segment 1 (month or minute)
+            const float cx1 = cxSep1 + wSep;
+            const D2D1_RECT_F r1 = D2D1::RectF(cx1, y0, cx1 + w1, y1);
+            ctx.theme->DrawTextShadowed(ctx.dc, s1, fmt, r1, pickSegBrush(1));
+
+            // 绘制第 2 分隔符
+            // Draw separator 2
+            const float cxSep2 = cx1 + w1;
+            const D2D1_RECT_F rSep2 = D2D1::RectF(cxSep2, y0, cxSep2 + wSep, y1);
+            ctx.theme->DrawTextShadowed(ctx.dc, sep, fmt, rSep2, row.item.read_only ? ctx.theme->Disabled() : ctx.theme->WhiteSoft());
+
+            // 绘制第 2 段（日或秒）
+            // Draw segment 2 (day or second)
+            const float cx2 = cxSep2 + wSep;
+            const D2D1_RECT_F r2 = D2D1::RectF(cx2, y0, cx2 + w2, y1);
+            ctx.theme->DrawTextShadowed(ctx.dc, s2, fmt, r2, pickSegBrush(2));
+
+            // 聚焦态时，为当前激活的分段下方绘制 2px 亮金色下划线指示当前步进目标
+            // In focused state, draw a 2px bright-gold underline beneath the active segment indicating the stepping target
+            if (focused && !row.item.read_only && ctx.theme->TabUnderline()) {
+                const float lineX = (activeSeg == 0) ? cx0 : (activeSeg == 1 ? cx1 : cx2);
+                const float lineW = (activeSeg == 0) ? w0 : (activeSeg == 1 ? w1 : w2);
+                const float uy = std::floor(row.bounds.bottom - 10.0f);
+                ctx.dc->FillRectangle(D2D1::RectF(lineX, uy, lineX + lineW, uy + 2.0f), ctx.theme->TabUnderline());
             }
             break;
         }
@@ -614,9 +704,16 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         }
 
         case RowKind::ColorHeader: {
+            // [GameHTML] selection.thtml:97-101 颜色选择项行：左侧为正方形颜色预览图，右侧紧随十六进制色值文本
+            // [GameHTML] selection.thtml:97-101 Color item row: left square preview swatch followed by hex value text
             const auto& c = row.item.current_value.color_val;
-            const D2D1_RECT_F sw = D2D1::RectF(std::floor(row.controlBounds.left + 64.0f), std::floor(row.bounds.top + 13.0f),
-                                               std::floor(row.controlBounds.left + 112.0f), std::floor(row.bounds.bottom - 13.0f));
+            // 采用 26px x 26px 正方形色块预览（垂直居中对齐 53px 行高）
+            // Use 26px x 26px square preview swatch (vertically centered in 53px row height)
+            const float swatchSize = 26.0f;
+            const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
+            const float swatchTop = std::floor(cy - swatchSize * 0.5f);
+            const float swatchLeft = std::floor(row.controlBounds.left + 54.0f);
+            const D2D1_RECT_F sw = D2D1::RectF(swatchLeft, swatchTop, swatchLeft + swatchSize, swatchTop + swatchSize);
             if (ctx.theme->Swatch()) {
                 ctx.theme->Swatch()->SetColor(D2D1::ColorF(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, std::max(0.15f, c.a / 255.0f)));
                 ctx.dc->FillRectangle(sw, ctx.theme->Swatch());
@@ -625,7 +722,9 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
                 ctx.dc->DrawRectangle(D2D1::RectF(sw.left + 0.5f, sw.top + 0.5f, sw.right - 0.5f, sw.bottom - 0.5f),
                                       ctx.theme->GoldDim(), 1.0f);
             }
-            const std::wstring hex = Utf8ToWide(std::string(row.expanded ? "▾ " : "▸ ") + FormatItemValueText(row.item));
+            // 移除冗余箭头符号，直接显示纯净的 #RRGGBBAA 文本
+            // Remove redundant arrow glyphs, display clean #RRGGBBAA text directly
+            const std::wstring hex = Utf8ToWide(FormatItemValueText(row.item));
             const D2D1_RECT_F vr = D2D1::RectF(sw.right + 14.0f, row.bounds.top, row.controlBounds.right - 24.0f, row.bounds.bottom);
             ctx.theme->DrawTextShadowed(ctx.dc, hex, ctx.theme->FormatValueLeft(), vr, ctx.theme->White());
             break;

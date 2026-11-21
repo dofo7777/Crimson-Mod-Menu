@@ -599,15 +599,9 @@ void UiController::ActivateRow(DisplayRow& row) {
         case RowKind::Date:
         case RowKind::Time:
             ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
-            m_model.isEditingText = true;
-            m_model.editingMultiline = false;
-            m_model.editingNumeric = false;
-            m_model.editingIsHexColor = false;
-            m_model.editingRowIndex = m_model.selectedRowIndex;
-            m_model.editingBuffer = FormatItemValueText(row.item);
-            m_model.editingCaret = m_model.editingBuffer.size();
-            m_model.editingSelAnchor = m_model.editingCaret;
-            OverlayInput::Instance().SetTextEditing(true, false);
+            // 手柄/键盘按下确认键：循环切换 年/月/日 或 时/分/秒 当前调节的分段（绝非文本输入框，保证手柄完全可控）
+            // Gamepad/keyboard activate: cycle the active segment (Year/Month/Day or Hour/Minute/Second) (never an edit box, fully gamepad-controllable)
+            m_model.activeSegment = (m_model.activeSegment + 1u) % 3u;
             break;
 
         case RowKind::Text:
@@ -1073,6 +1067,10 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     --m_model.selectedRowIndex;
                     m_model.EnsureValidFocus(-1);
                     m_model.ScrollFocusIntoView();
+                } else if (m_model.targetScrollOffset > 0.0f) {
+                    // 到达顶部或长文本内部滚动：平滑向上滚动一行高度
+                    // At top or within long text: smooth scroll up by one row height
+                    m_model.targetScrollOffset = std::max(0.0f, m_model.targetScrollOffset - (Layout::kRowHeight + Layout::kRowGap));
                 }
                 break;
 
@@ -1081,6 +1079,14 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     ++m_model.selectedRowIndex;
                     m_model.EnsureValidFocus(1);
                     m_model.ScrollFocusIntoView();
+                } else {
+                    const float listH = std::max(100.0f, m_model.visibleListHeight);
+                    const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listH);
+                    if (m_model.targetScrollOffset < maxScroll) {
+                        // 到达末尾或长文本内部滚动：平滑向下滚动一行高度
+                        // At bottom or within long text: smooth scroll down by one row height
+                        m_model.targetScrollOffset = std::min(maxScroll, m_model.targetScrollOffset + (Layout::kRowHeight + Layout::kRowGap));
+                    }
                 }
                 break;
 

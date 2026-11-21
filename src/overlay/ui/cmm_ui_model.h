@@ -107,10 +107,10 @@ struct DisplayRow {
     D2D1_RECT_F    sliderTrackBounds{0, 0, 0, 0};
     D2D1_RECT_F    inlineBtnBounds{0, 0, 0, 0};
 
-    // Section 与 LongText 行不可聚焦
-    // Section and LongText rows are not focusable
+    // [GameHTML] itemlist.thtml: Section 行不可聚焦；LongText 可聚焦以便键盘与手柄导航检视
+    // [GameHTML] itemlist.thtml: Section rows are not focusable; LongText is focusable for keyboard and gamepad navigation
     bool IsFocusable() const noexcept {
-        return kind != RowKind::Section && kind != RowKind::LongText;
+        return kind != RowKind::Section;
     }
 };
 

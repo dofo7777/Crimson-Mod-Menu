@@ -407,15 +407,6 @@ public:
     // 实时彻底更新设置项的完整数据（类型、值、约束、标题、说明、可见性与只读态等）
     // Thoroughly update a setting item's complete data at runtime (type, value, constraints, title, description, visibility, etc.)
     bool UpdateItem(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonModSettingItem& new_item);
-    // 实时修改设置项标题
-    // Update a setting item's title at runtime
-    bool SetItemTitle(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const std::string& new_title);
-    // 实时修改设置项说明
-    // Update a setting item's description at runtime
-    bool SetItemDescription(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const std::string& new_desc);
-    // 实时更新设置项当前值
-    // Update a setting item's current value at runtime
-    bool SetItemValue(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const OwnedSettingValue& new_value);
     // 为按钮项注册回调
     // Register a callback for a button item
     bool RegisterButtonHandler(const std::string& mod_id, const std::string& item_key, CrimsonModButtonCallbackFn fn, void* user_data);
@@ -485,15 +476,9 @@ public:
     // 实时替换指定页签的内容
     // Replace the given tab's content at runtime
     bool UpdateTabContent(const std::string& mod_id, const std::string& tab_key, const CrimsonModTabContent* new_content);
-    // 设置配置项可见性
-    // Set a setting item's visibility
-    bool SetItemVisible(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, bool visible);
     // 设置分组可见性
     // Set a section's visibility
     bool SetSectionVisible(const std::string& mod_id, const std::string& tab_key, const std::string& section_key, bool visible);
-    // 设置自绘行高度
-    // Set a custom row's height
-    bool SetCustomRowHeight(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, float height);
 
     // 自绘配置行生命周期调用
     // Custom-drawn row lifecycle dispatch

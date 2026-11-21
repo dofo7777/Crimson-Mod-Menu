@@ -192,9 +192,15 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(registry.InteractWithItem(0, 2, 0, 0, 1));
     CMM_EXPECT(registry.InteractWithItem(0, 2, 0, 1, -1));
 
-    // 实时修改标题 & 立即刷新指定页签
-    // Modify an item title at runtime and immediately refresh the given tab
-    CMM_EXPECT(registry.SetItemTitle("sample_nav_mod", "tab_general", "General.Enabled", "Dynamic Title"));
+    // 实时原子修改条目数据 & 立即刷新指定页签
+    // Atomically modify an item at runtime and immediately refresh the given tab
+    CrimsonModSettingItem updateTitleItem{};
+    updateTitleItem.key = "General.Enabled";
+    updateTitleItem.title = "Dynamic Title";
+    updateTitleItem.control_type = CRIMSON_CONTROL_TOGGLE;
+    updateTitleItem.current_value.type = CRIMSON_VALUE_BOOL;
+    updateTitleItem.current_value.bool_val = 0;
+    CMM_EXPECT(registry.UpdateItem("sample_nav_mod", "tab_general", "General.Enabled", updateTitleItem));
     mods = registry.GetModsSnapshot();
     CMM_EXPECT(mods[0].tabs[1].sections[0].items[0].title == "Dynamic Title");
     CMM_EXPECT(registry.RefreshTab("sample_nav_mod", "tab_general"));
@@ -241,9 +247,14 @@ int TestModDiscoveryUiAndCallbacks() {
     // Verify that the full config entries snapshot was bulk-exported
     CMM_EXPECT(saved_entries > 0);
 
-    // 1. 测试自绘行高度调节、进入、渲染、输入分发与离开生命周期
-    // 1. Test custom row height setting, enter, render, input dispatch and exit lifecycle
-    CMM_EXPECT(registry.SetCustomRowHeight("sample_nav_mod", "tab_general", "General.CustomWaveform", 120.0f));
+    // 1. 测试自绘行高度调节（通过 UpdateItem）、进入、渲染、输入分发与离开生命周期
+    // 1. Test custom row height setting (via UpdateItem), enter, render, input dispatch and exit lifecycle
+    CrimsonModSettingItem customRowItem{};
+    customRowItem.key = "General.CustomWaveform";
+    customRowItem.title = "自绘波形条目";
+    customRowItem.control_type = CRIMSON_CONTROL_CUSTOM_ROW;
+    customRowItem.constraints.custom_height = 120.0f;
+    CMM_EXPECT(registry.UpdateItem("sample_nav_mod", "tab_general", "General.CustomWaveform", customRowItem));
     registry.NotifyCustomRowEnter("sample_nav_mod", "tab_general", "General.CustomWaveform");
     CrimsonCustomRenderContext crCtx{};
     registry.RenderCustomRow("sample_nav_mod", "tab_general", "General.CustomWaveform", crCtx);
@@ -334,10 +345,16 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].control_type == CRIMSON_CONTROL_COLOR);
     CMM_EXPECT(snap[0].tabs[1].sections[0].items[13].current_value.color_val.r == 255);
 
-    // 校验文本绘制接口在非法/空参数时的安全返回
-    // Verify text drawing APIs return safely on invalid/null arguments
+    // 校验文本绘制接口在非法/空参数时的安全返回，以及支持关闭阴影的扩展参数
+    // Verify text drawing APIs return safely on invalid/null arguments, and support extended params with shadow disabled
     CMM_EXPECT(CrimsonModMenu_DrawTextUtf8(nullptr, "test", 0, 0, 100, 20, 18.0f, nullptr, 0) == 0);
     CMM_EXPECT(CrimsonModMenu_DrawTextWide(nullptr, L"test", 0, 0, 100, 20, 18.0f, nullptr, 0) == 0);
+    CrimsonDrawTextParams textParams{};
+    textParams.font_size = 18.0f;
+    textParams.shadowed = 0; // 显式关闭阴影
+    // Explicitly disable shadow
+    CMM_EXPECT(CrimsonModMenu_DrawTextUtf8Ex(nullptr, "test", 0, 0, 100, 20, &textParams) == 0);
+    CMM_EXPECT(CrimsonModMenu_DrawTextWideEx(nullptr, L"test", 0, 0, 100, 20, &textParams) == 0);
 
     FreeLibrary(sample_mod);
     CMM_EXPECT(cmm::ModRegistry::Instance().GetModCount() == 0);

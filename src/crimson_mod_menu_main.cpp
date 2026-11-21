@@ -150,6 +150,16 @@ const LangText kSelfSecPersistence[] = {
     { "pol", "Konfiguracja i zapis" }, { "tur", "Yapılandırma ve Kaydetme" }, { "ara", "التكوين والحفظ" }
 };
 
+// "开源许可与第三方依赖" 区块标题的多语言表
+// Localized titles of the "Open Source Licenses" section
+const LangText kSelfSecLicenses[] = {
+    { "eng", "Open Source Licenses" }, { "zho-cn", "开源许可与第三方依赖" }, { "zho-tw", "開源許可與第三方依賴" },
+    { "kor", "오픈 소스 라이선스" }, { "jpn", "オープンソースライセンス" }, { "ger", "Open-Source-Lizenzen" },
+    { "fre", "Licences open source" }, { "spa-es", "Licencias de código abierto" }, { "spa-mx", "Licencias de código abierto" },
+    { "por-br", "Licenças de código aberto" }, { "rus", "Лицензии с открытым исходным кодом" }, { "ita", "Licenze open source" },
+    { "pol", "Licencje open source" }, { "tur", "Açık Kaynak Lisansları" }, { "ara", "تراخيص مفتوحة المصدر" }
+};
+
 // "界面语言" 设置项标题的多语言表
 // Localized titles of the "UI Language" setting item
 const LangText kSelfLangTitle[] = {
@@ -458,12 +468,39 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         return 1;
     }
 
-    // "About" 页：展示版本、作者、当前语言、已加载模组数、配置文件与日志路径
-    // "About" page: shows version, author, active language, loaded mod count, config file and log path
+    // "About" 页：展示版本、作者、当前语言、已加载模组数、配置文件与日志路径，以及第三方开源依赖许可
+    // "About" page: shows version, author, active language, loaded mod count, config file, log path, and open source licenses
     if (std::strcmp(tab_key, "About") == 0) {
+        // MinHook 开源许可完整文本（BSD 2-Clause License）
+        // Full open-source license text for MinHook (BSD 2-Clause License)
+        static const char kMinHookLicenseText[] =
+            "MinHook - The Minimalistic API Hooking Library for x64/x86\n"
+            "Copyright (C) 2009-2017 Tsuda Kageyu. All rights reserved.\n\n"
+            "Redistribution and use in source and binary forms, with or without\n"
+            "modification, are permitted provided that the following conditions are met:\n\n"
+            " 1. Redistributions of source code must retain the above copyright notice,\n"
+            "    this list of conditions and the following disclaimer.\n"
+            " 2. Redistributions in binary form must reproduce the above copyright notice,\n"
+            "    this list of conditions and the following disclaimer in the documentation\n"
+            "    and/or other materials provided with the distribution.\n\n"
+            "THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS\n"
+            "\"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED\n"
+            "TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A\n"
+            "PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER\n"
+            "OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,\n"
+            "EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,\n"
+            "PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR\n"
+            "PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF\n"
+            "LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING\n"
+            "NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS\n"
+            "SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n\n"
+            "================================================================================\n"
+            "Portions of this software are Copyright (c) 2008-2009, Vyacheslav Patkov.\n"
+            "Hacker Disassembler Engine 32/64 C (HDE) - All rights reserved.";
+
         static thread_local std::string s_about_body;
-        static thread_local CrimsonModSettingItem s_item;
-        static thread_local CrimsonModSection s_sec;
+        static thread_local CrimsonModSettingItem s_about_items[2];
+        static thread_local CrimsonModSection s_about_sections[2];
 
         // 当前语言代码；为空时按英语处理
         // Active language code; defaults to English when empty
@@ -493,21 +530,34 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             labels.config_file, cfgPath.empty() ? "CrimsonModMenu.ini" : cfgPath,
             labels.session_log, logPath.empty() ? "-" : logPath);
 
-        // 用长文本控件展示关于页信息
-        // Display the About information in a long-text control
-        s_item = crimson::LongText(
+        // 分区 1：模组信息
+        // Section 1: Mod information
+        s_about_items[0] = crimson::LongText(
             "About.Info",
             PickByLang(lang_code, kSelfModName, std::size(kSelfModName), "Crimson Mod Menu"),
             s_about_body.c_str());
-        s_sec = {
+        s_about_sections[0] = {
             "sec_self_about",
             PickByLang(lang_code, kSelfTabAbout, std::size(kSelfTabAbout), "About"),
-            &s_item,
+            &s_about_items[0],
             1
         };
 
-        out_content->sections = &s_sec;
-        out_content->section_count = 1;
+        // 分区 2：开源许可与第三方依赖（MinHook 许可）
+        // Section 2: Open source licenses and third-party dependencies (MinHook license)
+        s_about_items[1] = crimson::LongText(
+            "About.MinHookLicense",
+            "MinHook (v1.3.3)",
+            kMinHookLicenseText);
+        s_about_sections[1] = {
+            "sec_self_license",
+            PickByLang(lang_code, kSelfSecLicenses, std::size(kSelfSecLicenses), "Open Source Licenses"),
+            &s_about_items[1],
+            1
+        };
+
+        out_content->sections = s_about_sections;
+        out_content->section_count = 2;
         return 1;
     }
 

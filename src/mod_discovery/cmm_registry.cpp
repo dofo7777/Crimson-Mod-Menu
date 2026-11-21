@@ -738,72 +738,6 @@ bool ModRegistry::UpdateItem(const std::string& mod_id, const std::string& tab_k
     return false;
 }
 
-// 运行时修改条目标题（tab_key 为空表示跨页签查找）
-// Update an item's title at runtime (empty tab_key searches across tabs)
-bool ModRegistry::SetItemTitle(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const std::string& new_title) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    for (auto& m : m_mods) {
-        if (m.mod_id != mod_id) continue;
-        for (auto& t : m.tabs) {
-            if (!tab_key.empty() && t.key != tab_key) continue;
-            for (auto& s : t.sections) {
-                for (auto& item : s.items) {
-                    if (item.key == item_key) {
-                        item.title = new_title;
-                        ++m_revision;
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    return false;
-}
-
-// 运行时修改条目描述
-// Update an item's description at runtime
-bool ModRegistry::SetItemDescription(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const std::string& new_desc) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    for (auto& m : m_mods) {
-        if (m.mod_id != mod_id) continue;
-        for (auto& t : m.tabs) {
-            if (!tab_key.empty() && t.key != tab_key) continue;
-            for (auto& s : t.sections) {
-                for (auto& item : s.items) {
-                    if (item.key == item_key) {
-                        item.description = new_desc;
-                        ++m_revision;
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    return false;
-}
-
-// 运行时修改条目值（会先经 ValidValue 做合法性校验）
-// Update an item's value at runtime (validated via ValidValue first)
-bool ModRegistry::SetItemValue(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const OwnedSettingValue& new_value) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    for (auto& m : m_mods) {
-        if (m.mod_id != mod_id) continue;
-        for (auto& t : m.tabs) {
-            if (!tab_key.empty() && t.key != tab_key) continue;
-            for (auto& s : t.sections) {
-                for (auto& item : s.items) {
-                    if (item.key == item_key) {
-                        if (!ValidValue(item, new_value)) return false;
-                        item.current_value = new_value;
-                        ++m_revision;
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    return false;
-}
 
 // 为条目登记按钮点击回调（fn 传 nullptr 表示移除）
 // Register a per-item button callback (pass fn = nullptr to remove it)
@@ -1323,28 +1257,6 @@ bool ModRegistry::UpdateTabContent(const std::string& mod_id, const std::string&
     return false;
 }
 
-// 设置条目可见性（内部以 hidden 取反存储）
-// Set item visibility (stored internally as the inverted hidden flag)
-bool ModRegistry::SetItemVisible(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, bool visible) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    bool updated = false;
-    for (auto& mod : m_mods) {
-        if (mod.mod_id != mod_id) continue;
-        for (auto& tab : mod.tabs) {
-            if (!tab_key.empty() && tab.key != tab_key) continue;
-            for (auto& sec : tab.sections) {
-                for (auto& item : sec.items) {
-                    if (item.key == item_key) {
-                        item.hidden = !visible;
-                        updated = true;
-                    }
-                }
-            }
-        }
-    }
-    if (updated) ++m_revision;
-    return updated;
-}
 
 // 设置分区可见性（内部以 hidden 取反存储）
 // Set section visibility (stored internally as the inverted hidden flag)
@@ -1367,29 +1279,6 @@ bool ModRegistry::SetSectionVisible(const std::string& mod_id, const std::string
     return updated;
 }
 
-// 设置自绘行高度，先钳制到合法区间 [24, 600]
-// Set the custom row height, clamped to the valid range [24, 600] first
-bool ModRegistry::SetCustomRowHeight(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, float height) {
-    const float clamped = std::clamp(height, 24.0f, 600.0f);
-    std::lock_guard<std::mutex> lock(m_mutex);
-    bool updated = false;
-    for (auto& mod : m_mods) {
-        if (mod.mod_id != mod_id) continue;
-        for (auto& tab : mod.tabs) {
-            if (!tab_key.empty() && tab.key != tab_key) continue;
-            for (auto& sec : tab.sections) {
-                for (auto& item : sec.items) {
-                    if (item.key == item_key) {
-                        item.custom_height = clamped;
-                        updated = true;
-                    }
-                }
-            }
-        }
-    }
-    if (updated) ++m_revision;
-    return updated;
-}
 
 // 通知 Mod 指针进入了某个自绘行
 // Notify the mod that the pointer entered a custom row
@@ -1828,27 +1717,6 @@ CRIMSON_HOST_API int CrimsonModMenu_UpdateItem(const char* mod_id, const char* t
     return cmm::ModRegistry::Instance().UpdateItem(mod_id, tab_key ? tab_key : "", item_key, *new_item) ? 1 : 0;
 }
 
-// C API：运行时修改条目标题
-// C API: change an item's title at runtime
-CRIMSON_HOST_API int CrimsonModMenu_SetItemTitle(const char* mod_id, const char* tab_key, const char* item_key, const char* new_title) {
-    if (!mod_id || !item_key || !new_title) return 0;
-    return cmm::ModRegistry::Instance().SetItemTitle(mod_id, tab_key ? tab_key : "", item_key, new_title) ? 1 : 0;
-}
-
-// C API：运行时修改条目描述
-// C API: change an item's description at runtime
-CRIMSON_HOST_API int CrimsonModMenu_SetItemDescription(const char* mod_id, const char* tab_key, const char* item_key, const char* new_description) {
-    if (!mod_id || !item_key || !new_description) return 0;
-    return cmm::ModRegistry::Instance().SetItemDescription(mod_id, tab_key ? tab_key : "", item_key, new_description) ? 1 : 0;
-}
-
-// C API：运行时修改条目值（内部会做合法性校验）
-// C API: change an item's value at runtime (validated internally)
-CRIMSON_HOST_API int CrimsonModMenu_SetItemValue(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonSettingValue* new_value) {
-    if (!mod_id || !item_key || !new_value) return 0;
-    return cmm::ModRegistry::Instance().SetItemValue(mod_id, tab_key ? tab_key : "", item_key,
-                                                     cmm::OwnedSettingValue::FromC(*new_value)) ? 1 : 0;
-}
 
 // C API：为条目登记按钮回调（fn 传 NULL 表示移除）
 // C API: register a button callback for an item (NULL fn removes it)
@@ -1878,25 +1746,11 @@ CRIMSON_HOST_API int CrimsonModMenu_UpdateTabContent(const char* mod_id, const c
     return cmm::ModRegistry::Instance().UpdateTabContent(mod_id, tab_key, new_content) ? 1 : 0;
 }
 
-// C API：设置条目可见性
-// C API: set item visibility
-CRIMSON_HOST_API int CrimsonModMenu_SetItemVisible(const char* mod_id, const char* tab_key, const char* item_key, int visible) {
-    if (!mod_id || !item_key) return 0;
-    return cmm::ModRegistry::Instance().SetItemVisible(mod_id, tab_key ? tab_key : "", item_key, visible != 0) ? 1 : 0;
-}
-
 // C API：设置分区可见性
 // C API: set section visibility
 CRIMSON_HOST_API int CrimsonModMenu_SetSectionVisible(const char* mod_id, const char* tab_key, const char* section_key, int visible) {
     if (!mod_id || !section_key) return 0;
     return cmm::ModRegistry::Instance().SetSectionVisible(mod_id, tab_key ? tab_key : "", section_key, visible != 0) ? 1 : 0;
-}
-
-// C API：设置自绘行高度（内部钳制到 [24, 600]）
-// C API: set custom row height (clamped to [24, 600] internally)
-CRIMSON_HOST_API int CrimsonModMenu_SetCustomRowHeight(const char* mod_id, const char* tab_key, const char* item_key, float height) {
-    if (!mod_id || !item_key) return 0;
-    return cmm::ModRegistry::Instance().SetCustomRowHeight(mod_id, tab_key ? tab_key : "", item_key, height) ? 1 : 0;
 }
 
 // C API：打开自定义页面

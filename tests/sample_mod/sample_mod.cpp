@@ -339,8 +339,8 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
             "General.DynamicTitle",
             intern(dynTitle),
             zh ? "刷新标题" : "Refresh",
-            zh ? "点击此按钮或切换上方开关时，将通过 CrimsonModMenu_SetItemTitle 实时更新此项标题。"
-               : "Clicking this button or toggling above updates this title live via CrimsonModMenu_SetItemTitle."));
+            zh ? "点击此按钮或切换上方开关时，将通过 CrimsonModMenu_UpdateItem 实时更新此项标题。"
+               : "Clicking this button or toggling above updates this title live via CrimsonModMenu_UpdateItem."));
 
         // 第三层自绘页面启动按钮与自绘配置行示例
         // Third-level custom page open button and custom-row item demo
@@ -446,7 +446,8 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
 void UpdateDynamicTitle() {
     const std::string title = "Dynamic Status Title [Overlay: " + std::string(g_route_enabled ? "ON" : "OFF") +
                               " | Hits: " + std::to_string(g_dynamic_click_count) + "]";
-    crimson::SetItemTitle("sample_nav_mod", "tab_general", "General.DynamicTitle", title.c_str());
+    auto btn = crimson::Button("General.DynamicTitle", title.c_str(), "Refresh", "Dynamic title button");
+    crimson::UpdateItem("sample_nav_mod", "tab_general", "General.DynamicTitle", btn);
 }
 
 // 导出回调：设置变更时同步到全局状态
@@ -554,7 +555,7 @@ void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext* ctx, vo
     if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0x0c0b0a, 0.85f), &bgBrush)) && bgBrush &&
         SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0xcba872, 0.90f), &borderBrush)) && borderBrush) {
 
-        D2D1_ROUNDED_RECT cardRect{ D2D1::RectF(50.0f, 50.0f, 440.0f, 180.0f), 4.0f, 4.0f };
+        D2D1_ROUNDED_RECT cardRect{ D2D1::RectF(50.0f, 50.0f, 440.0f, 215.0f), 4.0f, 4.0f };
         dc->FillRoundedRectangle(cardRect, bgBrush);
         dc->DrawRoundedRectangle(cardRect, borderBrush, 1.5f);
 
@@ -580,9 +581,21 @@ void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext* ctx, vo
         std::snprintf(nitsBuf, sizeof(nitsBuf), "Paper White: %.0f nits | Style: %d", ctx->paper_white_nits, g_route_style);
         crimson::DrawText(ctx->d2d1_render_target, nitsBuf, 65.0f, 120.0f, 360.0f, 22.0f, 14.0f, &green, true);
 
+        // 演示通过扩展参数绘制无阴影原生文字（shadowed = 0）
+        // Demonstrate native font text rendering with shadow disabled via extended parameters (shadowed = 0)
+        CrimsonColorRGBA grey{ 180, 180, 180, 255 };
+        CrimsonDrawTextParams noShadowParams{};
+        noShadowParams.font_size = 13.0f;
+        noShadowParams.color = &grey;
+        noShadowParams.shadowed = 0; // 关闭阴影
+        // Turn off shadow
+        noShadowParams.text_alignment = 0; // 左对齐
+        // Left alignment
+        crimson::DrawText(ctx->d2d1_render_target, "Overlay Text Engine: Native Font (Shadow Disabled)", 65.0f, 148.0f, 360.0f, 20.0f, noShadowParams);
+
         // 绘制高亮路径示意线（验证 D2D 矢量图元在 HDR 全屏合成管线下的正确合成）
         // Draw highlighted route line (verifies correct compositing of D2D vector primitives under HDR fullscreen pipeline)
-        dc->DrawLine(D2D1::Point2F(65.0f, 154.0f), D2D1::Point2F(425.0f, 154.0f), borderBrush, 2.0f);
+        dc->DrawLine(D2D1::Point2F(65.0f, 180.0f), D2D1::Point2F(425.0f, 180.0f), borderBrush, 2.0f);
     }
     if (bgBrush) bgBrush->Release();
     if (borderBrush) borderBrush->Release();
