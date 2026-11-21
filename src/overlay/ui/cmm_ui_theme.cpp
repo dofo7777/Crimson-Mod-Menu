@@ -53,6 +53,7 @@ void UiTheme::ReleaseBrushes() {
     SafeRelease(&m_focusInkBrush);
     SafeRelease(&m_hoverDiagTintBrush);
     SafeRelease(&m_pureBlackBrush);
+    SafeRelease(&m_lineBrush);
     SafeRelease(&m_bottomFadeBrush);
     SafeRelease(&m_rowDiagMaskBrush);
     SafeRelease(&m_focusInkMaskBrush);
@@ -104,7 +105,7 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     dc->CreateSolidColorBrush(D2D1::ColorF(172.0f / 255.0f, 172.0f / 255.0f, 172.0f / 255.0f, 1.0f), &m_textDimBrush);      // #acacac
     dc->CreateSolidColorBrush(D2D1::ColorF(158.0f / 255.0f, 158.0f / 255.0f, 158.0f / 255.0f, 1.0f), &m_dotGrayBrush);      // #9e9e9e
     dc->CreateSolidColorBrush(D2D1::ColorF(81.0f / 255.0f, 81.0f / 255.0f, 81.0f / 255.0f, 1.0f), &m_disabledBrush);        // #515151
-    dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.80f), &m_backdropBrush);       // #171717 @80%
+    dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.88f), &m_backdropBrush);       // #171717 @88% 遮蔽底层游戏界面
     dc->CreateSolidColorBrush(D2D1::ColorF(37.0f / 255.0f, 36.0f / 255.0f, 35.0f / 255.0f, 0.65f), &m_slotBgBrush);         // #252423
     dc->CreateSolidColorBrush(D2D1::ColorF(26.0f / 255.0f, 25.0f / 255.0f, 24.0f / 255.0f, 0.88f), &m_trackBgBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.24f), &m_decoLineBrush);
@@ -124,6 +125,7 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     dc->CreateSolidColorBrush(D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 1.0f), &m_focusInkBrush); // #eed6a6
     dc->CreateSolidColorBrush(D2D1::ColorF(241.0f / 255.0f, 233.0f / 255.0f, 218.0f / 255.0f, 1.0f), &m_hoverDiagTintBrush); // #f1e9da
     dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), &m_pureBlackBrush);
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_lineBrush);
 
     // 底部暗底渐变（起点/终点在绘制时随 viewH 动态对齐，零分配）
     {
@@ -215,7 +217,7 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"", &m_formatDescBody);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatSmall);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatVersion);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"", &m_formatKeyguide);
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatKeyguide); // keyguide.thtml:65 font-text-sub-white (18px)
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatEdit);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatEditMultiline);
 
@@ -270,13 +272,7 @@ void UiTheme::DrawTextShadowed(ID2D1RenderTarget* dc, const std::wstring& text,
                                IDWriteTextFormat* fmt, const D2D1_RECT_F& rect, ID2D1Brush* fg) const {
     if (!dc || !fmt || !fg || text.empty()) return;
     const auto len = static_cast<UINT32>(text.size());
-    // 复刻 CdCommon_Font.css：text-shadow: 2px 2px 1px #181818（1px 柔和抗锯齿羽化 + 核心投影）
-    if (m_shadowSoftBrush) {
-        dc->DrawText(text.c_str(), len, fmt, D2D1::RectF(rect.left + 1.0f, rect.top + 2.0f, rect.right + 1.0f, rect.bottom + 2.0f), m_shadowSoftBrush);
-        dc->DrawText(text.c_str(), len, fmt, D2D1::RectF(rect.left + 3.0f, rect.top + 2.0f, rect.right + 3.0f, rect.bottom + 2.0f), m_shadowSoftBrush);
-        dc->DrawText(text.c_str(), len, fmt, D2D1::RectF(rect.left + 2.0f, rect.top + 1.0f, rect.right + 2.0f, rect.bottom + 1.0f), m_shadowSoftBrush);
-        dc->DrawText(text.c_str(), len, fmt, D2D1::RectF(rect.left + 2.0f, rect.top + 3.0f, rect.right + 2.0f, rect.bottom + 3.0f), m_shadowSoftBrush);
-    }
+    // 复刻 CdCommon_Font.css：text-shadow: 2px 2px 1px #181818（单次投影 + 主文字，避免软件目标每字 6 次 DrawText 卡顿）
     if (m_shadowBrush) {
         dc->DrawText(text.c_str(), len, fmt,
                      D2D1::RectF(rect.left + 2.0f, rect.top + 2.0f, rect.right + 2.0f, rect.bottom + 2.0f),
@@ -290,14 +286,11 @@ void UiTheme::DrawTextStroked(ID2D1RenderTarget* dc, const std::wstring& text,
                               ID2D1Brush* fg, bool shadow3) const {
     if (!dc || !fmt || !fg || text.empty()) return;
     const auto len = static_cast<UINT32>(text.size());
-    if (m_strokeBrush) {
-        dc->DrawText(text.c_str(), len, fmt, D2D1::RectF(rect.left - 1.0f, rect.top, rect.right - 1.0f, rect.bottom), m_strokeBrush);
-        dc->DrawText(text.c_str(), len, fmt, D2D1::RectF(rect.left + 1.0f, rect.top, rect.right + 1.0f, rect.bottom), m_strokeBrush);
-        dc->DrawText(text.c_str(), len, fmt, D2D1::RectF(rect.left, rect.top - 1.0f, rect.right, rect.bottom - 1.0f), m_strokeBrush);
-        dc->DrawText(text.c_str(), len, fmt, D2D1::RectF(rect.left, rect.top + 1.0f, rect.right, rect.bottom + 1.0f), m_strokeBrush);
-    }
-    if (shadow3 && m_shadowBrush) {
-        dc->DrawText(text.c_str(), len, fmt, D2D1::RectF(rect.left + 3.0f, rect.top + 3.0f, rect.right + 3.0f, rect.bottom + 3.0f), m_shadowBrush);
+    if (m_shadowBrush) {
+        const float off = shadow3 ? 2.0f : 1.0f;
+        dc->DrawText(text.c_str(), len, fmt,
+                     D2D1::RectF(rect.left + off, rect.top + off, rect.right + off, rect.bottom + off),
+                     m_shadowBrush);
     }
     dc->DrawText(text.c_str(), len, fmt, rect, fg);
 }
@@ -315,50 +308,33 @@ float UiTheme::MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt
 
 void UiTheme::DrawHorizontalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
                                      float height, const D2D1_COLOR_F& centerColor) const {
-    if (!dc || width <= 1.0f || height <= 0.0f) return;
+    if (!dc || !m_lineBrush || width <= 1.0f || height <= 0.0f) return;
     const float sx = std::floor(x);
     const float sy = std::floor(y);
-    D2D1_COLOR_F transparent = centerColor;
-    transparent.a = 0.0f;
-    D2D1_GRADIENT_STOP stops[4] = {
-        { 0.0f, transparent },
-        { 0.18f, centerColor },
-        { 0.82f, centerColor },
-        { 1.0f, transparent }
-    };
-    ID2D1GradientStopCollection* col = nullptr;
-    if (FAILED(dc->CreateGradientStopCollection(stops, 4, &col)) || !col) return;
-    ID2D1LinearGradientBrush* brush = nullptr;
-    if (SUCCEEDED(dc->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(sx, sy), D2D1::Point2F(sx + width, sy)),
-            col, &brush)) && brush) {
-        dc->FillRectangle(D2D1::RectF(sx, sy, sx + width, sy + height), brush);
-        brush->Release();
+    const float edgeW = std::floor(width * 0.18f);
+    D2D1_COLOR_F edgeColor = centerColor;
+    edgeColor.a *= 0.40f;
+    m_lineBrush->SetColor(edgeColor);
+    if (edgeW > 0.5f) {
+        dc->FillRectangle(D2D1::RectF(sx, sy, sx + edgeW, sy + height), m_lineBrush);
+        dc->FillRectangle(D2D1::RectF(sx + width - edgeW, sy, sx + width, sy + height), m_lineBrush);
     }
-    col->Release();
+    m_lineBrush->SetColor(centerColor);
+    dc->FillRectangle(D2D1::RectF(sx + edgeW, sy, sx + width - edgeW, sy + height), m_lineBrush);
 }
 
 void UiTheme::DrawVerticalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
                                    float height, const D2D1_COLOR_F& topColor) const {
-    if (!dc || height <= 1.0f || width <= 0.0f) return;
+    if (!dc || !m_lineBrush || height <= 1.0f || width <= 0.0f) return;
     const float sx = std::floor(x);
     const float sy = std::floor(y);
-    D2D1_COLOR_F transparent = topColor;
-    transparent.a = 0.0f;
-    D2D1_GRADIENT_STOP stops[2] = {
-        { 0.0f, topColor },
-        { 1.0f, transparent }
-    };
-    ID2D1GradientStopCollection* col = nullptr;
-    if (FAILED(dc->CreateGradientStopCollection(stops, 2, &col)) || !col) return;
-    ID2D1LinearGradientBrush* brush = nullptr;
-    if (SUCCEEDED(dc->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(sx, sy), D2D1::Point2F(sx, sy + height)),
-            col, &brush)) && brush) {
-        dc->FillRectangle(D2D1::RectF(sx, sy, sx + width, sy + height), brush);
-        brush->Release();
-    }
-    col->Release();
+    const float h1 = std::floor(height * 0.65f);
+    m_lineBrush->SetColor(topColor);
+    dc->FillRectangle(D2D1::RectF(sx, sy, sx + width, sy + h1), m_lineBrush);
+    D2D1_COLOR_F tailColor = topColor;
+    tailColor.a *= 0.35f;
+    m_lineBrush->SetColor(tailColor);
+    dc->FillRectangle(D2D1::RectF(sx, sy + h1, sx + width, sy + height), m_lineBrush);
 }
 
 } // namespace cmm::ui

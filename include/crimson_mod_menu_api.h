@@ -27,7 +27,7 @@ typedef enum CrimsonControlType {
     CRIMSON_CONTROL_TOGGLE         = 0,  // 布尔开关（On/Off）
     CRIMSON_CONTROL_SLIDER         = 1,  // 滑动条（整数或浮点步进）
     CRIMSON_CONTROL_DROPDOWN       = 2,  // 单选枚举切换
-    CRIMSON_CONTROL_KEYBIND        = 3,  // 按键绑定
+    CRIMSON_CONTROL_KEYBIND        = 3,  // 键盘按键绑定（仅接受键盘输入）
     CRIMSON_CONTROL_BUTTON         = 4,  // 动作按钮
     CRIMSON_CONTROL_TEXT           = 5,  // 单行文本输入框
     CRIMSON_CONTROL_COLOR          = 6,  // RGBA 颜色控件
@@ -36,7 +36,8 @@ typedef enum CrimsonControlType {
     CRIMSON_CONTROL_NUMBER         = 9,  // 数字输入与步进控件
     CRIMSON_CONTROL_MULTILINE_TEXT = 10, // 多行文本输入框
     CRIMSON_CONTROL_DATE           = 11, // 日期控件（YYYY-MM-DD）
-    CRIMSON_CONTROL_TIME           = 12  // 时间控件（HH:MM:SS）
+    CRIMSON_CONTROL_TIME           = 12, // 时间控件（HH:MM:SS）
+    CRIMSON_CONTROL_GAMEPAD_BIND   = 13  // 手柄按键绑定（仅接受手柄输入，与键盘绑定互不兼容）
 } CrimsonControlType;
 
 // 值类型

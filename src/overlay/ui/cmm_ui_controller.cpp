@@ -49,6 +49,7 @@ void UiController::ReturnToModList() {
 
 void UiController::AutoSaveActiveMod() {
     if (!m_model.inDetail) return;
+    if (!HostConfigStore::Instance().GetSnapshot().auto_save) return;
     ModRegistry::Instance().SaveMod(m_model.activeModIndex);
     HostConfigStore::Instance().RequestAsyncSave();
 }
@@ -377,7 +378,7 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
     }
 
     if (row.kind == RowKind::Toggle || row.kind == RowKind::Slider || row.kind == RowKind::Number ||
-        row.kind == RowKind::Dropdown || row.kind == RowKind::EnumButton) {
+        row.kind == RowKind::Dropdown) {
         ModRegistry::Instance().InteractWithItem(
             row.mod_index, row.tab_index, row.sec_index, row.item_index, direction);
         AutoSaveActiveMod();
@@ -442,7 +443,6 @@ void UiController::ActivateRow(DisplayRow& row) {
         case RowKind::Toggle:
         case RowKind::Button:
         case RowKind::Dropdown:
-        case RowKind::EnumButton:
             ModRegistry::Instance().InteractWithItem(row.mod_index, row.tab_index, row.sec_index, row.item_index, 0);
             AutoSaveActiveMod();
             break;
@@ -450,7 +450,13 @@ void UiController::ActivateRow(DisplayRow& row) {
         case RowKind::Keybind:
             ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
             m_model.capturingRowIndex = m_model.selectedRowIndex;
-            OverlayInput::Instance().StartKeybindCapture();
+            OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::KeyboardOnly);
+            break;
+
+        case RowKind::GamepadBind:
+            ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
+            m_model.capturingRowIndex = m_model.selectedRowIndex;
+            OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::GamepadOnly);
             break;
 
         case RowKind::ColorHeader: {
@@ -523,13 +529,13 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     m_model.prevTabGuideBounds = {0, 0, 0, 0};
     m_model.nextTabGuideBounds = {0, 0, 0, 0};
 
-    const bool showTabNavGuides = m_model.inDetail && m_model.tabs.size() > 1u;
-    float tabX = Layout::kListLeft;
+    const bool showTabNavGuides = (dev == InputDevice::Gamepad) && m_model.inDetail && m_model.tabs.size() > 1u;
+    float tabX = Layout::kTabbarLeft;
     if (showTabNavGuides) {
         const float guideY = Layout::kTabbarTop + (Layout::kTabbarHeight - Layout::kTabKeyguideSize) * 0.5f;
         m_model.prevTabGuideBounds = D2D1::RectF(Layout::kTabbarLeft, guideY,
                                                  Layout::kTabbarLeft + Layout::kTabKeyguideSize, guideY + Layout::kTabKeyguideSize);
-        tabX = Layout::kTabbarLeft + Layout::kTabKeyguideSize + 14.0f;
+        tabX = Layout::kTabbarLeft + Layout::kTabKeyguideSize + 35.0f; // tabbar.css:47 #TabbarItemListWrap left:15px + margin-left:20px
     }
 
     for (auto& tab : m_model.tabs) {
@@ -586,25 +592,15 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         row.controlBounds = D2D1::RectF(ctrlLeft, full.top, ctrlRight, full.bottom);
 
         const float arrowTop = std::floor(full.top + (h - Layout::kArrowH) * 0.5f);
-        if (row.kind == RowKind::EnumButton) {
-            // 左部留给枚举切换（宽 230px），右部独立放置动作按钮（宽 110px）
-            row.leftArrowBounds = D2D1::RectF(ctrlLeft + 10.0f, arrowTop,
-                                              ctrlLeft + 10.0f + Layout::kArrowW, arrowTop + Layout::kArrowH);
-            row.rightArrowBounds = D2D1::RectF(ctrlLeft + 225.0f, arrowTop,
-                                               ctrlLeft + 225.0f + Layout::kArrowW, arrowTop + Layout::kArrowH);
-            row.inlineBtnBounds = D2D1::RectF(ctrlRight - 125.0f, full.top + 9.0f,
-                                              ctrlRight - 15.0f, full.bottom - 9.0f);
+        row.leftArrowBounds = D2D1::RectF(ctrlLeft + Layout::kArrowMargin, arrowTop,
+                                          ctrlLeft + Layout::kArrowMargin + Layout::kArrowW, arrowTop + Layout::kArrowH);
+        row.rightArrowBounds = D2D1::RectF(ctrlRight - Layout::kArrowMargin - Layout::kArrowW, arrowTop,
+                                           ctrlRight - Layout::kArrowMargin, arrowTop + Layout::kArrowH);
+        if (row.kind == RowKind::Button) {
+            row.inlineBtnBounds = D2D1::RectF(ctrlRight - 200.0f, full.top + 9.0f,
+                                              ctrlRight - 20.0f, full.bottom - 9.0f);
         } else {
-            row.leftArrowBounds = D2D1::RectF(ctrlLeft + Layout::kArrowMargin, arrowTop,
-                                              ctrlLeft + Layout::kArrowMargin + Layout::kArrowW, arrowTop + Layout::kArrowH);
-            row.rightArrowBounds = D2D1::RectF(ctrlRight - Layout::kArrowMargin - Layout::kArrowW, arrowTop,
-                                               ctrlRight - Layout::kArrowMargin, arrowTop + Layout::kArrowH);
-            if (row.kind == RowKind::Button) {
-                row.inlineBtnBounds = D2D1::RectF(ctrlRight - 200.0f, full.top + 9.0f,
-                                                  ctrlRight - 20.0f, full.bottom - 9.0f);
-            } else {
-                row.inlineBtnBounds = {0, 0, 0, 0};
-            }
+            row.inlineBtnBounds = {0, 0, 0, 0};
         }
 
         if (row.kind == RowKind::Slider || row.kind == RowKind::ColorChannel) {
@@ -631,8 +627,11 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         m_model.scrollbarThumbBounds = {0, 0, 0, 0};
     }
 
-    // 底部按键提示栏（锚定到视口底部 vp.KeyguideY()）
+    // 底部按键提示栏（锚定到视口底部 vp.KeyguideY()；录制热键或编辑文本时由提示条覆盖）
     m_model.keyguides.clear();
+    if (m_model.capturingRowIndex != SIZE_MAX || m_model.isEditingText) {
+        return;
+    }
     const bool pad = (dev == InputDevice::Gamepad);
     auto makeKey = [&](unsigned vk, unsigned padBit) {
         if (pad) {
@@ -643,24 +642,27 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         return std::make_pair(AtlasId::Keyguide01, D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h));
     };
 
-    const std::wstring lblSelect  = Utf8ToWide(LocalizedLabel(langCode, "选择", "選擇", "Select"));
-    const std::wstring lblRestore = Utf8ToWide(LocalizedLabel(langCode, "恢复默认", "恢復預設", "Restore"));
-    const std::wstring lblBack    = Utf8ToWide(LocalizedLabel(langCode, "返回", "返回", "Back"));
-    const std::wstring lblClose   = Utf8ToWide(LocalizedLabel(langCode, "关闭", "關閉", "Close"));
+    const std::wstring lblSelect  = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_select", "Select"));
+    const std::wstring lblRestore = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_restore", "Restore"));
+    const std::wstring lblSave    = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_save", "Save"));
+    const std::wstring lblBack    = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_back", "Back"));
+    const std::wstring lblClose   = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_close", "Close"));
 
     if (!m_model.inDetail) {
-        // 对齐游戏 inputmap_common.xml：选择 = F / 手柄 X（同时 Space/Enter/A 可用），关闭 = Esc / 手柄 B
+        // 对齐游戏 inputmap_common.xml：选择 = F / 手柄 X，关闭 = Esc / 手柄 B
         const auto kSel = makeKey('F', 14);
         const auto kCls = makeKey(VK_ESCAPE, 13);
         m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
         m_model.keyguides.push_back({ kCls.first, kCls.second, lblClose, OverlayAction::BackOrClose, {} });
     } else {
-        // 对齐游戏 SettingsView.html：恢复默认 = R / 手柄 Y，选择 = F / 手柄 X，返回 = Esc / 手柄 B
+        // 对齐游戏 SettingsView.html：恢复默认 = R / 手柄 Y，选择 = F / 手柄 X，保存 = Tab / 手柄 Start，返回 = Esc / 手柄 B
         const auto kRes = makeKey('R', 15);
         const auto kSel = makeKey('F', 14);
+        const auto kSav = makeKey(VK_TAB, 4);
         const auto kBck = makeKey(VK_ESCAPE, 13);
         m_model.keyguides.push_back({ kRes.first, kRes.second, lblRestore, OverlayAction::ResetDefault, {} });
         m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
+        m_model.keyguides.push_back({ kSav.first, kSav.second, lblSave, OverlayAction::SaveSettings, {} });
         m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
     }
 
@@ -859,8 +861,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
 
             if (row.kind == RowKind::Toggle || row.kind == RowKind::Slider || row.kind == RowKind::Number ||
                 row.kind == RowKind::Date || row.kind == RowKind::Time ||
-                row.kind == RowKind::Dropdown || row.kind == RowKind::EnumButton ||
-                row.kind == RowKind::ColorChannel) {
+                row.kind == RowKind::Dropdown || row.kind == RowKind::ColorChannel) {
                 if (PointInRect(mouse.x, mouse.y, row.leftArrowBounds)) {
                     AdjustRowValue(row, -1);
                     return true;
@@ -879,11 +880,6 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     m_model.activeSegment = seg;
                     return true;
                 }
-            }
-            if (row.kind == RowKind::EnumButton && PointInRect(mouse.x, mouse.y, row.inlineBtnBounds)) {
-                ModRegistry::Instance().InteractWithItem(row.mod_index, row.tab_index, row.sec_index, row.item_index, 0);
-                AutoSaveActiveMod();
-                return true;
             }
             if (row.kind == RowKind::Slider || row.kind == RowKind::ColorChannel) {
                 D2D1_RECT_F hitTrack = row.sliderTrackBounds;
@@ -927,6 +923,43 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
     return true;
 }
 
+namespace {
+
+float EvalPiecewiseLinear(float t, const std::pair<float, float>* stops, std::size_t count) {
+    if (count == 0) return 0.0f;
+    if (t <= stops[0].first) return stops[0].second;
+    for (std::size_t i = 1; i < count; ++i) {
+        if (t <= stops[i].first) {
+            const float span = std::max(1e-5f, stops[i].first - stops[i - 1].first);
+            const float u = (t - stops[i - 1].first) / span;
+            return stops[i - 1].second + (stops[i].second - stops[i - 1].second) * u;
+        }
+    }
+    return stops[count - 1].second;
+}
+
+// tabbar.css @keyframes header-focus-light (1.5s infinite Linear)
+float EvalHeaderFocusLight(ULONGLONG tickMs) {
+    static constexpr std::pair<float, float> kStops[] = {
+        {0.00f, 0.20f}, {0.10f, 0.15f}, {0.22f, 0.25f}, {0.34f, 0.22f},
+        {0.42f, 0.30f}, {0.50f, 0.24f}, {0.62f, 0.27f}, {0.74f, 0.18f},
+        {0.85f, 0.22f}, {0.92f, 0.15f}, {1.00f, 0.20f},
+    };
+    const float t = static_cast<float>(tickMs % 1500ULL) / 1500.0f;
+    return EvalPiecewiseLinear(t, kStops, sizeof(kStops) / sizeof(kStops[0]));
+}
+
+// itemlist.css @keyframes ani-item-focus-line (0.8s infinite Linear: 1.0 -> 1.04 -> 1.0, normalized 0..1)
+float EvalFocusLinePulse(ULONGLONG tickMs) {
+    static constexpr std::pair<float, float> kStops[] = {
+        {0.00f, 0.00f}, {0.30f, 0.75f}, {0.50f, 1.00f}, {0.70f, 0.75f}, {1.00f, 0.00f},
+    };
+    const float t = static_cast<float>(tickMs % 800ULL) / 800.0f;
+    return EvalPiecewiseLinear(t, kStops, sizeof(kStops) / sizeof(kStops[0]));
+}
+
+} // namespace
+
 bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float screenHeight,
                                const std::string& currentLanguage) {
     if (!dc || screenWidth <= 0.0f || screenHeight <= 0.0f) return true;
@@ -937,10 +970,19 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     if (m_model.openAnimStartTick == 0) m_model.openAnimStartTick = nowTick;
     const float openT = std::clamp(static_cast<float>(nowTick - m_model.openAnimStartTick) / 120.0f, 0.0f, 1.0f);
     const float openAlpha = 1.0f - (1.0f - openT) * (1.0f - openT);
-    // 严格对齐 itemlist.css:96 .focus-line-ani (ani-item-focus-line 0.8s)
-    const float focusPulse = 0.5f + 0.5f * std::sin(static_cast<float>(nowTick % 800) / 800.0f * 6.2831853f);
+    const float focusPulse = 0.0f;
+    const float tabLightPulse = 0.24f;
 
-    const ViewportMetrics vp = ComputeViewportMetrics(screenWidth, screenHeight);
+    float clientW = screenWidth;
+    float clientH = screenHeight;
+    if (HWND attached = OverlayInput::Instance().GetAttachedWindow(); attached && IsWindow(attached)) {
+        RECT crc{};
+        if (GetClientRect(attached, &crc) && (crc.right - crc.left) > 0 && (crc.bottom - crc.top) > 0) {
+            clientW = static_cast<float>(crc.right - crc.left);
+            clientH = static_cast<float>(crc.bottom - crc.top);
+        }
+    }
+    const ViewportMetrics vp = ComputeViewportMetrics(screenWidth, screenHeight, clientW, clientH);
 
     const InputDevice dev = OverlayInput::Instance().GetActiveDevice();
     MouseState mouse = OverlayInput::Instance().GetMouseStateAndClearEvents();
@@ -960,14 +1002,15 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     m_model.Rebuild(currentLanguage);
     ComputeLayout(vp, dev, currentLanguage);
 
-    // 聚焦与悬停动画状态更新（对齐 itemlist.css focus-in 180ms + hover 150ms + tabbar.css header-focus-light 1.5s）
+    // itemlist.css @keyframes focus-list-item-line (0.05s: 0%->66% opacity 0->1)
     if (m_model.animLastSelectedRow != m_model.selectedRowIndex) {
         m_model.animLastSelectedRow = m_model.selectedRowIndex;
         m_model.focusAnimStartTick = nowTick;
     }
-    const float focusInProgress = (m_model.focusAnimStartTick > 0)
-        ? std::clamp(static_cast<float>(nowTick - m_model.focusAnimStartTick) / 220.0f, 0.0f, 1.0f)
+    const float focusLineT = (m_model.focusAnimStartTick > 0)
+        ? std::clamp(static_cast<float>(nowTick - m_model.focusAnimStartTick) / 50.0f, 0.0f, 1.0f)
         : 1.0f;
+    const float focusLineAlpha = std::clamp(focusLineT / 0.66f, 0.0f, 1.0f);
 
     std::size_t curHover = SIZE_MAX;
     if (virtualMouse.valid) {
@@ -986,6 +1029,48 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         ? std::clamp(static_cast<float>(nowTick - m_model.hoverAnimStartTick) / 150.0f, 0.0f, 1.0f)
         : 1.0f;
 
+    if (m_model.animLastActiveTab != m_model.activeTabIndex) {
+        m_model.animLastActiveTab = m_model.activeTabIndex;
+        m_model.tabAnimStartTick = nowTick;
+    }
+    const float tabInProgress = (m_model.tabAnimStartTick > 0)
+        ? std::clamp(static_cast<float>(nowTick - m_model.tabAnimStartTick) / 200.0f, 0.0f, 1.0f)
+        : 1.0f;
+
+    std::size_t curTabHover = SIZE_MAX;
+    if (virtualMouse.valid) {
+        for (std::size_t i = 0; i < m_model.tabs.size(); ++i) {
+            if (PointInRect(virtualMouse.x, virtualMouse.y, m_model.tabs[i].bounds)) {
+                curTabHover = i;
+                break;
+            }
+        }
+    }
+    if (m_model.animLastHoveredTab != curTabHover) {
+        m_model.animLastHoveredTab = curTabHover;
+        m_model.tabHoverAnimStartTick = nowTick;
+    }
+    const float tabHoverAlpha = (curTabHover != SIZE_MAX && m_model.tabHoverAnimStartTick > 0)
+        ? std::clamp(static_cast<float>(nowTick - m_model.tabHoverAnimStartTick) / 150.0f, 0.0f, 1.0f)
+        : 1.0f;
+
+    std::size_t curKgHover = SIZE_MAX;
+    if (virtualMouse.valid) {
+        for (std::size_t i = 0; i < m_model.keyguides.size(); ++i) {
+            if (PointInRect(virtualMouse.x, virtualMouse.y, m_model.keyguides[i].bounds)) {
+                curKgHover = i;
+                break;
+            }
+        }
+    }
+    if (m_model.animLastHoveredKeyguide != curKgHover) {
+        m_model.animLastHoveredKeyguide = curKgHover;
+        m_model.keyguideHoverAnimTick = nowTick;
+    }
+    const float keyguideHoverAlpha = (curKgHover != SIZE_MAX && m_model.keyguideHoverAnimTick > 0)
+        ? std::clamp(static_cast<float>(nowTick - m_model.keyguideHoverAnimTick) / 150.0f, 0.0f, 1.0f)
+        : 1.0f;
+
     RenderContext ctx{};
     ctx.dc = dc;
     ctx.theme = &m_theme;
@@ -998,8 +1083,12 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     ctx.mouseValid = virtualMouse.valid;
     ctx.openAlpha = openAlpha;
     ctx.focusPulse = focusPulse;
-    ctx.focusInProgress = focusInProgress;
+    ctx.focusLineAlpha = focusLineAlpha;
     ctx.hoverAlpha = hoverAlpha;
+    ctx.tabInProgress = tabInProgress;
+    ctx.tabHoverAlpha = tabHoverAlpha;
+    ctx.tabLightPulse = tabLightPulse;
+    ctx.keyguideHoverAlpha = keyguideHoverAlpha;
 
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
     dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));

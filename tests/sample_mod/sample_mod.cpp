@@ -143,7 +143,7 @@ void AppendFillerItems(
                 break;
             case 5:
                 if (st.s.empty()) { st.i = idx % 4; st.s = "init"; }
-                item = crimson::EnumButton(kPtr, tPtr, 0, zh ? kOptsZh : kOptsEn, zh ? "应用" : "Apply", dPtr);
+                item = crimson::Dropdown(kPtr, tPtr, 0, zh ? kOptsZh : kOptsEn, dPtr);
                 item.current_value = crimson::Value(st.i);
                 break;
             case 6:
@@ -226,10 +226,12 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         it2.current_value = crimson::Value(g_scale_num);
         s_items.push_back(it2);
 
-        auto it3 = crimson::EnumButton("General.Preset", "Preset Mode (Enum+Button)", 0, kPresetModes, "Run",
-                                       zh ? "枚举切换与快捷执行按钮示例。" : "Enum slider with inline action button.");
+        auto it3 = crimson::Dropdown("General.Preset", zh ? "预设模式" : "Preset Mode", 0, kPresetModes,
+                                     zh ? "枚举选项切换示例。" : "Enum option selector.");
         it3.current_value = crimson::Value(g_preset_mode);
         s_items.push_back(it3);
+        s_items.push_back(crimson::Button("General.ApplyPreset", zh ? "应用预设" : "Apply Preset", zh ? "应用" : "Apply",
+                                          zh ? "独立动作按钮示例。" : "Standalone action button."));
 
         auto it4 = crimson::Text("General.Label", zh ? "自定义标签 (单行文本)" : "Custom Label (Text)", "Crimson", 32,
                                  zh ? "单行文本输入框示例（无边框无背景）。" : "Single-line borderless text input.");
@@ -251,8 +253,8 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         it7.current_value = crimson::Value(g_time.c_str());
         s_items.push_back(it7);
 
-        auto it8 = crimson::Keybind("General.Hotkey", zh ? "切换覆盖层快捷键" : "Toggle Overlay Key", "Pad:65536+131072",
-                                    zh ? "支持组合键与手柄按键图标展示。" : "Keyboard/gamepad combo hotkey preview & capture.");
+        auto it8 = crimson::GamepadBind("General.Hotkey", zh ? "切换覆盖层快捷键" : "Toggle Overlay Gamepad Combo", "Pad:196608",
+                                        zh ? "支持手柄组合键与原生按键图标展示。" : "Gamepad combo hotkey preview & capture.");
         it8.current_value = crimson::Value(g_hotkey.c_str());
         s_items.push_back(it8);
 
@@ -412,7 +414,7 @@ DWORD WINAPI RegisterWorker(void*) {
     reg.mod_id = "sample_nav_mod";
     reg.fallback_name = "Sample Navigation Mod";
     reg.mod_version = "1.0.0";
-    reg.mod_author = "Crimson Team";
+    reg.mod_author = "dofo7777";
     reg.has_homepage = 1;
     reg.get_mod_info = &SampleGetModInfo;
     reg.get_tabs = &SampleGetTabs;

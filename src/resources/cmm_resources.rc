@@ -1,4 +1,36 @@
+#include <winver.h>
 #include "cmm_resource_ids.h"
+#include "crimson_mod_menu_version.h"
+
+// 版本信息资源
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    CRIMSON_MOD_MENU_VERSION_MAJOR,CRIMSON_MOD_MENU_VERSION_MINOR,CRIMSON_MOD_MENU_VERSION_PATCH,0
+ PRODUCTVERSION CRIMSON_MOD_MENU_VERSION_MAJOR,CRIMSON_MOD_MENU_VERSION_MINOR,CRIMSON_MOD_MENU_VERSION_PATCH,0
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0x0L
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_DLL
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "dofo7777"
+            VALUE "FileDescription",  "Crimson Mod Menu"
+            VALUE "FileVersion",      CRIMSON_MOD_MENU_VERSION_STRING
+            VALUE "InternalName",     "CrimsonModMenu.asi"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 dofo7777"
+            VALUE "OriginalFilename", "CrimsonModMenu.asi"
+            VALUE "ProductName",      "Crimson Mod Menu"
+            VALUE "ProductVersion",   CRIMSON_MOD_MENU_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
 
 // 游戏原生 UI 图集（编译时直接内嵌至 ASI 文件）
 IDR_TEX_COMMON_BG_00     RCDATA "textures/cd_common_bg_00.png"

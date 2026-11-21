@@ -226,29 +226,6 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
         }
     }
 
-    // 设置行水墨边缘遮罩（ItemSlot00 y=1..158，无左渐隐，用于斜纹带/悬停/聚焦的光照轮廓裁剪）
-    m_inkMaskBitmap = CreateTileBitmap(dc, AtlasId::ItemSlot00, D2D1::RectF(1.0f, 1.0f, 1001.0f, 158.0f));
-    if (m_inkMaskBitmap) {
-        dc->CreateBitmapBrush(m_inkMaskBitmap, &m_inkMaskBrush);
-        if (m_inkMaskBrush) {
-            m_inkMaskBrush->SetExtendModeX(D2D1_EXTEND_MODE_CLAMP);
-            m_inkMaskBrush->SetExtendModeY(D2D1_EXTEND_MODE_CLAMP);
-            m_inkMaskBrush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-        }
-    }
-
-    // 顶部页签半圆光晕遮罩（CommonBg_CircleHalf01: 254x127）
-    const SpriteInfo halfInfo = GetSpriteInfo(SpriteId::CommonBg_CircleHalf01);
-    m_circleHalfMaskBitmap = CreateTileBitmap(dc, halfInfo.atlas, halfInfo.rect);
-    if (m_circleHalfMaskBitmap) {
-        dc->CreateBitmapBrush(m_circleHalfMaskBitmap, &m_circleHalfMaskBrush);
-        if (m_circleHalfMaskBrush) {
-            m_circleHalfMaskBrush->SetExtendModeX(D2D1_EXTEND_MODE_CLAMP);
-            m_circleHalfMaskBrush->SetExtendModeY(D2D1_EXTEND_MODE_CLAMP);
-            m_circleHalfMaskBrush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-        }
-    }
-
     m_initialized = true;
     return true;
 }
@@ -309,10 +286,6 @@ ID2D1Bitmap* OverlayAssets::CreateTileBitmap(ID2D1RenderTarget* dc, AtlasId atla
 }
 
 void OverlayAssets::ReleaseResources() {
-    SafeRelease(&m_circleHalfMaskBrush);
-    SafeRelease(&m_circleHalfMaskBitmap);
-    SafeRelease(&m_inkMaskBrush);
-    SafeRelease(&m_inkMaskBitmap);
     for (ID2D1Bitmap*& bmp : m_atlases) {
         SafeRelease(&bmp);
     }
@@ -328,39 +301,11 @@ void OverlayAssets::ReleaseResources() {
     m_initialized = false;
 }
 
-ID2D1BitmapBrush* OverlayAssets::GetInkMaskBrush(const D2D1_RECT_F& dest) {
-    if (!m_inkMaskBrush || dest.right <= dest.left || dest.bottom <= dest.top) return nullptr;
-    const float sx = (dest.right - dest.left) / 1000.0f;
-    const float sy = (dest.bottom - dest.top) / 157.0f;
-    m_inkMaskBrush->SetTransform(
-        D2D1::Matrix3x2F::Scale(sx, sy) * D2D1::Matrix3x2F::Translation(dest.left, dest.top));
-    return m_inkMaskBrush;
-}
-
-ID2D1BitmapBrush* OverlayAssets::GetCircleHalfMaskBrush(const D2D1_RECT_F& dest) {
-    if (!m_circleHalfMaskBrush || dest.right <= dest.left || dest.bottom <= dest.top) return nullptr;
-    const float sx = (dest.right - dest.left) / 254.0f;
-    const float sy = (dest.bottom - dest.top) / 127.0f;
-    m_circleHalfMaskBrush->SetTransform(
-        D2D1::Matrix3x2F::Scale(sx, sy) * D2D1::Matrix3x2F::Translation(dest.left, dest.top));
-    return m_circleHalfMaskBrush;
-}
-
 void OverlayAssets::DrawAtlasRegion(ID2D1RenderTarget* dc, AtlasId atlas, const D2D1_RECT_F& src, const D2D1_RECT_F& dest, float opacity) {
     if (!dc) return;
     const auto idx = static_cast<std::size_t>(atlas);
     if (idx >= m_atlases.size() || !m_atlases[idx]) return;
     dc->DrawBitmap(m_atlases[idx], dest, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
-}
-
-void OverlayAssets::DrawAtlasRegionTinted(ID2D1RenderTarget* dc, AtlasId atlas, const D2D1_RECT_F& src, const D2D1_RECT_F& dest, ID2D1Brush* tint) {
-    if (!dc || !tint) return;
-    const auto idx = static_cast<std::size_t>(atlas);
-    if (idx >= m_atlases.size() || !m_atlases[idx]) return;
-    const D2D1_ANTIALIAS_MODE prev = dc->GetAntialiasMode();
-    dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED); // FillOpacityMask 要求非抗锯齿模式
-    dc->FillOpacityMask(m_atlases[idx], tint, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &dest, &src);
-    dc->SetAntialiasMode(prev);
 }
 
 void OverlayAssets::DrawTiled(ID2D1RenderTarget* dc, SpriteId tile, const D2D1_RECT_F& dest, float opacity) {
@@ -408,46 +353,6 @@ void OverlayAssets::DrawSpriteTinted(ID2D1RenderTarget* dc, SpriteId id, const D
     dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED); // FillOpacityMask 要求非抗锯齿模式
     dc->FillOpacityMask(m_atlases[idx], tint, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &dest, &info.rect);
     dc->SetAntialiasMode(prev);
-}
-
-
-void OverlayAssets::DrawDecoLine(ID2D1RenderTarget* dc, const D2D1_RECT_F& dest, float opacity) {
-    if (!dc) return;
-    DrawSprite(dc, SpriteId::CommonBg_DecoGradientRight01, dest, opacity);
-}
-
-void OverlayAssets::DrawSliderTrack(
-    ID2D1RenderTarget* dc,
-    const D2D1_RECT_F& dest,
-    float progress,
-    ID2D1SolidColorBrush* fillBrush,
-    ID2D1SolidColorBrush* trackBrush
-) {
-    if (!dc) return;
-
-    progress = std::clamp(progress, 0.0f, 1.0f);
-    const float cy = (dest.top + dest.bottom) * 0.5f;
-    const float trackH = 2.0f; // cdcommon.css .builtin_range_track: height 2px #999
-
-    // 轨道
-    if (trackBrush) {
-        dc->FillRectangle(D2D1::RectF(dest.left, cy - trackH * 0.5f, dest.right, cy + trackH * 0.5f), trackBrush);
-    }
-
-    // 进度填充（左段稍亮）
-    if (progress > 0.001f && fillBrush) {
-        dc->FillRectangle(D2D1::RectF(dest.left, cy - trackH * 0.5f, dest.left + (dest.right - dest.left) * progress, cy + trackH * 0.5f), fillBrush);
-    }
-
-    // 滑块：.builtin_range_thumb 20x14 #f19408 radius 3px
-    if (fillBrush) {
-        const float thumbW = 20.0f;
-        const float thumbH = 14.0f;
-        const float thumbX = dest.left + (dest.right - dest.left) * progress - thumbW * 0.5f;
-        dc->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(thumbX, cy - thumbH * 0.5f, thumbX + thumbW, cy + thumbH * 0.5f), 3.0f, 3.0f),
-            fillBrush);
-    }
 }
 
 void OverlayAssets::DrawGauge(

@@ -19,7 +19,15 @@ std::string SafeStr(const char* s) {
 }
 
 bool ValidControlType(CrimsonControlType t) noexcept {
-    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_TIME;
+    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_GAMEPAD_BIND;
+}
+
+bool IsCompatibleBindingValue(CrimsonControlType type, const std::string& val) {
+    if (type != CRIMSON_CONTROL_KEYBIND && type != CRIMSON_CONTROL_GAMEPAD_BIND) return true;
+    if (val.empty()) return true;
+    crimson::Binding b{};
+    if (!crimson::ParseBinding(val, b)) return false;
+    return (type == CRIMSON_CONTROL_GAMEPAD_BIND) ? b.gamepad : !b.gamepad;
 }
 
 int SafeInvokeGetInfo(CrimsonModGetInfoFn fn, const char* lang, CrimsonModInfo* out, void* ud) noexcept {
@@ -139,6 +147,12 @@ bool ParseSections(const CrimsonModTabContent& content, std::vector<RegisteredSe
             if (item.current_value.type == CRIMSON_VALUE_NONE) {
                 item.current_value = item.default_value;
             }
+            if (!IsCompatibleBindingValue(item.control_type, item.default_value.str_val)) {
+                item.default_value.str_val.clear();
+            }
+            if (!IsCompatibleBindingValue(item.control_type, item.current_value.str_val)) {
+                item.current_value.str_val.clear();
+            }
 
             item.min_value = c_item.constraints.min_value;
             item.max_value = c_item.constraints.max_value;
@@ -170,11 +184,7 @@ bool ParseSections(const CrimsonModTabContent& content, std::vector<RegisteredSe
 }
 
 std::string LocalizedHomepageTabTitle(const std::string& lang_code) {
-    if (lang_code == "zho-cn") return "主页";
-    if (lang_code == "zho-tw") return "主頁";
-    if (lang_code == "kor") return "홈";
-    if (lang_code == "jpn") return "ホーム";
-    return "Home";
+    return I18nManager::Instance().GetTextForLanguage(lang_code, "cmm_tab_home", "Home");
 }
 
 } // namespace
@@ -782,6 +792,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
 
         auto& item = sec.items[item_index];
         if (item.read_only) return false;
+        if (!IsCompatibleBindingValue(item.control_type, new_text)) return false;
         item.current_value.type = CRIMSON_VALUE_STRING;
         item.current_value.str_val = new_text.substr(0, item.max_length);
         updated = item.current_value;
@@ -874,7 +885,9 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
 std::string ModRegistry::FormatItemValue(const RegisteredItem& item) {
     switch (item.control_type) {
         case CRIMSON_CONTROL_TOGGLE:
-            return item.current_value.bool_val ? "ON" : "OFF";
+            return item.current_value.bool_val
+                       ? I18nManager::Instance().GetText("cmm_val_on", "ON")
+                       : I18nManager::Instance().GetText("cmm_val_off", "OFF");
         case CRIMSON_CONTROL_SLIDER:
         case CRIMSON_CONTROL_NUMBER: {
             char buf[64]{};
@@ -896,9 +909,14 @@ std::string ModRegistry::FormatItemValue(const RegisteredItem& item) {
             return std::to_string(item.current_value.int_val);
         }
         case CRIMSON_CONTROL_KEYBIND:
-            return item.current_value.str_val.empty() ? "None" : item.current_value.str_val;
+        case CRIMSON_CONTROL_GAMEPAD_BIND:
+            return item.current_value.str_val.empty()
+                       ? I18nManager::Instance().GetText("cmm_val_unbound", "Unbound")
+                       : item.current_value.str_val;
         case CRIMSON_CONTROL_BUTTON:
-            return item.button_text.empty() ? "Execute" : item.button_text;
+            return item.button_text.empty()
+                       ? I18nManager::Instance().GetText("cmm_btn_trigger", "Run")
+                       : item.button_text;
         case CRIMSON_CONTROL_TEXT:
         case CRIMSON_CONTROL_MULTILINE_TEXT:
             return item.current_value.str_val.empty() ? item.placeholder : item.current_value.str_val;

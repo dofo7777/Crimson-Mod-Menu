@@ -9,43 +9,61 @@
 
 namespace cmm::ui {
 
-// 视口响应式缩放度量（对齐 gamecommon.css .ui-view-max-size-21-9 + 顶/底锚定）
+// 视口响应式缩放度量（基于游戏实际渲染分辨率，顶/底紧贴屏幕边缘，21:9 限宽 2520px 居中）
 struct ViewportMetrics {
-    float screenW = 1920.0f;
-    float screenH = 1080.0f;
+    float screenW = 1920.0f; // 交换链实际渲染宽度
+    float screenH = 1080.0f; // 交换链实际渲染高度
+    float clientW = 1920.0f; // 窗口客户区宽度（用于鼠标/IME坐标映射）
+    float clientH = 1080.0f; // 窗口客户区高度
     float scale   = 1.0f;
     float viewW   = 1920.0f; // 逻辑宽度（21:9 上限 2520px）
-    float viewH   = 1080.0f; // 逻辑高度（16:10 为 1200px，不留上下黑边）
-    float originX = 0.0f;    // 物理像素水平居中偏移
-    float originY = 0.0f;    // 物理像素垂直偏移（恒为 0，顶底紧贴屏幕）
+    float viewH   = 1080.0f; // 逻辑高度（16:10 为 1200px，顶底不留黑边）
+    float originX = 0.0f;    // 渲染分辨率水平居中偏移
+    float originY = 0.0f;    // 渲染分辨率垂直偏移（恒为 0，顶底对齐屏幕）
 
+    // 对齐 SettingsView.css / KeyGuide.css（1080p 高度基准等比缩放，顶部 140px，列表高 800px，底部按键栏距底 48px）
     float ListTop() const noexcept     { return 140.0f; }
-    float ListBottom() const noexcept  { return std::floor(viewH - 140.0f); }
-    float ListHeight() const noexcept  { return std::max(240.0f, ListBottom() - ListTop()); }
+    float ListBottom() const noexcept  { return 940.0f; }
+    float ListHeight() const noexcept  { return 800.0f; }
     float DescLeft() const noexcept    { return std::floor(viewW - 120.0f - 455.0f); }
     float DecoVerX() const noexcept    { return std::floor(viewW - 100.0f); }
-    float DecoVerH() const noexcept    { return std::max(240.0f, viewH - 300.0f); }
-    float DecoHorY() const noexcept    { return std::floor(viewH - 130.0f); }
+    float DecoVerH() const noexcept    { return 780.0f; }
+    float DecoHorY() const noexcept    { return 950.0f; }
     float DecoHorRight() const noexcept{ return std::floor(viewW - 110.0f); }
-    float KeyguideY() const noexcept   { return std::floor(viewH - 86.0f); }
-    float KeyguideRight() const noexcept { return std::floor(viewW - 87.0f); }
+    float KeyguideY() const noexcept   { return std::floor(viewH - 48.0f - 40.0f); } // padding-bottom: 48px
+    float KeyguideRight() const noexcept { return std::floor(viewW - 87.0f); }      // .right-sticky padding-right: 87px
     float BottomFadeTop() const noexcept { return std::floor(viewH - 145.0f); }
 
-    // 逻辑坐标 <-> 客户区物理像素坐标转换（用于鼠标命中与 IME 候选窗定位）
-    float ScreenToVirtualX(float sx) const noexcept { return (sx - originX) / scale; }
-    float ScreenToVirtualY(float sy) const noexcept { return (sy - originY) / scale; }
-    int   VirtualToClientX(float vx) const noexcept { return static_cast<int>(std::lround(vx * scale + originX)); }
-    int   VirtualToClientY(float vy) const noexcept { return static_cast<int>(std::lround(vy * scale + originY)); }
+    // 客户区物理像素 <-> 1920x1080 设计逻辑坐标（先映射至游戏渲染分辨率，再变换到逻辑坐标）
+    float ScreenToVirtualX(float clientX) const noexcept {
+        const float rx = clientX * (screenW / std::max(1.0f, clientW));
+        return (rx - originX) / scale;
+    }
+    float ScreenToVirtualY(float clientY) const noexcept {
+        const float ry = clientY * (screenH / std::max(1.0f, clientH));
+        return (ry - originY) / scale;
+    }
+    int VirtualToClientX(float vx) const noexcept {
+        const float rx = vx * scale + originX;
+        return static_cast<int>(std::lround(rx * (clientW / std::max(1.0f, screenW))));
+    }
+    int VirtualToClientY(float vy) const noexcept {
+        const float ry = vy * scale + originY;
+        return static_cast<int>(std::lround(ry * (clientH / std::max(1.0f, screenH))));
+    }
 };
 
-inline ViewportMetrics ComputeViewportMetrics(float screenW, float screenH) noexcept {
+inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
+                                              float clientW = 0.0f, float clientH = 0.0f) noexcept {
     ViewportMetrics m{};
-    m.screenW = std::max(1.0f, screenW);
-    m.screenH = std::max(1.0f, screenH);
-    m.scale = std::min(m.screenW / 1920.0f, m.screenH / 1080.0f);
+    m.screenW = std::max(1.0f, renderW);
+    m.screenH = std::max(1.0f, renderH);
+    m.clientW = (clientW > 1.0f) ? clientW : m.screenW;
+    m.clientH = (clientH > 1.0f) ? clientH : m.screenH;
+    m.scale = m.screenH / 1080.0f;
     if (m.scale < 0.25f) m.scale = 0.25f;
     m.viewW = std::min(m.screenW / m.scale, 2520.0f);
-    m.viewH = m.screenH / m.scale;
+    m.viewH = 1080.0f;
     m.originX = std::floor((m.screenW - m.viewW * m.scale) * 0.5f);
     m.originY = 0.0f;
     return m;
@@ -61,8 +79,8 @@ namespace Layout {
     constexpr float kTabbarTop       = 78.0f;
     constexpr float kTabbarHeight    = 40.0f;
     constexpr float kTabKeyguideSize = 34.0f;
-    constexpr float kTabMinWidth     = 148.0f;
-    constexpr float kTabMaxWidth     = 240.0f;
+    constexpr float kTabMinWidth     = 112.0f;
+    constexpr float kTabMaxWidth     = 200.0f;
     constexpr float kTabLineY        = 126.0f;
 
     // 左侧设置列表（.setting-container left:100px width:1000px）
@@ -211,6 +229,7 @@ private:
     ID2D1SolidColorBrush* m_editBorderBrush = nullptr;
     ID2D1SolidColorBrush* m_editTextBrush = nullptr;
     ID2D1SolidColorBrush* m_editSelBrush = nullptr;
+    ID2D1SolidColorBrush* m_lineBrush = nullptr;
     ID2D1SolidColorBrush* m_orangeBrush = nullptr;
     ID2D1SolidColorBrush* m_dimOverlayBrush = nullptr;
     ID2D1SolidColorBrush* m_swatchBrush = nullptr;

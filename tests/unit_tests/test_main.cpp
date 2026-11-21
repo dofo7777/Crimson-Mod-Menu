@@ -157,10 +157,16 @@ int TestModDiscoveryUiAndCallbacks() {
     for (const char* code : {"zho-tw", "kor", "jpn", "ger", "fre", "spa-es", "spa-mx", "por-br", "rus", "ita", "pol", "tur", "ara"}) {
         i18n.SetActiveLanguage(code);
         CMM_EXPECT(!i18n.GetText("cmm_tab_mod_menu").empty());
+        CMM_EXPECT(!i18n.GetText("cmm_tab_home").empty());
+        CMM_EXPECT(!i18n.GetText("cmm_lang_auto").empty());
         CMM_EXPECT(!i18n.GetText("cmm_color_r").empty());
         CMM_EXPECT(!i18n.GetText("cmm_status_saved").empty());
         CMM_EXPECT(!i18n.GetText("cmm_status_reset").empty());
     }
+    CMM_EXPECT(cmm::I18nManager::FindLanguageOptionIndex("简体中文") == 1);
+    CMM_EXPECT(cmm::I18nManager::FindLanguageOptionIndex("English") == 3);
+    CMM_EXPECT(cmm::I18nManager::FindLanguageOptionIndex("日本語") == 5);
+    CMM_EXPECT(cmm::I18nManager::FindLanguageOptionIndex("自动（跟随系统/游戏）") == 0);
 
     // 交互测试：tab 1 = General, tab 2 = Visuals
     CMM_EXPECT(registry.InteractWithItem(0, 1, 0, 0, 0));
@@ -219,13 +225,43 @@ int TestHostConfigPersistence() {
 
     auto& store = cmm::HostConfigStore::Instance();
     store.SetPath(ini_path.wstring());
+    store.ResetDefaults();
     store.UpdateLanguageOverride("jpn");
+    store.UpdateToggleKey("Key:1+117");
+    store.UpdateGamepadToggle("Pad:768");
+    store.UpdateAutoSave(false);
     CMM_EXPECT(store.SaveNow());
 
-    // 重新加载验证落盘生效
-    store.UpdateLanguageOverride("Auto");
+    // 重新加载验证全部字段落盘生效
+    store.ResetDefaults();
     const auto reloaded = store.Load();
     CMM_EXPECT(reloaded.language_override == "jpn");
+    CMM_EXPECT(reloaded.toggle_key == "Key:1+117");
+    CMM_EXPECT(reloaded.gamepad_toggle == "Pad:768");
+    CMM_EXPECT(reloaded.auto_save == false);
+
+    // 验证写盘保留用户自定义注释与第三方节
+    {
+        FILE* f = _wfopen(ini_path.c_str(), L"ab");
+        CMM_EXPECT(f != nullptr);
+        const char* extra = "\r\n; User custom comment\r\n[CustomSection]\r\nCustomKey=42\r\n";
+        std::fwrite(extra, 1, std::strlen(extra), f);
+        std::fclose(f);
+    }
+    store.UpdateLanguageOverride("简体中文");
+    CMM_EXPECT(store.SaveNow());
+    {
+        FILE* f = _wfopen(ini_path.c_str(), L"rb");
+        CMM_EXPECT(f != nullptr);
+        char buf[4096]{};
+        const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        const std::string content(buf, n);
+        CMM_EXPECT(content.find("; User custom comment") != std::string::npos);
+        CMM_EXPECT(content.find("[CustomSection]") != std::string::npos);
+        CMM_EXPECT(content.find("CustomKey=42") != std::string::npos);
+        CMM_EXPECT(content.find("Language=zho-cn") != std::string::npos);
+    }
 
     std::filesystem::remove(ini_path, ec);
     std::printf("[PASS] TestHostConfigPersistence\n");
@@ -350,8 +386,34 @@ int TestOverlayInputStateMachine() {
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'Z', 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::PrevTab);
 
+    // 验证键盘绑定与手柄绑定录制模式严格互斥
+    input.SetMenuOpen(true);
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::GamepadOnly);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'K', 0);
+    CMM_EXPECT(input.IsCapturingKeybind()); // 手柄模式应忽略普通键盘按键
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(!input.IsCapturingKeybind());
+    CMM_EXPECT(input.ConsumeKeybindCaptureResult().cancelled);
+
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F6, 0);
+    CMM_EXPECT(!input.IsCapturingKeybind());
+    const auto kbRes = input.ConsumeKeybindCaptureResult();
+    CMM_EXPECT(kbRes.completed && kbRes.bindingStr == "Key:0+117");
+    input.SetMenuOpen(false);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::PrevTab);
+
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'C', 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NextTab);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_TAB, 0);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::SaveSettings);
+
+    CMM_EXPECT(cmm::I18nManager::FindLanguageOptionIndex("Auto") == 0);
+    CMM_EXPECT(cmm::I18nManager::FindLanguageOptionIndex("简体中文") == 1);
+    CMM_EXPECT(cmm::I18nManager::FindLanguageOptionIndex("日本語") == 5);
+    CMM_EXPECT(cmm::I18nManager::CanonicalizeLanguageCode("简体中文") == "zho-cn");
+    CMM_EXPECT(cmm::I18nManager::CanonicalizeLanguageCode("English") == "eng");
 
     input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, 0, MAKELPARAM(100, 200));
     const auto mouse = input.GetMouseStateAndClearEvents();
@@ -365,17 +427,25 @@ int TestOverlayInputStateMachine() {
 }
 
 int TestTextEditMultilineAndViewportScaling() {
-    // 1. 验证响应式视口缩放（16:10 不留上下黑边，21:9 限宽 2520 居中）
+    // 1. 验证响应式视口缩放（按 1080p 高度基准缩放，21:9 限宽 2520 居中）
     const auto vp1610 = cmm::ui::ComputeViewportMetrics(1920.0f, 1200.0f);
-    CMM_EXPECT(std::fabs(vp1610.scale - 1.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.viewH - 1200.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.scale - (1200.0f / 1080.0f)) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.viewW - 1728.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vp1610.viewH - 1080.0f) < 0.001f);
     CMM_EXPECT(vp1610.originY == 0.0f);
-    CMM_EXPECT(vp1610.ListHeight() > 800.0f);
+    CMM_EXPECT(std::fabs(vp1610.ListHeight() - 800.0f) < 0.001f);
 
     const auto vp219 = cmm::ui::ComputeViewportMetrics(3440.0f, 1440.0f);
     CMM_EXPECT(std::fabs(vp219.scale - (1440.0f / 1080.0f)) < 0.001f);
     CMM_EXPECT(std::fabs(vp219.viewW - 2520.0f) < 0.001f);
     CMM_EXPECT(vp219.originX > 0.0f);
+
+    // 验证渲染分辨率与窗口客户区分辨率不同时的坐标映射
+    const auto vpScaled = cmm::ui::ComputeViewportMetrics(2560.0f, 1440.0f, 1280.0f, 720.0f);
+    CMM_EXPECT(std::fabs(vpScaled.ScreenToVirtualX(640.0f) - 960.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vpScaled.ScreenToVirtualY(360.0f) - 540.0f) < 0.1f);
+    CMM_EXPECT(vpScaled.VirtualToClientX(960.0f) == 640);
+    CMM_EXPECT(vpScaled.VirtualToClientY(540.0f) == 360);
 
     // 2. 验证文本编辑无双重退格（WM_KEYDOWN VK_BACK + WM_CHAR '\b' 只计一次退格）
     auto& input = cmm::OverlayInput::Instance();
@@ -561,7 +631,7 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     return 0;
 }
 
-// 临时复现：模拟游戏内真实环境（真实游戏目录字体 + 1920x1200 + 自定义字体集渲染首帧）
+// 模拟游戏内真实环境（真实游戏目录字体 + 1920x1200 + 自定义字体集渲染首帧）
 int TestReproGameFontRenderFrame() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 

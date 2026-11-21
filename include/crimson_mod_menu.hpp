@@ -121,6 +121,12 @@ inline CrimsonModSettingItem Keybind(const char* key, const char* title, const c
     return i;
 }
 
+inline CrimsonModSettingItem GamepadBind(const char* key, const char* title, const char* def_val = "", const char* desc = nullptr) {
+    auto i = Item(CRIMSON_CONTROL_GAMEPAD_BIND, key, title, Value(def_val));
+    i.description = desc;
+    return i;
+}
+
 inline CrimsonModSettingItem Color(const char* key, const char* title, CrimsonColorRGBA def_val, const char* desc = nullptr) {
     auto i = Item(CRIMSON_CONTROL_COLOR, key, title, Value(def_val));
     i.description = desc;

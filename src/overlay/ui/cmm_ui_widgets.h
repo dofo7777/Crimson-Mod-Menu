@@ -21,9 +21,13 @@ struct RenderContext {
     float              mouseY = 0.0f;
     bool               mouseValid = false;
     float              openAlpha = 1.0f;
-    float              focusPulse = 0.5f;
-    float              focusInProgress = 1.0f;
+    float              focusPulse = 0.0f;
+    float              focusLineAlpha = 1.0f;
     float              hoverAlpha = 1.0f;
+    float              tabInProgress = 1.0f;
+    float              tabHoverAlpha = 1.0f;
+    float              tabLightPulse = 0.20f;
+    float              keyguideHoverAlpha = 1.0f;
 };
 
 namespace Widgets {

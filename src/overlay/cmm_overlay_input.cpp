@@ -3,6 +3,7 @@
 #include "../core/cmm_log.h"
 #include "crimson_mod_menu.hpp"
 
+#include <MinHook.h>
 #include <windowsx.h>
 #include <imm.h>
 
@@ -17,8 +18,9 @@
 namespace cmm {
 namespace {
 
-constexpr UINT kMsgSyncImeState = WM_APP + 0x431;
-constexpr UINT kMsgSyncImePos   = WM_APP + 0x432;
+constexpr UINT kMsgSyncImeState  = WM_APP + 0x431;
+constexpr UINT kMsgSyncImePos    = WM_APP + 0x432;
+constexpr UINT kMsgRestoreCursor = WM_APP + 0x433;
 
 std::string WideToUtf8Slice(const wchar_t* w, int chars) {
     if (!w || chars <= 0) return {};
@@ -66,6 +68,105 @@ SetCursorPosFn      g_origSetCursorPos = nullptr;
 ClipCursorFn        g_origClipCursor = nullptr;
 XInputGetStateFn    g_origXInputGetState = nullptr;
 
+std::atomic<bool>         g_suppressGameInput{false};
+
+// 内联 XInput 钩子（拦截所有 xinput1_4 / xinput1_3 / xinput9_1_0 动态调用与 XInputGetStateEx）
+struct XInputModuleHook {
+    HMODULE mod = nullptr;
+    cmm::hook::FunctionHook stateHook{};
+    cmm::hook::FunctionHook stateExHook{};
+    XInputGetStateFn origState = nullptr;
+    XInputGetStateFn origStateEx = nullptr;
+};
+std::mutex g_xinputHookMutex;
+std::vector<XInputModuleHook> g_xinputModuleHooks;
+
+DWORD WINAPI HookXInputGetStateInline(DWORD dwUserIndex, XINPUT_STATE* pState) {
+    cmm::hook::ScopedRuntimeHookCall hookCall;
+    XInputGetStateFn orig = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_xinputHookMutex);
+        if (!g_xinputModuleHooks.empty()) orig = g_xinputModuleHooks[0].origState;
+    }
+    if (!orig) return ERROR_DEVICE_NOT_CONNECTED;
+    const DWORD res = orig(dwUserIndex, pState);
+    if (res == ERROR_SUCCESS && pState && g_suppressGameInput.load(std::memory_order_acquire)) {
+        std::memset(&pState->Gamepad, 0, sizeof(pState->Gamepad));
+    }
+    return res;
+}
+
+DWORD WINAPI HookXInputGetStateExInline(DWORD dwUserIndex, XINPUT_STATE* pState) {
+    cmm::hook::ScopedRuntimeHookCall hookCall;
+    XInputGetStateFn orig = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_xinputHookMutex);
+        if (!g_xinputModuleHooks.empty()) orig = g_xinputModuleHooks[0].origStateEx;
+    }
+    if (!orig) return ERROR_DEVICE_NOT_CONNECTED;
+    const DWORD res = orig(dwUserIndex, pState);
+    if (res == ERROR_SUCCESS && pState && g_suppressGameInput.load(std::memory_order_acquire)) {
+        std::memset(&pState->Gamepad, 0, sizeof(pState->Gamepad));
+    }
+    return res;
+}
+
+void InstallXInputInlineHooks() {
+    std::lock_guard<std::mutex> lock(g_xinputHookMutex);
+    static constexpr const wchar_t* kXInputDlls[] = {
+        L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll", L"xinputuap.dll"
+    };
+    for (const wchar_t* dllName : kXInputDlls) {
+        HMODULE mod = GetModuleHandleW(dllName);
+        if (!mod) continue;
+        bool already = false;
+        for (const auto& h : g_xinputModuleHooks) {
+            if (h.mod == mod) { already = true; break; }
+        }
+        if (already) continue;
+
+        XInputModuleHook entry{};
+        entry.mod = mod;
+        void* pState = reinterpret_cast<void*>(GetProcAddress(mod, "XInputGetState"));
+        void* pStateEx = reinterpret_cast<void*>(GetProcAddress(mod, reinterpret_cast<LPCSTR>(100)));
+        std::vector<cmm::hook::FunctionHookRequest> reqs;
+        if (pState) {
+            reqs.push_back({ &entry.stateHook, pState, reinterpret_cast<void*>(&HookXInputGetStateInline),
+                             reinterpret_cast<PVOID*>(&entry.origState) });
+        }
+        if (pStateEx && pStateEx != pState) {
+            reqs.push_back({ &entry.stateExHook, pStateEx, reinterpret_cast<void*>(&HookXInputGetStateExInline),
+                             reinterpret_cast<PVOID*>(&entry.origStateEx) });
+        }
+        if (!reqs.empty() && cmm::hook::InstallFunctionHooks(reqs)) {
+            g_xinputModuleHooks.push_back(entry);
+            cmm::LogInfo("Installed XInput inline hooks on %ls (state=%d, stateEx=%d)",
+                         dllName, pState != nullptr ? 1 : 0, (pStateEx && pStateEx != pState) ? 1 : 0);
+        }
+    }
+}
+
+void UninstallXInputInlineHooks() {
+    std::lock_guard<std::mutex> lock(g_xinputHookMutex);
+    std::vector<cmm::hook::FunctionHook*> toRemove;
+    for (auto& h : g_xinputModuleHooks) {
+        if (h.stateHook.installed) toRemove.push_back(&h.stateHook);
+        if (h.stateExHook.installed) toRemove.push_back(&h.stateExHook);
+    }
+    if (!toRemove.empty()) cmm::hook::RemoveFunctionHooks(toRemove);
+    g_xinputModuleHooks.clear();
+}
+
+DWORD ReadXInputStateBypass(DWORD userIndex, XINPUT_STATE* outState) {
+    {
+        std::lock_guard<std::mutex> lock(g_xinputHookMutex);
+        for (const auto& h : g_xinputModuleHooks) {
+            if (h.origState) return h.origState(userIndex, outState);
+        }
+    }
+    return ::XInputGetState(userIndex, outState);
+}
+
 struct IatPatchSlot {
     void** slot = nullptr;
     void*  hook = nullptr;
@@ -74,7 +175,6 @@ struct IatPatchSlot {
 
 std::mutex                g_iatMutex;
 std::vector<IatPatchSlot> g_iatSlots;
-std::atomic<bool>         g_suppressGameInput{false};
 
 UINT WINAPI HookGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData, PUINT pcbSize, UINT cbSizeHeader) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
@@ -92,6 +192,8 @@ UINT WINAPI HookGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pDat
             raw->data.keyboard.VKey = 0;
             raw->data.keyboard.MakeCode = 0;
             raw->data.keyboard.Message = 0;
+        } else if (raw->header.dwType == RIM_TYPEHID && res > sizeof(RAWINPUTHEADER)) {
+            std::memset(raw->data.hid.bRawData, 0, res - offsetof(RAWINPUT, data.hid.bRawData));
         }
     }
     return res;
@@ -311,11 +413,13 @@ void OverlayInput::InstallGameInputSuppression() {
             }
         }
     }
+    InstallXInputInlineHooks();
     LogInfo("Installed game EXE IAT input suppression (%zu slots)", g_iatSlots.size());
 }
 
 void OverlayInput::UninstallGameInputSuppression() {
     g_suppressGameInput.store(false, std::memory_order_release);
+    UninstallXInputInlineHooks();
     std::lock_guard<std::mutex> lock(g_iatMutex);
     std::vector<IatPatchSlot> remaining;
     for (const auto& s : g_iatSlots) {
@@ -353,6 +457,7 @@ void OverlayInput::AttachToWindow(HWND gameHwnd) {
         m_origWndProc = reinterpret_cast<WNDPROC>(prev);
         m_attachedHwnd.store(gameHwnd, std::memory_order_release);
         LogInfo("Attached WndProc subclass to game window 0x%p", gameHwnd);
+        LogGameWindow(gameHwnd, "attach");
     } else {
         LogWarn("SetWindowLongPtrW failed for game window 0x%p (err=%lu)", gameHwnd, GetLastError());
     }
@@ -385,7 +490,9 @@ void OverlayInput::SetMenuOpen(bool open) {
         SetTextEditing(false, false);
         m_capturingKeybind.store(false, std::memory_order_release);
         Reset();
-        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        if (HWND hwnd = m_attachedHwnd.load(std::memory_order_acquire); hwnd && IsWindow(hwnd)) {
+            PostMessageW(hwnd, kMsgRestoreCursor, 0, 0);
+        }
     }
 }
 
@@ -597,11 +704,12 @@ OverlayInput::TextEditEvents OverlayInput::ConsumeTextEditEvents() {
     return out;
 }
 
-void OverlayInput::StartKeybindCapture() {
+void OverlayInput::StartKeybindCapture(KeybindCaptureMode mode) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_keybindResult = {};
     m_capturePadPeakMask = 0;
     m_captureStartTick = GetTickCount64();
+    m_captureMode.store(mode, std::memory_order_release);
     m_capturingKeybind.store(true, std::memory_order_release);
 }
 
@@ -634,8 +742,19 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         return 0;
     }
 
-    // F5 随时可开关模组菜单
-    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && static_cast<UINT>(wParam) == VK_F5) {
+    if (msg == kMsgRestoreCursor) {
+        HCURSOR restore = self.m_savedCursor ? self.m_savedCursor : LoadCursorW(nullptr, IDC_ARROW);
+        self.m_savedCursor = nullptr;
+        ::SetCursor(restore);
+        if (self.m_origWndProc) {
+            CallWindowProcW(self.m_origWndProc, hwnd, WM_SETCURSOR,
+                            reinterpret_cast<WPARAM>(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        }
+        return 0;
+    }
+
+    // 可配置开关热键随时可开关模组菜单（默认 F5）
+    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && self.MatchesToggleKey(static_cast<UINT>(wParam))) {
         if ((lParam & (1LL << 30)) == 0 && !self.IsCapturingKeybind()) {
             self.SetActiveDevice(InputDevice::KeyboardMouse);
             self.PushAction(OverlayAction::ToggleOpen);
@@ -645,7 +764,10 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
 
     if (self.IsMenuOpen()) {
         if (msg == WM_SETCURSOR) {
-            SetCursor(nullptr);
+            if (!self.m_savedCursor) {
+                self.m_savedCursor = ::GetCursor();
+            }
+            ::SetCursor(nullptr);
             return TRUE;
         }
         if (msg == WM_INPUT) {
@@ -697,27 +819,39 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
 bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     (void)hwnd;
 
-    // 1. 快捷键录制模式
+    // 1. 快捷键录制模式（键盘与手柄严格互斥）
     if (m_capturingKeybind.load(std::memory_order_acquire)) {
+        const KeybindCaptureMode mode = m_captureMode.load(std::memory_order_acquire);
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
             const UINT vk = static_cast<UINT>(wParam);
             if (IsModifierVk(vk)) return true;
 
-            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
-            std::lock_guard<std::mutex> lock(m_mutex);
             if (vk == VK_ESCAPE) {
+                std::lock_guard<std::mutex> lock(m_mutex);
                 m_keybindResult = { false, true, {} };
-            } else if (vk == VK_DELETE || vk == VK_BACK) {
-                m_keybindResult = { true, false, {} };
-            } else {
-                crimson::Binding b{};
-                b.gamepad = false;
-                b.code = vk;
-                if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
-                if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
-                if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
-                m_keybindResult = { true, false, SerializeBinding(b) };
+                m_capturingKeybind.store(false, std::memory_order_release);
+                return true;
             }
+            if (vk == VK_DELETE || vk == VK_BACK) {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_keybindResult = { true, false, {} };
+                m_capturingKeybind.store(false, std::memory_order_release);
+                return true;
+            }
+            // 手柄绑定控件绝不接受键盘按键
+            if (mode == KeybindCaptureMode::GamepadOnly) {
+                return true;
+            }
+
+            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+            crimson::Binding b{};
+            b.gamepad = false;
+            b.code = vk;
+            if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
+            if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
+            if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_keybindResult = { true, false, SerializeBinding(b) };
             m_capturingKeybind.store(false, std::memory_order_release);
             return true;
         }
@@ -811,8 +945,11 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         case WM_SYSKEYDOWN: {
             m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
             const UINT vk = static_cast<UINT>(wParam);
+            if (MatchesToggleKey(vk)) {
+                PushAction(OverlayAction::ToggleOpen);
+                return true;
+            }
             switch (vk) {
-                case VK_F5:     PushAction(OverlayAction::ToggleOpen); return true;
                 case VK_ESCAPE:
                 case VK_BACK:   PushAction(OverlayAction::BackOrClose); return true;
                 case VK_UP:
@@ -836,6 +973,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 case VK_NEXT:   PushAction(OverlayAction::NextTab); return true;
                 // 对齐游戏 SettingViewUiCommonY：键盘为 R（手柄为 Y）
                 case 'R':       PushAction(OverlayAction::ResetDefault); return true;
+                case VK_TAB:    PushAction(OverlayAction::SaveSettings); return true;
                 default:        break;
             }
             return false;
@@ -935,10 +1073,13 @@ void OverlayInput::UpdateCursorFallback() {
 }
 
 void OverlayInput::UpdateGamepad() {
+    if (m_menuOpen.load(std::memory_order_acquire)) {
+        InstallXInputInlineHooks();
+    }
     XINPUT_STATE state{};
     DWORD dwResult = ERROR_DEVICE_NOT_CONNECTED;
     for (DWORD i = 0; i < 4; ++i) {
-        dwResult = ::XInputGetState(i, &state);
+        dwResult = ReadXInputStateBypass(i, &state);
         if (dwResult == ERROR_SUCCESS) break;
     }
 
@@ -954,8 +1095,9 @@ void OverlayInput::UpdateGamepad() {
     const WORD pressed = static_cast<WORD>(buttons & ~m_prevGamepadButtons);
     const ULONGLONG now = GetTickCount64();
 
-    const bool toggleComboDown = ((buttons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0) &&
-                                 ((buttons & XINPUT_GAMEPAD_BACK) != 0);
+    const std::uint32_t padMask = m_togglePadMask.load(std::memory_order_acquire);
+    const std::uint32_t curPadBits = crimson::PadButtons(state.Gamepad);
+    const bool toggleComboDown = (padMask != 0u) && ((curPadBits & padMask) == padMask);
     if (toggleComboDown && !m_prevToggleComboDown && !m_capturingKeybind.load(std::memory_order_acquire)) {
         m_activeDevice.store(InputDevice::Gamepad, std::memory_order_release);
         PushAction(OverlayAction::ToggleOpen);
@@ -977,21 +1119,24 @@ void OverlayInput::UpdateGamepad() {
     }
 
     if (m_capturingKeybind.load(std::memory_order_acquire)) {
-        std::uint32_t curMask = static_cast<std::uint32_t>(buttons);
-        if (state.Gamepad.bLeftTrigger > 120)  curMask |= (1u << 16);
-        if (state.Gamepad.bRightTrigger > 120) curMask |= (1u << 17);
+        // 键盘绑定控件绝不接受手柄输入
+        if (m_captureMode.load(std::memory_order_acquire) == KeybindCaptureMode::GamepadOnly) {
+            std::uint32_t curMask = static_cast<std::uint32_t>(buttons);
+            if (state.Gamepad.bLeftTrigger > 120)  curMask |= (1u << 16);
+            if (state.Gamepad.bRightTrigger > 120) curMask |= (1u << 17);
 
-        if (now - m_captureStartTick >= 150) {
-            if (curMask != 0) {
-                m_capturePadPeakMask |= curMask;
-            } else if (m_capturePadPeakMask != 0) {
-                crimson::Binding b{};
-                b.gamepad = true;
-                b.code = m_capturePadPeakMask;
-                std::lock_guard<std::mutex> lock(m_mutex);
-                m_keybindResult = { true, false, SerializeBinding(b) };
-                m_capturePadPeakMask = 0;
-                m_capturingKeybind.store(false, std::memory_order_release);
+            if (now - m_captureStartTick >= 150) {
+                if (curMask != 0) {
+                    m_capturePadPeakMask |= curMask;
+                } else if (m_capturePadPeakMask != 0) {
+                    crimson::Binding b{};
+                    b.gamepad = true;
+                    b.code = m_capturePadPeakMask;
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_keybindResult = { true, false, SerializeBinding(b) };
+                    m_capturePadPeakMask = 0;
+                    m_capturingKeybind.store(false, std::memory_order_release);
+                }
             }
         }
         m_prevGamepadButtons = buttons;
@@ -1014,6 +1159,7 @@ void OverlayInput::UpdateGamepad() {
     // 对齐游戏 SettingViewUiCommonA / SettingViewUiCommonX：手柄 A 或 X 均可确认/触发按钮
     if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X)) PushAction(OverlayAction::Activate);
     if (pressed & XINPUT_GAMEPAD_Y)              PushAction(OverlayAction::ResetDefault);
+    if (pressed & XINPUT_GAMEPAD_START)          PushAction(OverlayAction::SaveSettings);
     // 对齐游戏 SubMenuMoveLeft2/Right2 (LT/RT) 并兼容 LB/RB
     const bool ltPressed = (state.Gamepad.bLeftTrigger > 120) && (m_prevLeftTrigger <= 120);
     const bool rtPressed = (state.Gamepad.bRightTrigger > 120) && (m_prevRightTrigger <= 120);
@@ -1055,10 +1201,41 @@ void OverlayInput::UpdateGamepad() {
     m_prevRightTrigger = state.Gamepad.bRightTrigger;
 }
 
+void OverlayInput::SetToggleBindings(std::string_view keyBinding, std::string_view padBinding) {
+    crimson::Binding kb{};
+    if (!keyBinding.empty() && crimson::ParseBinding(keyBinding, kb) && !kb.gamepad) {
+        m_toggleKeyCode.store(kb.code, std::memory_order_release);
+        m_toggleKeyMods.store(kb.modifiers, std::memory_order_release);
+    } else if (keyBinding.empty()) {
+        m_toggleKeyCode.store(0u, std::memory_order_release);
+        m_toggleKeyMods.store(0u, std::memory_order_release);
+    }
+
+    crimson::Binding pb{};
+    if (!padBinding.empty() && crimson::ParseBinding(padBinding, pb) && pb.gamepad) {
+        m_togglePadMask.store(pb.code, std::memory_order_release);
+    } else if (padBinding.empty()) {
+        m_togglePadMask.store(0u, std::memory_order_release);
+    }
+}
+
+bool OverlayInput::MatchesToggleKey(UINT vk) const noexcept {
+    const std::uint32_t code = m_toggleKeyCode.load(std::memory_order_acquire);
+    if (code == 0u || vk != code) return false;
+    const std::uint32_t reqMods = m_toggleKeyMods.load(std::memory_order_acquire);
+    if (reqMods == 0u) return true;
+    std::uint32_t curMods = 0u;
+    if ((::GetKeyState(VK_CONTROL) & 0x8000) != 0) curMods |= 1u;
+    if ((::GetKeyState(VK_MENU) & 0x8000) != 0) curMods |= 2u;
+    if ((::GetKeyState(VK_SHIFT) & 0x8000) != 0) curMods |= 4u;
+    return curMods == reqMods;
+}
+
 void OverlayInput::UpdateFrame() {
     if (!m_capturingKeybind.load(std::memory_order_acquire)) {
-        const bool f5Down = (::GetAsyncKeyState(VK_F5) & 0x8000) != 0;
-        if (f5Down && !m_prevF5Down) {
+        const std::uint32_t code = m_toggleKeyCode.load(std::memory_order_acquire);
+        const bool keyDown = (code != 0u) && ((::GetAsyncKeyState(static_cast<int>(code)) & 0x8000) != 0) && MatchesToggleKey(code);
+        if (keyDown && !m_prevF5Down) {
             HWND fg = GetForegroundWindow();
             HWND attached = m_attachedHwnd.load(std::memory_order_acquire);
             if (!attached && fg) {
@@ -1066,7 +1243,7 @@ void OverlayInput::UpdateFrame() {
                 PushAction(OverlayAction::ToggleOpen);
             }
         }
-        m_prevF5Down = f5Down;
+        m_prevF5Down = keyDown;
     }
 
     UpdateCursorFallback();

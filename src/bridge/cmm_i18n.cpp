@@ -1,5 +1,7 @@
 #include "cmm_i18n.h"
 
+#include <windows.h>
+
 #include <array>
 #include <cctype>
 
@@ -7,12 +9,34 @@ namespace cmm {
 namespace {
 
 std::string NormalizeLang(std::string_view code) {
+    while (!code.empty() && (code.front() == ' ' || code.front() == '\t')) code.remove_prefix(1);
+    while (!code.empty() && (code.back() == ' ' || code.back() == '\t')) code.remove_suffix(1);
     std::string out(code);
     for (char& c : out) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (c == '_') c = '-';
+        else c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return out;
 }
+
+constexpr std::array<LanguageDescriptor, 16> kSupportedLanguages = {{
+    { "Auto",   "Auto" },
+    { "zho-cn", "简体中文" },
+    { "zho-tw", "繁體中文" },
+    { "eng",    "English" },
+    { "kor",    "한국어" },
+    { "jpn",    "日本語" },
+    { "ger",    "Deutsch" },
+    { "fre",    "Français" },
+    { "spa-es", "Español (España)" },
+    { "spa-mx", "Español (México)" },
+    { "por-br", "Português (Brasil)" },
+    { "rus",    "Русский" },
+    { "ita",    "Italiano" },
+    { "pol",    "Polski" },
+    { "tur",    "Türkçe" },
+    { "ara",    "العربية" }
+}};
 
 // 游戏支持的全部 15 种语言代码（顺序与表格列一一对应）
 constexpr std::array<const char*, 15> kGameLangs = {
@@ -33,6 +57,22 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
             "Mod Menu", "模组菜单", "模組選單", "모드 메뉴", "MODメニュー",
             "Mod-Menü", "Menu des mods", "Menú de mods", "Menú de mods", "Menu de Mods",
             "Меню модов", "Menu mod", "Menu modów", "Mod Menüsü", "قائمة التعديلات"
+        }
+    },
+    {
+        "cmm_tab_home",
+        {
+            "Home", "主页", "主頁", "홈", "ホーム",
+            "Startseite", "Accueil", "Inicio", "Inicio", "Início",
+            "Главная", "Home", "Strona główna", "Ana Sayfa", "الرئيسية"
+        }
+    },
+    {
+        "cmm_lang_auto",
+        {
+            "Auto (System / Game)", "自动（跟随系统/游戏）", "自動（跟隨系統/遊戲）", "자동 (시스템/게임)", "自動 (システム/ゲーム)",
+            "Automatisch (System/Spiel)", "Automatique (Système/Jeu)", "Automático (Sistema/Juego)", "Automático (Sistema/Juego)", "Automático (Sistema/Jogo)",
+            "Авто (система/игра)", "Automatico (Sistema/Gioco)", "Automatyczny (System/Gra)", "Otomatik (Sistem/Oyun)", "تلقائي (النظام/اللعبة)"
         }
     },
     {
@@ -68,6 +108,62 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
+        "cmm_val_empty",
+        {
+            "(Empty)", "（空）", "（空）", "(비어 있음)", "（空）",
+            "(Leer)", "(Vide)", "(Vacío)", "(Vacío)", "(Vazio)",
+            "(Пусто)", "(Vuoto)", "(Puste)", "(Boş)", "(فارغ)"
+        }
+    },
+    {
+        "cmm_label_default",
+        {
+            "Default: ", "默认值：", "預設值：", "기본값: ", "初期値: ",
+            "Standard: ", "Par défaut : ", "Predeterminado: ", "Predeterminado: ", "Padrão: ",
+            "По умолчанию: ", "Predefinito: ", "Domyślnie: ", "Varsayılan: ", "الافتراضي: "
+        }
+    },
+    {
+        "cmm_key_select",
+        {
+            "Select", "选择", "選擇", "선택", "選択",
+            "Auswählen", "Sélectionner", "Seleccionar", "Seleccionar", "Selecionar",
+            "Выбрать", "Seleziona", "Wybierz", "Seç", "تحديد"
+        }
+    },
+    {
+        "cmm_key_restore",
+        {
+            "Restore", "恢复默认", "恢復預設", "기본값 복원", "初期設定",
+            "Zurücksetzen", "Réinitialiser", "Restablecer", "Restablecer", "Restaurar",
+            "Сбросить", "Ripristina", "Przywróć", "Sıfırla", "استعادة"
+        }
+    },
+    {
+        "cmm_key_save",
+        {
+            "Save", "保存", "儲存", "저장", "保存",
+            "Speichern", "Enregistrer", "Guardar", "Guardar", "Salvar",
+            "Сохранить", "Salva", "Zapisz", "Kaydet", "حفظ"
+        }
+    },
+    {
+        "cmm_key_back",
+        {
+            "Back", "返回", "返回", "뒤로", "戻る",
+            "Zurück", "Retour", "Volver", "Volver", "Voltar",
+            "Назад", "Indietro", "Wróć", "Geri", "رجوع"
+        }
+    },
+    {
+        "cmm_key_close",
+        {
+            "Close", "关闭", "關閉", "닫기", "閉じる",
+            "Schließen", "Fermer", "Cerrar", "Cerrar", "Fechar",
+            "Закрыть", "Chiudi", "Zamknij", "Kapat", "إغلاق"
+        }
+    },
+    {
         "cmm_keybind_listening",
         {
             "Listening...", "等待按键...", "等待按鍵...", "입력 대기 중...", "入力待機中...",
@@ -76,43 +172,83 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
-        "cmm_keybind_hint",
+        "cmm_keybind_hint_keyboard",
         {
-            "Press a key or gamepad combo to bind. Esc cancels, Delete clears.",
-            "按下键盘或手柄组合键以绑定，Esc 取消，Delete 清除。",
-            "按下鍵盤或手把組合鍵以綁定，Esc 取消，Delete 清除。",
-            "바인딩할 키 또는 게임패드 조합을 누르세요. Esc 취소, Delete 초기화.",
-            "割り当てるキーまたはコントローラー操作を押してください。Escでキャンセル、Deleteで解除。",
-            "Taste oder Gamepad-Kombination drücken. Esc: Abbrechen, Entf: Löschen.",
-            "Appuyez sur une touche ou combinaison manette. Échap: annuler, Suppr: effacer.",
-            "Pulsa una tecla o combinación de mando. Esc cancela, Supr borra.",
-            "Presiona una tecla o combinación de control. Esc cancela, Supr borra.",
-            "Pressione uma tecla ou combinação no controle. Esc cancela, Delete limpa.",
-            "Нажмите клавишу или комбинацию геймпада. Esc — отмена, Delete — очистить.",
-            "Premi un tasto o una combinazione gamepad. Esc annulla, Canc rimuove.",
-            "Naciśnij klawisz lub kombinację na padzie. Esc anuluje, Delete czyści.",
-            "Atamak için bir tuşa veya oyun kolu kombinasyonuna basın. Esc iptal, Delete temizler.",
-            "اضغط على مفتاح أو تركيبة ذراع تحكم للتعيين. Esc للإلغاء، Delete للمسح."
+            "Press a keyboard key or combo to bind  |  Esc: Cancel  |  Delete: Clear",
+            "按下键盘按键或组合键以绑定  |  Esc 取消  |  Delete 清除",
+            "按下鍵盤按鍵或組合鍵以綁定  |  Esc 取消  |  Delete 清除",
+            "바인딩할 키보드 키 또는 조합을 누르세요  |  Esc 취소  |  Delete 초기화",
+            "割り当てるキーボードキーを押してください  |  Esc: キャンセル  |  Delete: 解除",
+            "Taste oder Tastenkombination drücken  |  Esc: Abbrechen  |  Entf: Löschen",
+            "Appuyez sur une touche ou combinaison  |  Échap : Annuler  |  Suppr : Effacer",
+            "Pulsa una tecla o combinación  |  Esc: Cancelar  |  Supr: Borrar",
+            "Presiona una tecla o combinación  |  Esc: Cancelar  |  Supr: Borrar",
+            "Pressione uma tecla ou combinação  |  Esc: Cancelar  |  Delete: Limpar",
+            "Нажмите клавишу или комбинацию  |  Esc — отмена  |  Delete — очистить",
+            "Premi un tasto o combinazione  |  Esc: Annulla  |  Canc: Rimuovi",
+            "Naciśnij klawisz lub kombinację  |  Esc: Anuluj  |  Delete: Wyczyść",
+            "Bir klavye tuşuna veya kombinasyonuna basın  |  Esc: İptal  |  Delete: Temizle",
+            "اضغط على مفتاح لوحة المفاتيح للتعيين  |  Esc: إلغاء  |  Delete: مسح"
         }
     },
     {
-        "cmm_inline_edit_hint",
+        "cmm_keybind_hint_gamepad",
         {
-            "Edit text, select Apply to save, or Back to cancel.",
-            "编辑文本后选择确认保存，或返回取消。",
-            "編輯文字後選擇確認儲存，或返回取消。",
-            "텍스트를 편집한 후 적용으로 저장하거나 뒤로 가기로 취소하세요.",
-            "テキストを編集し、適用で保存または戻るでキャンセルします。",
-            "Text bearbeiten, mit Anwenden speichern oder mit Zurück abbrechen.",
-            "Modifiez le texte, validez pour enregistrer ou retour pour annuler.",
-            "Edita el texto, selecciona Aplicar para guardar o Volver para cancelar.",
-            "Edita el texto, selecciona Aplicar para guardar o Volver para cancelar.",
-            "Edite o texto, selecione Aplicar para salvar ou Voltar para cancelar.",
-            "Измените текст, выберите Применить для сохранения или Назад для отмены.",
-            "Modifica il testo, seleziona Applica per salvare o Indietro per annullare.",
-            "Edytuj tekst, wybierz Zastosuj, aby zapisać, lub Wróć, aby anulować.",
-            "Metni düzenleyin, kaydetmek için Uygula veya iptal için Geri seçin.",
-            "عدّل النص ثم اختر تطبيق للحفظ أو رجوع للإلغاء."
+            "Press gamepad button(s) to bind  |  Esc: Cancel  |  Delete: Clear",
+            "按下手柄按键或组合键以绑定  |  Esc 取消  |  Delete 清除",
+            "按下手把按鍵或組合鍵以綁定  |  Esc 取消  |  Delete 清除",
+            "바인딩할 게임패드 버튼을 누르세요  |  Esc 취소  |  Delete 초기화",
+            "割り当てるコントローラー操作を押してください  |  Esc: キャンセル  |  Delete: 解除",
+            "Gamepad-Taste(n) drücken  |  Esc: Abbrechen  |  Entf: Löschen",
+            "Appuyez sur un ou plusieurs boutons manette  |  Échap : Annuler  |  Suppr : Effacer",
+            "Pulsa botón(es) del mando  |  Esc: Cancelar  |  Supr: Borrar",
+            "Presiona botón(es) del control  |  Esc: Cancelar  |  Supr: Borrar",
+            "Pressione botão(ões) do controle  |  Esc: Cancelar  |  Delete: Limpar",
+            "Нажмите кнопку или комбинацию геймпада  |  Esc — отмена  |  Delete — очистить",
+            "Premi uno o più pulsanti del gamepad  |  Esc: Annulla  |  Canc: Rimuovi",
+            "Naciśnij przycisk(i) na padzie  |  Esc: Anuluj  |  Delete: Wyczyść",
+            "Oyun kolu tuşlarına basın  |  Esc: İptal  |  Delete: Temizle",
+            "اضغط على أزرار ذراع التحكم للتعيين  |  Esc: إلغاء  |  Delete: مسح"
+        }
+    },
+    {
+        "cmm_edit_hint_single",
+        {
+            "Edit text: Enter to save, Shift+Enter for newline, Esc to cancel. Supports IME & clipboard.",
+            "编辑文本：Enter 保存，Shift+Enter 换行，Esc 取消，支持中文输入法与剪贴板。",
+            "編輯文字：Enter 儲存，Shift+Enter 換行，Esc 取消，支援輸入法與剪貼簿。",
+            "텍스트 편집: Enter 저장, Shift+Enter 줄바꿈, Esc 취소. IME 및 클립보드 지원.",
+            "テキスト編集: Enterで保存、Shift+Enterで改行、Escでキャンセル。IME・クリップボード対応。",
+            "Text bearbeiten: Enter zum Speichern, Shift+Enter für Zeilenumbruch, Esc zum Abbrechen.",
+            "Édition : Entrée pour enregistrer, Maj+Entrée pour nouvelle ligne, Échap pour annuler.",
+            "Editar texto: Enter guarda, Shift+Enter nueva línea, Esc cancela.",
+            "Editar texto: Enter guarda, Shift+Enter nueva línea, Esc cancela.",
+            "Editar texto: Enter salva, Shift+Enter nova linha, Esc cancela.",
+            "Редактирование: Enter — сохранить, Shift+Enter — перенос, Esc — отмена.",
+            "Modifica testo: Invio salva, Shift+Invio a capo, Esc annulla.",
+            "Edycja: Enter zapisuje, Shift+Enter nowa linia, Esc anuluje.",
+            "Metin düzenle: Kaydetmek için Enter, yeni satır Shift+Enter, iptal Esc.",
+            "تعديل النص: Enter للحفظ، Shift+Enter لسطر جديد، Esc للإلغاء."
+        }
+    },
+    {
+        "cmm_edit_hint_multi",
+        {
+            "Multiline edit: Enter for newline, Ctrl+Enter or click outside to save, Esc to cancel.",
+            "编辑多行文本：Enter 换行，Ctrl+Enter 或点击外部保存，Esc 取消。",
+            "編輯多行文字：Enter 換行，Ctrl+Enter 或點擊外部儲存，Esc 取消。",
+            "여러 줄 편집: Enter 줄바꿈, Ctrl+Enter 또는 바깥 클릭으로 저장, Esc 취소.",
+            "複数行編集: Enterで改行、Ctrl+Enterまたは枠外クリックで保存、Escでキャンセル。",
+            "Mehrzeilig: Enter für Zeilenumbruch, Strg+Enter zum Speichern, Esc zum Abbrechen.",
+            "Multiligne : Entrée nouvelle ligne, Ctrl+Entrée ou clic extérieur pour enregistrer, Échap annuler.",
+            "Multilínea: Enter nueva línea, Ctrl+Enter o clic fuera para guardar, Esc cancela.",
+            "Multilínea: Enter nueva línea, Ctrl+Enter o clic fuera para guardar, Esc cancela.",
+            "Multilinha: Enter nova linha, Ctrl+Enter ou clique fora para salvar, Esc cancela.",
+            "Многострочный ввод: Enter — перенос, Ctrl+Enter или клик вне поля — сохранить, Esc — отмена.",
+            "Multiriga: Invio a capo, Ctrl+Invio o clic fuori per salvare, Esc annulla.",
+            "Wielowierszowy: Enter nowa linia, Ctrl+Enter lub kliknięcie poza polem zapisuje, Esc anuluje.",
+            "Çok satırlı: Yeni satır Enter, kaydetmek için Ctrl+Enter veya dışarı tıkla, iptal Esc.",
+            "تحرير متعدد الأسطر: Enter لسطر جديد، Ctrl+Enter للحفظ، Esc للإلغاء."
         }
     },
     {
@@ -175,6 +311,80 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
 
 } // namespace
 
+const std::array<LanguageDescriptor, 16>& I18nManager::GetSupportedLanguages() {
+    return kSupportedLanguages;
+}
+
+int I18nManager::FindLanguageOptionIndex(std::string_view codeOrName) {
+    const std::string norm = NormalizeLang(codeOrName);
+    if (norm.empty() || norm == "auto" || norm == "automatic" || norm == "default" || norm == "system") return 0;
+    if (norm == "zh" || norm == "zh-cn" || norm == "zh-hans" || norm == "zh-sg" || norm == "zho-cn" || norm == "simplifiedchinese") return 1;
+    if (norm == "zh-tw" || norm == "zh-hk" || norm == "zh-mo" || norm == "zh-hant" || norm == "zho-tw" || norm == "traditionalchinese") return 2;
+    if (norm == "en" || norm == "en-us" || norm == "en-gb" || norm == "eng" || norm == "english") return 3;
+    if (norm == "ko" || norm == "ko-kr" || norm == "kor" || norm == "korean") return 4;
+    if (norm == "ja" || norm == "ja-jp" || norm == "jp" || norm == "jpn" || norm == "japanese") return 5;
+    if (norm == "de" || norm == "de-de" || norm == "ger" || norm == "deu" || norm == "german") return 6;
+    if (norm == "fr" || norm == "fr-fr" || norm == "fre" || norm == "fra" || norm == "french") return 7;
+    if (norm == "es" || norm == "es-es" || norm == "spa-es" || norm == "spanish") return 8;
+    if (norm == "es-mx" || norm == "es-419" || norm == "spa-mx") return 9;
+    if (norm == "pt" || norm == "pt-br" || norm == "pt-pt" || norm == "por-br" || norm == "brazilianportuguese" || norm == "portuguese") return 10;
+    if (norm == "ru" || norm == "ru-ru" || norm == "rus" || norm == "russian") return 11;
+    if (norm == "it" || norm == "it-it" || norm == "ita" || norm == "italian") return 12;
+    if (norm == "pl" || norm == "pl-pl" || norm == "pol" || norm == "polish") return 13;
+    if (norm == "tr" || norm == "tr-tr" || norm == "tur" || norm == "turkish") return 14;
+    if (norm == "ar" || norm == "ar-sa" || norm == "ara" || norm == "arabic") return 15;
+
+    for (const auto& row : kBuiltinRows) {
+        if (std::strcmp(row.key, "cmm_lang_auto") == 0) {
+            for (const char* t : row.texts) {
+                if (t && codeOrName == t) return 0;
+            }
+            break;
+        }
+    }
+
+    for (std::size_t i = 0; i < kSupportedLanguages.size(); ++i) {
+        if (norm == NormalizeLang(kSupportedLanguages[i].code) || codeOrName == kSupportedLanguages[i].native_name) {
+            return static_cast<int>(i);
+        }
+    }
+    return 0;
+}
+
+const LanguageDescriptor& I18nManager::FindLanguageDescriptor(std::string_view codeOrName) {
+    return kSupportedLanguages[static_cast<std::size_t>(FindLanguageOptionIndex(codeOrName))];
+}
+
+std::string I18nManager::CanonicalizeLanguageCode(std::string_view codeOrName) {
+    return kSupportedLanguages[static_cast<std::size_t>(FindLanguageOptionIndex(codeOrName))].code;
+}
+
+std::string I18nManager::ResolveSystemLanguageCode() {
+    std::array<wchar_t, LOCALE_NAME_MAX_LENGTH> locale{};
+    if (GetUserDefaultLocaleName(locale.data(), static_cast<int>(locale.size())) <= 0) {
+        return "eng";
+    }
+    std::string loc;
+    for (const wchar_t* p = locale.data(); *p; ++p) {
+        loc.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p <= 0x7f ? *p : 0))));
+    }
+    if (loc.starts_with("zh-hant") || loc.starts_with("zh-tw") || loc.starts_with("zh-hk") || loc.starts_with("zh-mo")) return "zho-tw";
+    if (loc.starts_with("zh")) return "zho-cn";
+    if (loc.starts_with("ko")) return "kor";
+    if (loc.starts_with("ja")) return "jpn";
+    if (loc.starts_with("de")) return "ger";
+    if (loc.starts_with("fr")) return "fre";
+    if (loc.starts_with("es-mx") || loc.starts_with("es-419")) return "spa-mx";
+    if (loc.starts_with("es")) return "spa-es";
+    if (loc.starts_with("pt")) return "por-br";
+    if (loc.starts_with("ru")) return "rus";
+    if (loc.starts_with("it")) return "ita";
+    if (loc.starts_with("pl")) return "pol";
+    if (loc.starts_with("tr")) return "tur";
+    if (loc.starts_with("ar")) return "ara";
+    return "eng";
+}
+
 I18nManager& I18nManager::Instance() {
     static I18nManager s_instance;
     return s_instance;
@@ -182,6 +392,8 @@ I18nManager& I18nManager::Instance() {
 
 I18nManager::I18nManager() {
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_game_lang = ResolveSystemLanguageCode();
+    m_active_lang = m_game_lang;
     EnsureBuiltinLocked();
 }
 
@@ -200,7 +412,8 @@ void I18nManager::EnsureBuiltinLocked() {
 
 void I18nManager::SetActiveLanguage(std::string_view lang_code) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_game_lang = NormalizeLang(lang_code);
+    m_game_lang = lang_code.empty() ? ResolveSystemLanguageCode() : CanonicalizeLanguageCode(lang_code);
+    if (m_game_lang == "Auto") m_game_lang = ResolveSystemLanguageCode();
     if (!m_manual_override) {
         m_active_lang = m_game_lang;
     }
@@ -208,13 +421,13 @@ void I18nManager::SetActiveLanguage(std::string_view lang_code) {
 
 void I18nManager::SetManualLanguageOverride(std::string_view lang_code) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    const std::string norm = NormalizeLang(lang_code);
-    if (norm.empty() || norm == "auto") {
+    const std::string canon = CanonicalizeLanguageCode(lang_code);
+    if (canon == "Auto") {
         m_manual_override = false;
         m_active_lang = m_game_lang;
     } else {
         m_manual_override = true;
-        m_active_lang = norm;
+        m_active_lang = canon;
     }
 }
 
@@ -229,6 +442,23 @@ std::string I18nManager::GetText(std::string_view key, const char* fallback) con
     if (it != m_table.end()) {
         const auto& lang_map = it->second;
         if (auto lit = lang_map.find(m_active_lang); lit != lang_map.end() && !lit->second.empty()) {
+            return lit->second;
+        }
+        if (auto dit = lang_map.find("default"); dit != lang_map.end() && !dit->second.empty()) {
+            return dit->second;
+        }
+    }
+    return fallback ? std::string(fallback) : std::string();
+}
+
+std::string I18nManager::GetTextForLanguage(std::string_view lang_code, std::string_view key, const char* fallback) const {
+    const std::string canon = lang_code.empty() ? std::string() : CanonicalizeLanguageCode(lang_code);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const std::string& target = (canon.empty() || canon == "Auto") ? m_active_lang : canon;
+    auto it = m_table.find(std::string(key));
+    if (it != m_table.end()) {
+        const auto& lang_map = it->second;
+        if (auto lit = lang_map.find(target); lit != lang_map.end() && !lit->second.empty()) {
             return lit->second;
         }
         if (auto dit = lang_map.find("default"); dit != lang_map.end() && !dit->second.empty()) {

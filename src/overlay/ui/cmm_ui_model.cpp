@@ -149,6 +149,7 @@ std::string FormatItemValueText(const RegisteredItem& item) {
             return buf;
         }
         case CRIMSON_CONTROL_KEYBIND:
+        case CRIMSON_CONTROL_GAMEPAD_BIND:
             return FormatKeybindDisplay(item.current_value.str_val);
         case CRIMSON_CONTROL_TEXT:
         case CRIMSON_CONTROL_MULTILINE_TEXT:
@@ -161,12 +162,6 @@ std::string FormatItemValueText(const RegisteredItem& item) {
             return {};
     }
     return ModRegistry::FormatItemValue(item);
-}
-
-std::string LocalizedLabel(const std::string& lang, const char* zhCn, const char* zhTw, const char* eng) {
-    if (lang == "zho-cn" || lang == "zh-cn") return zhCn;
-    if (lang == "zho-tw" || lang == "zh-tw") return zhTw;
-    return eng;
 }
 
 void UiModel::Rebuild(const std::string& langCode) {
@@ -329,9 +324,10 @@ void UiModel::Rebuild(const std::string& langCode) {
                 case CRIMSON_CONTROL_SLIDER:      row.kind = RowKind::Slider; break;
                 case CRIMSON_CONTROL_NUMBER:      row.kind = RowKind::Number; break;
                 case CRIMSON_CONTROL_DROPDOWN:    row.kind = RowKind::Dropdown; break;
-                case CRIMSON_CONTROL_ENUM_BUTTON: row.kind = RowKind::EnumButton; break;
+                case CRIMSON_CONTROL_ENUM_BUTTON: row.kind = RowKind::Dropdown; break; // 枚举独立显示，不再在行内嵌丑陋按钮
                 case CRIMSON_CONTROL_BUTTON:      row.kind = RowKind::Button; break;
-                case CRIMSON_CONTROL_KEYBIND:     row.kind = RowKind::Keybind; break;
+                case CRIMSON_CONTROL_KEYBIND:      row.kind = RowKind::Keybind; break;
+                case CRIMSON_CONTROL_GAMEPAD_BIND: row.kind = RowKind::GamepadBind; break;
                 case CRIMSON_CONTROL_TEXT: {
                     row.kind = RowKind::Text;
                     const bool hasNewline = item.current_value.str_val.find('\n') != std::string::npos;

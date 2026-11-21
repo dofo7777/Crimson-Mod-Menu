@@ -3,6 +3,7 @@
 #include "../../core/cmm_log.h"
 
 #include <d3dcompiler.h>
+#include <dxgi1_2.h>
 
 #include <algorithm>
 #include <cmath>
@@ -209,6 +210,7 @@ void PresentBackend::ReleaseGpuResources(bool waitForGpu) {
     if (m_isD3D12 && waitForGpu) {
         WaitD3D12Idle();
     }
+    ReleaseGpuD2dTarget();
     ReleaseSoftwareDib();
 
     for (auto& bb : m_backBuffers) SafeRelease(&bb);
@@ -291,6 +293,165 @@ void PresentBackend::ConfigureColorSpace(DXGI_FORMAT fmt, HWND wnd,
         m_studioRange = (cs == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020) ? 1.0f : 0.0f;
         QueryMonitorSdrWhiteNits(wnd, &m_sdrWhiteNits);
     }
+}
+
+void PresentBackend::ReleaseGpuD2dTarget() {
+    if (m_gpuD2dTarget) {
+        OverlayRenderer::Instance().Release();
+        SafeRelease(&m_gpuD2dTarget);
+    }
+    SafeRelease(&m_gpuD3d11Query);
+    SafeRelease(&m_gpuD3d11Tex);
+    SafeRelease(&m_gpuD3d11Ctx);
+    SafeRelease(&m_gpuD3d11Device);
+    m_gpuOverlayActive = false;
+    m_gpuOverlayAttempted = false;
+}
+
+bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
+    if (m_gpuOverlayActive && m_gpuD2dTarget) return true;
+    if (!m_isD3D12 || !m_d3d12Device || !m_srvHeap || m_width == 0 || m_height == 0) return false;
+    if (m_gpuOverlayAttempted) return false;
+    m_gpuOverlayAttempted = true;
+
+    if (!m_d2dFactory) {
+        D2D1_FACTORY_OPTIONS opts{};
+        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, __uuidof(ID2D1Factory),
+                                     &opts, reinterpret_cast<void**>(&m_d2dFactory)))) {
+            return false;
+        }
+    }
+    if (!m_dwriteFactory) {
+        if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                       reinterpret_cast<IUnknown**>(&m_dwriteFactory)))) {
+            return false;
+        }
+    }
+
+    const LUID targetLuid = m_d3d12Device->GetAdapterLuid();
+    IDXGIFactory1* factory = nullptr;
+    IDXGIAdapter1* matchedAdapter = nullptr;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) && factory) {
+        for (UINT i = 0;; ++i) {
+            IDXGIAdapter1* cand = nullptr;
+            if (factory->EnumAdapters1(i, &cand) == DXGI_ERROR_NOT_FOUND) break;
+            DXGI_ADAPTER_DESC1 ad{};
+            if (SUCCEEDED(cand->GetDesc1(&ad)) &&
+                ad.AdapterLuid.LowPart == targetLuid.LowPart &&
+                ad.AdapterLuid.HighPart == targetLuid.HighPart) {
+                matchedAdapter = cand;
+                break;
+            }
+            cand->Release();
+        }
+        factory->Release();
+    }
+    if (!matchedAdapter) {
+        LogWarn("GPU D2D init skipped: matching DXGI adapter not found; falling back to software DIB");
+        return false;
+    }
+
+    static constexpr D3D_FEATURE_LEVEL kLevels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+    D3D_FEATURE_LEVEL gotLevel = D3D_FEATURE_LEVEL_11_0;
+    HRESULT hr = D3D11CreateDevice(
+        matchedAdapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        kLevels, 2, D3D11_SDK_VERSION,
+        &m_gpuD3d11Device, &gotLevel, &m_gpuD3d11Ctx);
+    matchedAdapter->Release();
+    if (FAILED(hr) || !m_gpuD3d11Device || !m_gpuD3d11Ctx) {
+        LogWarn("GPU D2D init skipped: D3D11CreateDevice failed (hr=0x%08X); falling back to software DIB",
+                static_cast<unsigned>(hr));
+        ReleaseGpuD2dTarget();
+        m_gpuOverlayAttempted = true;
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = m_width;
+    td.Height = m_height;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
+    hr = m_gpuD3d11Device->CreateTexture2D(&td, nullptr, &m_gpuD3d11Tex);
+    if (FAILED(hr) || !m_gpuD3d11Tex) {
+        LogWarn("GPU D2D init skipped: CreateTexture2D shared failed (hr=0x%08X)", static_cast<unsigned>(hr));
+        ReleaseGpuD2dTarget();
+        m_gpuOverlayAttempted = true;
+        return false;
+    }
+
+    IDXGIResource1* dxgiRes = nullptr;
+    HANDLE sharedHandle = nullptr;
+    if (SUCCEEDED(m_gpuD3d11Tex->QueryInterface(__uuidof(IDXGIResource1), reinterpret_cast<void**>(&dxgiRes))) && dxgiRes) {
+        hr = dxgiRes->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &sharedHandle);
+        dxgiRes->Release();
+    } else {
+        hr = E_NOINTERFACE;
+    }
+    if (FAILED(hr) || !sharedHandle) {
+        LogWarn("GPU D2D init skipped: CreateSharedHandle failed (hr=0x%08X)", static_cast<unsigned>(hr));
+        ReleaseGpuD2dTarget();
+        m_gpuOverlayAttempted = true;
+        return false;
+    }
+
+    ID3D12Resource* sharedD3d12Tex = nullptr;
+    hr = m_d3d12Device->OpenSharedHandle(sharedHandle, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&sharedD3d12Tex));
+    CloseHandle(sharedHandle);
+    if (FAILED(hr) || !sharedD3d12Tex) {
+        LogWarn("GPU D2D init skipped: D3D12 OpenSharedHandle failed (hr=0x%08X)", static_cast<unsigned>(hr));
+        ReleaseGpuD2dTarget();
+        m_gpuOverlayAttempted = true;
+        return false;
+    }
+
+    IDXGISurface* dxgiSurface = nullptr;
+    hr = m_gpuD3d11Tex->QueryInterface(__uuidof(IDXGISurface), reinterpret_cast<void**>(&dxgiSurface));
+    if (FAILED(hr) || !dxgiSurface) {
+        sharedD3d12Tex->Release();
+        ReleaseGpuD2dTarget();
+        m_gpuOverlayAttempted = true;
+        return false;
+    }
+
+    const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_HARDWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
+    hr = m_d2dFactory->CreateDxgiSurfaceRenderTarget(dxgiSurface, &props, &m_gpuD2dTarget);
+    dxgiSurface->Release();
+    if (FAILED(hr) || !m_gpuD2dTarget) {
+        LogWarn("GPU D2D init skipped: CreateDxgiSurfaceRenderTarget failed (hr=0x%08X)", static_cast<unsigned>(hr));
+        sharedD3d12Tex->Release();
+        ReleaseGpuD2dTarget();
+        m_gpuOverlayAttempted = true;
+        return false;
+    }
+
+    D3D11_QUERY_DESC qd{ D3D11_QUERY_EVENT, 0 };
+    m_gpuD3d11Device->CreateQuery(&qd, &m_gpuD3d11Query);
+
+    SafeRelease(&m_overlayTex);
+    m_overlayTex = sharedD3d12Tex;
+    m_overlayTexState = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1;
+    srv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    m_d3d12Device->CreateShaderResourceView(m_overlayTex, &srv, m_srvHeap->GetCPUDescriptorHandleForHeapStart());
+
+    m_gpuD2dTarget->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    m_gpuD2dTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    OverlayRenderer::Instance().Initialize(m_gpuD2dTarget, m_dwriteFactory, selfModule);
+    m_gpuOverlayActive = true;
+    LogInfo("GPU D2D overlay target initialized (hardware D3D11 shared texture -> D3D12 %ux%u)", m_width, m_height);
+    return true;
 }
 
 bool PresentBackend::EnsureSoftwareDib(HMODULE selfModule) {
@@ -680,10 +841,12 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     const UINT bbIndex = m_swapChain3 ? m_swapChain3->GetCurrentBackBufferIndex() : 0;
     if (bbIndex >= m_bufferCount || !m_backBuffers[bbIndex]) return false;
 
-    for (UINT row = 0; row < m_height; ++row) {
-        std::memcpy(m_uploadMapped[slot] + static_cast<std::size_t>(row) * m_uploadRowPitch,
-                    m_dibPixels + static_cast<std::size_t>(row) * m_dibStride,
-                    m_dibStride);
+    if (!m_gpuOverlayActive) {
+        for (UINT row = 0; row < m_height; ++row) {
+            std::memcpy(m_uploadMapped[slot] + static_cast<std::size_t>(row) * m_uploadRowPitch,
+                        m_dibPixels + static_cast<std::size_t>(row) * m_dibStride,
+                        m_dibStride);
+        }
     }
 
     auto* alloc = m_allocators[slot];
@@ -698,18 +861,23 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
         list->ResourceBarrier(1, &b);
     };
 
-    barrier(m_overlayTex, m_overlayTexState, D3D12_RESOURCE_STATE_COPY_DEST);
-    D3D12_TEXTURE_COPY_LOCATION srcLoc{};
-    srcLoc.pResource = m_uploadBuffers[slot];
-    srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    srcLoc.PlacedFootprint.Footprint = { DXGI_FORMAT_B8G8R8A8_UNORM, m_width, m_height, 1, m_uploadRowPitch };
-    D3D12_TEXTURE_COPY_LOCATION dstLoc{};
-    dstLoc.pResource = m_overlayTex;
-    dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    dstLoc.SubresourceIndex = 0;
-    list->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
-    barrier(m_overlayTex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    m_overlayTexState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    if (!m_gpuOverlayActive) {
+        barrier(m_overlayTex, m_overlayTexState, D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+        srcLoc.pResource = m_uploadBuffers[slot];
+        srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        srcLoc.PlacedFootprint.Footprint = { DXGI_FORMAT_B8G8R8A8_UNORM, m_width, m_height, 1, m_uploadRowPitch };
+        D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+        dstLoc.pResource = m_overlayTex;
+        dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dstLoc.SubresourceIndex = 0;
+        list->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+        barrier(m_overlayTex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        m_overlayTexState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    } else {
+        barrier(m_overlayTex, m_overlayTexState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        m_overlayTexState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    }
 
     ID3D12Resource* bb = m_backBuffers[bbIndex];
     const bool hdrPq = (m_colorMode > 1.5f);
@@ -826,19 +994,42 @@ PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
     HMODULE selfModule, const PresentRenderCallback& renderCb) {
     FrameResult res{};
     if (!m_bound || !renderCb) return res;
-    if (!EnsureSoftwareDib(selfModule)) return res;
 
-    m_d2dTarget->BeginDraw();
-    res.keepOpen = renderCb(m_d2dTarget, static_cast<float>(m_width), static_cast<float>(m_height));
-    const HRESULT hr = m_d2dTarget->EndDraw();
+    ID2D1RenderTarget* activeTarget = nullptr;
+    if (m_isD3D12 && EnsureGpuD2dTarget(selfModule)) {
+        activeTarget = m_gpuD2dTarget;
+    } else {
+        if (!EnsureSoftwareDib(selfModule)) return res;
+        activeTarget = m_d2dTarget;
+    }
+
+    activeTarget->BeginDraw();
+    res.keepOpen = renderCb(activeTarget, static_cast<float>(m_width), static_cast<float>(m_height));
+    const HRESULT hr = activeTarget->EndDraw();
 
     if (!res.keepOpen) return res;
     if (FAILED(hr)) {
         if (hr == D2DERR_RECREATE_TARGET) {
             res.recreateTarget = true;
-            ReleaseSoftwareDib();
+            if (m_gpuOverlayActive) {
+                ReleaseGpuD2dTarget();
+            } else {
+                ReleaseSoftwareDib();
+            }
         }
         return res;
+    }
+
+    if (m_gpuOverlayActive && m_gpuD3d11Ctx) {
+        if (m_gpuD3d11Query) m_gpuD3d11Ctx->End(m_gpuD3d11Query);
+        m_gpuD3d11Ctx->Flush();
+        if (m_gpuD3d11Query) {
+            for (int i = 0; i < 2000; ++i) {
+                const HRESULT qhr = m_gpuD3d11Ctx->GetData(m_gpuD3d11Query, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+                if (qhr == S_OK) break;
+                SwitchToThread();
+            }
+        }
     }
 
     res.submitted = m_isD3D12 ? SubmitD3D12(swapChain, perFrameQueue) : SubmitD3D11(swapChain);

@@ -43,6 +43,11 @@ struct MouseState {
     float wheelDelta = 0.0f;
 };
 
+enum class KeybindCaptureMode : std::uint8_t {
+    KeyboardOnly = 0,
+    GamepadOnly
+};
+
 struct KeybindCaptureResult {
     bool        completed = false;
     bool        cancelled = false;
@@ -115,9 +120,10 @@ public:
     static std::string ReadClipboardUtf8(HWND owner);
     static void WriteClipboardUtf8(HWND owner, const std::string& utf8);
 
-    void StartKeybindCapture();
+    void StartKeybindCapture(KeybindCaptureMode mode = KeybindCaptureMode::KeyboardOnly);
     void CancelKeybindCapture();
     bool IsCapturingKeybind() const noexcept { return m_capturingKeybind.load(std::memory_order_acquire); }
+    KeybindCaptureMode GetKeybindCaptureMode() const noexcept { return m_captureMode.load(std::memory_order_acquire); }
     KeybindCaptureResult ConsumeKeybindCaptureResult();
 
     InputDevice GetActiveDevice() const noexcept { return m_activeDevice.load(std::memory_order_acquire); }
@@ -125,6 +131,10 @@ public:
 
     void Reset();
     HWND GetAttachedWindow() const noexcept { return m_attachedHwnd.load(std::memory_order_acquire); }
+
+    void SetToggleBindings(std::string_view keyBinding, std::string_view padBinding);
+    bool MatchesToggleKey(UINT vk) const noexcept;
+    std::uint32_t GetTogglePadMask() const noexcept { return m_togglePadMask.load(std::memory_order_acquire); }
 
 private:
     OverlayInput() = default;
@@ -146,9 +156,11 @@ private:
     std::atomic<bool>            m_textEditing{false};
     std::atomic<bool>            m_textMultiline{false};
     std::atomic<bool>            m_capturingKeybind{false};
+    std::atomic<KeybindCaptureMode> m_captureMode{KeybindCaptureMode::KeyboardOnly};
     std::atomic<InputDevice>     m_activeDevice{InputDevice::KeyboardMouse};
     std::atomic<HWND>            m_attachedHwnd{nullptr};
     WNDPROC                      m_origWndProc = nullptr;
+    HCURSOR                      m_savedCursor = nullptr;
 
     // 线程安全 IME 同步状态（由渲染线程写入，窗口线程消费）
     std::atomic<int>             m_imeCaretX{0};
@@ -169,6 +181,9 @@ private:
 
     bool                         m_prevF5Down = false;
     bool                         m_prevToggleComboDown = false;
+    std::atomic<std::uint32_t>   m_toggleKeyCode{VK_F5};
+    std::atomic<std::uint32_t>   m_toggleKeyMods{0};
+    std::atomic<std::uint32_t>   m_togglePadMask{XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_BACK};
     WORD                         m_prevGamepadButtons = 0;
     BYTE                         m_prevLeftTrigger = 0;
     BYTE                         m_prevRightTrigger = 0;

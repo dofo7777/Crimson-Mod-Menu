@@ -23,6 +23,7 @@ enum class RowKind : std::uint8_t {
     EnumButton,
     Button,
     Keybind,
+    GamepadBind,
     Text,
     Date,
     Time,
@@ -134,6 +135,12 @@ struct UiModel {
     ULONGLONG                       focusAnimStartTick = 0;
     std::size_t                     animLastHoveredRow = SIZE_MAX;
     ULONGLONG                       hoverAnimStartTick = 0;
+    std::size_t                     animLastActiveTab = SIZE_MAX;
+    ULONGLONG                       tabAnimStartTick = 0;
+    std::size_t                     animLastHoveredTab = SIZE_MAX;
+    ULONGLONG                       tabHoverAnimStartTick = 0;
+    std::size_t                     animLastHoveredKeyguide = SIZE_MAX;
+    ULONGLONG                       keyguideHoverAnimTick = 0;
     std::string                     statusBanner;
     ULONGLONG                       statusBannerExpireTick = 0;
 

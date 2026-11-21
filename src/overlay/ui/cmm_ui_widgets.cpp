@@ -113,106 +113,68 @@ void DrawKeybindIcons(const RenderContext& ctx, const std::string& rawBinding,
 
 void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool focused, bool hovered) {
     auto& assets = OverlayAssets::Instance();
-    ID2D1BitmapBrush* inkMask = assets.GetInkMaskBrush(row.bounds);
 
-    // 1. 水墨底纹（cd_ink_bg_setting_list_mask × #252423，opacity 0.6，左向渐隐 0.6）
+    // 1. 水墨底纹（tex_ink_row.png：平滑渐变，无左右黑边噪点）
     assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, row.bounds, 1.0f);
 
-    // 2. 设置行斜纹材质带（对齐 SettingsView.css .setting-slider-list-back-color：
-    //    60px diagonal_03_1 × #3f3b36，受 cd_ink_bg_setting_list_mask 边缘裁剪 + 100px 1.0 → 700px 0.3 渐隐）
-    if (ctx.theme->RowDiagMaskBrush()) {
-        if (inkMask) {
-            D2D1_LAYER_PARAMETERS inkLp{};
-            inkLp.contentBounds = row.bounds;
-            inkLp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
-            inkLp.opacity = 0.60f;
-            inkLp.opacityBrush = inkMask;
-            ctx.dc->PushLayer(inkLp, nullptr);
-        }
-        D2D1_LAYER_PARAMETERS lp{};
-        lp.contentBounds = row.bounds;
-        lp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
-        lp.opacity = inkMask ? 1.0f : 0.60f;
-        lp.opacityBrush = ctx.theme->RowDiagMaskBrush();
-        ctx.dc->PushLayer(lp, nullptr);
-        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 1.0f);
-        ctx.dc->PopLayer();
-        if (inkMask) {
-            ctx.dc->PopLayer();
-        }
-    }
+    // 2. 设置行斜纹材质带（对齐 SettingsView.css .setting-slider-list-back-color：不使用 PushLayer 以消除软件渲染卡顿）
+    assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.35f);
 
-    // 3. 悬停态斜纹叠加（itemlist.css .list-item-hover-bg.hover：#f1e9da × diagonal_01_alpha，受水墨遮罩裁剪）
+    // 3. 悬停态斜纹叠加（itemlist.css @keyframes hover-list-item-bg 0.15s:
+    //    0%{opacity:0;scale-y:0.95;bg-pos:0 10px} -> 50%{scale-y:0.985} -> 75%{scale-y:0.995} -> 100%{opacity:1;scale-y:1;bg-pos:0 0}）
     if (hovered) {
-        if (inkMask) {
-            D2D1_LAYER_PARAMETERS lp{};
-            lp.contentBounds = row.bounds;
-            lp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
-            lp.opacity = (focused ? 0.06f : 0.11f) * ctx.hoverAlpha;
-            lp.opacityBrush = inkMask;
-            ctx.dc->PushLayer(lp, nullptr);
-            assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, row.bounds, 1.0f);
-            ctx.dc->PopLayer();
-        } else if (!focused) {
-            assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, row.bounds, 0.11f * ctx.hoverAlpha);
+        const float t = ctx.hoverAlpha;
+        float scaleY = 1.0f;
+        if (t <= 0.50f) {
+            scaleY = 0.95f + (0.985f - 0.95f) * (t / 0.50f);
+        } else if (t <= 0.75f) {
+            scaleY = 0.985f + (0.995f - 0.985f) * ((t - 0.50f) / 0.25f);
+        } else {
+            scaleY = 0.995f + (1.00f - 0.995f) * ((t - 0.75f) / 0.25f);
         }
+        const float bgOffsetY = 10.0f * (1.0f - t);
+        const float hAlpha = (focused ? 0.05f : 0.10f) * t;
+        const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
+        const float halfH = (row.bounds.bottom - row.bounds.top) * 0.5f * scaleY;
+        const D2D1_RECT_F hRect = D2D1::RectF(row.bounds.left, cy - halfH, row.bounds.right, cy + halfH);
+        const D2D1_RECT_F tiledRect = D2D1::RectF(hRect.left, hRect.top + bgOffsetY, hRect.right, hRect.bottom + bgOffsetY);
+        ctx.dc->PushAxisAlignedClip(hRect, D2D1_ANTIALIAS_MODE_ALIASED);
+        assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, tiledRect, hAlpha);
+        ctx.dc->PopAxisAlignedClip();
     }
 
-    // 4. 聚焦态：复刻游戏实机观感（2px 细腻材质金框 + 2px 暗色内隙 + 均匀暖金斜纹填充）
+    // 4. 聚焦态（对齐实机截图：左暖右暗渐隐底纹 + 2.5px #f9d598 锐利外框，无呼吸闪烁）
     if (focused) {
-        const float edgeIn = std::clamp(ctx.focusInProgress * 4.4f, 0.35f, 1.0f);
-        const D2D1_RECT_F inner = D2D1::RectF(std::floor(row.bounds.left) + 4.0f, std::floor(row.bounds.top) + 4.0f,
-                                              std::floor(row.bounds.right) - 4.0f, std::floor(row.bounds.bottom) - 4.0f);
+        const float borderIn = std::max(0.45f, ctx.focusLineAlpha);
+        const D2D1_RECT_F inner = D2D1::RectF(std::floor(row.bounds.left) + 3.0f, std::floor(row.bounds.top) + 3.0f,
+                                              std::floor(row.bounds.right) - 3.0f, std::floor(row.bounds.bottom) - 3.0f);
 
-        // 4a. 均匀暖金水墨底色（#eed6a6，受水墨遮罩裁剪）
-        if (ctx.theme->FocusInk() && ctx.theme->FocusInkMaskBrush()) {
-            if (inkMask) {
-                D2D1_LAYER_PARAMETERS inkLp{};
-                inkLp.contentBounds = row.bounds;
-                inkLp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
-                inkLp.opacity = 1.0f;
-                inkLp.opacityBrush = inkMask;
-                ctx.dc->PushLayer(inkLp, nullptr);
-            }
-            D2D1_LAYER_PARAMETERS lp{};
-            lp.contentBounds = inner;
-            lp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
-            lp.opacity = (0.72f + 0.14f * ctx.focusPulse) * edgeIn;
-            lp.opacityBrush = ctx.theme->FocusInkMaskBrush();
-            ctx.dc->PushLayer(lp, nullptr);
-            ctx.dc->FillRectangle(inner, ctx.theme->FocusInk());
-            ctx.dc->PopLayer();
-            if (inkMask) {
-                ctx.dc->PopLayer();
-            }
+        // 4a. 暖金底色渐隐（左侧明显暖金，向右平滑淡出，对齐实机 "预设" 行）
+        if (ctx.theme->FocusInk()) {
+            const float prevOp = ctx.theme->FocusInk()->GetOpacity();
+            const float iw = inner.right - inner.left;
+            ctx.theme->FocusInk()->SetOpacity(0.16f * borderIn);
+            ctx.dc->FillRectangle(D2D1::RectF(inner.left, inner.top, inner.left + iw * 0.45f, inner.bottom), ctx.theme->FocusInk());
+            ctx.theme->FocusInk()->SetOpacity(0.09f * borderIn);
+            ctx.dc->FillRectangle(D2D1::RectF(inner.left + iw * 0.45f, inner.top, inner.left + iw * 0.78f, inner.bottom), ctx.theme->FocusInk());
+            ctx.theme->FocusInk()->SetOpacity(0.03f * borderIn);
+            ctx.dc->FillRectangle(D2D1::RectF(inner.left + iw * 0.78f, inner.top, inner.right, inner.bottom), ctx.theme->FocusInk());
+            ctx.theme->FocusInk()->SetOpacity(prevOp);
         } else if (ctx.theme->FocusWash()) {
             ctx.dc->FillRectangle(inner, ctx.theme->FocusWash());
         }
 
-        // 4b. 聚焦斜纹高光叠加（.list-item-focus-bg: diagonal_02，受水墨遮罩裁剪）
-        if (inkMask) {
-            D2D1_LAYER_PARAMETERS lp{};
-            lp.contentBounds = inner;
-            lp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
-            lp.opacity = (0.10f + 0.04f * ctx.focusPulse) * edgeIn;
-            lp.opacityBrush = inkMask;
-            ctx.dc->PushLayer(lp, nullptr);
-            assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal02, inner, 1.0f);
-            ctx.dc->PopLayer();
-        } else {
-            assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal02, inner, (0.10f + 0.04f * ctx.focusPulse) * edgeIn);
-        }
+        // 4b. 聚焦斜纹高光叠加（.list-item-focus-bg: diagonal_02）
+        assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal02, inner, 0.06f * borderIn);
 
-        // 4c. 4px #f9d598 实线外框（严格对齐 SettingsView.css:36-38,61 与 ItemList.css:4：
-        //     4px solid #f9d598, border-radius: 3px, box-sizing: border-box）
-        // Direct2D 描边沿线居中，border-box 4px 边框中心内缩 2px：left+2, top+2, right-2, bottom-2
-        const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 2.0f, std::floor(row.bounds.top) + 2.0f,
-                                                   std::floor(row.bounds.right) - 2.0f, std::floor(row.bounds.bottom) - 2.0f);
+        // 4c. #f9d598 实线外框（border-radius: 3px，2.5px 锐利线宽）
+        const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 1.5f, std::floor(row.bounds.top) + 1.5f,
+                                                   std::floor(row.bounds.right) - 1.5f, std::floor(row.bounds.bottom) - 1.5f);
         const D2D1_ROUNDED_RECT rounded = D2D1::RoundedRect(borderRect, 3.0f, 3.0f);
         if (ctx.theme->Gold()) {
             const float prevOp = ctx.theme->Gold()->GetOpacity();
-            ctx.theme->Gold()->SetOpacity(edgeIn);
-            ctx.dc->DrawRoundedRectangle(rounded, ctx.theme->Gold(), 4.0f);
+            ctx.theme->Gold()->SetOpacity(borderIn);
+            ctx.dc->DrawRoundedRectangle(rounded, ctx.theme->Gold(), 2.5f);
             ctx.theme->Gold()->SetOpacity(prevOp);
         }
     }
@@ -241,7 +203,7 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
     if (!editing) {
         const std::string valUtf8 = FormatItemValueText(row.item);
         const std::wstring ws = valUtf8.empty()
-                                    ? Utf8ToWide(LocalizedLabel(ctx.langCode, "（空）", "（空）", "(Empty)"))
+                                    ? Utf8ToWide(I18nManager::Instance().GetText("cmm_val_empty", "(Empty)"))
                                     : Utf8ToWide(valUtf8);
         ID2D1Brush* fg = row.item.read_only
                              ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
@@ -402,14 +364,18 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
 
     // 左侧标题（.setting-*-item-name）
     const std::wstring title = Utf8ToWide(row.title_utf8);
-    const float titleRight = (row.kind == RowKind::EnumButton)
-                                 ? (row.inlineBtnBounds.left - 12.0f)
-                                 : (row.controlBounds.left - 16.0f);
+    const float titleRight = row.controlBounds.left - 16.0f;
     const D2D1_RECT_F titleRect = D2D1::RectF(row.bounds.left + 25.0f, row.bounds.top, titleRight, row.bounds.bottom);
     ID2D1Brush* tfg = row.item.read_only
                           ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
                           : (focused ? static_cast<ID2D1Brush*>(ctx.theme->Gold()) : static_cast<ID2D1Brush*>(ctx.theme->White()));
     ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatItem(), titleRect, tfg);
+
+    auto pickValueBrush = [&](bool isReadOnly) -> ID2D1Brush* {
+        if (isReadOnly) return ctx.theme->Disabled();
+        return focused ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
+                       : static_cast<ID2D1Brush*>(ctx.theme->White());
+    };
 
     // 右侧控件区（width: 400px）
     switch (row.kind) {
@@ -432,8 +398,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
             const D2D1_RECT_F vr = D2D1::RectF(row.leftArrowBounds.right + 8.0f, cy - 19.0f,
                                                row.rightArrowBounds.left - 8.0f, cy + 9.0f);
-            ctx.theme->DrawTextShadowed(ctx.dc, val, ctx.theme->FormatValue(), vr,
-                                        row.item.read_only ? ctx.theme->Disabled() : (focused ? ctx.theme->Gold() : ctx.theme->White()));
+            ctx.theme->DrawTextShadowed(ctx.dc, val, ctx.theme->FormatValue(), vr, pickValueBrush(row.item.read_only));
             const float cx = (row.leftArrowBounds.right + row.rightArrowBounds.left) * 0.5f;
             DrawPaginationDots(ctx, cx, cy + 15.0f, 2u, row.item.current_value.bool_val ? 1 : 0);
             break;
@@ -457,8 +422,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             const float boxRight = std::floor(row.rightArrowBounds.left - 8.0f);
             const D2D1_RECT_F eb = D2D1::RectF(boxLeft, row.bounds.top, boxRight, row.bounds.bottom);
             const std::wstring val = Utf8ToWide(FormatItemValueText(row.item));
-            ctx.theme->DrawTextShadowed(ctx.dc, val, ctx.theme->FormatValue(), eb,
-                                        row.item.read_only ? ctx.theme->Disabled() : (focused ? ctx.theme->Gold() : ctx.theme->White()));
+            ctx.theme->DrawTextShadowed(ctx.dc, val, ctx.theme->FormatValue(), eb, pickValueBrush(row.item.read_only));
             if ((row.kind == RowKind::Date || row.kind == RowKind::Time) && focused && !row.item.read_only && ctx.theme->Gold()) {
                 // 标示当前步进分段（年/月/日 或 时/分/秒）
                 const float segW = (eb.right - eb.left) / 3.0f;
@@ -501,12 +465,11 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             const D2D1_RECT_F vr = D2D1::RectF(row.sliderTrackBounds.right + 10.0f, row.bounds.top,
                                                row.rightArrowBounds.left - 6.0f, row.bounds.bottom);
             ctx.theme->DrawTextShadowed(ctx.dc, valStr, ctx.theme->FormatValueLeft(), vr,
-                                        row.item.read_only ? ctx.theme->Disabled() : ctx.theme->White());
+                                        pickValueBrush(row.item.read_only));
             break;
         }
 
-        case RowKind::Dropdown:
-        case RowKind::EnumButton: {
+        case RowKind::Dropdown: {
             const bool lh = PointInRect(ctx.mouseX, ctx.mouseY, row.leftArrowBounds);
             const bool rh = PointInRect(ctx.mouseX, ctx.mouseY, row.rightArrowBounds);
             DrawArrow(ctx, SpriteId::OptionButton_Left, row.leftArrowBounds, focused, lh, row.item.read_only);
@@ -518,25 +481,10 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             const D2D1_RECT_F vr = showDots
                 ? D2D1::RectF(row.leftArrowBounds.right + 8.0f, cy - 19.0f, row.rightArrowBounds.left - 8.0f, cy + 9.0f)
                 : D2D1::RectF(row.leftArrowBounds.right + 8.0f, row.bounds.top, row.rightArrowBounds.left - 8.0f, row.bounds.bottom);
-            ctx.theme->DrawTextShadowed(ctx.dc, opt, ctx.theme->FormatValue(), vr,
-                                        row.item.read_only ? ctx.theme->Disabled() : (focused ? ctx.theme->Gold() : ctx.theme->White()));
+            ctx.theme->DrawTextShadowed(ctx.dc, opt, ctx.theme->FormatValue(), vr, pickValueBrush(row.item.read_only));
             if (showDots) {
                 const float cx = (row.leftArrowBounds.right + row.rightArrowBounds.left) * 0.5f;
                 DrawPaginationDots(ctx, cx, cy + 15.0f, row.item.options.size(), row.item.current_value.int_val);
-            }
-            if (row.kind == RowKind::EnumButton) {
-                const bool btnHov = PointInRect(ctx.mouseX, ctx.mouseY, row.inlineBtnBounds);
-                const D2D1_RECT_F br = D2D1::RectF(std::floor(row.inlineBtnBounds.left), std::floor(row.inlineBtnBounds.top),
-                                                    std::floor(row.inlineBtnBounds.right), std::floor(row.inlineBtnBounds.bottom));
-                assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, br, btnHov ? 1.0f : 0.85f);
-                assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, br, btnHov ? 0.14f : 0.06f);
-                ID2D1Brush* bb = btnHov ? static_cast<ID2D1Brush*>(ctx.theme->Gold()) : static_cast<ID2D1Brush*>(ctx.theme->GaugeBorder());
-                if (bb) {
-                    ctx.dc->DrawRectangle(D2D1::RectF(br.left + 0.5f, br.top + 0.5f, br.right - 0.5f, br.bottom - 0.5f), bb, 1.0f);
-                }
-                const std::wstring bl = Utf8ToWide(row.item.button_text.empty() ? I18nManager::Instance().GetText("cmm_btn_trigger", "Run") : row.item.button_text);
-                ctx.theme->DrawTextShadowed(ctx.dc, bl, ctx.theme->FormatValue(), br,
-                                            btnHov ? ctx.theme->Gold() : ctx.theme->White());
             }
             break;
         }
@@ -561,7 +509,8 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             break;
         }
 
-        case RowKind::Keybind: {
+        case RowKind::Keybind:
+        case RowKind::GamepadBind: {
             const bool capturing = (ctx.model->capturingRowIndex == index);
             DrawKeybindIcons(ctx, capturing ? std::string() : row.item.current_value.str_val, row.controlBounds, capturing);
             break;
@@ -601,17 +550,14 @@ namespace Widgets {
 
 void RenderBackdrop(const RenderContext& ctx, float screenW, float screenH) {
     const D2D1_RECT_F full = D2D1::RectF(0.0f, 0.0f, screenW, screenH);
+    // 严格对齐 settingsview.css:57 #MainMenuDimmed.setting-mask-image { mask-image: none; opacity: 0.8; background-color: #171717; }
+    // 不再全屏软件平铺噪声与暗角图，消除打开菜单时的 CPU 像素混合卡顿
     if (ctx.theme->Backdrop()) {
         const float old = ctx.theme->Backdrop()->GetOpacity();
         ctx.theme->Backdrop()->SetOpacity(old * ctx.openAlpha);
         ctx.dc->FillRectangle(full, ctx.theme->Backdrop());
         ctx.theme->Backdrop()->SetOpacity(old);
     }
-    auto& assets = OverlayAssets::Instance();
-    // 严格对齐 cdcommon.css:9 与 settingsview.css:57：
-    // #171717 底色正片叠底 cd_common_pattern_noise_01（Tile_Noise_Dark @ 0.80），并叠加大暗角 cd_commonimage_mainmenu_dimmed
-    assets.DrawTiled(ctx.dc, SpriteId::Tile_Noise_Dark, full, 0.80f * ctx.openAlpha);
-    assets.DrawSprite(ctx.dc, SpriteId::Dimmed_MainMenu, full, 0.78f * ctx.openAlpha);
 }
 
 void RenderChromeAndTabbar(const RenderContext& ctx) {
@@ -630,20 +576,18 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
     ctx.theme->DrawHorizontalFadeLine(ctx.dc, vp.DecoHorRight() - Layout::kDecoHorWidth, vp.DecoHorY(),
                                       Layout::kDecoHorWidth, 1.0f, D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.20f));
 
-    if (ctx.model->inDetail && ctx.model->tabs.size() > 1u) {
-        // 对齐游戏 SubMenuMoveLeft2 / Right2：手柄 LT/RT（bit 16/17），键鼠 Q/E
-        const bool pad = (ctx.device == InputDevice::Gamepad);
-        const KeyIconRect lbRect = pad ? PadIconRectForBit(16) : KeyIconRectForVK('Q');
-        const KeyIconRect rbRect = pad ? PadIconRectForBit(17) : KeyIconRectForVK('E');
-        const AtlasId atlas = pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01;
+    // tabbar.thtml:152 active-only-from-input-source="GamePad"：仅手柄模式显示 LT/RT，键鼠不显示 Q/E
+    if (ctx.device == InputDevice::Gamepad && ctx.model->inDetail && ctx.model->tabs.size() > 1u) {
+        const KeyIconRect lbRect = PadIconRectForBit(16);
+        const KeyIconRect rbRect = PadIconRectForBit(17);
         if (lbRect.valid) {
             const bool hov = PointInRect(ctx.mouseX, ctx.mouseY, ctx.model->prevTabGuideBounds);
-            assets.DrawAtlasRegion(ctx.dc, atlas, D2D1::RectF(lbRect.x, lbRect.y, lbRect.x + lbRect.w, lbRect.y + lbRect.h),
+            assets.DrawAtlasRegion(ctx.dc, AtlasId::Keyguide00, D2D1::RectF(lbRect.x, lbRect.y, lbRect.x + lbRect.w, lbRect.y + lbRect.h),
                                    ctx.model->prevTabGuideBounds, hov ? 1.0f : 0.85f);
         }
         if (rbRect.valid) {
             const bool hov = PointInRect(ctx.mouseX, ctx.mouseY, ctx.model->nextTabGuideBounds);
-            assets.DrawAtlasRegion(ctx.dc, atlas, D2D1::RectF(rbRect.x, rbRect.y, rbRect.x + rbRect.w, rbRect.y + rbRect.h),
+            assets.DrawAtlasRegion(ctx.dc, AtlasId::Keyguide00, D2D1::RectF(rbRect.x, rbRect.y, rbRect.x + rbRect.w, rbRect.y + rbRect.h),
                                    ctx.model->nextTabGuideBounds, hov ? 1.0f : 0.85f);
         }
     }
@@ -655,10 +599,12 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
         const bool hover = PointInRect(ctx.mouseX, ctx.mouseY, tab.bounds);
         const float tabW = tab.bounds.right - tab.bounds.left;
         const float cx = (tab.bounds.left + tab.bounds.right) * 0.5f;
+        const float tabEase = active ? (1.0f - (1.0f - ctx.tabInProgress) * (1.0f - ctx.tabInProgress)) : 0.0f;
+        const float hovEase = (hover && !active) ? ctx.tabHoverAlpha : 0.0f;
 
         if (active) {
-            // 1:1 复刻 tabbar.css .sub-tabbar-header-focus-bg：cd_common_bg_circle_half_01 遮罩内的 35px 斜纹暖金光晕（无顶部硬边）
-            const float glowW = std::max(180.0f, tabW + 44.0f);
+            // 1:1 复刻 tabbar.css .sub-tabbar-header-focus-bg + .sub-tabbar-header-focus-light (1.5s 呼吸光晕)
+            const float glowW = std::max(180.0f, tabW + 44.0f) * (0.85f + 0.15f * tabEase);
             const D2D1_RECT_F glowRect = D2D1::RectF(cx - glowW * 0.5f, Layout::kTabbarTop - 4.0f,
                                                      cx + glowW * 0.5f, Layout::kTabLineY);
             const SpriteInfo halfCircle = GetSpriteInfo(SpriteId::CommonBg_CircleHalf01);
@@ -666,7 +612,7 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
             ID2D1BitmapBrush* tabGlow = assets.GetTabGlowBrush();
             if (commonBgAtlas && tabGlow) {
                 const float prevOp = tabGlow->GetOpacity();
-                tabGlow->SetOpacity(0.55f + 0.15f * ctx.focusPulse);
+                tabGlow->SetOpacity((0.45f + ctx.tabLightPulse * 0.65f) * tabEase);
                 const D2D1_ANTIALIAS_MODE prevAA = ctx.dc->GetAntialiasMode();
                 ctx.dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
                 ctx.dc->FillOpacityMask(commonBgAtlas, tabGlow, D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
@@ -674,35 +620,34 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
                 ctx.dc->SetAntialiasMode(prevAA);
                 tabGlow->SetOpacity(prevOp);
             }
-            // 选中页签文字背后的柔和暖金高光（tabbar.css .sub-tabbar-header-focus-light 柔光效果）
-            if (ctx.theme->Beige()) {
-                const float prevOp = ctx.theme->Beige()->GetOpacity();
-                ctx.theme->Beige()->SetOpacity(0.18f + 0.08f * ctx.focusPulse);
-                const D2D1_RECT_F textGlow = D2D1::RectF(cx - tabW * 0.55f, Layout::kTabbarTop - 6.0f,
-                                                         cx + tabW * 0.55f, Layout::kTabLineY);
-                assets.DrawSpriteTinted(ctx.dc, SpriteId::CommonBg_CircleHalf01, textGlow, ctx.theme->Beige());
-                ctx.theme->Beige()->SetOpacity(prevOp);
-            }
-            ctx.theme->DrawHorizontalFadeLine(ctx.dc, tab.bounds.left - 8.0f, Layout::kTabLineY - 1.0f,
-                                              tabW + 16.0f, 2.0f, D2D1::ColorF(1.0f, 216.0f / 255.0f, 113.0f / 255.0f, 0.95f));
-            const float hlW = std::min(80.0f, tabW * 0.55f);
+            const float lineW = (tabW + 16.0f) * (0.4f + 0.6f * tabEase);
+            ctx.theme->DrawHorizontalFadeLine(ctx.dc, cx - lineW * 0.5f, Layout::kTabLineY - 1.0f,
+                                              lineW, 2.0f, D2D1::ColorF(1.0f, 216.0f / 255.0f, 113.0f / 255.0f, 0.95f * tabEase));
+            const float hlW = std::min(80.0f, tabW * 0.55f) * tabEase;
             ctx.theme->DrawHorizontalFadeLine(ctx.dc, cx - hlW * 0.5f, Layout::kTabLineY - 2.0f,
-                                              hlW, 1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f));
+                                              hlW, 1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f * tabEase));
         } else if (hover) {
-            const D2D1_RECT_F hglowRect = D2D1::RectF(tab.bounds.left - 8.0f, Layout::kTabbarTop + 4.0f,
-                                                      tab.bounds.right + 8.0f, Layout::kTabLineY);
+            // tabbar.css .sub-tabbar-Header-hover.hover (150ms 悬停展开光晕与白线)
+            const float hw = (tabW + 16.0f) * (0.5f + 0.5f * hovEase);
+            const D2D1_RECT_F hglowRect = D2D1::RectF(cx - hw * 0.5f, Layout::kTabbarTop + 6.0f,
+                                                      cx + hw * 0.5f, Layout::kTabLineY);
             if (ctx.theme->DecoLine()) {
+                const float prevOp = ctx.theme->DecoLine()->GetOpacity();
+                ctx.theme->DecoLine()->SetOpacity(0.08f * hovEase); // tabbar.css:68 opacity-weight: 0.05
                 assets.DrawSpriteTinted(ctx.dc, SpriteId::CommonBg_CircleHalf01, hglowRect, ctx.theme->DecoLine());
+                ctx.theme->DecoLine()->SetOpacity(prevOp);
             }
-            ctx.theme->DrawHorizontalFadeLine(ctx.dc, tab.bounds.left, Layout::kTabLineY - 1.0f,
-                                              tabW, 1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.55f));
+            ctx.theme->DrawHorizontalFadeLine(ctx.dc, cx - hw * 0.5f, Layout::kTabLineY - 1.0f,
+                                              hw, 1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.60f * hovEase));
         }
 
         const std::wstring wt = Utf8ToWide(tab.display_title);
+        // tabbar.css: .sub-tabbar-header-text (opacity 0.7) -> .sub-tabbar-header-text-checked (#ffd292, opacity 1)
+        const D2D1_RECT_F textRect = D2D1::RectF(tab.bounds.left, tab.bounds.top, tab.bounds.right, tab.bounds.bottom);
         ID2D1Brush* fg = active ? static_cast<ID2D1Brush*>(ctx.theme->Yellow())
                                 : (hover ? static_cast<ID2D1Brush*>(ctx.theme->White())
                                          : static_cast<ID2D1Brush*>(ctx.theme->WhiteSoft()));
-        ctx.theme->DrawTextShadowed(ctx.dc, wt, ctx.theme->FormatTab(), tab.bounds, fg);
+        ctx.theme->DrawTextShadowed(ctx.dc, wt, ctx.theme->FormatTab(), textRect, fg);
     }
 }
 
@@ -758,19 +703,7 @@ void RenderDetailsPanel(const RenderContext& ctx) {
                                       D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.30f));
     curY += 24.0f;
 
-    std::string desc = row.desc_utf8;
-    if (ctx.model->capturingRowIndex != SIZE_MAX) {
-        desc = I18nManager::Instance().GetText("cmm_keybind_hint", "Press a key or gamepad combo to bind. Esc cancels, Delete clears.");
-    } else if (ctx.model->isEditingText) {
-        desc = ctx.model->editingMultiline
-                   ? LocalizedLabel(ctx.langCode, "编辑多行文本：Enter 换行，Ctrl+Enter 或点击外部保存，Esc 取消。",
-                                    "編輯多行文字：Enter 換行，Ctrl+Enter 或點擊外部儲存，Esc 取消。",
-                                    "Multiline edit: Enter for newline, Ctrl+Enter or click outside to save, Esc to cancel.")
-                   : LocalizedLabel(ctx.langCode, "编辑文本：Enter 保存，Shift+Enter 换行，Esc 取消，支持中文输入法与剪贴板。",
-                                    "編輯文字：Enter 儲存，Shift+Enter 換行，Esc 取消，支援輸入法與剪貼簿。",
-                                    "Edit text: Enter to save, Shift+Enter for newline, Esc to cancel. Supports IME & clipboard.");
-    }
-
+    const std::string& desc = row.desc_utf8;
     if (!desc.empty()) {
         ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(desc), ctx.theme->FormatDescBody(),
                                     D2D1::RectF(descLeft, curY, descLeft + Layout::kDescWidth, ctx.viewport.ListBottom() - 80.0f),
@@ -784,7 +717,7 @@ void RenderDetailsPanel(const RenderContext& ctx) {
         defCopy.current_value = row.item.default_value;
         const std::string defVal = FormatItemValueText(defCopy);
         if (!defVal.empty()) {
-            const std::wstring defLine = Utf8ToWide(LocalizedLabel(ctx.langCode, "默认值：", "預設值：", "Default: ") + defVal);
+            const std::wstring defLine = Utf8ToWide(I18nManager::Instance().GetText("cmm_label_default", "Default: ") + defVal);
             ctx.theme->DrawTextShadowed(ctx.dc, defLine, ctx.theme->FormatSmall(),
                                         D2D1::RectF(descLeft, footerY, descLeft + Layout::kDescWidth, footerY + 28.0f),
                                         ctx.theme->TextDim());
@@ -807,9 +740,54 @@ void RenderKeyguideBar(const RenderContext& ctx) {
         ctx.dc->FillRectangle(D2D1::RectF(fullLeft, vp.BottomFadeTop(), fullRight, vp.viewH), fade);
     }
 
+    if (ctx.model->capturingRowIndex != SIZE_MAX || ctx.model->isEditingText) {
+        std::string hint;
+        if (ctx.model->capturingRowIndex != SIZE_MAX) {
+            const bool isPad = (ctx.model->capturingRowIndex < ctx.model->rows.size()) &&
+                               (ctx.model->rows[ctx.model->capturingRowIndex].kind == RowKind::GamepadBind);
+            hint = isPad
+                       ? I18nManager::Instance().GetText("cmm_keybind_hint_gamepad",
+                                                         "Press gamepad button(s) to bind  |  Esc: Cancel  |  Delete: Clear")
+                       : I18nManager::Instance().GetText("cmm_keybind_hint_keyboard",
+                                                         "Press a keyboard key or combo to bind  |  Esc: Cancel  |  Delete: Clear");
+        } else {
+            hint = ctx.model->editingMultiline
+                       ? I18nManager::Instance().GetText("cmm_edit_hint_multi",
+                                                         "Multiline edit: Enter for newline, Ctrl+Enter or click outside to save, Esc to cancel.")
+                       : I18nManager::Instance().GetText("cmm_edit_hint_single",
+                                                         "Edit text: Enter to save, Shift+Enter for newline, Esc to cancel. Supports IME & clipboard.");
+        }
+        const std::wstring whint = Utf8ToWide(hint);
+        const D2D1_RECT_F hintRect = D2D1::RectF(Layout::kListLeft, vp.KeyguideY(),
+                                                 vp.KeyguideRight(), vp.KeyguideY() + Layout::kKeyguideBarH);
+        ctx.theme->DrawTextStroked(ctx.dc, whint, ctx.theme->FormatKeyguide(), hintRect,
+                                   ctx.theme->Gold(), true);
+        return;
+    }
+
     for (const auto& kg : ctx.model->keyguides) {
         const bool hover = PointInRect(ctx.mouseX, ctx.mouseY, kg.bounds);
         const float cy = (kg.bounds.top + kg.bounds.bottom) * 0.5f;
+        if (hover) {
+            // keyguide.css:316-330 .keyguide-hover @keyframes hover-keyguide-glow 0.15s:
+            // 底部暖金光晕与高光底线从中心 0% -> 100% 展开
+            const float kw = kg.bounds.right - kg.bounds.left;
+            const float kh = kg.bounds.bottom - kg.bounds.top;
+            const float kcx = (kg.bounds.left + kg.bounds.right) * 0.5f;
+            const float gw = kw * ctx.keyguideHoverAlpha;
+            if (ctx.theme->Beige()) {
+                const float prevOp = ctx.theme->Beige()->GetOpacity();
+                ctx.theme->Beige()->SetOpacity(0.65f * ctx.keyguideHoverAlpha);
+                OverlayAssets::Instance().DrawSpriteTinted(
+                    ctx.dc, SpriteId::CommonBg_CircleHalfUnderline,
+                    D2D1::RectF(kcx - gw * 0.5f, kg.bounds.top + kh * 0.32f, kcx + gw * 0.5f, kg.bounds.bottom + 2.0f),
+                    ctx.theme->Beige());
+                ctx.theme->Beige()->SetOpacity(prevOp);
+            }
+            ctx.theme->DrawHorizontalFadeLine(
+                ctx.dc, kcx - gw * 0.5f, kg.bounds.bottom - 2.0f, gw, 2.0f,
+                D2D1::ColorF(1.0f, 216.0f / 255.0f, 113.0f / 255.0f, 0.92f * ctx.keyguideHoverAlpha));
+        }
         float iconW = 0.0f;
         DrawKeyIconFitted(ctx.dc, kg.iconAtlas, kg.iconSrc, kg.bounds.left + 12.0f, cy,
                           Layout::kKeyguideIconH, hover ? 1.0f : 0.92f, &iconW);

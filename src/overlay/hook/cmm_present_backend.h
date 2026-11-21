@@ -64,6 +64,8 @@ public:
 
     // 确保软件 D2D DIB 渲染目标就绪
     bool EnsureSoftwareDib(HMODULE selfModule);
+    // 尝试初始化硬件 GPU D2D 渲染目标（独立 D3D11 + 共享纹理直通 D3D12，失败时自动回退软件 DIB）
+    bool EnsureGpuD2dTarget(HMODULE selfModule);
 
     // 渲染一帧并提交至当前交换链 backbuffer；返回绘制结果与是否保持打开
     struct FrameResult {
@@ -84,6 +86,7 @@ public:
 
 private:
     void ReleaseSoftwareDib();
+    void ReleaseGpuD2dTarget();
     void WaitD3D12Idle();
     bool IsD3D12GpuIdle() const noexcept;
     void ConfigureColorSpace(DXGI_FORMAT fmt, HWND wnd,
@@ -114,6 +117,15 @@ private:
     HGDIOBJ               m_dibPrevObj = nullptr;
     std::uint8_t*         m_dibPixels = nullptr;
     UINT                  m_dibStride = 0;
+
+    // 硬件 GPU D2D 资源（独立 D3D11 设备 + 共享纹理）
+    bool                  m_gpuOverlayAttempted = false;
+    bool                  m_gpuOverlayActive = false;
+    ID3D11Device*         m_gpuD3d11Device = nullptr;
+    ID3D11DeviceContext*  m_gpuD3d11Ctx = nullptr;
+    ID3D11Texture2D*      m_gpuD3d11Tex = nullptr;
+    ID3D11Query*          m_gpuD3d11Query = nullptr;
+    ID2D1RenderTarget*    m_gpuD2dTarget = nullptr;
 
     // D3D12 资源
     ID3D12Device*               m_d3d12Device = nullptr;

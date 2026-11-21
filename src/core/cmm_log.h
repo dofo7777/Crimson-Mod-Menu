@@ -1,16 +1,16 @@
 #pragma once
 
-#include <cstdint>
+#include <windows.h>
+#include <string>
 
 namespace cmm {
 
-// Start the host diagnostics writer.
+// Start the async diagnostics writer (timestamped session log + retention pruning).
 void InitLog(void* module_handle);
 void ShutdownLog();
 void SampleLog();
-
-// Read one stack slot and accept only addresses in executable image pages.
-std::uintptr_t ExecutableReturnCandidate(std::uintptr_t stack_pointer) noexcept;
+void LogGameWindow(HWND window, const char* reason);
+std::wstring GetLogFilePath();
 
 void InstallCrashHandler();
 void UninstallCrashHandler();

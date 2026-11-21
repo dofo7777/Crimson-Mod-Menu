@@ -1,21 +1,402 @@
 #include "cmm_log.h"
+#include "crimson_mod_menu_version.h"
 
 #include <windows.h>
+#include <dxgi1_4.h>
+#include <psapi.h>
+
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <functional>
+#include <limits>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace cmm {
 namespace {
 
+constexpr std::size_t kMaxQueuedLogLines = 512;
+
 std::mutex g_log_mutex;
-FILE* g_log_file = nullptr;
+std::wstring g_log_base_path;
+std::wstring g_log_path;
+HANDLE g_log_file = INVALID_HANDLE_VALUE;
+std::vector<std::string> g_log_queue;
+std::atomic<std::uint64_t> g_dropped_log_lines{0};
+HANDLE g_log_wake_event = nullptr;
+HANDLE g_log_thread = nullptr;
+std::atomic<bool> g_log_thread_stop{false};
+std::atomic<bool> g_logging_enabled{false};
+
+std::mutex g_gpu_adapter_mutex;
+IDXGIAdapter3* g_gpu_adapter = nullptr;
+
 bool g_filter_installed = false;
 LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter = nullptr;
 PVOID g_veh_handle = nullptr;
+
+template <typename Fn>
+Fn ResolveFn(HMODULE mod, const char* name) {
+    Fn out = nullptr;
+    const FARPROC proc = (mod && name) ? GetProcAddress(mod, name) : nullptr;
+    static_assert(sizeof(out) == sizeof(proc));
+    std::memcpy(&out, &proc, sizeof(out));
+    return out;
+}
+
+std::string WideToUtf8(std::wstring_view value) {
+    if (value.empty()) return {};
+    const int len = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string out(static_cast<std::size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), out.data(), len, nullptr, nullptr);
+    return out;
+}
+
+std::string UtcTimestamp() {
+    SYSTEMTIME st{};
+    GetSystemTime(&st);
+    std::array<char, 40> buf{};
+    std::snprintf(buf.data(), buf.size(), "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    return buf.data();
+}
+
+std::string SanitizeLogToken(std::string_view value) {
+    constexpr std::size_t kMaxLen = 160;
+    std::string out;
+    out.reserve((std::min)(value.size(), kMaxLen));
+    for (unsigned char ch : value) {
+        if (out.size() >= kMaxLen) break;
+        if (ch < 0x20u || ch == 0x7fu) out.push_back(' ');
+        else if (ch == ';') out.push_back(',');
+        else out.push_back(static_cast<char>(ch));
+    }
+    return out;
+}
+
+bool OpenLogFileOnWriter() {
+    if (g_log_file != INVALID_HANDLE_VALUE) return true;
+    if (g_log_path.empty()) return false;
+    g_log_file = CreateFileW(
+        g_log_path.c_str(), FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    return g_log_file != INVALID_HANDLE_VALUE;
+}
+
+void CloseLogFileOnWriter() {
+    if (g_log_file == INVALID_HANDLE_VALUE) return;
+    CloseHandle(g_log_file);
+    g_log_file = INVALID_HANDLE_VALUE;
+}
+
+void AppendDroppedLine(std::vector<std::string>* lines) {
+    if (!lines || lines->empty()) return;
+    const std::uint64_t dropped = g_dropped_log_lines.exchange(0, std::memory_order_acq_rel);
+    if (dropped == 0) return;
+    std::array<char, 160> buf{};
+    std::snprintf(buf.data(), buf.size(),
+                  "[%s] [WARN] dropped_lines=%llu; reason=queue_busy_or_full\r\n",
+                  UtcTimestamp().c_str(), static_cast<unsigned long long>(dropped));
+    lines->emplace_back(buf.data());
+}
+
+void WriteLogLinesOnWriter(const std::vector<std::string>& lines) {
+    if (lines.empty() || !OpenLogFileOnWriter()) return;
+    for (const auto& line : lines) {
+        std::size_t offset = 0;
+        while (offset < line.size()) {
+            const DWORD req = static_cast<DWORD>(std::min<std::size_t>(
+                line.size() - offset, std::numeric_limits<DWORD>::max()));
+            DWORD written = 0;
+            if (!WriteFile(g_log_file, line.data() + offset, req, &written, nullptr) || written == 0) break;
+            offset += written;
+        }
+    }
+}
+
+DWORD WINAPI LogWriterThread(void*) {
+    try {
+        std::vector<std::string> local;
+        local.reserve(kMaxQueuedLogLines);
+        while (!g_log_thread_stop.load(std::memory_order_acquire)) {
+            if (g_log_wake_event) WaitForSingleObject(g_log_wake_event, 250);
+            else Sleep(250);
+            local.clear();
+            {
+                std::lock_guard<std::mutex> lock(g_log_mutex);
+                if (!g_logging_enabled.load(std::memory_order_relaxed) &&
+                    !g_log_thread_stop.load(std::memory_order_acquire) &&
+                    g_log_queue.empty()) {
+                    continue;
+                }
+                local.swap(g_log_queue);
+            }
+            AppendDroppedLine(&local);
+            WriteLogLinesOnWriter(local);
+        }
+        local.clear();
+        {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            local.swap(g_log_queue);
+        }
+        AppendDroppedLine(&local);
+        WriteLogLinesOnWriter(local);
+        CloseLogFileOnWriter();
+        return 0;
+    } catch (...) {
+        CloseLogFileOnWriter();
+        return 1;
+    }
+}
+
+bool EnsureLogWriterLocked() {
+    if (g_log_thread) return true;
+    g_log_thread_stop.store(false, std::memory_order_release);
+    if (!g_log_wake_event) {
+        g_log_wake_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+    if (!g_log_wake_event) return false;
+    g_log_thread = CreateThread(nullptr, 0, LogWriterThread, nullptr, 0, nullptr);
+    return g_log_thread != nullptr;
+}
+
+void StopLogWriter() {
+    g_log_thread_stop.store(true, std::memory_order_release);
+    if (g_log_wake_event) SetEvent(g_log_wake_event);
+    if (g_log_thread) {
+        DWORD wait = WaitForSingleObject(g_log_thread, 5000);
+        if (wait == WAIT_TIMEOUT) {
+            CancelSynchronousIo(g_log_thread);
+            if (g_log_wake_event) SetEvent(g_log_wake_event);
+            wait = WaitForSingleObject(g_log_thread, 5000);
+        }
+        if (wait == WAIT_OBJECT_0) {
+            CloseHandle(g_log_thread);
+            g_log_thread = nullptr;
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (g_log_wake_event) {
+        CloseHandle(g_log_wake_event);
+        g_log_wake_event = nullptr;
+    }
+}
+
+void PruneOldLogFiles(const std::wstring& basePath, const std::wstring& currentPath) {
+    WIN32_FIND_DATAW data{};
+    const std::wstring pattern = basePath + L"-*.log";
+    HANDLE search = FindFirstFileW(pattern.c_str(), &data);
+    if (search == INVALID_HANDLE_VALUE) return;
+    const std::size_t sep = basePath.find_last_of(L"\\/");
+    const std::wstring dir = (sep == std::wstring::npos) ? std::wstring{} : basePath.substr(0, sep + 1);
+    std::vector<std::wstring> logs;
+    do {
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            logs.push_back(dir + data.cFileName);
+        }
+    } while (FindNextFileW(search, &data));
+    FindClose(search);
+
+    std::sort(logs.begin(), logs.end(), std::greater<std::wstring>());
+    std::size_t kept = 0;
+    for (const auto& p : logs) {
+        if (p == currentPath) continue;
+        if (kept < 4) {
+            ++kept;
+            continue;
+        }
+        DeleteFileW(p.c_str());
+    }
+}
+
+void PrepareLogRetention(const std::wstring& basePath, const std::wstring& currentPath) {
+    HANDLE mtx = CreateMutexW(nullptr, FALSE, L"Local\\CrimsonModMenuLogRetention");
+    const DWORD waitRes = mtx ? WaitForSingleObject(mtx, 5000) : WAIT_FAILED;
+    const bool owned = (waitRes == WAIT_OBJECT_0 || waitRes == WAIT_ABANDONED);
+    if (owned) PruneOldLogFiles(basePath, currentPath);
+    if (owned) ReleaseMutex(mtx);
+    if (mtx) CloseHandle(mtx);
+}
+
+void EmitLogV(const char* category, const char* fmt, va_list args) {
+    if (!fmt || !category) return;
+
+    std::array<char, 2048> msgBuf{};
+    std::vsnprintf(msgBuf.data(), msgBuf.size(), fmt, args);
+    const std::string ts = UtcTimestamp();
+    std::string line = "[" + ts + "] [" + category + "] " + msgBuf.data() + "\r\n";
+
+    std::fprintf(stdout, "[%s] [%s] %s\n", ts.c_str(), category, msgBuf.data());
+    std::fflush(stdout);
+
+    if (!g_logging_enabled.load(std::memory_order_acquire)) return;
+    std::unique_lock<std::mutex> lock(g_log_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        g_dropped_log_lines.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (!g_logging_enabled.load(std::memory_order_relaxed) || g_log_path.empty() || !g_log_thread) {
+        return;
+    }
+    if (g_log_queue.size() >= kMaxQueuedLogLines) {
+        g_dropped_log_lines.fetch_add(1, std::memory_order_relaxed);
+        if (g_log_wake_event) SetEvent(g_log_wake_event);
+        return;
+    }
+    g_log_queue.push_back(std::move(line));
+    if (g_log_wake_event) SetEvent(g_log_wake_event);
+}
+
+void ReplaceGpuAdapter(IDXGIAdapter3* replacement) {
+    IDXGIAdapter3* prev = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_gpu_adapter_mutex);
+        prev = g_gpu_adapter;
+        g_gpu_adapter = replacement;
+    }
+    if (prev) prev->Release();
+}
+
+IDXGIAdapter3* AcquireGpuAdapter() {
+    std::lock_guard<std::mutex> lock(g_gpu_adapter_mutex);
+    if (g_gpu_adapter) g_gpu_adapter->AddRef();
+    return g_gpu_adapter;
+}
+
+std::string ReadFileVersion(const std::wstring& path) {
+    DWORD ignored = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    if (size == 0) return "unknown";
+    std::vector<std::uint8_t> bytes(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, bytes.data())) return "unknown";
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT len = 0;
+    if (!VerQueryValueW(bytes.data(), L"\\", reinterpret_cast<void**>(&info), &len) || !info || len < sizeof(*info)) {
+        return "unknown";
+    }
+    std::array<char, 64> buf{};
+    std::snprintf(buf.data(), buf.size(), "%u.%u.%u.%u",
+                  HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS),
+                  HIWORD(info->dwFileVersionLS), LOWORD(info->dwFileVersionLS));
+    return buf.data();
+}
+
+std::string FormatFileTimeUtc(const FILETIME& ft) {
+    SYSTEMTIME st{};
+    if (!FileTimeToSystemTime(&ft, &st)) return "unknown";
+    std::array<char, 40> buf{};
+    std::snprintf(buf.data(), buf.size(), "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    return buf.data();
+}
+
+std::string ReadCpuDescription() {
+    std::array<wchar_t, 256> name{};
+    DWORD bytes = static_cast<DWORD>(name.size() * sizeof(wchar_t));
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                     L"ProcessorNameString", RRF_RT_REG_SZ, nullptr, name.data(), &bytes) == ERROR_SUCCESS) {
+        return WideToUtf8(name.data());
+    }
+    SYSTEM_INFO si{};
+    GetNativeSystemInfo(&si);
+    std::array<char, 64> buf{};
+    std::snprintf(buf.data(), buf.size(), "arch=%u logical=%lu", si.wProcessorArchitecture, si.dwNumberOfProcessors);
+    return buf.data();
+}
+
+void LogStartupEnvironment() {
+    std::array<wchar_t, 32768> exePath{};
+    const DWORD exeLen = GetModuleFileNameW(nullptr, exePath.data(), static_cast<DWORD>(exePath.size()));
+    if (exeLen > 0 && exeLen < exePath.size()) {
+        WIN32_FILE_ATTRIBUTE_DATA attr{};
+        GetFileAttributesExW(exePath.data(), GetFileExInfoStandard, &attr);
+        const ULARGE_INTEGER sz{ attr.nFileSizeLow, attr.nFileSizeHigh };
+        const std::wstring exe(exePath.data(), exeLen);
+        const std::wstring dir = exe.substr(0, exe.find_last_of(L"\\/"));
+        LogInfo("Game: install_path=%s; EXE=%s; version=%s; EXE_size=%llu; EXE_modified=%s",
+                WideToUtf8(dir).c_str(), WideToUtf8(exe).c_str(),
+                ReadFileVersion(exe).c_str(), sz.QuadPart,
+                FormatFileTimeUtc(attr.ftLastWriteTime).c_str());
+    }
+
+    using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
+    RTL_OSVERSIONINFOW ver{};
+    ver.dwOSVersionInfoSize = sizeof(ver);
+    if (const auto rtl = ResolveFn<RtlGetVersionFn>(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")) {
+        rtl(&ver);
+    }
+    std::array<wchar_t, LOCALE_NAME_MAX_LENGTH> userLoc{};
+    std::array<wchar_t, LOCALE_NAME_MAX_LENGTH> sysLoc{};
+    GetUserDefaultLocaleName(userLoc.data(), static_cast<int>(userLoc.size()));
+    GetSystemDefaultLocaleName(sysLoc.data(), static_cast<int>(sysLoc.size()));
+    MEMORYSTATUSEX mem{};
+    mem.dwLength = sizeof(mem);
+    GlobalMemoryStatusEx(&mem);
+    LogInfo("System: Windows=%lu.%lu build=%lu; system_locale=%s; user_locale=%s; CPU=%s; RAM_total=%llu MiB; RAM_available=%llu MiB",
+            ver.dwMajorVersion, ver.dwMinorVersion, ver.dwBuildNumber,
+            WideToUtf8(sysLoc.data()).c_str(), WideToUtf8(userLoc.data()).c_str(),
+            ReadCpuDescription().c_str(),
+            static_cast<unsigned long long>(mem.ullTotalPhys / 1048576ull),
+            static_cast<unsigned long long>(mem.ullAvailPhys / 1048576ull));
+
+    unsigned monCount = 0;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR mon, HDC, LPRECT, LPARAM param) -> BOOL {
+        auto* idx = reinterpret_cast<unsigned*>(param);
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            DEVMODEW dm{};
+            dm.dmSize = sizeof(dm);
+            EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm);
+            LogInfo("Monitor: index=%u; device=%s; bounds=(%ld,%ld)-(%ld,%ld); mode=%lux%lu@%luHz; primary=%s",
+                    *idx, WideToUtf8(mi.szDevice).c_str(),
+                    mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom,
+                    dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency,
+                    (mi.dwFlags & MONITORINFOF_PRIMARY) ? "yes" : "no");
+        }
+        ++(*idx);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&monCount));
+
+    IDXGIFactory1* factory = nullptr;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) && factory) {
+        SIZE_T bestMem = 0;
+        IDXGIAdapter3* bestAdapter = nullptr;
+        for (UINT idx = 0;; ++idx) {
+            IDXGIAdapter1* adp = nullptr;
+            if (factory->EnumAdapters1(idx, &adp) == DXGI_ERROR_NOT_FOUND) break;
+            if (!adp) continue;
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(adp->GetDesc1(&desc))) {
+                const bool sw = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                const std::uint64_t vram = desc.DedicatedVideoMemory / 1048576ull;
+                LogInfo("GPU: index=%u; model=%s; VRAM=%llu MiB; software=%s",
+                        idx, WideToUtf8(desc.Description).c_str(),
+                        static_cast<unsigned long long>(vram), sw ? "yes" : "no");
+                if (!sw && desc.DedicatedVideoMemory >= bestMem) {
+                    IDXGIAdapter3* cand = nullptr;
+                    if (SUCCEEDED(adp->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&cand))) && cand) {
+                        if (bestAdapter) bestAdapter->Release();
+                        bestAdapter = cand;
+                        bestMem = desc.DedicatedVideoMemory;
+                    }
+                }
+            }
+            adp->Release();
+        }
+        factory->Release();
+        ReplaceGpuAdapter(bestAdapter);
+    }
+}
 
 void FormatModuleAddr(std::uintptr_t addr, char* out, std::size_t out_sz) {
     HMODULE mod = nullptr;
@@ -23,8 +404,7 @@ void FormatModuleAddr(std::uintptr_t addr, char* out, std::size_t out_sz) {
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(addr), &mod) &&
         mod && GetModuleFileNameW(mod, mod_path, MAX_PATH) > 0) {
-        std::filesystem::path p(mod_path);
-        const std::string name = p.filename().string();
+        const std::string name = std::filesystem::path(mod_path).filename().string();
         const auto rva = addr - reinterpret_cast<std::uintptr_t>(mod);
         std::snprintf(out, out_sz, "%s+0x%llX (0x%llX)", name.c_str(),
                       static_cast<unsigned long long>(rva), static_cast<unsigned long long>(addr));
@@ -38,7 +418,7 @@ void WriteCrashReport(const char* kind, const EXCEPTION_POINTERS* ep) {
     const auto* er = ep->ExceptionRecord;
     const auto* ctx = ep->ContextRecord;
 
-    char report[4096]{};
+    char report[2048]{};
     int off = 0;
     auto append = [&](const char* fmt, ...) {
         if (off >= static_cast<int>(sizeof(report)) - 1) return;
@@ -49,40 +429,29 @@ void WriteCrashReport(const char* kind, const EXCEPTION_POINTERS* ep) {
         if (n > 0) off += (std::min)(n, static_cast<int>(sizeof(report)) - 1 - off);
     };
 
-    char addr_buf[256]{};
-    FormatModuleAddr(reinterpret_cast<std::uintptr_t>(er->ExceptionAddress), addr_buf, sizeof(addr_buf));
-
-    SYSTEMTIME st{};
-    GetSystemTime(&st);
-    append("[%04u-%02u-%02uT%02u:%02u:%02u.%03uZ] [Crash] [%s] code=0x%08X addr=%s\n",
-           st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
-           kind, er->ExceptionCode, addr_buf);
-
+    char addrBuf[256]{};
+    FormatModuleAddr(reinterpret_cast<std::uintptr_t>(er->ExceptionAddress), addrBuf, sizeof(addrBuf));
+    append("[%s] [Crash] [%s] code=0x%08X addr=%s\r\n",
+           UtcTimestamp().c_str(), kind, er->ExceptionCode, addrBuf);
     if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2) {
-        append("  AV type=%llu target=0x%llX\n",
+        append("  AV type=%llu target=0x%llX\r\n",
                static_cast<unsigned long long>(er->ExceptionInformation[0]),
                static_cast<unsigned long long>(er->ExceptionInformation[1]));
     }
-
-    append("  RIP=0x%llX RSP=0x%llX RBP=0x%llX\n",
+    append("  RIP=0x%llX RSP=0x%llX RBP=0x%llX\r\n",
            static_cast<unsigned long long>(ctx->Rip),
            static_cast<unsigned long long>(ctx->Rsp),
            static_cast<unsigned long long>(ctx->Rbp));
-    append("  RAX=0x%llX RCX=0x%llX RDX=0x%llX RBX=0x%llX\n",
-           static_cast<unsigned long long>(ctx->Rax),
-           static_cast<unsigned long long>(ctx->Rcx),
-           static_cast<unsigned long long>(ctx->Rdx),
-           static_cast<unsigned long long>(ctx->Rbx));
 
-    std::lock_guard<std::mutex> lock(g_log_mutex);
-    FILE* f = fopen("CrimsonModMenu-crash.log", "a");
-    if (f) {
-        std::fputs(report, f);
-        std::fclose(f);
-    }
-    if (g_log_file) {
-        std::fputs(report, g_log_file);
-        std::fflush(g_log_file);
+    const std::wstring crashPath = g_log_base_path.empty()
+        ? L"CrimsonModMenu-crash.log"
+        : (g_log_base_path + L"-crash.log");
+    HANDLE f = CreateFileW(crashPath.c_str(), FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(f, report, static_cast<DWORD>(std::strlen(report)), &written, nullptr);
+        CloseHandle(f);
     }
 }
 
@@ -91,15 +460,6 @@ LONG WINAPI VectoredCrashHandler(EXCEPTION_POINTERS* ep) {
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION ||
         code == EXCEPTION_PRIV_INSTRUCTION || code == EXCEPTION_STACK_OVERFLOW) {
-        HMODULE fault_mod = nullptr;
-        wchar_t mod_path[MAX_PATH]{};
-        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               reinterpret_cast<LPCWSTR>(ep->ExceptionRecord->ExceptionAddress), &fault_mod) &&
-            fault_mod && GetModuleFileNameW(fault_mod, mod_path, MAX_PATH) > 0) {
-            if (std::filesystem::path(mod_path).filename() == L"cdmodkit.asi") {
-                return EXCEPTION_CONTINUE_SEARCH;
-            }
-        }
         static volatile LONG s_count = 0;
         if (InterlockedIncrement(&s_count) <= 10) {
             WriteCrashReport("VEH", ep);
@@ -113,73 +473,98 @@ LONG WINAPI UnhandledCrashFilter(EXCEPTION_POINTERS* ep) {
     return g_prev_filter ? g_prev_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
 }
 
-void EmitLogV(const char* category, const char* fmt, va_list args) {
-    if (!fmt) return;
+} // namespace
+
+void InitLog(void* module) {
+    std::array<wchar_t, 32768> modPath{};
+    const DWORD len = GetModuleFileNameW(static_cast<HMODULE>(module), modPath.data(), static_cast<DWORD>(modPath.size()));
+    if (len == 0 || len >= modPath.size()) return;
+
+    std::wstring base(modPath.data(), len);
+    const std::size_t dot = base.find_last_of(L'.');
+    if (dot != std::wstring::npos) base.resize(dot);
 
     SYSTEMTIME st{};
     GetSystemTime(&st);
+    std::array<wchar_t, 64> suffix{};
+    std::swprintf(suffix.data(), suffix.size(), L"-%04u%02u%02u-%02u%02u%02uZ.log",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    const std::wstring logPath = base + suffix.data();
 
-    char time_buf[64];
-    std::snprintf(time_buf, sizeof(time_buf), "[%04u-%02u-%02uT%02u:%02u:%02u.%03uZ]",
-                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    PrepareLogRetention(base, logPath);
 
-    char msg_buf[2048];
-    std::vsnprintf(msg_buf, sizeof(msg_buf), fmt, args);
-
-    std::lock_guard<std::mutex> lock(g_log_mutex);
-    if (g_log_file) {
-        std::fprintf(g_log_file, "%s [%s] %s\n", time_buf, category, msg_buf);
-        std::fflush(g_log_file);
+    bool ready = false;
+    {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        g_log_base_path = base;
+        g_log_path = logPath;
+        g_log_queue.clear();
+        g_log_queue.reserve(kMaxQueuedLogLines);
+        g_dropped_log_lines.store(0, std::memory_order_relaxed);
+        ready = EnsureLogWriterLocked();
     }
-    std::fprintf(stdout, "%s [%s] %s\n", time_buf, category, msg_buf);
-    std::fflush(stdout);
-}
+    g_logging_enabled.store(ready, std::memory_order_release);
+    if (!ready) return;
 
-} // namespace
-
-std::uintptr_t ExecutableReturnCandidate(std::uintptr_t stack_pointer) noexcept {
-    std::uintptr_t candidate = 0;
-    SIZE_T bytes = 0;
-    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(stack_pointer),
-                           &candidate, sizeof(candidate), &bytes) || bytes != sizeof(candidate)) return 0;
-
-    MEMORY_BASIC_INFORMATION info{};
-    if (!VirtualQuery(reinterpret_cast<const void*>(candidate), &info, sizeof(info)) ||
-        info.State != MEM_COMMIT || info.Type != MEM_IMAGE || (info.Protect & PAGE_GUARD)) return 0;
-    switch (info.Protect & 0xff) {
-    case PAGE_EXECUTE:
-    case PAGE_EXECUTE_READ:
-    case PAGE_EXECUTE_READWRITE:
-    case PAGE_EXECUTE_WRITECOPY:
-        return candidate;
-    default:
-        return 0;
-    }
-}
-
-void InitLog(void* module) {
-    std::lock_guard<std::mutex> lock(g_log_mutex);
-    if (g_log_file) return;
-
-    wchar_t mod_dir[MAX_PATH]{};
-    if (module && GetModuleFileNameW(static_cast<HMODULE>(module), mod_dir, MAX_PATH) > 0) {
-        std::filesystem::path p(mod_dir);
-        p = p.parent_path() / "CrimsonModMenu.log";
-        g_log_file = _wfopen(p.c_str(), L"w");
-    } else {
-        g_log_file = fopen("CrimsonModMenu.log", "w");
-    }
+    LogInfo("Startup: Crimson Mod Menu loaded; version=%s; PID=%lu; log=%s",
+            CRIMSON_MOD_MENU_VERSION_STRING, GetCurrentProcessId(),
+            SanitizeLogToken(WideToUtf8(logPath)).c_str());
+    LogStartupEnvironment();
 }
 
 void ShutdownLog() {
+    LogInfo("Shutdown: Crimson Mod Menu unloading");
+    g_logging_enabled.store(false, std::memory_order_release);
+    StopLogWriter();
+    ReplaceGpuAdapter(nullptr);
+}
+
+std::wstring GetLogFilePath() {
     std::lock_guard<std::mutex> lock(g_log_mutex);
-    if (g_log_file) {
-        std::fclose(g_log_file);
-        g_log_file = nullptr;
-    }
+    return g_log_path;
 }
 
 void SampleLog() {
+    if (!g_logging_enabled.load(std::memory_order_acquire)) return;
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+    MEMORYSTATUSEX mem{};
+    mem.dwLength = sizeof(mem);
+    GlobalMemoryStatusEx(&mem);
+
+    std::uint64_t vramUsage = 0;
+    std::uint64_t vramBudget = 0;
+    if (IDXGIAdapter3* adp = AcquireGpuAdapter()) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO vinfo{};
+        if (SUCCEEDED(adp->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vinfo))) {
+            vramUsage = vinfo.CurrentUsage / 1048576ull;
+            vramBudget = vinfo.Budget / 1048576ull;
+        }
+        adp->Release();
+    }
+    LogInfo("Performance: working_set=%llu MiB; private_commit=%llu MiB; RAM_available=%llu/%llu MiB; VRAM=%llu/%llu MiB",
+            static_cast<unsigned long long>(pmc.WorkingSetSize / 1048576ull),
+            static_cast<unsigned long long>(pmc.PrivateUsage / 1048576ull),
+            static_cast<unsigned long long>(mem.ullAvailPhys / 1048576ull),
+            static_cast<unsigned long long>(mem.ullTotalPhys / 1048576ull),
+            static_cast<unsigned long long>(vramUsage),
+            static_cast<unsigned long long>(vramBudget));
+}
+
+void LogGameWindow(HWND window, const char* reason) {
+    if (!g_logging_enabled.load(std::memory_order_acquire) || !window || !IsWindow(window)) return;
+    RECT client{};
+    GetClientRect(window, &client);
+    UINT dpi = 96;
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    if (const auto fn = ResolveFn<GetDpiForWindowFn>(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow")) {
+        dpi = fn(window);
+    }
+    LogInfo("GameWindow: reason=%s; client_size=%ldx%ld; window_DPI=%u; scale=%u%%",
+            reason ? reason : "update",
+            client.right - client.left, client.bottom - client.top,
+            dpi, static_cast<unsigned>((dpi * 100u + 48u) / 96u));
 }
 
 void InstallCrashHandler() {
