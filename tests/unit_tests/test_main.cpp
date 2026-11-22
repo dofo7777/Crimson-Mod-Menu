@@ -483,6 +483,15 @@ int TestOverlaySpriteCatalog() {
     CMM_EXPECT(checkInfo.rect.left == 429.0f);
     CMM_EXPECT(checkInfo.rect.top == 79.0f);
 
+    // 校验主菜单暗角图集尺寸为 256x256，与 DDS 资源实际尺寸严格一致
+    // Verify main menu dimmed atlas rect is 256x256, strictly matching DDS resource dimensions
+    const auto dimmedInfo = cmm::GetSpriteInfo(cmm::SpriteId::Dimmed_MainMenu);
+    CMM_EXPECT(dimmedInfo.atlas == cmm::AtlasId::MainMenuDimmed);
+    CMM_EXPECT(dimmedInfo.rect.left == 0.0f);
+    CMM_EXPECT(dimmedInfo.rect.top == 0.0f);
+    CMM_EXPECT(dimmedInfo.rect.right == 256.0f);
+    CMM_EXPECT(dimmedInfo.rect.bottom == 256.0f);
+
     std::printf("[PASS] TestOverlaySpriteCatalog\n");
     return 0;
 }

@@ -817,7 +817,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             if (btnHighlighted) {
                 // [GameCSS] itemlist.css:40 .list-item-hover-bg: diagonal_01_alpha × #eed6a6
                 // [GameCSS] itemlist.css:40 .list-item-hover-bg: diagonal_01_alpha × #eed6a6
-                OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, btnRect, 30.0f, 30.0f, 0.20f);
+                OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, btnRect, 0.20f);
                 ID2D1SolidColorBrush* goldWash = ctx.theme->BrushByColor(D2D1::ColorF(0xee / 255.0f, 0xd6 / 255.0f, 0xa6 / 255.0f, 0.18f));
                 if (goldWash) {
                     ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), goldWash);
@@ -832,8 +832,8 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
                 }
             } else if (focused && ctx.theme->Gold()) {
                 ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), ctx.theme->Gold(), 1.8f);
-            } else if (btnHovered && ctx.theme->GoldSoft()) {
-                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), ctx.theme->GoldSoft(), 1.2f);
+            } else if (btnHovered && ctx.theme->GoldDim()) {
+                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), ctx.theme->GoldDim(), 1.2f);
             } else {
                 ID2D1SolidColorBrush* defBorder = ctx.theme->BrushByColor(D2D1::ColorF(0x4a / 255.0f, 0x43 / 255.0f, 0x38 / 255.0f, 0.90f));
                 if (defBorder) {
@@ -922,20 +922,36 @@ namespace Widgets {
 // 对外暴露的控件渲染接口
 // Exported widget rendering interface
 
-// 渲染全屏暗色遮罩背景（透明度随菜单打开动画 openAlpha 渐变）
-// Renders the full-screen dark backdrop (opacity follows the menu open animation openAlpha)
+// 渲染全屏暗色遮罩背景（对齐游戏设置页：底层 #171717 + cd_common_pattern_noise_01 平铺噪点 + cd_commonimage_mainmenu_dimmed 原生暗角）
+// Renders the full-screen dark backdrop (aligned with game settings: base #171717 + cd_common_pattern_noise_01 noise tile + cd_commonimage_mainmenu_dimmed vignette)
 void RenderBackdrop(const RenderContext& ctx, float screenW, float screenH) {
     const D2D1_RECT_F full = D2D1::RectF(0.0f, 0.0f, screenW, screenH);
-    // 严格对齐 settingsview.css:57 #MainMenuDimmed.setting-mask-image { mask-image: none; opacity: 0.8; background-color: #171717; }
-    // Strictly aligned with settingsview.css:57 #MainMenuDimmed.setting-mask-image { mask-image: none; opacity: 0.8; background-color: #171717; }
-    // 不再全屏软件平铺噪声与暗角图，消除打开菜单时的 CPU 像素混合卡顿
-    // No more full-screen software-tiled noise and vignette, eliminating CPU pixel-blending stalls when the menu opens
+    auto& assets = OverlayAssets::Instance();
+
+    // 1. [GameCSS] settingsview.css:57 #MainMenuDimmed.setting-mask-image { opacity: 0.8; background-color: #171717; }
+    // 1. [GameCSS] settingsview.css:57 #MainMenuDimmed.setting-mask-image { opacity: 0.8; background-color: #171717; }
+    // 填充底层暗色背景（#171717）
+    // Fill the underlying dark background (#171717)
     if (ctx.theme->Backdrop()) {
         const float old = ctx.theme->Backdrop()->GetOpacity();
         ctx.theme->Backdrop()->SetOpacity(old * ctx.openAlpha);
         ctx.dc->FillRectangle(full, ctx.theme->Backdrop());
         ctx.theme->Backdrop()->SetOpacity(old);
     }
+
+    // 2. [GameCSS] cdcommon.css:9 #MainMenuDimmed: background-image: textureid(cd_common_pattern_noise_01); background-repeat: repeat;
+    // 2. [GameCSS] cdcommon.css:9 #MainMenuDimmed: background-image: textureid(cd_common_pattern_noise_01); background-repeat: repeat;
+    // [GameCSS] settingsview.css:57: background-color: #171717; background-blend-mode: multiply; opacity: 0.8;
+    // [GameCSS] settingsview.css:57: background-color: #171717; background-blend-mode: multiply; opacity: 0.8;
+    // 硬件 D2D 包装平铺噪点层（Tile_Noise_Dark = cd_common_pattern_noise_01 × #171717 预乘）
+    // Hardware D2D wrapped tiled noise layer (Tile_Noise_Dark = cd_common_pattern_noise_01 x #171717 premultiplied)
+    assets.DrawTiled(ctx.dc, SpriteId::Tile_Noise_Dark, full, 0.80f * ctx.openAlpha);
+
+    // 3. [GameCSS] cdcommon.css:9 #MainMenuDimmed: mask-image: textureid(cd_commonimage_mainmenu_dimmed);
+    // 3. [GameCSS] cdcommon.css:9 #MainMenuDimmed: mask-image: textureid(cd_commonimage_mainmenu_dimmed);
+    // 游戏原生主菜单暗角纹理（cd_commonimage_mainmenu_dimmed），拉伸至全屏产生四周暗化景深
+    // Native main menu vignette texture (cd_commonimage_mainmenu_dimmed), stretched fullscreen for border darkening depth
+    assets.DrawSprite(ctx.dc, SpriteId::Dimmed_MainMenu, full, 0.78f * ctx.openAlpha);
 }
 
 // 渲染外框与页签栏：右上角版本号、装饰线、手柄 LT/RT 切换提示、各页签的激活/悬停高亮与标题文本
@@ -1254,7 +1270,7 @@ void RenderSavePromptModal(const RenderContext& ctx) {
     // [GameCSS] cdcommon.css:28 噪点平铺层
     // [GameCSS] cdcommon.css:28 noise pattern tiling layer
     OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Pattern_Noise01,
-                                       D2D1::RectF(fullLeft, fullTop, fullRight, fullBottom), 256.0f, 256.0f, 0.08f);
+                                       D2D1::RectF(fullLeft, fullTop, fullRight, fullBottom), 0.08f);
 
     const D2D1_RECT_F& pb = ctx.model->savePrompt.panelBounds;
 
@@ -1361,7 +1377,7 @@ void RenderSavePromptModal(const RenderContext& ctx) {
         // 悬停/选中高亮：斜纹平铺 wash 与暖金 wash
         // Hover / selected highlight: diagonal pattern wash and warm-gold wash
         if (highlighted) {
-            OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, bb, 30.0f, 30.0f, 0.22f);
+            OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, bb, 0.22f);
             ID2D1SolidColorBrush* gw = ctx.theme->BrushByColor(D2D1::ColorF(0xee / 255.0f, 0xd6 / 255.0f, 0xa6 / 255.0f, 0.20f));
             if (gw) {
                 ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(bb, 3.0f, 3.0f), gw);

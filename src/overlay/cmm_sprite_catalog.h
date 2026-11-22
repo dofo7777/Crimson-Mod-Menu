@@ -298,10 +298,10 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
         case SpriteId::Pattern_SquareDot:
             return { AtlasId::Pattern00, { 143.0f, 1016.0f, 155.0f, 1020.0f } };
 
-        // cd_commonimage_mainmenu_dimmed（整图 1024x1024）
-        // cd_commonimage_mainmenu_dimmed (whole image 1024x1024)
+        // cd_commonimage_mainmenu_dimmed（整图 256x256）
+        // cd_commonimage_mainmenu_dimmed (whole image 256x256)
         case SpriteId::Dimmed_MainMenu:
-            return { AtlasId::MainMenuDimmed, { 0.0f, 0.0f, 1024.0f, 1024.0f } };
+            return { AtlasId::MainMenuDimmed, { 0.0f, 0.0f, 256.0f, 256.0f } };
 
         // 游戏原生鼠标光标（32x32，热点 0,0）
         // native game mouse cursor (32x32, hotspot 0,0)

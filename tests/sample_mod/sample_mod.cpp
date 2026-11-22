@@ -56,6 +56,50 @@ int g_custom_page_input_count = 0;
 int g_overlay_render_count = 0;
 int g_saved_entries_count = 0;
 
+// 自绘页面与波形交互状态
+// Custom page and waveform interactive state
+int g_custom_page_mode = 0;
+float g_custom_page_freq = 440.0f;
+float g_custom_page_amplitude = 0.75f;
+int g_custom_page_focused_btn = 0;
+float g_custom_page_mouse_x = -1.0f;
+float g_custom_page_mouse_y = -1.0f;
+
+// 自绘页面 7 枚交互按钮的矩形布局结构体
+// Geometry layout struct for the 7 interactive buttons on the custom page
+struct CustomPageButtonLayout {
+    D2D1_RECT_F rects[7];
+};
+
+// 缓存最近一次渲染的自绘页面按钮几何布局，保证输入命中测试与渲染完全对齐
+// Cache button geometry from latest render to ensure input hit testing matches rendering exactly
+CustomPageButtonLayout g_custom_page_btn_layout{};
+
+// 辅助计算自绘页面 7 枚按钮的几何布局
+// Helper to compute geometry layout for 7 buttons on the custom page
+CustomPageButtonLayout ComputeCustomPageButtons(float panelLeft, float panelTop, float panelWidth) {
+    CustomPageButtonLayout layout{};
+    const float btnW = (panelWidth - 60.0f) * 0.5f;
+    const float btnH = 38.0f;
+    const float startY = panelTop + 145.0f;
+    // 0: 正弦波 / Sine, 1: 方波 / Square
+    // 0: Sine, 1: Square
+    layout.rects[0] = D2D1::RectF(panelLeft + 20.0f, startY, panelLeft + 20.0f + btnW, startY + btnH);
+    layout.rects[1] = D2D1::RectF(panelLeft + 40.0f + btnW, startY, panelLeft + 40.0f + 2.0f * btnW, startY + btnH);
+    // 2: 三角波 / Triangle, 3: 频谱 / Spectrum
+    // 2: Triangle, 3: Spectrum
+    layout.rects[2] = D2D1::RectF(panelLeft + 20.0f, startY + 48.0f, panelLeft + 20.0f + btnW, startY + 48.0f + btnH);
+    layout.rects[3] = D2D1::RectF(panelLeft + 40.0f + btnW, startY + 48.0f, panelLeft + 40.0f + 2.0f * btnW, startY + 48.0f + btnH);
+    // 4: 降低频率 / Freq -, 5: 增加频率 / Freq +
+    // 4: Freq -, 5: Freq +
+    layout.rects[4] = D2D1::RectF(panelLeft + 20.0f, startY + 104.0f, panelLeft + 20.0f + btnW, startY + 104.0f + btnH);
+    layout.rects[5] = D2D1::RectF(panelLeft + 40.0f + btnW, startY + 104.0f, panelLeft + 40.0f + 2.0f * btnW, startY + 104.0f + btnH);
+    // 6: 返回设置页 / Return
+    // 6: Return
+    layout.rects[6] = D2D1::RectF(panelLeft + 20.0f, startY + 160.0f, panelLeft + 40.0f + 2.0f * btnW, startY + 160.0f + btnH);
+    return layout;
+}
+
 // 填充虚假设置的状态缓存（按 key 保存，切换页签或语言时保持状态）
 // State cache for filler settings (keyed by setting key, persists across tab/language switches)
 struct FillerState {
@@ -510,6 +554,435 @@ void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingVa
     }
 }
 
+// 第三层自绘页面进入回调
+// Third-level custom page enter callback
+void SampleCustomPageEnter(const char*, void*) {
+    ++g_custom_page_enter_count;
+}
+
+// 第三层自绘页面退出回调
+// Third-level custom page exit callback
+void SampleCustomPageExit(const char*, void*) {
+    ++g_custom_page_exit_count;
+}
+
+// 第三层自绘页面绘制回调：使用 Direct2D 硬件目标绘制全屏示波器网格、动态矢量波形与交互控制面板
+// Third-level custom page render callback: draws fullscreen oscilloscope grid, dynamic vector waveforms and interactive controls via Direct2D
+void SampleCustomPageRender(const char*, const CrimsonCustomRenderContext* ctx, void*) {
+    ++g_custom_page_render_count;
+    if (!ctx || !ctx->d2d1_render_target) return;
+    auto* rt = static_cast<ID2D1RenderTarget*>(ctx->d2d1_render_target);
+    auto* dwrite = static_cast<IDWriteFactory*>(ctx->dwrite_factory);
+
+    // [GameCSS] settingsview.css:59 全屏内容区域裁剪与背景
+    // [GameCSS] settingsview.css:59 fullscreen content bounds and background
+    const D2D1_RECT_F pageBounds = D2D1::RectF(ctx->left, ctx->top, ctx->right, ctx->bottom);
+    const float pageW = pageBounds.right - pageBounds.left;
+
+    ID2D1SolidColorBrush* bgPanelBrush = nullptr;
+    ID2D1SolidColorBrush* borderBrush = nullptr;
+    ID2D1SolidColorBrush* goldBrush = nullptr;
+    ID2D1SolidColorBrush* textBrush = nullptr;
+    ID2D1SolidColorBrush* dimTextBrush = nullptr;
+    ID2D1SolidColorBrush* scopeBgBrush = nullptr;
+    ID2D1SolidColorBrush* scopeGridBrush = nullptr;
+    ID2D1SolidColorBrush* waveBrush = nullptr;
+    ID2D1SolidColorBrush* btnBgNormal = nullptr;
+    ID2D1SolidColorBrush* btnBgFocus = nullptr;
+    ID2D1SolidColorBrush* btnBorderNormal = nullptr;
+    ID2D1SolidColorBrush* btnBorderFocus = nullptr;
+
+    rt->CreateSolidColorBrush(D2D1::ColorF(18.0f / 255.0f, 17.0f / 255.0f, 16.0f / 255.0f, 0.96f), &bgPanelBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(203.0f / 255.0f, 168.0f / 255.0f, 114.0f / 255.0f, 0.85f), &borderBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 1.0f), &goldBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(242.0f / 255.0f, 238.0f / 255.0f, 235.0f / 255.0f, 0.95f), &textBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(160.0f / 255.0f, 152.0f / 255.0f, 142.0f / 255.0f, 0.80f), &dimTextBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(8.0f / 255.0f, 16.0f / 255.0f, 20.0f / 255.0f, 0.98f), &scopeBgBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(18.0f / 255.0f, 36.0f / 255.0f, 44.0f / 255.0f, 0.60f), &scopeGridBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(69.0f / 255.0f, 223.0f / 255.0f, 184.0f / 255.0f, 0.95f), &waveBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(28.0f / 255.0f, 26.0f / 255.0f, 24.0f / 255.0f, 0.90f), &btnBgNormal);
+    rt->CreateSolidColorBrush(D2D1::ColorF(55.0f / 255.0f, 48.0f / 255.0f, 38.0f / 255.0f, 0.95f), &btnBgFocus);
+    rt->CreateSolidColorBrush(D2D1::ColorF(75.0f / 255.0f, 68.0f / 255.0f, 58.0f / 255.0f, 0.75f), &btnBorderNormal);
+    rt->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.95f), &btnBorderFocus);
+
+    // 1. 绘制主面板背景与金边外框
+    // 1. Draw main panel backplate and gold border
+    if (bgPanelBrush) rt->FillRoundedRectangle(D2D1::RoundedRect(pageBounds, 4.0f, 4.0f), bgPanelBrush);
+    if (borderBrush) rt->DrawRoundedRectangle(D2D1::RoundedRect(pageBounds, 4.0f, 4.0f), borderBrush, 1.5f);
+
+    // 绘制四角 14px 装饰折线（对齐游戏原生对话框面板风格）
+    // Draw 14px corner brackets (aligned with native game dialog panel style)
+    if (goldBrush) {
+        const float cLen = 14.0f;
+        // 左上角
+        // Top-left
+        rt->DrawLine(D2D1::Point2F(pageBounds.left, pageBounds.top + cLen), D2D1::Point2F(pageBounds.left, pageBounds.top), goldBrush, 2.5f);
+        rt->DrawLine(D2D1::Point2F(pageBounds.left, pageBounds.top), D2D1::Point2F(pageBounds.left + cLen, pageBounds.top), goldBrush, 2.5f);
+        // 右上角
+        // Top-right
+        rt->DrawLine(D2D1::Point2F(pageBounds.right - cLen, pageBounds.top), D2D1::Point2F(pageBounds.right, pageBounds.top), goldBrush, 2.5f);
+        rt->DrawLine(D2D1::Point2F(pageBounds.right, pageBounds.top), D2D1::Point2F(pageBounds.right, pageBounds.top + cLen), goldBrush, 2.5f);
+        // 左下角
+        // Bottom-left
+        rt->DrawLine(D2D1::Point2F(pageBounds.left, pageBounds.bottom - cLen), D2D1::Point2F(pageBounds.left, pageBounds.bottom), goldBrush, 2.5f);
+        rt->DrawLine(D2D1::Point2F(pageBounds.left, pageBounds.bottom), D2D1::Point2F(pageBounds.left + cLen, pageBounds.bottom), goldBrush, 2.5f);
+        // 右下角
+        // Bottom-right
+        rt->DrawLine(D2D1::Point2F(pageBounds.right - cLen, pageBounds.bottom), D2D1::Point2F(pageBounds.right, pageBounds.bottom), goldBrush, 2.5f);
+        rt->DrawLine(D2D1::Point2F(pageBounds.right, pageBounds.bottom), D2D1::Point2F(pageBounds.right, pageBounds.bottom - cLen), goldBrush, 2.5f);
+    }
+
+    // 2. 绘制顶部标题横栏与分割线
+    // 2. Draw top title bar and divider line
+    if (dwrite && goldBrush && dimTextBrush) {
+        IDWriteTextFormat* tfTitle = nullptr;
+        IDWriteTextFormat* tfSub = nullptr;
+        if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 20.0f, L"", &tfTitle))) {
+            const wchar_t* titleStr = L"示例模组自绘三级全屏页面 / Sample Mod Custom 3rd-Level Page";
+            rt->DrawTextW(titleStr, static_cast<UINT32>(wcslen(titleStr)), tfTitle,
+                          D2D1::RectF(pageBounds.left + 24.0f, pageBounds.top + 16.0f, pageBounds.right - 24.0f, pageBounds.top + 42.0f), goldBrush);
+            tfTitle->Release();
+        }
+        if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.0f, L"", &tfSub))) {
+            const wchar_t* subStr = L"实时 Direct2D 矢量示波器与交互式控制台 · 完全由模组接管渲染与输入管线";
+            rt->DrawTextW(subStr, static_cast<UINT32>(wcslen(subStr)), tfSub,
+                          D2D1::RectF(pageBounds.left + 24.0f, pageBounds.top + 44.0f, pageBounds.right - 24.0f, pageBounds.top + 64.0f), dimTextBrush);
+            tfSub->Release();
+        }
+    }
+    if (borderBrush) {
+        rt->DrawLine(D2D1::Point2F(pageBounds.left + 20.0f, pageBounds.top + 72.0f),
+                     D2D1::Point2F(pageBounds.right - 20.0f, pageBounds.top + 72.0f), borderBrush, 1.0f);
+    }
+
+    // 3. 布局左侧示波器与右侧控制面板
+    // 3. Layout left oscilloscope and right control panel
+    const float contentTop = pageBounds.top + 84.0f;
+    const float contentBottom = pageBounds.bottom - 46.0f;
+    const float splitX = pageBounds.left + pageW * 0.64f;
+
+    const D2D1_RECT_F scopeBounds = D2D1::RectF(pageBounds.left + 20.0f, contentTop, splitX - 10.0f, contentBottom);
+    const D2D1_RECT_F panelBounds = D2D1::RectF(splitX + 10.0f, contentTop, pageBounds.right - 20.0f, contentBottom);
+
+    // 绘制示波器底板与微光网格
+    // Draw oscilloscope screen backplate and subtle grid
+    if (scopeBgBrush) rt->FillRoundedRectangle(D2D1::RoundedRect(scopeBounds, 4.0f, 4.0f), scopeBgBrush);
+    if (scopeGridBrush) {
+        // 水平网格线
+        // Horizontal grid lines
+        for (float gy = scopeBounds.top + 36.0f; gy < scopeBounds.bottom - 10.0f; gy += 36.0f) {
+            rt->DrawLine(D2D1::Point2F(scopeBounds.left + 4.0f, gy), D2D1::Point2F(scopeBounds.right - 4.0f, gy), scopeGridBrush, 1.0f);
+        }
+        // 垂直网格线
+        // Vertical grid lines
+        for (float gx = scopeBounds.left + 40.0f; gx < scopeBounds.right - 10.0f; gx += 40.0f) {
+            rt->DrawLine(D2D1::Point2F(gx, scopeBounds.top + 4.0f), D2D1::Point2F(gx, scopeBounds.bottom - 4.0f), scopeGridBrush, 1.0f);
+        }
+    }
+    if (borderBrush) rt->DrawRoundedRectangle(D2D1::RoundedRect(scopeBounds, 4.0f, 4.0f), borderBrush, 1.2f);
+
+    // 绘制示波器波形（正弦波 / 方波 / 三角波 / 频谱柱状图）
+    // Draw oscilloscope waveform (Sine / Square / Triangle / Spectrum bars)
+    const float centerY = (scopeBounds.top + scopeBounds.bottom) * 0.5f;
+    const float maxAmp = (scopeBounds.bottom - scopeBounds.top) * 0.38f * g_custom_page_amplitude;
+    const ULONGLONG tick = GetTickCount64();
+    const float timeSec = static_cast<float>(tick) * 0.003f;
+
+    if (g_custom_page_mode == 3) {
+        // 模式 3：32 条动态频段柱状图
+        // Mode 3: 32 dynamic frequency spectrum bars
+        const int numBars = 32;
+        const float scopeInnerW = (scopeBounds.right - scopeBounds.left) - 40.0f;
+        const float barW = (scopeInnerW / static_cast<float>(numBars)) * 0.70f;
+        const float barGap = (scopeInnerW / static_cast<float>(numBars)) * 0.30f;
+        const float startBarX = scopeBounds.left + 20.0f;
+        const float baseBarY = scopeBounds.bottom - 24.0f;
+        const float totalBarH = (scopeBounds.bottom - scopeBounds.top) - 80.0f;
+
+        for (int i = 0; i < numBars; ++i) {
+            const float p = static_cast<float>(i) * 0.28f + timeSec * (g_custom_page_freq / 200.0f);
+            const float hNorm = 0.15f + 0.80f * (0.5f + 0.5f * std::sin(p));
+            const float bh = totalBarH * hNorm * g_custom_page_amplitude;
+            const float bx = startBarX + static_cast<float>(i) * (barW + barGap);
+            const D2D1_RECT_F bRect = D2D1::RectF(bx, baseBarY - bh, bx + barW, baseBarY);
+            if (waveBrush) rt->FillRectangle(bRect, waveBrush);
+        }
+    } else {
+        // 模式 0/1/2：连续矢量波形曲线
+        // Mode 0/1/2: continuous vector waveform curve
+        const int steps = 160;
+        const float stepW = ((scopeBounds.right - scopeBounds.left) - 40.0f) / static_cast<float>(steps);
+        const float startX = scopeBounds.left + 20.0f;
+        const float freqScale = (g_custom_page_freq / 440.0f) * 0.04f;
+
+        D2D1_POINT_2F prevPt{};
+        for (int i = 0; i <= steps; ++i) {
+            const float x = startX + static_cast<float>(i) * stepW;
+            const float phase = static_cast<float>(i) * freqScale * 6.2831853f + timeSec * 5.0f;
+            float val = 0.0f;
+            if (g_custom_page_mode == 0) {
+                // 正弦波
+                // Sine wave
+                val = std::sin(phase);
+            } else if (g_custom_page_mode == 1) {
+                // 方波
+                // Square wave
+                val = (std::sin(phase) >= 0.0f ? 1.0f : -1.0f);
+            } else {
+                // 三角波
+                // Triangle wave
+                val = (std::asin(std::sin(phase)) / 1.5707963f);
+            }
+            const float y = centerY - val * maxAmp;
+            const D2D1_POINT_2F currPt = D2D1::Point2F(x, y);
+            if (i > 0 && waveBrush) {
+                rt->DrawLine(prevPt, currPt, waveBrush, 2.2f);
+            }
+            prevPt = currPt;
+        }
+    }
+
+    // 绘制示波器 HUD 状态指示
+    // Draw oscilloscope HUD status indicators
+    if (dwrite && goldBrush && dimTextBrush) {
+        IDWriteTextFormat* tfHud = nullptr;
+        if (SUCCEEDED(dwrite->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"", &tfHud))) {
+            const wchar_t* modeNames[] = { L"SINE WAVE", L"SQUARE WAVE", L"TRIANGLE WAVE", L"SPECTRUM FFT" };
+            wchar_t hudTopLeft[128]{};
+            swprintf_s(hudTopLeft, L"[MODE: %s] [FREQ: %.1f Hz] [AMP: %.0f%%]",
+                       modeNames[g_custom_page_mode % 4], g_custom_page_freq, g_custom_page_amplitude * 100.0f);
+            rt->DrawTextW(hudTopLeft, static_cast<UINT32>(wcslen(hudTopLeft)), tfHud,
+                          D2D1::RectF(scopeBounds.left + 16.0f, scopeBounds.top + 10.0f, scopeBounds.right - 16.0f, scopeBounds.top + 28.0f), goldBrush);
+
+            wchar_t hudBottom[128]{};
+            swprintf_s(hudBottom, L"[D2D1 HARDWARE TARGET] [FRAMES: %d] [INPUTS: %d]",
+                       g_custom_page_render_count, g_custom_page_input_count);
+            rt->DrawTextW(hudBottom, static_cast<UINT32>(wcslen(hudBottom)), tfHud,
+                          D2D1::RectF(scopeBounds.left + 16.0f, scopeBounds.bottom - 24.0f, scopeBounds.right - 16.0f, scopeBounds.bottom - 6.0f), dimTextBrush);
+            tfHud->Release();
+        }
+    }
+
+    // 4. 绘制右侧控制面板与交互按钮
+    // 4. Draw right control panel and interactive buttons
+    if (bgPanelBrush) rt->FillRoundedRectangle(D2D1::RoundedRect(panelBounds, 4.0f, 4.0f), bgPanelBrush);
+    if (borderBrush) rt->DrawRoundedRectangle(D2D1::RoundedRect(panelBounds, 4.0f, 4.0f), borderBrush, 1.2f);
+
+    if (dwrite && goldBrush && textBrush && dimTextBrush) {
+        IDWriteTextFormat* tfPanelTitle = nullptr;
+        if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 16.0f, L"", &tfPanelTitle))) {
+            const wchar_t* pTitle = L"波形参数与交互控制 / Controls";
+            rt->DrawTextW(pTitle, static_cast<UINT32>(wcslen(pTitle)), tfPanelTitle,
+                          D2D1::RectF(panelBounds.left + 16.0f, panelBounds.top + 16.0f, panelBounds.right - 16.0f, panelBounds.top + 38.0f), goldBrush);
+            tfPanelTitle->Release();
+        }
+
+        // 显示当前参数指示卡片
+        // Display current parameters indicator card
+        const D2D1_RECT_F infoCard = D2D1::RectF(panelBounds.left + 16.0f, panelBounds.top + 46.0f, panelBounds.right - 16.0f, panelBounds.top + 130.0f);
+        if (btnBgNormal) rt->FillRoundedRectangle(D2D1::RoundedRect(infoCard, 3.0f, 3.0f), btnBgNormal);
+        if (btnBorderNormal) rt->DrawRoundedRectangle(D2D1::RoundedRect(infoCard, 3.0f, 3.0f), btnBorderNormal, 1.0f);
+
+        IDWriteTextFormat* tfCard = nullptr;
+        if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.0f, L"", &tfCard))) {
+            const wchar_t* modeNamesZh[] = { L"正弦波 (Sine)", L"方波 (Square)", L"三角波 (Triangle)", L"音频动态频谱 (Spectrum)" };
+            wchar_t cardText[256]{};
+            swprintf_s(cardText, L"当前波形模式: %s\n基础振荡频率: %.1f Hz  (步进 ±50 Hz)\n交互支持: 键盘方向键 / 确认 / 滚轮调频 / 鼠标点击",
+                       modeNamesZh[g_custom_page_mode % 4], g_custom_page_freq);
+            rt->DrawTextW(cardText, static_cast<UINT32>(wcslen(cardText)), tfCard,
+                          D2D1::RectF(infoCard.left + 12.0f, infoCard.top + 8.0f, infoCard.right - 12.0f, infoCard.bottom - 8.0f), textBrush);
+            tfCard->Release();
+        }
+    }
+
+    // 绘制 7 个控制按钮并缓存布局供输入命中测试
+    // Draw 7 control buttons and cache layout for input hit-testing
+    g_custom_page_btn_layout = ComputeCustomPageButtons(panelBounds.left, panelBounds.top, panelBounds.right - panelBounds.left);
+    const wchar_t* btnLabels[7] = {
+        L"正弦波 / Sine",
+        L"方波 / Square",
+        L"三角波 / Triangle",
+        L"动态频谱 / Spectrum",
+        L"降低频率 (-50Hz)",
+        L"增加频率 (+50Hz)",
+        L"返回设置菜单 / Return (Esc)"
+    };
+
+    IDWriteTextFormat* tfBtn = nullptr;
+    if (dwrite) {
+        dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.0f, L"", &tfBtn);
+        if (tfBtn) {
+            tfBtn->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tfBtn->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+    }
+
+    for (int i = 0; i < 7; ++i) {
+        const D2D1_RECT_F bRect = g_custom_page_btn_layout.rects[i];
+        const bool isFocused = (g_custom_page_focused_btn == i);
+        const bool isSelectedMode = (i < 4 && g_custom_page_mode == i);
+
+        ID2D1SolidColorBrush* bBg = (isFocused || isSelectedMode) ? btnBgFocus : btnBgNormal;
+        ID2D1SolidColorBrush* bBorder = isFocused ? btnBorderFocus : (isSelectedMode ? borderBrush : btnBorderNormal);
+        ID2D1SolidColorBrush* bText = isFocused ? goldBrush : (isSelectedMode ? goldBrush : textBrush);
+
+        if (bBg) rt->FillRoundedRectangle(D2D1::RoundedRect(bRect, 3.0f, 3.0f), bBg);
+        if (bBorder) rt->DrawRoundedRectangle(D2D1::RoundedRect(bRect, 3.0f, 3.0f), bBorder, isFocused ? 1.6f : 1.0f);
+        if (tfBtn && bText) {
+            rt->DrawTextW(btnLabels[i], static_cast<UINT32>(wcslen(btnLabels[i])), tfBtn, bRect, bText);
+        }
+    }
+    if (tfBtn) tfBtn->Release();
+
+    // 5. 底部提示栏
+    // 5. Bottom tip bar
+    if (dwrite && dimTextBrush) {
+        IDWriteTextFormat* tfTip = nullptr;
+        if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"", &tfTip))) {
+            const wchar_t* tipStr = L"[Esc / B] 返回设置  [↑/↓/←/→] 选择控制项  [Enter / A] 确认触发  [鼠标滚轮] 调节频率  [左键点击] 切换与返回";
+            rt->DrawTextW(tipStr, static_cast<UINT32>(wcslen(tipStr)), tfTip,
+                          D2D1::RectF(pageBounds.left + 20.0f, pageBounds.bottom - 36.0f, pageBounds.right - 20.0f, pageBounds.bottom - 12.0f), dimTextBrush);
+            tfTip->Release();
+        }
+    }
+
+    // 释放全部临时画刷
+    // Release all temporary brushes
+    if (bgPanelBrush) bgPanelBrush->Release();
+    if (borderBrush) borderBrush->Release();
+    if (goldBrush) goldBrush->Release();
+    if (textBrush) textBrush->Release();
+    if (dimTextBrush) dimTextBrush->Release();
+    if (scopeBgBrush) scopeBgBrush->Release();
+    if (scopeGridBrush) scopeGridBrush->Release();
+    if (waveBrush) waveBrush->Release();
+    if (btnBgNormal) btnBgNormal->Release();
+    if (btnBgFocus) btnBgFocus->Release();
+    if (btnBorderNormal) btnBorderNormal->Release();
+    if (btnBorderFocus) btnBorderFocus->Release();
+}
+
+// 第三层自绘页面输入分发回调：全面支持键盘、手柄导航、鼠标移动/悬停、点击激活与滚轮调频
+// Third-level custom page input dispatch callback: full support for keyboard, gamepad nav, mouse move/hover, click activation & wheel frequency tuning
+int SampleCustomPageInput(const char*, const CrimsonCustomInputEvent* event, void*) {
+    ++g_custom_page_input_count;
+    if (!event) return 1;
+
+    // 若尚未完成首次渲染，使用默认虚拟面板几何布局
+    // If first render hasn't occurred yet, use default virtual panel layout
+    CustomPageButtonLayout layout = g_custom_page_btn_layout;
+    if (layout.rects[0].right <= layout.rects[0].left) {
+        layout = ComputeCustomPageButtons(1194.0f, 244.0f, 540.0f);
+    }
+
+    // 执行指定索引按钮的对应动作
+    // Execute the action corresponding to the button at given index
+    auto executeBtn = [&](int idx) {
+        if (idx >= 0 && idx <= 3) {
+            // 切换波形模式
+            // Switch waveform mode
+            g_custom_page_mode = idx;
+        } else if (idx == 4) {
+            // 降低频率（最低 50Hz）
+            // Decrease frequency (min 50Hz)
+            g_custom_page_freq = std::max(50.0f, g_custom_page_freq - 50.0f);
+        } else if (idx == 5) {
+            // 增加频率（最高 2000Hz）
+            // Increase frequency (max 2000Hz)
+            g_custom_page_freq = std::min(2000.0f, g_custom_page_freq + 50.0f);
+        } else if (idx == 6) {
+            // 返回并关闭第三层自绘页面
+            // Return and close the third-level custom page
+            crimson::CloseCustomPage("sample_nav_mod");
+        }
+    };
+
+    // 1. 归一化导航动作处理（键盘方向键、Enter、Esc 及手柄摇杆/Dpad/按键）
+    // 1. Normalized navigation action handling (keyboard arrows, Enter, Esc, and gamepad stick/dpad/buttons)
+    if (event->kind == CRIMSON_INPUT_ACTION) {
+        if (event->action == CRIMSON_NAV_BACK) {
+            crimson::CloseCustomPage("sample_nav_mod");
+            return 1;
+        }
+        if (event->action == CRIMSON_NAV_UP) {
+            g_custom_page_focused_btn = (g_custom_page_focused_btn + 7 - 1) % 7;
+            return 1;
+        }
+        if (event->action == CRIMSON_NAV_DOWN) {
+            g_custom_page_focused_btn = (g_custom_page_focused_btn + 1) % 7;
+            return 1;
+        }
+        if (event->action == CRIMSON_NAV_LEFT) {
+            if (g_custom_page_focused_btn == 4 || g_custom_page_focused_btn == 5) {
+                g_custom_page_freq = std::max(50.0f, g_custom_page_freq - 50.0f);
+            } else {
+                g_custom_page_focused_btn = (g_custom_page_focused_btn + 7 - 1) % 7;
+            }
+            return 1;
+        }
+        if (event->action == CRIMSON_NAV_RIGHT) {
+            if (g_custom_page_focused_btn == 4 || g_custom_page_focused_btn == 5) {
+                g_custom_page_freq = std::min(2000.0f, g_custom_page_freq + 50.0f);
+            } else {
+                g_custom_page_focused_btn = (g_custom_page_focused_btn + 1) % 7;
+            }
+            return 1;
+        }
+        if (event->action == CRIMSON_NAV_ACTIVATE) {
+            executeBtn(g_custom_page_focused_btn);
+            return 1;
+        }
+    }
+
+    // 2. 鼠标移动与悬停高亮
+    // 2. Mouse movement and hover highlight
+    if (event->kind == CRIMSON_INPUT_MOUSE_MOVE) {
+        g_custom_page_mouse_x = event->mouse_x;
+        g_custom_page_mouse_y = event->mouse_y;
+        for (int i = 0; i < 7; ++i) {
+            const auto& r = layout.rects[i];
+            if (event->mouse_x >= r.left && event->mouse_x <= r.right &&
+                event->mouse_y >= r.top && event->mouse_y <= r.bottom) {
+                g_custom_page_focused_btn = i;
+                break;
+            }
+        }
+        return 1;
+    }
+
+    // 3. 鼠标左键点击命中测试
+    // 3. Mouse left button click hit-test
+    if (event->kind == CRIMSON_INPUT_MOUSE_DOWN) {
+        for (int i = 0; i < 7; ++i) {
+            const auto& r = layout.rects[i];
+            if (event->mouse_x >= r.left && event->mouse_x <= r.right &&
+                event->mouse_y >= r.top && event->mouse_y <= r.bottom) {
+                g_custom_page_focused_btn = i;
+                executeBtn(i);
+                return 1;
+            }
+        }
+        return 1;
+    }
+
+    // 4. 鼠标滚轮调节振荡频率
+    // 4. Mouse wheel frequency adjustment
+    if (event->kind == CRIMSON_INPUT_MOUSE_WHEEL) {
+        const float delta = event->wheel_delta > 0.0f ? 50.0f : -50.0f;
+        g_custom_page_freq = std::clamp(g_custom_page_freq + delta, 50.0f, 2000.0f);
+        return 1;
+    }
+
+    return 1;
+}
+
 // 自绘行焦点进入回调
 // Custom row focus enter callback
 void SampleCustomRowEnter(const char*, const char*, void*) {
@@ -522,8 +995,8 @@ void SampleCustomRowExit(const char*, const char*, void*) {
     ++g_custom_row_exit_count;
 }
 
-// 自绘行绘制回调：使用 Direct2D 实时绘制动态音频频谱柱状图与状态文本
-// Custom row render callback: draws a live dynamic audio spectrum bar chart and status text via Direct2D
+// 自绘行绘制回调：使用 Direct2D 实时绘制动态音频频谱与原生风格操作按钮
+// Custom row render callback: draws dynamic audio spectrum and native-style action button via Direct2D
 void SampleCustomRowRender(const char*, const char*, const CrimsonCustomRenderContext* ctx, void*) {
     ++g_custom_row_render_count;
     if (!ctx || !ctx->d2d1_render_target) return;
@@ -533,91 +1006,154 @@ void SampleCustomRowRender(const char*, const char*, const CrimsonCustomRenderCo
     // Draw custom area semi-transparent background and focus frame
     const D2D1_RECT_F bounds = D2D1::RectF(ctx->left, ctx->top, ctx->right, ctx->bottom);
     ID2D1SolidColorBrush* bgBrush = nullptr;
+    ID2D1SolidColorBrush* borderBrush = nullptr;
     ID2D1SolidColorBrush* barBrush = nullptr;
     ID2D1SolidColorBrush* textBrush = nullptr;
+    ID2D1SolidColorBrush* btnBgBrush = nullptr;
+    ID2D1SolidColorBrush* btnBorderBrush = nullptr;
 
-    rt->CreateSolidColorBrush(D2D1::ColorF(28.0f / 255.0f, 26.0f / 255.0f, 24.0f / 255.0f, 0.70f), &bgBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 22.0f / 255.0f, 21.0f / 255.0f, 0.85f), &bgBrush);
     rt->CreateSolidColorBrush(ctx->focused ? D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.95f)
-                                           : D2D1::ColorF(180.0f / 255.0f, 160.0f / 255.0f, 130.0f / 255.0f, 0.65f), &barBrush);
-    rt->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.90f), &textBrush);
+                                           : D2D1::ColorF(60.0f / 255.0f, 54.0f / 255.0f, 48.0f / 255.0f, 0.70f), &borderBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.90f), &barBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.95f), &textBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(35.0f / 255.0f, 32.0f / 255.0f, 29.0f / 255.0f, 0.90f), &btnBgBrush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(203.0f / 255.0f, 168.0f / 255.0f, 114.0f / 255.0f, 0.90f), &btnBorderBrush);
 
     if (bgBrush) {
         rt->FillRoundedRectangle(D2D1::RoundedRect(bounds, 3.0f, 3.0f), bgBrush);
     }
-    if (barBrush && ctx->focused) {
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(bounds, 3.0f, 3.0f), barBrush, 1.5f);
+    if (borderBrush) {
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(bounds, 3.0f, 3.0f), borderBrush, ctx->focused ? 1.5f : 1.0f);
     }
 
-    // 绘制动态频谱柱状图
-    // Draw dynamic spectrum bars
+    // 绘制标题与模式指示文本
+    // Draw title and mode indicator text
+    if (textBrush && ctx->dwrite_factory) {
+        auto* dwrite = static_cast<IDWriteFactory*>(ctx->dwrite_factory);
+        IDWriteTextFormat* tf = nullptr;
+        if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f, L"", &tf))) {
+            const wchar_t* modeNames[] = { L"正弦波 / Sine", L"方波 / Square", L"三角波 / Triangle", L"动态频谱 / Spectrum" };
+            wchar_t titleBuf[128]{};
+            swprintf_s(titleBuf, L"自绘波形条目 [%s | %.0f Hz]", modeNames[g_custom_page_mode % 4], g_custom_page_freq);
+            rt->DrawTextW(titleBuf, static_cast<UINT32>(wcslen(titleBuf)), tf,
+                          D2D1::RectF(bounds.left + 20.0f, bounds.top + 8.0f, bounds.right - 260.0f, bounds.top + 28.0f), textBrush);
+            tf->Release();
+        }
+    }
+
+    // 绘制动态频谱或波形图元
+    // Draw dynamic spectrum bars or waveform primitives
     if (barBrush) {
         const float barStartY = bounds.top + 34.0f;
         const float barMaxH = std::max(10.0f, (bounds.bottom - bounds.top) - 44.0f);
-        const float startX = bounds.left + 24.0f;
-        const float barW = 8.0f;
-        const float barGap = 6.0f;
-        const int numBars = std::clamp(static_cast<int>((bounds.right - bounds.left - 48.0f) / (barW + barGap)), 8, 48);
+        const float startX = bounds.left + 20.0f;
+        const float availW = std::max(50.0f, (bounds.right - bounds.left) - 280.0f);
+        const float barW = 6.0f;
+        const float barGap = 4.0f;
+        const int numBars = std::clamp(static_cast<int>(availW / (barW + barGap)), 6, 40);
         const ULONGLONG tick = GetTickCount64();
 
         for (int i = 0; i < numBars; ++i) {
-            const float phase = static_cast<float>(i) * 0.35f + static_cast<float>(tick) * 0.005f;
-            const float hNorm = 0.25f + 0.70f * (0.5f + 0.5f * std::sin(phase));
-            const float bh = barMaxH * hNorm;
+            float hNorm = 0.5f;
+            if (g_custom_page_mode == 0) {
+                // 正弦波
+                // Sine wave
+                hNorm = 0.5f + 0.45f * std::sin(static_cast<float>(i) * 0.4f + static_cast<float>(tick) * 0.005f);
+            } else if (g_custom_page_mode == 1) {
+                // 方波
+                // Square wave
+                const float s = std::sin(static_cast<float>(i) * 0.4f + static_cast<float>(tick) * 0.005f);
+                hNorm = s >= 0 ? 0.90f : 0.15f;
+            } else if (g_custom_page_mode == 2) {
+                // 三角波
+                // Triangle wave
+                const float s = std::sin(static_cast<float>(i) * 0.4f + static_cast<float>(tick) * 0.005f);
+                hNorm = 0.5f + 0.45f * (std::asin(s) / 1.5707963f);
+            } else {
+                // 动态频谱
+                // Dynamic spectrum
+                const float phase = static_cast<float>(i) * 0.35f + static_cast<float>(tick) * 0.005f;
+                hNorm = 0.20f + 0.75f * (0.5f + 0.5f * std::sin(phase));
+            }
+            const float bh = barMaxH * std::clamp(hNorm, 0.08f, 1.0f);
             const float bx = startX + static_cast<float>(i) * (barW + barGap);
             const D2D1_RECT_F barRect = D2D1::RectF(bx, barStartY + (barMaxH - bh), bx + barW, barStartY + barMaxH);
             rt->FillRectangle(barRect, barBrush);
         }
     }
 
-    // 绘制标题文本提示
-    // Draw title text hint
+    // 在右侧绘制原生风格操作按钮：打开三级自绘页面
+    // Draw native-style action button on the right side: open third-level custom page
+    const D2D1_RECT_F btnRect = D2D1::RectF(bounds.right - 230.0f, bounds.top + 16.0f, bounds.right - 20.0f, bounds.bottom - 16.0f);
+    if (btnBgBrush && btnBorderBrush) {
+        rt->FillRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), btnBgBrush);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), btnBorderBrush, 1.2f);
+    }
     if (textBrush && ctx->dwrite_factory) {
         auto* dwrite = static_cast<IDWriteFactory*>(ctx->dwrite_factory);
-        IDWriteTextFormat* tf = nullptr;
+        IDWriteTextFormat* tfBtn = nullptr;
         if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &tf))) {
-            const wchar_t* msg = L"自绘波形条目（Direct2D 实时动态渲染） / Custom Waveform Row (Live Direct2D)";
-            rt->DrawTextW(msg, static_cast<UINT32>(wcslen(msg)), tf,
-                          D2D1::RectF(bounds.left + 24.0f, bounds.top + 8.0f, bounds.right - 24.0f, bounds.top + 30.0f), textBrush);
-            tf->Release();
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.0f, L"", &tfBtn))) {
+            tfBtn->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tfBtn->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            const wchar_t* btnLabel = L"打开三级页面 [点击/Enter]";
+            rt->DrawTextW(btnLabel, static_cast<UINT32>(wcslen(btnLabel)), tfBtn, btnRect, textBrush);
+            tfBtn->Release();
         }
     }
 
     if (bgBrush) bgBrush->Release();
+    if (borderBrush) borderBrush->Release();
     if (barBrush) barBrush->Release();
     if (textBrush) textBrush->Release();
+    if (btnBgBrush) btnBgBrush->Release();
+    if (btnBorderBrush) btnBorderBrush->Release();
 }
 
-// 自绘行输入分发回调
-// Custom row input dispatch callback
-int SampleCustomRowInput(const char*, const char*, const CrimsonCustomInputEvent*, void*) {
+// 自绘行输入分发回调：全面支持键盘/手柄左右调频、确认切模与鼠标点击直达三级自绘页面
+// Custom row input dispatch callback: full support for left/right freq adjustment, activate mode toggle & click to open 3rd page
+int SampleCustomRowInput(const char*, const char*, const CrimsonCustomInputEvent* event, void*) {
     ++g_custom_row_input_count;
+    if (!event) return 1;
+
+    // 处理键盘与手柄归一化导航动作
+    // Handle keyboard and gamepad normalized navigation actions
+    if (event->kind == CRIMSON_INPUT_ACTION) {
+        if (event->action == CRIMSON_NAV_LEFT) {
+            // 向左：降低频率
+            // Left: decrease frequency
+            g_custom_page_freq = std::max(50.0f, g_custom_page_freq - 50.0f);
+            return 1;
+        }
+        if (event->action == CRIMSON_NAV_RIGHT) {
+            // 向右：增加频率
+            // Right: increase frequency
+            g_custom_page_freq = std::min(2000.0f, g_custom_page_freq + 50.0f);
+            return 1;
+        }
+        if (event->action == CRIMSON_NAV_ACTIVATE) {
+            // 确认键：轮换波形模式
+            // Activate: cycle waveform mode
+            g_custom_page_mode = (g_custom_page_mode + 1) % 4;
+            return 1;
+        }
+    }
+
+    // 处理鼠标点击事件：点击自绘行或其内置按钮打开第三层全屏页面
+    // Handle mouse click event: click custom row or its embedded button to open third-level page
+    if (event->kind == CRIMSON_INPUT_MOUSE_DOWN) {
+        CrimsonModCustomPageCallbacks cbs{};
+        cbs.on_enter = &SampleCustomPageEnter;
+        cbs.on_render = &SampleCustomPageRender;
+        cbs.on_input = &SampleCustomPageInput;
+        cbs.on_exit = &SampleCustomPageExit;
+        crimson::OpenCustomPage("sample_nav_mod", "sample_custom_page", &cbs, nullptr);
+        return 1;
+    }
+
     return 1;
-}
-
-// 第三层自绘页面进入回调
-// Third-level custom page enter callback
-void SampleCustomPageEnter(const char*, void*) {
-    ++g_custom_page_enter_count;
-}
-
-// 第三层自绘页面绘制回调
-// Third-level custom page render callback
-void SampleCustomPageRender(const char*, const CrimsonCustomRenderContext*, void*) {
-    ++g_custom_page_render_count;
-}
-
-// 第三层自绘页面输入分发回调
-// Third-level custom page input dispatch callback
-int SampleCustomPageInput(const char*, const CrimsonCustomInputEvent*, void*) {
-    ++g_custom_page_input_count;
-    return 1;
-}
-
-// 第三层自绘页面退出回调
-// Third-level custom page exit callback
-void SampleCustomPageExit(const char*, void*) {
-    ++g_custom_page_exit_count;
 }
 
 // 游戏画面叠加层绘制回调：演示 Direct2D 原生图元绘制、游戏字体渲染与 HDR 颜色模式适配
