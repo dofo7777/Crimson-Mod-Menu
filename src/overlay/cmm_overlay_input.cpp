@@ -1067,7 +1067,25 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     if (m_capturingKeybind.load(std::memory_order_acquire)) {
         const KeybindCaptureMode mode = m_captureMode.load(std::memory_order_acquire);
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
-            const UINT vk = static_cast<UINT>(wParam);
+            UINT vk = static_cast<UINT>(wParam);
+
+            // 当输入法激活时，字母键（QWERTYU等）与数字键会产生 VK_PROCESSKEY (0xE5)
+            // 此时通过 ImmGetVirtualKey 与硬件扫描码转换还原真实的虚拟键码
+            // When IME is active, letter keys (QWERTYU etc.) and number keys generate VK_PROCESSKEY (0xE5)
+            // Resolve the true virtual-key code via ImmGetVirtualKey and hardware scancode mapping
+            if (vk == VK_PROCESSKEY) {
+                UINT realVk = ImmGetVirtualKey(hwnd);
+                if (realVk == 0 || realVk == VK_PROCESSKEY) {
+                    const UINT scancode = static_cast<UINT>((lParam >> 16) & 0xFF);
+                    realVk = MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK_EX);
+                    if (realVk == 0) {
+                        realVk = MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK);
+                    }
+                }
+                if (realVk != 0 && realVk != VK_PROCESSKEY) {
+                    vk = realVk;
+                }
+            }
 
             // Esc 取消录制（键盘与手柄录制模式均支持按 Esc 取消）
             // Esc cancels capture (both keyboard and gamepad capture modes support Esc to cancel)
@@ -1125,6 +1143,41 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return true;
         }
 
+        // 鼠标中键按下：录制为鼠标中键绑定（VK_MBUTTON = 4）
+        // Middle mouse button pressed: record as middle-click binding (VK_MBUTTON = 4)
+        if (msg == WM_MBUTTONDOWN && mode != KeybindCaptureMode::GamepadOnly) {
+            m_pendingModifierVk.store(0, std::memory_order_release);
+            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+            crimson::Binding b{};
+            b.gamepad = false;
+            b.code = VK_MBUTTON;
+            if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
+            if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
+            if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_keybindResult = { true, false, SerializeBinding(b) };
+            m_capturingKeybind.store(false, std::memory_order_release);
+            return true;
+        }
+
+        // 鼠标侧键按下：录制为鼠标侧键 X1/X2 绑定（VK_XBUTTON1 = 5, VK_XBUTTON2 = 6）
+        // Side mouse button pressed: record as side buttons X1/X2 binding (VK_XBUTTON1 = 5, VK_XBUTTON2 = 6)
+        if (msg == WM_XBUTTONDOWN && mode != KeybindCaptureMode::GamepadOnly) {
+            m_pendingModifierVk.store(0, std::memory_order_release);
+            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+            const WORD btn = GET_XBUTTON_WPARAM(wParam);
+            crimson::Binding b{};
+            b.gamepad = false;
+            b.code = (btn == XBUTTON2) ? VK_XBUTTON2 : VK_XBUTTON1;
+            if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
+            if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
+            if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_keybindResult = { true, false, SerializeBinding(b) };
+            m_capturingKeybind.store(false, std::memory_order_release);
+            return true;
+        }
+
         // 松开修饰键：若此时仍处于待定状态，说明玩家单独按下了该修饰键（例如单独 Shift）
         // Release modifier: if still pending, the user pressed the modifier alone (such as standalone Shift)
         if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
@@ -1143,18 +1196,11 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return true;
         }
 
-        // 右键取消录制
-        // Right-click cancels capture
-        if (msg == WM_RBUTTONDOWN) {
-            m_pendingModifierVk.store(0, std::memory_order_release);
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_keybindResult = { false, true, {} };
-            m_capturingKeybind.store(false, std::memory_order_release);
-            return true;
-        }
-        // 其余按键/字符/鼠标左键消息在录制期间一律吞掉
-        // Swallow all other key/char/left-button messages during capture
-        return msg == WM_CHAR || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP;
+        // 字符消息直接吞掉，避免产生额外的字符输入
+        // Swallow WM_CHAR to prevent extraneous character typing
+        if (msg == WM_CHAR) return true;
+        // 鼠标消息（移动、左键按下/抬起、右键按下/抬起、滚轮）继续落入下方常规分支，更新鼠标状态以便点击底部按键提示栏或绑定
+        // Mouse messages (move, left down/up, right down/up, wheel) fall through to the regular branch below to update mouse state for keyguide clicks or bindings
     }
 
     // 2. 文本行内编辑模式（单行 / 多行 + 完整光标、剪贴板、防双重退格）
@@ -1206,6 +1252,12 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         m_textEvents.confirm = true;
                         m_textEvents.keyEvents.push_back({ TextKeyAction::Confirm, false });
                     }
+                    return true;
+                case VK_TAB:
+                    // Tab 键确认提交文本编辑
+                    // Tab key confirms text editing
+                    m_textEvents.confirm = true;
+                    m_textEvents.keyEvents.push_back({ TextKeyAction::Confirm, false });
                     return true;
                 case VK_ESCAPE:
                     m_textEvents.cancel = true;

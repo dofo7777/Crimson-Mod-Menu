@@ -191,10 +191,10 @@ const LangText kSelfSecPersistence[] = {
     { "pol", "Konfiguracja i zapis" }, { "tur", "Yapılandırma ve Kaydetme" }, { "ara", "التكوين والحفظ" }
 };
 
-// "开源许可与第三方依赖" 区块标题的多语言表
+// "开源许可" 区块标题的多语言表
 // Localized titles of the "Open Source Licenses" section
 const LangText kSelfSecLicenses[] = {
-    { "eng", "Open Source Licenses" }, { "zho-cn", "开源许可与第三方依赖" }, { "zho-tw", "開源許可與第三方依賴" },
+    { "eng", "Open Source Licenses" }, { "zho-cn", "开源许可" }, { "zho-tw", "開源許可" },
     { "kor", "오픈 소스 라이선스" }, { "jpn", "オープンソースライセンス" }, { "ger", "Open-Source-Lizenzen" },
     { "fre", "Licences open source" }, { "spa-es", "Licencias de código abierto" }, { "spa-mx", "Licencias de código abierto" },
     { "por-br", "Licenças de código aberto" }, { "rus", "Лицензии с открытым исходным кодом" }, { "ita", "Licenze open source" },
@@ -623,8 +623,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             1
         };
 
-        // 分区 2：开源许可与第三方依赖（编译期嵌入字节数组，对齐 CrimsonRoute 机制）
-        // Section 2: Open source licenses and third-party dependencies (compile-time embedded byte array, aligned with CrimsonRoute)
+        // 分区 2：开源许可（编译期嵌入字节数组，对齐 CrimsonRoute 机制）
+        // Section 2: Open source licenses (compile-time embedded byte array, aligned with CrimsonRoute)
         s_about_items[1] = crimson::LongText(
             "About.Licenses",
             PickByLang(lang_code, kSelfSecLicenses, std::size(kSelfSecLicenses), "Open Source Licenses"),

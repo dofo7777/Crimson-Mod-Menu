@@ -234,11 +234,32 @@ void UiController::MoveCaretVertical(int lineDelta, bool extendSelection) {
 // 处理文本编辑状态下的输入：点击输入框外则提交并退出，点击内部则光标移到末尾
 // Handle input while text editing: clicking outside the box commits and exits, clicking inside moves the caret to the end
 void UiController::ProcessTextEditInput(const MouseState& mouse) {
-    if (mouse.leftClicked || mouse.rightClicked) {
-        // 优先响应底部按键提示栏按钮点击（保存/取消/确认）
-        // Prioritize bottom keyguide button clicks (Save/Cancel/Confirm)
+    if (mouse.rightClicked) {
+        // 右键直接取消文本编辑
+        // Right-click cancels text editing directly
+        CancelTextEdit();
+        return;
+    }
+    const std::wstring lblNewline = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_newline", "Newline"));
+    if (mouse.leftClicked) {
+        // 优先响应底部按键提示栏按钮点击（换行/保存/取消/确认）
+        // Prioritize bottom keyguide button clicks (Newline/Save/Cancel/Confirm)
         for (const auto& kg : m_model.keyguides) {
-            if (PointInRect(mouse.x, mouse.y, kg.bounds)) {
+            const bool hit = (mouse.x >= kg.bounds.left - 4.0f && mouse.x <= kg.bounds.right + 4.0f &&
+                              mouse.y >= kg.bounds.top - 8.0f && mouse.y <= kg.bounds.bottom + 12.0f);
+            if (hit) {
+                if (kg.label == lblNewline) {
+                    const std::size_t maxLen = (m_model.editingRowIndex < m_model.rows.size() &&
+                                                m_model.rows[m_model.editingRowIndex].item.max_length > 0)
+                                                   ? m_model.rows[m_model.editingRowIndex].item.max_length
+                                                   : 1024u;
+                    if (m_model.editingBuffer.size() < maxLen) {
+                        m_model.editingBuffer.insert(m_model.editingCaret, "\n");
+                        m_model.editingCaret += 1;
+                        m_model.editingSelAnchor = m_model.editingCaret;
+                    }
+                    return;
+                }
                 if (kg.action == OverlayAction::BackOrClose) {
                     CancelTextEdit();
                     return;
@@ -1011,9 +1032,11 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
     if (m_model.capturingRowIndex != SIZE_MAX) {
         // 优先响应底部按键提示按钮点击（清除/取消）
         // Prioritize bottom keyguide button clicks while capturing (Clear/Cancel)
-        if (mouse.valid && mouse.leftClicked) {
+        if (mouse.valid && (mouse.leftClicked || mouse.rightClicked)) {
             for (const auto& kg : m_model.keyguides) {
-                if (PointInRect(mouse.x, mouse.y, kg.bounds)) {
+                const bool hit = (mouse.x >= kg.bounds.left - 4.0f && mouse.x <= kg.bounds.right + 4.0f &&
+                                  mouse.y >= kg.bounds.top - 8.0f && mouse.y <= kg.bounds.bottom + 12.0f);
+                if (hit) {
                     if (kg.action == OverlayAction::BackOrClose) {
                         OverlayInput::Instance().CancelKeybindCapture();
                         m_model.capturingRowIndex = SIZE_MAX;
@@ -1032,6 +1055,34 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     }
                 }
             }
+
+            // 若点击在当前录制项的控制框内，则录制为鼠标左键或右键绑定
+            // If clicked within the control bounds of the capturing row, record as mouse Left/Right binding
+            if (m_model.capturingRowIndex < m_model.rows.size()) {
+                const auto& row = m_model.rows[m_model.capturingRowIndex];
+                if (PointInRect(mouse.x, mouse.y, row.controlBounds)) {
+                    unsigned mod = 0;
+                    if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) mod |= 1;
+                    if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    mod |= 2;
+                    if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   mod |= 4;
+                    crimson::Binding b{};
+                    b.gamepad = false;
+                    b.modifiers = mod;
+                    b.code = mouse.rightClicked ? VK_RBUTTON : VK_LBUTTON;
+                    ModRegistry::Instance().SetItemTextValue(
+                        row.mod_index, row.tab_index, row.sec_index, row.item_index, SerializeBinding(b));
+                    AutoSaveActiveMod();
+                    OverlayInput::Instance().CancelKeybindCapture();
+                    m_model.capturingRowIndex = SIZE_MAX;
+                    return true;
+                }
+            }
+
+            // 点击外部且未命中按键提示栏：右键取消录制，左键点击外部亦取消
+            // Clicked outside without hitting keyguides: right-click cancels, left-click outside also cancels
+            OverlayInput::Instance().CancelKeybindCapture();
+            m_model.capturingRowIndex = SIZE_MAX;
+            return true;
         }
         // 录制热键中：完成或取消时把录制结果写回设置项
         // While capturing a keybind: write the captured binding back to the setting when completed or cancelled

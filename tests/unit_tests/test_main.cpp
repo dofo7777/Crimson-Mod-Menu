@@ -621,6 +621,63 @@ int TestOverlayInputStateMachine() {
     CMM_EXPECT(cmm::I18nManager::CanonicalizeLanguageCode("简体中文") == "zho-cn");
     CMM_EXPECT(cmm::I18nManager::CanonicalizeLanguageCode("English") == "eng");
 
+    // 验证中文输入法下 VK_PROCESSKEY 键码还原（如 Q 键与数字 1 键）
+    // Verify VK_PROCESSKEY resolution under Chinese IME (e.g. Q key and number 1 key)
+    input.SetMenuOpen(true);
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    const LPARAM qLParam = static_cast<LPARAM>(0x10 << 16); // 硬件扫描码 0x10 为 'Q'
+    // Hardware scancode 0x10 is 'Q'
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_PROCESSKEY, qLParam);
+    CMM_EXPECT(!input.IsCapturingKeybind());
+    const auto qRes = input.ConsumeKeybindCaptureResult();
+    CMM_EXPECT(qRes.completed && qRes.bindingStr == "Key:0+81");
+
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    const LPARAM numLParam = static_cast<LPARAM>(0x02 << 16); // 硬件扫描码 0x02 为 '1'
+    // Hardware scancode 0x02 is '1'
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_PROCESSKEY, numLParam);
+    CMM_EXPECT(!input.IsCapturingKeybind());
+    const auto numRes = input.ConsumeKeybindCaptureResult();
+    CMM_EXPECT(numRes.completed && numRes.bindingStr == "Key:0+49");
+
+    // 验证鼠标中键与侧键录制
+    // Verify mouse middle and side buttons capture
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    input.HandleWin32Message(nullptr, WM_MBUTTONDOWN, 0, 0);
+    CMM_EXPECT(!input.IsCapturingKeybind());
+    const auto mbtnRes = input.ConsumeKeybindCaptureResult();
+    CMM_EXPECT(mbtnRes.completed && mbtnRes.bindingStr == "Key:0+4");
+
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    input.HandleWin32Message(nullptr, WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON1), 0);
+    CMM_EXPECT(!input.IsCapturingKeybind());
+    const auto x1Res = input.ConsumeKeybindCaptureResult();
+    CMM_EXPECT(x1Res.completed && x1Res.bindingStr == "Key:0+5");
+
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    input.HandleWin32Message(nullptr, WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON2), 0);
+    CMM_EXPECT(!input.IsCapturingKeybind());
+    const auto x2Res = input.ConsumeKeybindCaptureResult();
+    CMM_EXPECT(x2Res.completed && x2Res.bindingStr == "Key:0+6");
+
+    // 验证鼠标按键绑定字符串解析
+    // Verify mouse button binding string parsing
+    crimson::Binding parsed{};
+    CMM_EXPECT(crimson::ParseBinding("Key:0+1", parsed) && parsed.code == 1);
+    CMM_EXPECT(crimson::ParseBinding("Key:0+2", parsed) && parsed.code == 2);
+    CMM_EXPECT(crimson::ParseBinding("Key:0+4", parsed) && parsed.code == 4);
+    CMM_EXPECT(crimson::ParseBinding("Key:0+5", parsed) && parsed.code == 5);
+    CMM_EXPECT(crimson::ParseBinding("Key:0+6", parsed) && parsed.code == 6);
+
+    // 验证按键提示的多语言文本存在性
+    // Verify localized keyguide text existence
+    CMM_EXPECT(cmm::I18nManager::Instance().GetText("cmm_key_clear", "", "zho-cn") == "清除");
+    CMM_EXPECT(cmm::I18nManager::Instance().GetText("cmm_key_cancel", "", "zho-cn") == "取消");
+    CMM_EXPECT(cmm::I18nManager::Instance().GetText("cmm_key_confirm", "", "zho-cn") == "确定");
+    CMM_EXPECT(cmm::I18nManager::Instance().GetText("cmm_key_newline", "", "zho-cn") == "换行");
+
+    input.SetMenuOpen(false);
+
     input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, 0, MAKELPARAM(100, 200));
     const auto mouse = input.GetMouseStateAndClearEvents();
     CMM_EXPECT(mouse.leftClicked == true);
@@ -872,6 +929,9 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     CMM_EXPECT(renderOnce() == false);
 
     renderer.Release();
+    // 显式关闭字体加载器，释放 DWrite 字体集合与注册的内存加载器，避免在 COM 反初始化后析构崩溃
+    // Explicitly shut down the font loader to release DWrite font collection and registered loader before COM uninitializes
+    cmm::FontLoader::Instance().Shutdown();
     dcRt->Release();
     dwriteFactory->Release();
     d2dFactory->Release();
@@ -1020,6 +1080,9 @@ int TestReproGameFontRenderFrame() {
     dcRt->EndDraw();
 
     renderer.Release();
+    // 显式关闭字体加载器，释放 DWrite 字体集合与注册的内存加载器，避免在 COM 反初始化后析构崩溃
+    // Explicitly shut down the font loader to release DWrite font collection and registered loader before COM uninitializes
+    cmm::FontLoader::Instance().Shutdown();
     dcRt->Release();
     dwriteFactory->Release();
     d2dFactory->Release();

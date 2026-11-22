@@ -178,91 +178,43 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
+        "cmm_key_clear",
+        {
+            "Clear", "清除", "清除", "초기화", "クリア",
+            "Löschen", "Effacer", "Borrar", "Borrar", "Limpar",
+            "Очистить", "Cancella", "Wyczyść", "Temizle", "مسح"
+        }
+    },
+    {
+        "cmm_key_cancel",
+        {
+            "Cancel", "取消", "取消", "취소", "キャンセル",
+            "Abbrechen", "Annuler", "Cancelar", "Cancelar", "Cancelar",
+            "Отмена", "Annulla", "Anuluj", "İptal", "إلغاء"
+        }
+    },
+    {
+        "cmm_key_confirm",
+        {
+            "Confirm", "确认", "確認", "확인", "決定",
+            "Bestätigen", "Confirmer", "Confirmar", "Confirmar", "Confirmar",
+            "Подтвердить", "Conferma", "Zatwierdź", "Onayla", "تأكيد"
+        }
+    },
+    {
+        "cmm_key_newline",
+        {
+            "Newline", "换行", "換行", "줄바꿈", "改行",
+            "Zeilenumbruch", "Nouvelle ligne", "Nueva línea", "Nueva línea", "Nova linha",
+            "Новая строка", "Nuova riga", "Nowa linia", "Yeni Satır", "سطر جديد"
+        }
+    },
+    {
         "cmm_keybind_listening",
         {
             "Listening...", "等待按键...", "等待按鍵...", "입력 대기 중...", "入力待機中...",
             "Warte auf Eingabe...", "En attente...", "Esperando tecla...", "Esperando tecla...", "Aguardando...",
             "Ожидание...", "In attesa...", "Oczekiwanie...", "Tuş bekleniyor...", "جارٍ الانتظار..."
-        }
-    },
-    {
-        "cmm_keybind_hint_keyboard",
-        {
-            "Press a keyboard key or combo to bind  |  Esc: Cancel  |  Delete: Clear",
-            "按下键盘按键或组合键以绑定  |  Esc 取消  |  Delete 清除",
-            "按下鍵盤按鍵或組合鍵以綁定  |  Esc 取消  |  Delete 清除",
-            "바인딩할 키보드 키 또는 조합을 누르세요  |  Esc 취소  |  Delete 초기화",
-            "割り当てるキーボードキーを押してください  |  Esc: キャンセル  |  Delete: 解除",
-            "Taste oder Tastenkombination drücken  |  Esc: Abbrechen  |  Entf: Löschen",
-            "Appuyez sur une touche ou combinaison  |  Échap : Annuler  |  Suppr : Effacer",
-            "Pulsa una tecla o combinación  |  Esc: Cancelar  |  Supr: Borrar",
-            "Presiona una tecla o combinación  |  Esc: Cancelar  |  Supr: Borrar",
-            "Pressione uma tecla ou combinação  |  Esc: Cancelar  |  Delete: Limpar",
-            "Нажмите клавишу или комбинацию  |  Esc — отмена  |  Delete — очистить",
-            "Premi un tasto o combinazione  |  Esc: Annulla  |  Canc: Rimuovi",
-            "Naciśnij klawisz lub kombinację  |  Esc: Anuluj  |  Delete: Wyczyść",
-            "Bir klavye tuşuna veya kombinasyonuna basın  |  Esc: İptal  |  Delete: Temizle",
-            "اضغط على مفتاح لوحة المفاتيح للتعيين  |  Esc: إلغاء  |  Delete: مسح"
-        }
-    },
-    {
-        "cmm_keybind_hint_gamepad",
-        {
-            "Press gamepad button(s) to bind  |  Esc: Cancel  |  Delete: Clear",
-            "按下手柄按键或组合键以绑定  |  Esc 取消  |  Delete 清除",
-            "按下手把按鍵或組合鍵以綁定  |  Esc 取消  |  Delete 清除",
-            "바인딩할 게임패드 버튼을 누르세요  |  Esc 취소  |  Delete 초기화",
-            "割り当てるコントローラー操作を押してください  |  Esc: キャンセル  |  Delete: 解除",
-            "Gamepad-Taste(n) drücken  |  Esc: Abbrechen  |  Entf: Löschen",
-            "Appuyez sur un ou plusieurs boutons manette  |  Échap : Annuler  |  Suppr : Effacer",
-            "Pulsa botón(es) del mando  |  Esc: Cancelar  |  Supr: Borrar",
-            "Presiona botón(es) del control  |  Esc: Cancelar  |  Supr: Borrar",
-            "Pressione botão(ões) do controle  |  Esc: Cancelar  |  Delete: Limpar",
-            "Нажмите кнопку или комбинацию геймпада  |  Esc — отмена  |  Delete — очистить",
-            "Premi uno o più pulsanti del gamepad  |  Esc: Annulla  |  Canc: Rimuovi",
-            "Naciśnij przycisk(i) na padzie  |  Esc: Anuluj  |  Delete: Wyczyść",
-            "Oyun kolu tuşlarına basın  |  Esc: İptal  |  Delete: Temizle",
-            "اضغط على أزرار ذراع التحكم للتعيين  |  Esc: إلغاء  |  Delete: مسح"
-        }
-    },
-    {
-        "cmm_edit_hint_single",
-        {
-            "Edit text: Enter to save, Shift+Enter for newline, Esc to cancel. Supports IME & clipboard.",
-            "编辑文本：Enter 保存，Shift+Enter 换行，Esc 取消，支持中文输入法与剪贴板。",
-            "編輯文字：Enter 儲存，Shift+Enter 換行，Esc 取消，支援輸入法與剪貼簿。",
-            "텍스트 편집: Enter 저장, Shift+Enter 줄바꿈, Esc 취소. IME 및 클립보드 지원.",
-            "テキスト編集: Enterで保存、Shift+Enterで改行、Escでキャンセル。IME・クリップボード対応。",
-            "Text bearbeiten: Enter zum Speichern, Shift+Enter für Zeilenumbruch, Esc zum Abbrechen.",
-            "Édition : Entrée pour enregistrer, Maj+Entrée pour nouvelle ligne, Échap pour annuler.",
-            "Editar texto: Enter guarda, Shift+Enter nueva línea, Esc cancela.",
-            "Editar texto: Enter guarda, Shift+Enter nueva línea, Esc cancela.",
-            "Editar texto: Enter salva, Shift+Enter nova linha, Esc cancela.",
-            "Редактирование: Enter — сохранить, Shift+Enter — перенос, Esc — отмена.",
-            "Modifica testo: Invio salva, Shift+Invio a capo, Esc annulla.",
-            "Edycja: Enter zapisuje, Shift+Enter nowa linia, Esc anuluje.",
-            "Metin düzenle: Kaydetmek için Enter, yeni satır Shift+Enter, iptal Esc.",
-            "تعديل النص: Enter للحفظ، Shift+Enter لسطر جديد، Esc للإلغاء."
-        }
-    },
-    {
-        "cmm_edit_hint_multi",
-        {
-            "Multiline edit: Enter for newline, Ctrl+Enter or click outside to save, Esc to cancel.",
-            "编辑多行文本：Enter 换行，Ctrl+Enter 或点击外部保存，Esc 取消。",
-            "編輯多行文字：Enter 換行，Ctrl+Enter 或點擊外部儲存，Esc 取消。",
-            "여러 줄 편집: Enter 줄바꿈, Ctrl+Enter 또는 바깥 클릭으로 저장, Esc 취소.",
-            "複数行編集: Enterで改行、Ctrl+Enterまたは枠外クリックで保存、Escでキャンセル。",
-            "Mehrzeilig: Enter für Zeilenumbruch, Strg+Enter zum Speichern, Esc zum Abbrechen.",
-            "Multiligne : Entrée nouvelle ligne, Ctrl+Entrée ou clic extérieur pour enregistrer, Échap annuler.",
-            "Multilínea: Enter nueva línea, Ctrl+Enter o clic fuera para guardar, Esc cancela.",
-            "Multilínea: Enter nueva línea, Ctrl+Enter o clic fuera para guardar, Esc cancela.",
-            "Multilinha: Enter nova linha, Ctrl+Enter ou clique fora para salvar, Esc cancela.",
-            "Многострочный ввод: Enter — перенос, Ctrl+Enter или клик вне поля — сохранить, Esc — отмена.",
-            "Multiriga: Invio a capo, Ctrl+Invio o clic fuori per salvare, Esc annulla.",
-            "Wielowierszowy: Enter nowa linia, Ctrl+Enter lub kliknięcie poza polem zapisuje, Esc anuluje.",
-            "Çok satırlı: Yeni satır Enter, kaydetmek için Ctrl+Enter veya dışarı tıkla, iptal Esc.",
-            "تحرير متعدد الأسطر: Enter لسطر جديد، Ctrl+Enter للحفظ، Esc للإلغاء."
         }
     },
     {

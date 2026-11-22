@@ -450,27 +450,12 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
 void RenderSettingRow(const RenderContext& ctx, std::size_t index, const DisplayRow& row) {
     auto& assets = OverlayAssets::Instance();
 
-    // [GameHTML] settingsview.html:279-286 <component name="SubCategoryItem" css="setting-subcategory-item-wrap">
-    // [GameHTML] settingsview.html:279-286 <component name="SubCategoryItem" css="setting-subcategory-item-wrap">
-    // [GameCSS] settingsview.css:83-88 #SubCategoryDecoHorLine0 (50px×2px), #SubCategoryDecoVerLine0 (2px×30px), #SubCategoryText font-text-main-yellow (24px #ffd292)
-    // [GameCSS] settingsview.css:83-88 #SubCategoryDecoHorLine0 (50px×2px), #SubCategoryDecoVerLine0 (2px×30px), #SubCategoryText font-text-main-yellow (24px #ffd292)
-    // 分组标题行：黄色 24px 强调标题 + 左上角 L 型装饰线
-    // Section header row: yellow 24px accent title + top-left L-shaped corner deco lines
+    // 分组标题行（同下方设置项字号 19px、白色 #f6f0f0，无左上角 |- 装饰线） 不要修改，也不能改成游戏风格
+    // Section header row (same 19px font as setting items below, white #f6f0f0, no top-left |- corner deco line)
     if (row.kind == RowKind::Section) {
-        // [GameCSS] settingsview.css:85-86 #SubCategoryDecoHorLine0 (50px×2px), #SubCategoryDecoVerLine0 (2px×30px)
-        // [GameCSS] settingsview.css:85-86 #SubCategoryDecoHorLine0 (50px×2px), #SubCategoryDecoVerLine0 (2px×30px)
-        // L 型角标装饰线（水平 50px×2px，垂直 2px×30px，半透明暖白 0.35）
-        // L-shaped corner deco lines (horiz 50px×2px, vert 2px×30px, translucent warm white @ 0.35 alpha)
-        const float lineX = row.bounds.left + 15.0f;
-        const float lineY = row.bounds.top + 10.0f;
-        ctx.theme->DrawHorizontalFadeLine(ctx.dc, lineX, lineY, 50.0f, 2.0f,
-                                          D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.35f));
-        ctx.theme->DrawVerticalFadeLine(ctx.dc, lineX, lineY, 2.0f, 30.0f,
-                                        D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.35f));
-
         const std::wstring title = Utf8ToWide(row.title_utf8);
-        const D2D1_RECT_F tr = D2D1::RectF(row.bounds.left + 35.0f, row.bounds.top, row.bounds.right - 20.0f, row.bounds.bottom);
-        ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatSection(), tr, ctx.theme->Yellow());
+        const D2D1_RECT_F tr = D2D1::RectF(row.bounds.left + 25.0f, row.bounds.top, row.bounds.right - 20.0f, row.bounds.bottom);
+        ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatItem(), tr, ctx.theme->White());
         return;
     }
 

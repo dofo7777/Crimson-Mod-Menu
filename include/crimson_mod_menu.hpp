@@ -232,10 +232,10 @@ inline bool ParseBinding(std::string_view s, Binding& b) {
     // A missing "Key:" prefix is invalid
     if (!s.starts_with("Key:")) return false;
     s.remove_prefix(4);
-    // 键盘绑定：修饰键为 0..7 的位掩码（Shift/Ctrl/Alt），VK 取值范围 8..254
-    // Keyboard binding: modifiers are a 0..7 bitmask (Shift/Ctrl/Alt), VK range 8..254
+    // 键盘与鼠标绑定：修饰键为 0..7 的位掩码（Shift/Ctrl/Alt），VK 取值范围 1..254（支持鼠标按键 1..6）
+    // Keyboard and mouse binding: modifiers are a 0..7 bitmask (Shift/Ctrl/Alt), VK range 1..254 (supports mouse buttons 1..6)
     auto sep = s.find('+');
-    return sep != s.npos && number(s.substr(0, sep), b.modifiers) && b.modifiers < 8 && number(s.substr(sep + 1), b.code) && b.code >= 8 && b.code <= 254;
+    return sep != s.npos && number(s.substr(0, sep), b.modifiers) && b.modifiers < 8 && number(s.substr(sep + 1), b.code) && b.code >= 1 && b.code <= 254;
 }
 
 // 汇总手柄输入位：保留 wButtons 的 0xf3ff 位，左右扳机超过阈值时分别置位 65536(bit16)/131072(bit17)
