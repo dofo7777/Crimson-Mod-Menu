@@ -1,6 +1,7 @@
 // Crimson Mod Menu 单元测试入口：覆盖模组发现/注册契约、宿主配置持久化、会话日志、精灵图集、字体解析、输入状态机、视口缩放与无头渲染回归
 // Crimson Mod Menu unit-test entry point: covers the mod discovery/registration contract, host config persistence, session log, sprite atlas, font resolution, input state machine, viewport scaling and headless rendering regression
 #include "crimson_mod_menu_api.h"
+#include "crimson_mod_menu.hpp"
 #include "core/cmm_config.h"
 #include "core/cmm_log.h"
 #include "mod_discovery/cmm_registry.h"
@@ -9,6 +10,7 @@
 #include "overlay/cmm_font_loader.h"
 #include "overlay/cmm_overlay_input.h"
 #include "overlay/cmm_overlay_assets.h"
+#include "overlay/cmm_overlay.h"
 #include "overlay/cmm_overlay_renderer.h"
 
 #include <windows.h>
@@ -671,10 +673,10 @@ int TestOverlayInputStateMachine() {
 
     // 验证按键提示的多语言文本存在性
     // Verify localized keyguide text existence
-    CMM_EXPECT(cmm::I18nManager::Instance().GetText("cmm_key_clear", "", "zho-cn") == "清除");
-    CMM_EXPECT(cmm::I18nManager::Instance().GetText("cmm_key_cancel", "", "zho-cn") == "取消");
-    CMM_EXPECT(cmm::I18nManager::Instance().GetText("cmm_key_confirm", "", "zho-cn") == "确定");
-    CMM_EXPECT(cmm::I18nManager::Instance().GetText("cmm_key_newline", "", "zho-cn") == "换行");
+    CMM_EXPECT(cmm::I18nManager::Instance().GetTextForLanguage("zho-cn", "cmm_key_clear") == "清除");
+    CMM_EXPECT(cmm::I18nManager::Instance().GetTextForLanguage("zho-cn", "cmm_key_cancel") == "取消");
+    CMM_EXPECT(cmm::I18nManager::Instance().GetTextForLanguage("zho-cn", "cmm_key_confirm") == "确认");
+    CMM_EXPECT(cmm::I18nManager::Instance().GetTextForLanguage("zho-cn", "cmm_key_newline") == "换行");
 
     input.SetMenuOpen(false);
 
@@ -929,8 +931,9 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     CMM_EXPECT(renderOnce() == false);
 
     renderer.Release();
-    // 显式关闭字体加载器，释放 DWrite 字体集合与注册的内存加载器，避免在 COM 反初始化后析构崩溃
-    // Explicitly shut down the font loader to release DWrite font collection and registered loader before COM uninitializes
+    // 显式释放图集资源与字体加载器，释放 WIC/DWrite 资源，避免在 COM 反初始化后析构崩溃
+    // Explicitly release atlas assets and font loader to free WIC/DWrite resources before COM uninitializes
+    cmm::OverlayAssets::Instance().ReleaseResources();
     cmm::FontLoader::Instance().Shutdown();
     dcRt->Release();
     dwriteFactory->Release();
@@ -1080,8 +1083,9 @@ int TestReproGameFontRenderFrame() {
     dcRt->EndDraw();
 
     renderer.Release();
-    // 显式关闭字体加载器，释放 DWrite 字体集合与注册的内存加载器，避免在 COM 反初始化后析构崩溃
-    // Explicitly shut down the font loader to release DWrite font collection and registered loader before COM uninitializes
+    // 显式释放图集资源与字体加载器，释放 WIC/DWrite 资源，避免在 COM 反初始化后析构崩溃
+    // Explicitly release atlas assets and font loader to free WIC/DWrite resources before COM uninitializes
+    cmm::OverlayAssets::Instance().ReleaseResources();
     cmm::FontLoader::Instance().Shutdown();
     dcRt->Release();
     dwriteFactory->Release();
@@ -1151,6 +1155,11 @@ int main() {
     if (TestOverlayAtlasResourceLoading() != 0) return 1;
     if (TestOverlayTwoLevelNavigationAndMouseHitTest() != 0) return 1;
     if (TestReproGameFontRenderFrame() != 0) return 1;
+    // 退出前主动停止全局单例，避免进程退出时静态析构产生悬空 COM 释放
+    // Stop global singletons before exit to avoid dangling COM releases during static destruction
+    cmm::Overlay::Instance().Stop();
+    cmm::OverlayAssets::Instance().ReleaseResources();
+    cmm::FontLoader::Instance().Shutdown();
     std::printf("All Crimson Mod Menu tests passed.\n");
     return 0;
 }

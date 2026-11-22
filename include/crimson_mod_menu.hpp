@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <xinput.h>
 #include <charconv>
+#include <string>
 #include <string_view>
 
 namespace crimson {
@@ -236,6 +237,14 @@ inline bool ParseBinding(std::string_view s, Binding& b) {
     // Keyboard and mouse binding: modifiers are a 0..7 bitmask (Shift/Ctrl/Alt), VK range 1..254 (supports mouse buttons 1..6)
     auto sep = s.find('+');
     return sep != s.npos && number(s.substr(0, sep), b.modifiers) && b.modifiers < 8 && number(s.substr(sep + 1), b.code) && b.code >= 1 && b.code <= 254;
+}
+
+// 序列化绑定结构体为字符串表示（"Pad:..." 或 "Key:modifiers+code"）
+// Serialize a binding structure to its string representation ("Pad:..." or "Key:modifiers+code")
+inline std::string SerializeBinding(const Binding& b) {
+    if (!b.code) return {};
+    if (b.gamepad) return "Pad:" + std::to_string(b.code);
+    return "Key:" + std::to_string(b.modifiers) + "+" + std::to_string(b.code);
 }
 
 // 汇总手柄输入位：保留 wButtons 的 0xf3ff 位，左右扳机超过阈值时分别置位 65536(bit16)/131072(bit17)

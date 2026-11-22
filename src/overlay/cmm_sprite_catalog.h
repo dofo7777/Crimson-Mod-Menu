@@ -134,7 +134,31 @@ enum class SpriteId : std::uint16_t {
 
     // 预乘水墨行背景（整行一张，一次性绘制）
     // premultiplied ink row background (one full row drawn at once)
-    InkRow_Sheet
+    InkRow_Sheet,
+
+    // cd_inventory_button_bg_00（游戏原生按键底板纹理 406x102）
+    // cd_inventory_button_bg_00 (native game button background texture 406x102)
+    ItemSlot_InventoryButtonBg00,
+
+    // cd_slot_bg_main_quest_list_00（游戏主任务卡片/模态大面板背景 1000x159）
+    // cd_slot_bg_main_quest_list_00 (game main quest card / large modal panel background 1000x159)
+    ItemSlot_MainQuestListCard,
+
+    // cd_slot_bg_horizon_08（游戏横向细条卡片底纹 419x47）
+    // cd_slot_bg_horizon_08 (game horizontal thin strip card background 419x47)
+    ItemSlot_Horizon08,
+
+    // cd_common_dialog_pattern_bg_01（游戏对话框花纹装饰 124x65）
+    // cd_common_dialog_pattern_bg_01 (game dialog pattern decoration 124x65)
+    Common00_DialogPattern01,
+
+    // cd_common_dialog_pattern_bg_02（游戏对话框花纹装饰 70x39）
+    // cd_common_dialog_pattern_bg_02 (game dialog pattern decoration 70x39)
+    Common00_DialogPattern02,
+
+    // cd_common_tooltip_title_bg_04（提示框/弹窗标题背景横条 497x56）
+    // cd_common_tooltip_title_bg_04 (tooltip / popup title background strip 497x56)
+    Common00_TooltipTitleBg04
 };
 
 // 精灵信息：所属图集 + 图集内源矩形（虚拟 1080p 坐标）
@@ -302,6 +326,36 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
         // cd_ink_bg_setting_list_mask actual texture (atlas y0..158 solid area + noise edges) × #252423 + left-fade premultiplied
         case SpriteId::InkRow_Sheet:
             return { AtlasId::InkRowPremult, { 0.0f, 0.0f, 1000.0f, 158.0f } };
+
+        // cd_inventory_button_bg_00（游戏原生独立按钮材质）
+        // cd_inventory_button_bg_00 (game native standalone button texture)
+        case SpriteId::ItemSlot_InventoryButtonBg00:
+            return { AtlasId::ItemSlot00, { 1.0f, 518.0f, 407.0f, 620.0f } };
+
+        // cd_slot_bg_main_quest_list_00（游戏原生主任务卡片/模态弹窗面板底板）
+        // cd_slot_bg_main_quest_list_00 (game native main quest card / modal dialog base panel)
+        case SpriteId::ItemSlot_MainQuestListCard:
+            return { AtlasId::ItemSlot00, { 1.0f, 1.0f, 1001.0f, 160.0f } };
+
+        // cd_slot_bg_horizon_08（游戏原生横向卡片底板纹理）
+        // cd_slot_bg_horizon_08 (game native horizontal card base texture)
+        case SpriteId::ItemSlot_Horizon08:
+            return { AtlasId::ItemSlot00, { 409.0f, 579.0f, 828.0f, 626.0f } };
+
+        // cd_common_dialog_pattern_bg_01（游戏对话框花纹背景）
+        // cd_common_dialog_pattern_bg_01 (game dialog pattern background)
+        case SpriteId::Common00_DialogPattern01:
+            return { AtlasId::Common00, { 1.0f, 289.0f, 125.0f, 354.0f } };
+
+        // cd_common_dialog_pattern_bg_02（游戏对话框花纹背景）
+        // cd_common_dialog_pattern_bg_02 (game dialog pattern background)
+        case SpriteId::Common00_DialogPattern02:
+            return { AtlasId::Common00, { 868.0f, 335.0f, 938.0f, 374.0f } };
+
+        // cd_common_tooltip_title_bg_04（提示框/弹窗标题背景横条）
+        // cd_common_tooltip_title_bg_04 (tooltip / popup title background strip)
+        case SpriteId::Common00_TooltipTitleBg04:
+            return { AtlasId::Common00, { 1.0f, 356.0f, 498.0f, 412.0f } };
 
         // 未知精灵：返回空矩形
         // Unknown sprite: return an empty rect

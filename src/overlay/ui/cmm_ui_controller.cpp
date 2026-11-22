@@ -7,6 +7,7 @@
 #include "../cmm_overlay_assets.h"
 #include "../../bridge/cmm_i18n.h"
 #include "../../core/cmm_config.h"
+#include "crimson_mod_menu.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -896,17 +897,18 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     }
 
     // 保存询问模态弹窗几何布局：屏幕中心面板与底部水平排列的三选按钮
-    // Save-prompt modal geometry layout: centered panel with horizontally arranged 3-choice buttons
+    // 保存提示弹窗几何布局：居中大面板，下方横向排列 3 选项游戏风格操作按钮
+    // Save-prompt modal geometry layout: centered large panel with horizontally arranged 3-choice game-styled buttons
     if (m_model.savePrompt.active) {
         const float cx = vp.viewW * 0.5f;
         const float cy = vp.viewH * 0.5f;
-        m_model.savePrompt.panelBounds = D2D1::RectF(cx - 320.0f, cy - 130.0f, cx + 320.0f, cy + 130.0f);
-        const float btnW = 160.0f;
+        m_model.savePrompt.panelBounds = D2D1::RectF(cx - 360.0f, cy - 150.0f, cx + 360.0f, cy + 150.0f);
+        const float btnW = 180.0f;
         const float btnH = 46.0f;
         const float btnGap = 24.0f;
         const float totalW = 3.0f * btnW + 2.0f * btnGap;
         const float startX = cx - totalW * 0.5f;
-        const float by = cy + 45.0f;
+        const float by = cy + 62.0f;
         for (int i = 0; i < 3; ++i) {
             const float bx = startX + i * (btnW + btnGap);
             m_model.savePrompt.buttonBounds[i] = D2D1::RectF(bx, by, bx + btnW, by + btnH);
@@ -1070,7 +1072,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     b.modifiers = mod;
                     b.code = mouse.rightClicked ? VK_RBUTTON : VK_LBUTTON;
                     ModRegistry::Instance().SetItemTextValue(
-                        row.mod_index, row.tab_index, row.sec_index, row.item_index, SerializeBinding(b));
+                        row.mod_index, row.tab_index, row.sec_index, row.item_index, crimson::SerializeBinding(b));
                     AutoSaveActiveMod();
                     OverlayInput::Instance().CancelKeybindCapture();
                     m_model.capturingRowIndex = SIZE_MAX;
@@ -1182,6 +1184,12 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             if (act == OverlayAction::BackOrClose) {
                 ModRegistry::Instance().CloseCustomPage();
                 return true;
+            }
+            if (act == OverlayAction::ToggleOpen) {
+                // 收到菜单开关动作时，关闭自绘页面并请求关闭主菜单
+                // On menu toggle action, close custom page and request closing the main menu
+                ModRegistry::Instance().CloseCustomPage();
+                return false;
             }
             CrimsonCustomInputEvent ev{};
             ev.kind = CRIMSON_INPUT_ACTION;
@@ -1476,6 +1484,20 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             if (!row.IsFocusable() || !PointInRect(mouse.x, mouse.y, row.bounds)) continue;
             m_model.selectedRowIndex = i;
 
+            if (row.kind == RowKind::CustomRow) {
+                // 自绘行鼠标点击：向 Mod 分发鼠标按下与确认输入动作
+                // Custom row mouse click: dispatch mouse down and activation actions to the mod
+                const std::string tabKey = (row.tab_index < m_model.tabs.size()) ? m_model.tabs[row.tab_index].tab_key : std::string();
+                CrimsonCustomInputEvent ev{};
+                ev.kind = CRIMSON_INPUT_MOUSE_DOWN;
+                ev.action = CRIMSON_NAV_ACTIVATE;
+                ev.mouse_x = mouse.x;
+                ev.mouse_y = mouse.y;
+                ev.mouse_button = 0;
+                ModRegistry::Instance().DispatchCustomRowInput(row.mod_id, tabKey, row.item.key, ev);
+                return true;
+            }
+
             if (row.kind == RowKind::ReorderItem) {
                 if (PointInRect(mouse.x, mouse.y, row.upArrowBounds)) {
                     AdjustRowValue(row, -1);
@@ -1690,6 +1712,17 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     if (m_model.animLastHoveredRow != curHover) {
         m_model.animLastHoveredRow = curHover;
         m_model.hoverAnimStartTick = nowTick;
+    }
+    if (curHover != SIZE_MAX && curHover < m_model.rows.size() && m_model.rows[curHover].kind == RowKind::CustomRow && virtualMouse.moved) {
+        // 鼠标在自绘行上方移动：实时向模组分发坐标与移动事件
+        // Mouse moved over custom row: dispatch coordinates and move event to the mod in real time
+        const auto& crRow = m_model.rows[curHover];
+        const std::string tabKey = (crRow.tab_index < m_model.tabs.size()) ? m_model.tabs[crRow.tab_index].tab_key : std::string();
+        CrimsonCustomInputEvent ev{};
+        ev.kind = CRIMSON_INPUT_MOUSE_MOVE;
+        ev.mouse_x = virtualMouse.x;
+        ev.mouse_y = virtualMouse.y;
+        ModRegistry::Instance().DispatchCustomRowInput(crRow.mod_id, tabKey, crRow.item.key, ev);
     }
     const float hoverAlpha = (curHover != SIZE_MAX && m_model.hoverAnimStartTick > 0)
         ? std::clamp(static_cast<float>(nowTick - m_model.hoverAnimStartTick) / 150.0f, 0.0f, 1.0f)

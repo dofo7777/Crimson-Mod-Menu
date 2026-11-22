@@ -54,14 +54,9 @@ bool IsModifierVk(UINT vk) {
            vk == VK_LWIN || vk == VK_RWIN;
 }
 
-// 序列化绑定为可读字符串（Pad:code 或 Key:mods+code）
-// Serialize a binding to a readable string (Pad:code or Key:mods+code)
-std::string SerializeBinding(const crimson::Binding& b) {
-    if (b.gamepad) {
-        return "Pad:" + std::to_string(b.code);
-    }
-    return "Key:" + std::to_string(b.modifiers) + "+" + std::to_string(b.code);
-}
+// 引入公共绑定序列化函数
+// Import public binding serialization function
+using crimson::SerializeBinding;
 
 // ===== 游戏 EXE IAT 输入屏蔽（只改写主模块自身导入槽） =====
 // ===== Game EXE IAT input suppression (patch only the main module's own import slots) =====

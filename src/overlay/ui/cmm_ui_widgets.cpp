@@ -459,7 +459,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         return;
     }
 
-    // 只读长文本说明块（无背景、无边框，采用与详情正文一致的字号与排版规范）
+    // 只读长文本说明块（无背景、无边框，采用与详情正文一致的字号与排版规范）不要修改，也不能改成游戏风格
     // Read-only long-text description block (no background, no border, using typography matching description body)
     if (row.kind == RowKind::LongText) {
         std::wstring combined = Utf8ToWide(row.title_utf8);
@@ -788,29 +788,85 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             break;
         }
 
-        case RowKind::Button:
-        case RowKind::EmptyRow: {
-            // [GameHTML] settingsview.html:186 #SettingControlNameWrap -> font-text-sub-white (#f6f0f0) 按钮标签字体
-            // [GameHTML] settingsview.html:186 #SettingControlNameWrap -> font-text-sub-white (#f6f0f0) — button label uses sub-white font
-            if (row.kind == RowKind::Button) {
-                const std::wstring bl = Utf8ToWide(FormatItemValueText(row.item));
-                const D2D1_RECT_F tr = D2D1::RectF(row.controlBounds.left + 30.0f, row.bounds.top,
-                                                   row.controlBounds.right - 56.0f, row.bounds.bottom);
-                ctx.theme->DrawTextShadowed(ctx.dc, bl, ctx.theme->FormatValue(), tr,
-                                            row.item.read_only ? ctx.theme->Disabled() : ctx.theme->White());
+        case RowKind::Button: {
+            // [GameHTML] settingsview.html:179-192 <component name="SettingButton" css="setting-button-item-wrap">
+            // [GameHTML] settingsview.html:179-192 <component name="SettingButton" css="setting-button-item-wrap">
+            // [GameHTML] selection.thtml:7-25 <component name="CommonButtonWithText">
+            // [GameHTML] selection.thtml:7-25 <component name="CommonButtonWithText">
+            // [GameCSS] selection.css:1 #ButtonBackBg { background-image: textureid(cd_inventory_button_bg_00); background-color: #252423; background-blend-mode: multiply; }
+            // [GameCSS] selection.css:1 #ButtonBackBg { background-image: textureid(cd_inventory_button_bg_00); background-color: #252423; background-blend-mode: multiply; }
+            // [GameCSS] settingsview.css:59-64 .setting-button-item-wrap, .setting-button-widget
+            // [GameCSS] settingsview.css:59-64 .setting-button-item-wrap, .setting-button-widget
+            const D2D1_RECT_F btnRect = row.inlineBtnBounds;
+            const bool btnHovered = PointInRect(ctx.mouseX, ctx.mouseY, btnRect) || PointInRect(ctx.mouseX, ctx.mouseY, row.bounds);
+            const bool btnHighlighted = (focused || btnHovered) && !row.item.read_only;
+
+            // 绘制按钮深色底板
+            // Draw button dark backplate
+            ID2D1SolidColorBrush* bgBrush = ctx.theme->BrushByColor(D2D1::ColorF(0x25 / 255.0f, 0x24 / 255.0f, 0x23 / 255.0f, row.item.read_only ? 0.45f : 0.88f));
+            if (bgBrush) {
+                ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), bgBrush);
             }
+
+            // 绘制游戏原生按钮材质：cd_inventory_button_bg_00
+            // Draw native game button texture: cd_inventory_button_bg_00
+            OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::ItemSlot_InventoryButtonBg00, btnRect, row.item.read_only ? 0.40f : 0.90f);
+
+            // 悬停/聚焦态微光与斜纹洗边
+            // Hover / focus glow and diagonal pattern wash
+            if (btnHighlighted) {
+                // [GameCSS] itemlist.css:40 .list-item-hover-bg: diagonal_01_alpha × #eed6a6
+                // [GameCSS] itemlist.css:40 .list-item-hover-bg: diagonal_01_alpha × #eed6a6
+                OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, btnRect, 30.0f, 30.0f, 0.20f);
+                ID2D1SolidColorBrush* goldWash = ctx.theme->BrushByColor(D2D1::ColorF(0xee / 255.0f, 0xd6 / 255.0f, 0xa6 / 255.0f, 0.18f));
+                if (goldWash) {
+                    ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), goldWash);
+                }
+            }
+
+            // 绘制边框：聚焦金框(#f9d598)、悬停暖框(#cba872)或默认深金框(#4a4338)
+            // Draw border: focus gold frame (#f9d598), hover warm frame (#cba872) or default dark frame (#4a4338)
+            if (row.item.read_only) {
+                if (ctx.theme->Disabled()) {
+                    ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), ctx.theme->Disabled(), 1.0f);
+                }
+            } else if (focused && ctx.theme->Gold()) {
+                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), ctx.theme->Gold(), 1.8f);
+            } else if (btnHovered && ctx.theme->GoldSoft()) {
+                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), ctx.theme->GoldSoft(), 1.2f);
+            } else {
+                ID2D1SolidColorBrush* defBorder = ctx.theme->BrushByColor(D2D1::ColorF(0x4a / 255.0f, 0x43 / 255.0f, 0x38 / 255.0f, 0.90f));
+                if (defBorder) {
+                    ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(btnRect, 3.0f, 3.0f), defBorder, 1.0f);
+                }
+            }
+
+            // 绘制按钮文本（居中，带阴影）
+            // Draw button text (centered, with shadow)
+            const std::wstring bl = Utf8ToWide(FormatItemValueText(row.item));
+            const float rightPad = (focused && !row.item.read_only) ? 36.0f : 12.0f;
+            const D2D1_RECT_F textRect = D2D1::RectF(btnRect.left + 12.0f, btnRect.top, btnRect.right - rightPad, btnRect.bottom);
+            ID2D1Brush* textBrush = row.item.read_only
+                ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
+                : (btnHighlighted ? static_cast<ID2D1Brush*>(ctx.theme->Gold()) : static_cast<ID2D1Brush*>(ctx.theme->White()));
+            ctx.theme->DrawTextShadowed(ctx.dc, bl, ctx.theme->FormatValue(), textRect, textBrush);
+
+            // 聚焦时在按钮右侧绘制原生按键提示图标（键盘 F / 手柄 X）
+            // When focused, draw native key prompt icon on the right side of the button (keyboard F / gamepad X)
             if (focused && !row.item.read_only) {
-                // 对齐游戏 SettingViewUiCommonX2：键盘 F / 手柄 X
-                // Aligned with the game's SettingViewUiCommonX2: keyboard F / gamepad X
                 const bool pad = (ctx.device == InputDevice::Gamepad);
                 const KeyIconRect kr = pad ? PadIconRectForBit(14) : KeyIconRectForVK('F');
                 if (kr.valid) {
-                    const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
+                    const float cy = (btnRect.top + btnRect.bottom) * 0.5f;
                     DrawKeyIconFitted(ctx.dc, pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01,
                                       D2D1::RectF(kr.x, kr.y, kr.x + kr.w, kr.y + kr.h),
-                                      row.controlBounds.right - 52.0f, cy, 28.0f, 0.95f, nullptr);
+                                      btnRect.right - 26.0f, cy, 24.0f, 0.95f, nullptr);
                 }
             }
+            break;
+        }
+
+        case RowKind::EmptyRow: {
             break;
         }
 
@@ -1175,8 +1231,8 @@ void RenderCustomPage(const RenderContext& ctx) {
     ModRegistry::Instance().RenderCustomPage(crCtx);
 }
 
-// 渲染保存询问模态弹窗（模仿游戏原生模态对话框：全屏暗色遮罩、金边框底板与保存/不保存/取消三选按钮）
-// Renders the save-prompt modal (imitating game native modal dialog: dimmed backdrop, gold border panel and Save/Discard/Cancel buttons)
+// 渲染保存询问模态弹窗（对齐游戏原生模态框：全屏噪点暗化遮罩、主任务卡片纹理面板、金边框与原生按键材质）
+// Renders the save-prompt modal (aligned with native game modal: full-screen noise dimmed backdrop, main quest card texture panel, gold frame & native button textures)
 void RenderSavePromptModal(const RenderContext& ctx) {
     if (!ctx.model->savePrompt.active) return;
     const auto& vp = ctx.viewport;
@@ -1185,47 +1241,104 @@ void RenderSavePromptModal(const RenderContext& ctx) {
     const float fullRight = vp.viewW + vp.originX / vp.scale;
     const float fullBottom = vp.viewH + vp.originY / vp.scale;
 
-    // [GameCSS] cdcommon.css:28 .npc-menu-modal-dimmed { background-color: #192021; opacity: 0.85; }
-    // [GameCSS] cdcommon.css:28 .npc-menu-modal-dimmed { background-color: #192021; opacity: 0.85; }
-    ID2D1SolidColorBrush* dimBrush = ctx.theme->BrushByColor(D2D1::ColorF(0x19 / 255.0f, 0x20 / 255.0f, 0x21 / 255.0f, 0.85f));
+    // [GameCSS] cdcommon.css:28 .npc-menu-modal-dimmed: opacity: 0.9, background-color: #192021, background-image: textureid(cd_common_pattern_noise_01), repeat, multiply
+    // [GameCSS] cdcommon.css:28 .npc-menu-modal-dimmed: opacity: 0.9, background-color: #192021, background-image: textureid(cd_common_pattern_noise_01), repeat, multiply
+    ID2D1SolidColorBrush* dimBrush = ctx.theme->BrushByColor(D2D1::ColorF(0x19 / 255.0f, 0x20 / 255.0f, 0x21 / 255.0f, 0.92f));
     if (dimBrush) {
         ctx.dc->FillRectangle(D2D1::RectF(fullLeft, fullTop, fullRight, fullBottom), dimBrush);
     }
+    // [GameCSS] settingsview.css: 主菜单暗角遮罩
+    // [GameCSS] settingsview.css: main menu vignette overlay
+    OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::Dimmed_MainMenu,
+                                        D2D1::RectF(fullLeft, fullTop, fullRight, fullBottom), 0.75f);
+    // [GameCSS] cdcommon.css:28 噪点平铺层
+    // [GameCSS] cdcommon.css:28 noise pattern tiling layer
+    OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Pattern_Noise01,
+                                       D2D1::RectF(fullLeft, fullTop, fullRight, fullBottom), 256.0f, 256.0f, 0.08f);
 
     const D2D1_RECT_F& pb = ctx.model->savePrompt.panelBounds;
-    // 弹窗底板
-    // Modal dialog panel base
-    OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, pb, 1.0f);
 
-    // 金色细边框与顶部光晕线
-    // Gold hairline border and top glow line
-    if (ctx.theme->Gold()) {
-        ctx.dc->DrawRectangle(D2D1::RectF(pb.left + 0.5f, pb.top + 0.5f, pb.right - 0.5f, pb.bottom - 0.5f),
-                              ctx.theme->Gold(), 1.5f);
+    // 绘制弹窗深色底板
+    // Draw dialog panel dark backplate
+    ID2D1SolidColorBrush* panelBg = ctx.theme->BrushByColor(D2D1::ColorF(0x19 / 255.0f, 0x18 / 255.0f, 0x17 / 255.0f, 0.97f));
+    if (panelBg) {
+        ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(pb, 4.0f, 4.0f), panelBg);
     }
-    ctx.theme->DrawHorizontalFadeLine(ctx.dc, pb.left + 20.0f, pb.top + 50.0f, pb.right - pb.left - 40.0f, 2.0f,
-                                      D2D1::ColorF(0.97f, 0.83f, 0.59f, 0.7f));
 
-    // 标题与提示文案
-    // Title and message text
+    // [GameCSS] itemlist.css cd_slot_bg_main_quest_list_00 游戏主任务卡片/模态大面板底纹
+    // [GameCSS] itemlist.css cd_slot_bg_main_quest_list_00 game main quest card / modal large panel background texture
+    OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::ItemSlot_MainQuestListCard, pb, 0.88f);
+
+    // [GameCSS] settingsview.css:24 #TitleLineHor02 顶部金色渐隐分割线
+    // [GameCSS] settingsview.css:24 #TitleLineHor02 top gold fade divider line
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, pb.left + 24.0f, pb.top + 60.0f, pb.right - pb.left - 48.0f, 2.0f,
+                                      D2D1::ColorF(0.97f, 0.83f, 0.59f, 0.75f));
+
+    // 金色外框与内衬双线
+    // Gold outer frame and inner double lines
+    if (ctx.theme->Gold()) {
+        ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(pb, 4.0f, 4.0f), ctx.theme->Gold(), 1.6f);
+    }
+    ID2D1SolidColorBrush* innerBorder = ctx.theme->BrushByColor(D2D1::ColorF(0x45 / 255.0f, 0x3c / 255.0f, 0x30 / 255.0f, 0.75f));
+    if (innerBorder) {
+        const D2D1_RECT_F innerPb = D2D1::RectF(pb.left + 4.0f, pb.top + 4.0f, pb.right - 4.0f, pb.bottom - 4.0f);
+        ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(innerPb, 2.0f, 2.0f), innerBorder, 1.0f);
+    }
+
+    // 绘制四角金色装饰直角线（各长 14px）
+    // Draw gold ornamental corner brackets on all 4 corners (14px each)
+    if (ctx.theme->Gold()) {
+        const float cLen = 14.0f;
+        // 左上
+        // Top-left
+        ctx.dc->DrawLine(D2D1::Point2F(pb.left + 2.0f, pb.top + 2.0f), D2D1::Point2F(pb.left + 2.0f + cLen, pb.top + 2.0f), ctx.theme->Gold(), 2.2f);
+        ctx.dc->DrawLine(D2D1::Point2F(pb.left + 2.0f, pb.top + 2.0f), D2D1::Point2F(pb.left + 2.0f, pb.top + 2.0f + cLen), ctx.theme->Gold(), 2.2f);
+        // 右上
+        // Top-right
+        ctx.dc->DrawLine(D2D1::Point2F(pb.right - 2.0f, pb.top + 2.0f), D2D1::Point2F(pb.right - 2.0f - cLen, pb.top + 2.0f), ctx.theme->Gold(), 2.2f);
+        ctx.dc->DrawLine(D2D1::Point2F(pb.right - 2.0f, pb.top + 2.0f), D2D1::Point2F(pb.right - 2.0f, pb.top + 2.0f + cLen), ctx.theme->Gold(), 2.2f);
+        // 左下
+        // Bottom-left
+        ctx.dc->DrawLine(D2D1::Point2F(pb.left + 2.0f, pb.bottom - 2.0f), D2D1::Point2F(pb.left + 2.0f + cLen, pb.bottom - 2.0f), ctx.theme->Gold(), 2.2f);
+        ctx.dc->DrawLine(D2D1::Point2F(pb.left + 2.0f, pb.bottom - 2.0f), D2D1::Point2F(pb.left + 2.0f, pb.bottom - 2.0f - cLen), ctx.theme->Gold(), 2.2f);
+        // 右下
+        // Bottom-right
+        ctx.dc->DrawLine(D2D1::Point2F(pb.right - 2.0f, pb.bottom - 2.0f), D2D1::Point2F(pb.right - 2.0f - cLen, pb.bottom - 2.0f), ctx.theme->Gold(), 2.2f);
+        ctx.dc->DrawLine(D2D1::Point2F(pb.right - 2.0f, pb.bottom - 2.0f), D2D1::Point2F(pb.right - 2.0f, pb.bottom - 2.0f - cLen), ctx.theme->Gold(), 2.2f);
+    }
+
+    // 绘制标题与装饰小菱形图标
+    // Draw title and ornamental diamond icon
+    if (ctx.theme->Gold()) {
+        const float dX = pb.left + 36.0f;
+        const float dY = pb.top + 36.0f;
+        const float dS = 5.0f;
+        ctx.dc->DrawLine(D2D1::Point2F(dX, dY - dS), D2D1::Point2F(dX + dS, dY), ctx.theme->Gold(), 1.5f);
+        ctx.dc->DrawLine(D2D1::Point2F(dX + dS, dY), D2D1::Point2F(dX, dY + dS), ctx.theme->Gold(), 1.5f);
+        ctx.dc->DrawLine(D2D1::Point2F(dX, dY + dS), D2D1::Point2F(dX - dS, dY), ctx.theme->Gold(), 1.5f);
+        ctx.dc->DrawLine(D2D1::Point2F(dX - dS, dY), D2D1::Point2F(dX, dY - dS), ctx.theme->Gold(), 1.5f);
+    }
+
     const std::wstring title = Utf8ToWide(I18nManager::Instance().GetText("cmm_prompt_unsaved_title", "Unsaved Changes"));
     const std::wstring msg = Utf8ToWide(I18nManager::Instance().GetText("cmm_prompt_unsaved_body",
         "You have unsaved changes. Do you want to save them before leaving?"));
 
     ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatSection(),
-                                D2D1::RectF(pb.left + 24.0f, pb.top + 16.0f, pb.right - 24.0f, pb.top + 48.0f),
+                                D2D1::RectF(pb.left + 50.0f, pb.top + 18.0f, pb.right - 36.0f, pb.top + 54.0f),
                                 ctx.theme->Yellow());
     ctx.theme->DrawTextShadowed(ctx.dc, msg, ctx.theme->FormatDescBody(),
-                                D2D1::RectF(pb.left + 24.0f, pb.top + 62.0f, pb.right - 24.0f, pb.top + 106.0f),
+                                D2D1::RectF(pb.left + 36.0f, pb.top + 76.0f, pb.right - 36.0f, pb.top + 130.0f),
                                 ctx.theme->White());
 
-    // 绘制三个操作按钮：[0] 保存, [1] 不保存, [2] 取消
-    // Draw the three action buttons: [0] Save, [1] Discard, [2] Cancel
+    // 绘制三个游戏原生风格操作按钮：[0] 保存, [1] 不保存, [2] 取消
+    // Draw the three game-styled action buttons: [0] Save, [1] Discard, [2] Cancel
     const std::wstring btnLabels[3] = {
         Utf8ToWide(I18nManager::Instance().GetText("cmm_key_save", "Save")),
         Utf8ToWide(I18nManager::Instance().GetText("cmm_prompt_discard", "Discard")),
         Utf8ToWide(I18nManager::Instance().GetText("cmm_prompt_cancel", "Cancel"))
     };
+
+    const bool pad = (ctx.device == InputDevice::Gamepad);
 
     for (int i = 0; i < 3; ++i) {
         const D2D1_RECT_F& bb = ctx.model->savePrompt.buttonBounds[i];
@@ -1233,18 +1346,63 @@ void RenderSavePromptModal(const RenderContext& ctx) {
         const bool hovered = PointInRect(ctx.mouseX, ctx.mouseY, bb);
         const bool highlighted = selected || hovered;
 
-        // [GameCSS] selection.css:1 #ButtonBackBg 按钮底纹
-        // [GameCSS] selection.css:1 #ButtonBackBg button background wash
-        OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, bb, highlighted ? 0.95f : 0.65f);
-        if (highlighted && ctx.theme->Gold()) {
-            ctx.dc->DrawRectangle(D2D1::RectF(bb.left + 0.5f, bb.top + 0.5f, bb.right - 0.5f, bb.bottom - 0.5f),
-                                  ctx.theme->Gold(), 1.5f);
-        } else if (ctx.theme->WhiteSoft()) {
-            ctx.dc->DrawRectangle(D2D1::RectF(bb.left + 0.5f, bb.top + 0.5f, bb.right - 0.5f, bb.bottom - 0.5f),
-                                  ctx.theme->WhiteSoft(), 1.0f);
+        // 按钮深色底面
+        // Button dark backplate
+        ID2D1SolidColorBrush* bbg = ctx.theme->BrushByColor(D2D1::ColorF(0x25 / 255.0f, 0x24 / 255.0f, 0x23 / 255.0f, 0.90f));
+        if (bbg) {
+            ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(bb, 3.0f, 3.0f), bbg);
         }
-        ctx.theme->DrawTextShadowed(ctx.dc, btnLabels[i], ctx.theme->FormatItem(), bb,
+
+        // [GameHTML] settingsview.html:180 #SettingButtonWrap component="Selection.CommonButtonWithText"
+        // [GameCSS] selection.css:1 #ButtonBackBg 使用 cd_inventory_button_bg_00 游戏原生按钮材质
+        // [GameCSS] selection.css:1 #ButtonBackBg uses cd_inventory_button_bg_00 native game button texture
+        OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::ItemSlot_InventoryButtonBg00, bb, highlighted ? 0.96f : 0.80f);
+
+        // 悬停/选中高亮：斜纹平铺 wash 与暖金 wash
+        // Hover / selected highlight: diagonal pattern wash and warm-gold wash
+        if (highlighted) {
+            OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, bb, 30.0f, 30.0f, 0.22f);
+            ID2D1SolidColorBrush* gw = ctx.theme->BrushByColor(D2D1::ColorF(0xee / 255.0f, 0xd6 / 255.0f, 0xa6 / 255.0f, 0.20f));
+            if (gw) {
+                ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(bb, 3.0f, 3.0f), gw);
+            }
+            if (ctx.theme->Gold()) {
+                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(bb, 3.0f, 3.0f), ctx.theme->Gold(), 1.8f);
+            }
+        } else {
+            ID2D1SolidColorBrush* normBorder = ctx.theme->BrushByColor(D2D1::ColorF(0x54 / 255.0f, 0x4c / 255.0f, 0x3d / 255.0f, 0.90f));
+            if (normBorder) {
+                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(bb, 3.0f, 3.0f), normBorder, 1.0f);
+            }
+        }
+
+        // 按钮文本（居中，带阴影）
+        // Button text (centered, with shadow)
+        const float textRight = (highlighted ? bb.right - 34.0f : bb.right - 8.0f);
+        const D2D1_RECT_F textRect = D2D1::RectF(bb.left + 10.0f, bb.top, textRight, bb.bottom);
+        ctx.theme->DrawTextShadowed(ctx.dc, btnLabels[i], ctx.theme->FormatItem(), textRect,
                                     highlighted ? ctx.theme->Gold() : ctx.theme->White());
+
+        // 选中时在按钮右侧绘制原生按键提示图标（保存: Enter/A, 丢弃: D/X, 取消: Esc/B）
+        // When highlighted, draw native key prompt icon on the right (Save: Enter/A, Discard: D/X, Cancel: Esc/B)
+        if (highlighted) {
+            KeyIconRect kr{};
+            if (pad) {
+                if (i == 0) kr = PadIconRectForBit(12);      // A
+                else if (i == 1) kr = PadIconRectForBit(14); // X
+                else kr = PadIconRectForBit(13);             // B
+            } else {
+                if (i == 0) kr = KeyIconRectForVK(VK_RETURN);
+                else if (i == 1) kr = KeyIconRectForVK('D');
+                else kr = KeyIconRectForVK(VK_ESCAPE);
+            }
+            if (kr.valid) {
+                const float cy = (bb.top + bb.bottom) * 0.5f;
+                DrawKeyIconFitted(ctx.dc, pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01,
+                                  D2D1::RectF(kr.x, kr.y, kr.x + kr.w, kr.y + kr.h),
+                                  bb.right - 24.0f, cy, 24.0f, 0.95f, nullptr);
+            }
+        }
     }
 }
 
