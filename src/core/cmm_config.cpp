@@ -394,6 +394,12 @@ HostConfig HostConfigStore::Load() {
         if (doc.TryGet("Input", "GamepadToggle", &val)) {
             loaded.gamepad_toggle = SanitizeKeyBinding(val, true, "Pad:288");
         }
+        if (doc.TryGet("Input", "ForceGamepadUI", &val)) {
+            loaded.force_gamepad_ui = ParseBoolValue(val, false);
+        }
+        if (doc.TryGet("Input", "VirtualGamepadOverlay", &val)) {
+            loaded.virtual_gamepad_overlay = ParseBoolValue(val, false);
+        }
         if (doc.TryGet("General", "AutoSave", &val)) {
             loaded.auto_save = ParseBoolValue(val, false);
         }
@@ -437,6 +443,20 @@ void HostConfigStore::UpdateGamepadToggle(const std::string& binding_str) {
 void HostConfigStore::UpdateAutoSave(bool enabled) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg.auto_save = enabled;
+}
+
+// 更新强制手柄 UI 开关
+// Update the force gamepad UI flag
+void HostConfigStore::UpdateForceGamepadUi(bool enabled) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.force_gamepad_ui = enabled;
+}
+
+// 更新虚拟手柄测试面板开关
+// Update the virtual gamepad overlay flag
+void HostConfigStore::UpdateVirtualGamepadOverlay(bool enabled) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.virtual_gamepad_overlay = enabled;
 }
 
 // 配置重置为默认值
@@ -506,11 +526,13 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
         doc.Parse(reinterpret_cast<const char*>(cmm_generated::kDefaultConfig));
     }
 
-    // 只更新宿主自己管理的 4 个键，文件中其余内容保持原样
-    // Only the 4 host-owned keys are updated; everything else in the file is left untouched
+    // 只更新宿主自己管理的键，文件中其余内容保持原样
+    // Only the host-owned keys are updated; everything else in the file is left untouched
     doc.Set("Localization", "Language", cfg.language_override);
     doc.Set("Input", "ToggleKey", cfg.toggle_key);
     doc.Set("Input", "GamepadToggle", cfg.gamepad_toggle);
+    doc.Set("Input", "ForceGamepadUI", cfg.force_gamepad_ui ? "true" : "false");
+    doc.Set("Input", "VirtualGamepadOverlay", cfg.virtual_gamepad_overlay ? "true" : "false");
     doc.Set("General", "AutoSave", cfg.auto_save ? "true" : "false");
 
     const std::string content = doc.Serialize();

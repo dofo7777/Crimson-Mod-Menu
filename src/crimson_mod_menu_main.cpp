@@ -211,6 +211,72 @@ const LangText kSelfSecPersistence[] = {
     { "pol", "Konfiguracja i zapis" }, { "tur", "Yapılandırma ve Kaydetme" }, { "ara", "التكوين والحفظ" }
 };
 
+// "测试与辅助" 区块标题的多语言表
+// Localized titles of the "Testing & Accessibility" section
+const LangText kSelfSecTesting[] = {
+    { "eng", "Testing & Accessibility" }, { "zho-cn", "测试与辅助" }, { "zho-tw", "測試與輔助" },
+    { "kor", "테스트 및 접근성" }, { "jpn", "テストと補助" }, { "ger", "Tests & Barrierefreiheit" },
+    { "fre", "Tests et accessibilité" }, { "spa-es", "Pruebas y accesibilidad" }, { "spa-mx", "Pruebas y accesibilidad" },
+    { "por-br", "Testes e acessibilidade" }, { "rus", "Тестирование и доступность" }, { "ita", "Test e accessibilità" },
+    { "pol", "Testy i dostępność" }, { "tur", "Test ve Erişilebilirlik" }, { "ara", "الاختبار وإمكانية الوصول" }
+};
+
+// "强制显示手柄界面" 设置项标题与描述的多语言表
+// Localized title and description of the "Force Gamepad UI" setting item
+const LangText kSelfForcePadTitle[] = {
+    { "eng", "Force Gamepad UI" }, { "zho-cn", "强制显示手柄界面" }, { "zho-tw", "強制顯示手把介面" },
+    { "kor", "게임패드 UI 강제 표시" }, { "jpn", "コントローラーUIを強制表示" }, { "ger", "Gamepad-UI erzwingen" },
+    { "fre", "Forcer l'interface manette" }, { "spa-es", "Forzar interfaz de mando" }, { "spa-mx", "Forzar interfaz de control" },
+    { "por-br", "Forçar interface de controle" }, { "rus", "Принудительный UI геймпада" }, { "ita", "Forza UI gamepad" },
+    { "pol", "Wymuś interfejs pada" }, { "tur", "Oyun Kolu Arayüzünü Zorla" }, { "ara", "فرض واجهة ذراع التحكم" }
+};
+
+const LangText kSelfForcePadDesc[] = {
+    { "eng", "Forces the menu to display gamepad button prompts, tab triggers, and the on-screen virtual keyboard even when using keyboard and mouse." },
+    { "zho-cn", "即使当前使用键鼠操作，也强制菜单显示手柄按键图标、页签扳机提示，并在编辑文本时自动弹出手柄虚拟键盘。" },
+    { "zho-tw", "即使目前使用鍵鼠操作，也強制選單顯示手把按鍵圖示、分頁扳機提示，並在編輯文字時自動彈出手把虛擬鍵盤。" },
+    { "kor", "키보드/마우스 사용 중에도 메뉴에 게임패드 버튼 안내, 탭 트리거 및 가상 키보드를 강제로 표시합니다." },
+    { "jpn", "キーボード・マウス使用時でもコントローラーのボタン表示やタブ切替ガイド、仮想キーボードを強制表示します。" },
+    { "ger", "Erzwingt Gamepad-Tastenhinweise, Tab-Trigger und die virtuelle Tastatur auch bei Verwendung von Tastatur und Maus." },
+    { "fre", "Force l'affichage des icônes manette, des gâchettes d'onglets et du clavier virtuel même au clavier/souris." },
+    { "spa-es", "Fuerza los iconos de mando, gatillos de pestañas y teclado virtual incluso con teclado y ratón." },
+    { "spa-mx", "Fuerza los íconos de control, gatillos de pestañas y teclado virtual incluso con teclado y ratón." },
+    { "por-br", "Força a exibição de ícones de controle, gatilhos de abas e teclado virtual mesmo usando teclado e mouse." },
+    { "rus", "Принудительно отображает значки геймпада, триггеры вкладок и виртуальную клавиатуру даже при использовании клавиатуры и мыши." },
+    { "ita", "Forza la visualizzazione delle icone gamepad, dei grilletti scheda e della tastiera virtuale anche con tastiera e mouse." },
+    { "pol", "Wymusza wyświetlanie ikon pada, spustów zakładek i klawiatury ekranowej nawet przy użyciu klawiatury i myszy." },
+    { "tur", "Klavye ve fare kullanırken bile oyun kolu simgelerini, sekme tetiklerini ve sanal klavyeyi zorla gösterir." },
+    { "ara", "يفرض عرض أيقونات ذراع التحكم ولوحة المفاتيح الافتراضية حتى عند استخدام لوحة المفاتيح والفأرة." }
+};
+
+// "虚拟手柄测试面板" 设置项标题与描述的多语言表
+// Localized title and description of the "Virtual Gamepad Test Panel" setting item
+const LangText kSelfVirtualPadTitle[] = {
+    { "eng", "Virtual Gamepad Test Panel" }, { "zho-cn", "虚拟手柄测试面板" }, { "zho-tw", "虛擬手把測試面板" },
+    { "kor", "가상 게임패드 테스트 패널" }, { "jpn", "仮想コントローラーテストパネル" }, { "ger", "Virtuelles Gamepad-Testfeld" },
+    { "fre", "Panneau de test manette virtuelle" }, { "spa-es", "Panel de prueba de mando virtual" }, { "spa-mx", "Panel de prueba de control virtual" },
+    { "por-br", "Painel de teste de controle virtual" }, { "rus", "Тестовая панель виртуального геймпада" }, { "ita", "Pannello test gamepad virtuale" },
+    { "pol", "Panel testowy wirtualnego pada" }, { "tur", "Sanal Oyun Kolu Test Paneli" }, { "ara", "لوحة اختبار ذراع التحكم الافتراضية" }
+};
+
+const LangText kSelfVirtualPadDesc[] = {
+    { "eng", "Shows a clickable on-screen gamepad overlay while the menu is open so you can simulate D-pad, A/B/X/Y, LT/RT, and Start inputs with the mouse." },
+    { "zho-cn", "在菜单打开时显示一个可点击的虚拟手柄测试叠加层，方便直接用鼠标模拟十字键、A/B/X/Y、LT/RT 与 Start 按键来测试手柄交互。" },
+    { "zho-tw", "在選單開啟時顯示一個可點擊的虛擬手把測試疊加層，方便直接用滑鼠模擬十字鍵、A/B/X/Y、LT/RT 與 Start 按鍵來測試手把互動。" },
+    { "kor", "메뉴가 열려 있을 때 클릭 가능한 가상 게임패드 오버레이를 표시하여 마우스로 패드 입력을 테스트할 수 있습니다." },
+    { "jpn", "メニュー表示中にクリック可能な仮想コントローラーを重ね表示し、マウスでコントローラー操作をテストできます。" },
+    { "ger", "Zeigt bei geöffnetem Menü ein anklickbares virtuelles Gamepad-Overlay zum Testen von Steuerkreuz, A/B/X/Y, LT/RT und Start per Maus." },
+    { "fre", "Affiche une manette virtuelle cliquable lorsque le menu est ouvert pour simuler les boutons à la souris." },
+    { "spa-es", "Muestra una superposición de mando virtual clicable mientras el menú está abierto para simular entradas con el ratón." },
+    { "spa-mx", "Muestra una superposición de control virtual clicable mientras el menú está abierto para simular entradas con el ratón." },
+    { "por-br", "Exibe um controle virtual clicável enquanto o menu está aberto para simular entradas de controle com o mouse." },
+    { "rus", "Показывает кликабельный оверлей виртуального геймпада при открытом меню для тестирования управления мышью." },
+    { "ita", "Mostra un gamepad virtuale cliccabile quando il menu è aperto per simulare gli input del controller con il mouse." },
+    { "pol", "Wyświetla klikalną nakładkę wirtualnego pada przy otwartym menu, umożliwiając testowanie sterowania myszą." },
+    { "tur", "Menü açıkken fareyle oyun kolu girişlerini simüle etmek için tıklanabilir sanal oyun kolu paneli gösterir." },
+    { "ara", "يعرض طبقة ذراع تحكم افتراضية قابلة للنقر أثناء فتح القائمة لمحاكاة أزرار التحكم بالفأرة." }
+};
+
 // "开源许可" 区块标题的多语言表
 // Localized titles of the "Open Source Licenses" section
 const LangText kSelfSecLicenses[] = {
@@ -445,7 +511,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         static thread_local CrimsonModSettingItem s_loc_items[1];
         static thread_local CrimsonModSettingItem s_input_items[2];
         static thread_local CrimsonModSettingItem s_persist_items[1];
-        static thread_local CrimsonModSection s_sections[3];
+        static thread_local CrimsonModSettingItem s_test_items[2];
+        static thread_local CrimsonModSection s_sections[4];
 
         const auto& langs = cmm::I18nManager::GetSupportedLanguages();
         // 下拉框第 0 项为“自动（系统 / 游戏）”
@@ -504,8 +571,24 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             PickByLang(lang_code, kSelfAutoSaveDesc, std::size(kSelfAutoSaveDesc), kSelfAutoSaveDesc[0].text));
         s_persist_items[0].current_value = crimson::Value(cfg.auto_save);
 
-        // 组装 General 页的三个区块：本地化 / 快捷键 / 持久化
-        // Assemble the three General-page sections: localization / hotkeys / persistence
+        // 强制手柄 UI 开关（General.ForceGamepadUI）与虚拟手柄测试面板开关（General.VirtualGamepadOverlay）
+        // Force gamepad UI toggle (General.ForceGamepadUI) and virtual gamepad test overlay toggle (General.VirtualGamepadOverlay)
+        s_test_items[0] = crimson::Toggle(
+            "General.ForceGamepadUI",
+            PickByLang(lang_code, kSelfForcePadTitle, std::size(kSelfForcePadTitle), "Force Gamepad UI"),
+            false,
+            PickByLang(lang_code, kSelfForcePadDesc, std::size(kSelfForcePadDesc), kSelfForcePadDesc[0].text));
+        s_test_items[0].current_value = crimson::Value(cfg.force_gamepad_ui);
+
+        s_test_items[1] = crimson::Toggle(
+            "General.VirtualGamepadOverlay",
+            PickByLang(lang_code, kSelfVirtualPadTitle, std::size(kSelfVirtualPadTitle), "Virtual Gamepad Test Panel"),
+            false,
+            PickByLang(lang_code, kSelfVirtualPadDesc, std::size(kSelfVirtualPadDesc), kSelfVirtualPadDesc[0].text));
+        s_test_items[1].current_value = crimson::Value(cfg.virtual_gamepad_overlay);
+
+        // 组装 General 页的四个区块：本地化 / 快捷键 / 持久化 / 测试与辅助
+        // Assemble the four General-page sections: localization / hotkeys / persistence / testing & accessibility
         s_sections[0] = {
             "sec_self_localization",
             PickByLang(lang_code, kSelfSecLocalization, std::size(kSelfSecLocalization), "Language & Localization"),
@@ -524,9 +607,15 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             s_persist_items,
             1
         };
+        s_sections[3] = {
+            "sec_self_testing",
+            PickByLang(lang_code, kSelfSecTesting, std::size(kSelfSecTesting), "Testing & Accessibility"),
+            s_test_items,
+            2
+        };
 
         out_content->sections = s_sections;
-        out_content->section_count = 3;
+        out_content->section_count = 4;
         return 1;
     }
 
@@ -541,7 +630,9 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
                 lang_code,
                 kSelfOverlayEmptyDesc, std::size(kSelfOverlayEmptyDesc),
                 "No mod screen overlay layers are currently registered.");
-            s_empty_item = crimson::LongText("Overlays.Empty", "Overlays", emptyMsg);
+            // 标题留空以避免与上方分组标题重复（且避免硬编码英文）
+            // Leave item title empty to avoid duplicating the section header above (and avoid hardcoded English)
+            s_empty_item = crimson::LongText("Overlays.Empty", "", emptyMsg);
             s_overlay_section = {
                 "sec_self_overlays",
                 PickByLang(lang_code, kSelfSecOverlays, std::size(kSelfSecOverlays), "Screen Overlay Management"),
@@ -630,24 +721,24 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             labels.config_file, cfgPath.empty() ? "CrimsonModMenu.ini" : cfgPath,
             labels.session_log, logPath.empty() ? "-" : logPath);
 
-        // 分区 1：模组信息
-        // Section 1: Mod information
+        // 分区 1：模组信息（顶部页签已显示“关于”，分组标题留空避免重复，直接展示模组名称与信息正文）
+        // Section 1: Mod information (the active tab already says "About", so omit the redundant section header)
         s_about_items[0] = crimson::LongText(
             "About.Info",
             PickByLang(lang_code, kSelfModName, std::size(kSelfModName), "Crimson Mod Menu"),
             s_about_body.c_str());
         s_about_sections[0] = {
             "sec_self_about",
-            PickByLang(lang_code, kSelfTabAbout, std::size(kSelfTabAbout), "About"),
+            "",
             &s_about_items[0],
             1
         };
 
-        // 分区 2：开源许可（编译期嵌入字节数组，对齐 CrimsonRoute 机制）
-        // Section 2: Open source licenses (compile-time embedded byte array, aligned with CrimsonRoute)
+        // 分区 2：开源许可（保留分组标题，正文项标题留空避免连续显示两行“开源许可”）
+        // Section 2: Open source licenses (keep section header; leave item title empty to avoid duplicate heading)
         s_about_items[1] = crimson::LongText(
             "About.Licenses",
-            PickByLang(lang_code, kSelfSecLicenses, std::size(kSelfSecLicenses), "Open Source Licenses"),
+            "",
             reinterpret_cast<const char*>(cmm_generated::kLicenses));
         s_about_sections[1] = {
             "sec_self_license",
@@ -690,6 +781,14 @@ void SelfOnSettingChanged(const char*, const char* key, const CrimsonSettingValu
     // Auto-save toggle changed: persist it to the config
     } else if (std::strcmp(key, "General.AutoSave") == 0 && val->type == CRIMSON_VALUE_BOOL) {
         cmm::HostConfigStore::Instance().UpdateAutoSave(val->bool_val != 0);
+    // 强制手柄界面开关变化：写回配置
+    // Force gamepad UI toggle changed: persist it to the config
+    } else if (std::strcmp(key, "General.ForceGamepadUI") == 0 && val->type == CRIMSON_VALUE_BOOL) {
+        cmm::HostConfigStore::Instance().UpdateForceGamepadUi(val->bool_val != 0);
+    // 虚拟手柄测试面板开关变化：写回配置
+    // Virtual gamepad test panel toggle changed: persist it to the config
+    } else if (std::strcmp(key, "General.VirtualGamepadOverlay") == 0 && val->type == CRIMSON_VALUE_BOOL) {
+        cmm::HostConfigStore::Instance().UpdateVirtualGamepadOverlay(val->bool_val != 0);
     // 叠加层开关与排序：原生排序控件组响应
     // Overlay toggle and order: native reorder control group response
     } else if (std::strncmp(key, "Overlay.Layer:", 14) == 0 && val->type == CRIMSON_VALUE_BOOL) {

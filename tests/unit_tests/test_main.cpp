@@ -942,9 +942,9 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.GetCurrentTabIndex() == 1);
 
-    // Backspace 返回模组列表页
-    // Backspace returns to the mod list page
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_BACK, 0);
+    // Esc 返回模组列表页（不再使用 Backspace 返回）
+    // Esc returns to the mod list page (Backspace is no longer used to go back)
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == false);
 
@@ -1288,6 +1288,132 @@ int TestSavePromptModalHotkeysAndEscBack() {
     return 0;
 }
 
+// 验证手柄虚拟键盘：手柄模式激活文本/数值项自动弹起虚拟键盘，支持方向键选键、输入、Shift 大小写、退格与确认写回
+// Verifies the gamepad virtual keyboard: auto-opens on text/number activation in gamepad mode, supports grid nav, input, Shift, backspace and commit
+int TestGamepadVirtualKeyboard() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    auto& registry = cmm::ModRegistry::Instance();
+    registry.Clear();
+
+    struct VkTestState {
+        std::string textVal = "ab";
+        int numVal = 5;
+    };
+    static VkTestState s_vkState;
+    s_vkState = {};
+
+    CrimsonModRegistration reg{};
+    reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.mod_id = "test_vk_mod";
+    reg.fallback_name = "Test VK Mod";
+    reg.get_tabs = [](const char*, CrimsonModTabList* out, void*) -> int {
+        static CrimsonModTabDescriptor tabs[1] = { { "tab_vk", "VK" } };
+        out->tabs = tabs;
+        out->tab_count = 1;
+        return 1;
+    };
+    reg.get_tab_content = [](const char*, const char*, CrimsonModTabContent* out, void*) -> int {
+        static CrimsonModSettingItem items[2];
+        static CrimsonModSection secs[1];
+        items[0] = crimson::Text("VK.Name", "Name", "ab", 64, "Name field");
+        items[0].current_value = crimson::Value(s_vkState.textVal.c_str());
+        items[1] = crimson::Number("VK.Count", "Count", 5, 0, 999, 1, "%d", "Count field");
+        items[1].current_value = crimson::Value(s_vkState.numVal);
+        secs[0] = { "sec_vk", "VK Section", items, 2 };
+        out->sections = secs;
+        out->section_count = 1;
+        return 1;
+    };
+    reg.on_setting_changed = [](const char*, const char* key, const CrimsonSettingValue* val, void*) {
+        if (std::strcmp(key, "VK.Name") == 0 && val->type == CRIMSON_VALUE_STRING && val->str_val) {
+            s_vkState.textVal = val->str_val;
+        } else if (std::strcmp(key, "VK.Count") == 0 && val->type == CRIMSON_VALUE_INT) {
+            s_vkState.numVal = val->int_val;
+        }
+    };
+    CMM_EXPECT(registry.RegisterMod(&reg));
+
+    ID2D1Factory* d2dFactory = nullptr;
+    IDWriteFactory* dwriteFactory = nullptr;
+    CMM_EXPECT(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr, reinterpret_cast<void**>(&d2dFactory))));
+    CMM_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwriteFactory))));
+
+    HDC memDc = CreateCompatibleDC(nullptr);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = 1920;
+    bmi.bmiHeader.biHeight = -1200;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ prev = SelectObject(memDc, dib);
+
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    ID2D1DCRenderTarget* dcRt = nullptr;
+    CMM_EXPECT(SUCCEEDED(d2dFactory->CreateDCRenderTarget(&props, &dcRt)));
+    RECT rc{0, 0, 1920, 1200};
+    CMM_EXPECT(SUCCEEDED(dcRt->BindDC(memDc, &rc)));
+
+    cmm::ui::UiController ctrl;
+    CMM_EXPECT(ctrl.Initialize(dcRt, dwriteFactory, nullptr));
+    ctrl.NotifyOpened();
+
+    auto renderOnce = [&]() -> bool {
+        dcRt->BeginDraw();
+        const bool keep = ctrl.RenderFrame(dcRt, 1920.0f, 1200.0f, "zho-cn");
+        dcRt->EndDraw();
+        return keep;
+    };
+
+    auto& input = cmm::OverlayInput::Instance();
+    input.Reset();
+    // 切换为手柄模式，进入模组详情并激活文本项 VK.Name
+    // Switch to gamepad mode, enter mod detail, and activate text item VK.Name
+    input.SetActiveDevice(cmm::InputDevice::Gamepad);
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
+    input.SetActiveDevice(cmm::InputDevice::Gamepad);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(ctrl.IsInDetail() == true);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
+    input.SetActiveDevice(cmm::InputDevice::Gamepad);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(input.IsTextEditing() == true);
+
+    // 虚拟键盘默认选中 (0,0)='1'；先输入 '1'，再按 Shift(Y) + 向下移到 (1,0)='Q' 输入 'Q'，再按 Tab/Start 提交
+    // Virtual keyboard defaults to (0,0)='1'; type '1', press Shift(Y) + Down to (1,0)='Q', type 'Q', then commit via Start/Tab
+    input.SetTextEditing(false, false); // 临时走常规键码向动作队列注入 Nav/Activate/Save（模拟手柄动作）
+    // Temporarily push Nav/Activate/Save actions (simulating gamepad actions while editing)
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0); // Activate -> '1'
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'R', 0);       // ResetDefault(Y) -> Shift ON
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_DOWN, 0);   // NavDown -> row 1 ('Q')
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0); // Activate -> 'Q'
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_TAB, 0);    // SaveSettings(Start) -> Commit
+    input.SetActiveDevice(cmm::InputDevice::Gamepad);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(s_vkState.textVal == "ab1Q");
+
+    ctrl.Release();
+    registry.Clear();
+    cmm::OverlayAssets::Instance().ReleaseResources();
+    cmm::FontLoader::Instance().Shutdown();
+    dcRt->Release();
+    dwriteFactory->Release();
+    d2dFactory->Release();
+    SelectObject(memDc, prev);
+    DeleteObject(dib);
+    DeleteDC(memDc);
+    CoUninitialize();
+    std::printf("[PASS] TestGamepadVirtualKeyboard\n");
+    return 0;
+}
+
 } // namespace 匿名命名空间结束
 // end of anonymous namespace
 
@@ -1305,6 +1431,7 @@ int main() {
     if (TestOverlayAtlasResourceLoading() != 0) return 1;
     if (TestOverlayTwoLevelNavigationAndMouseHitTest() != 0) return 1;
     if (TestSavePromptModalHotkeysAndEscBack() != 0) return 1;
+    if (TestGamepadVirtualKeyboard() != 0) return 1;
     if (TestReproGameFontRenderFrame() != 0) return 1;
     // 退出前主动停止全局单例，避免进程退出时静态析构产生悬空 COM 释放
     // Stop global singletons before exit to avoid dangling COM releases during static destruction

@@ -195,6 +195,11 @@ void UiController::CancelTextEdit() {
     m_model.imeComposition.clear();
     m_model.imeCursorPos = -1;
     m_model.imeActive = false;
+    m_model.virtualKeyboard.active = false;
+    m_model.virtualKeyboard.shiftOn = false;
+    m_model.virtualKeyboard.selectedRow = 0;
+    m_model.virtualKeyboard.selectedCol = 0;
+    m_model.virtualKeyboard.keys.clear();
     OverlayInput::Instance().SetTextEditing(false, false);
 }
 
@@ -269,9 +274,391 @@ void UiController::MoveCaretVertical(int lineDelta, bool extendSelection) {
     if (!extendSelection) m_model.editingSelAnchor = m_model.editingCaret;
 }
 
-// 处理文本编辑状态下的输入：点击输入框外则提交并退出，点击内部则光标移到末尾
-// Handle input while text editing: clicking outside the box commits and exits, clicking inside moves the caret to the end
-void UiController::ProcessTextEditInput(const MouseState& mouse) {
+// 构建手柄虚拟键盘按键网格与几何布局：根据数值 / Hex 颜色 / 普通文本模式自动切换紧凑布局
+// Build the gamepad virtual keyboard key grid and geometry: auto-switches compact layout for numeric / hex color / plain text modes
+void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
+    auto& vk = m_model.virtualKeyboard;
+    vk.keys.clear();
+    if (!vk.active || !m_model.isEditingText) {
+        vk.panelBounds = {0, 0, 0, 0};
+        vk.previewBounds = {0, 0, 0, 0};
+        vk.rowCount = 0;
+        return;
+    }
+
+    const std::wstring lblShift   = Utf8ToWide(I18nManager::Instance().GetText("cmm_vk_shift", "Shift"));
+    const std::wstring lblSpace   = Utf8ToWide(I18nManager::Instance().GetText("cmm_vk_space", "Space"));
+    const std::wstring lblBksp    = Utf8ToWide(I18nManager::Instance().GetText("cmm_vk_backspace", "Backspace"));
+    const std::wstring lblClear   = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_clear", "Clear"));
+    const std::wstring lblNewline = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_newline", "Newline"));
+    const std::wstring lblConfirm = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_confirm", "Confirm"));
+    const std::wstring lblCancel  = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_cancel", "Cancel"));
+
+    auto addCharRow = [&](int rowIdx, const char* const* chars, int count) {
+        for (int c = 0; c < count; ++c) {
+            VirtualKeyCell cell{};
+            cell.kind = VirtualKeyKind::Char;
+            cell.insertText = chars[c];
+            cell.label = Utf8ToWide(cell.insertText);
+            cell.row = rowIdx;
+            cell.col = c;
+            cell.colSpan = 1;
+            vk.keys.push_back(std::move(cell));
+        }
+    };
+    auto addActionKey = [&](int rowIdx, int colIdx, int span, VirtualKeyKind kind, const std::wstring& label) {
+        VirtualKeyCell cell{};
+        cell.kind = kind;
+        cell.label = label;
+        cell.row = rowIdx;
+        cell.col = colIdx;
+        cell.colSpan = span;
+        vk.keys.push_back(std::move(cell));
+    };
+
+    int cols = 10;
+    int rows = 5;
+    if (m_model.editingNumeric) {
+        // 数值模式：4x4 精简小键盘
+        // Numeric mode: compact 4x4 numpad
+        cols = 4;
+        rows = 4;
+        static constexpr const char* kR0[] = { "7", "8", "9" };
+        static constexpr const char* kR1[] = { "4", "5", "6", "-" };
+        static constexpr const char* kR2[] = { "1", "2", "3", "." };
+        addCharRow(0, kR0, 3);
+        addActionKey(0, 3, 1, VirtualKeyKind::Backspace, lblBksp);
+        addCharRow(1, kR1, 4);
+        addCharRow(2, kR2, 4);
+        static constexpr const char* kZero[] = { "0" };
+        addCharRow(3, kZero, 1);
+        addActionKey(3, 1, 1, VirtualKeyKind::Clear, lblClear);
+        addActionKey(3, 2, 1, VirtualKeyKind::Cancel, lblCancel);
+        addActionKey(3, 3, 1, VirtualKeyKind::Confirm, lblConfirm);
+    } else if (m_model.editingIsHexColor) {
+        // Hex 颜色模式：5x4 十六进制小键盘
+        // Hex color mode: compact 5x4 hex keypad
+        cols = 5;
+        rows = 4;
+        static constexpr const char* kR0[] = { "0", "1", "2", "3", "A" };
+        static constexpr const char* kR1[] = { "4", "5", "6", "7", "B" };
+        static constexpr const char* kR2[] = { "8", "9", "C", "D", "E" };
+        static constexpr const char* kR3[] = { "F", "#" };
+        addCharRow(0, kR0, 5);
+        addCharRow(1, kR1, 5);
+        addCharRow(2, kR2, 5);
+        addCharRow(3, kR3, 2);
+        addActionKey(3, 2, 1, VirtualKeyKind::Backspace, lblBksp);
+        addActionKey(3, 3, 1, VirtualKeyKind::Clear, lblClear);
+        addActionKey(3, 4, 1, VirtualKeyKind::Confirm, lblConfirm);
+    } else {
+        // 标准 QWERTY 文本模式：10x5 紧凑键盘（支持 Shift 切换大小写与符号）
+        // Standard QWERTY text mode: compact 10x5 keyboard (Shift toggles case and punctuation)
+        cols = 10;
+        rows = 5;
+        static constexpr const char* kDigits[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" };
+        static constexpr const char* kLow1[]   = { "q", "w", "e", "r", "t", "y", "u", "i", "o", "p" };
+        static constexpr const char* kUp1[]    = { "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P" };
+        static constexpr const char* kLow2[]   = { "a", "s", "d", "f", "g", "h", "j", "k", "l", "-" };
+        static constexpr const char* kUp2[]    = { "A", "S", "D", "F", "G", "H", "J", "K", "L", "_" };
+        static constexpr const char* kLow3[]   = { "z", "x", "c", "v", "b", "n", "m", ".", ",", "/" };
+        static constexpr const char* kUp3[]    = { "Z", "X", "C", "V", "B", "N", "M", ":", ";", "?" };
+        addCharRow(0, kDigits, 10);
+        addCharRow(1, vk.shiftOn ? kUp1 : kLow1, 10);
+        addCharRow(2, vk.shiftOn ? kUp2 : kLow2, 10);
+        addCharRow(3, vk.shiftOn ? kUp3 : kLow3, 10);
+        addActionKey(4, 0, 2, VirtualKeyKind::Shift, lblShift);
+        addActionKey(4, 2, 3, VirtualKeyKind::Space, lblSpace);
+        addActionKey(4, 5, 2, VirtualKeyKind::Backspace, lblBksp);
+        addActionKey(4, 7, 1, m_model.editingMultiline ? VirtualKeyKind::Newline : VirtualKeyKind::Clear,
+                     m_model.editingMultiline ? lblNewline : lblClear);
+        addActionKey(4, 8, 2, VirtualKeyKind::Confirm, lblConfirm);
+    }
+
+    vk.rowCount = rows;
+    vk.selectedRow = std::clamp(vk.selectedRow, 0, std::max(0, rows - 1));
+    // 统计选中行的按键数并夹紧 selectedCol
+    // Count keys on the selected row and clamp selectedCol
+    int rowKeyCount = 0;
+    for (const auto& k : vk.keys) {
+        if (k.row == vk.selectedRow) ++rowKeyCount;
+    }
+    vk.selectedCol = std::clamp(vk.selectedCol, 0, std::max(0, rowKeyCount - 1));
+
+    // 计算居中贴底面板与每个按键单元格矩形
+    // Compute centered bottom-anchored panel and per-key cell rects
+    const float keyW = (cols <= 5) ? 104.0f : 74.0f;
+    const float keyH = 48.0f;
+    const float gap = 8.0f;
+    const float padX = 24.0f;
+    const float padTop = 74.0f;
+    const float padBot = 20.0f;
+    const float gridW = static_cast<float>(cols) * keyW + static_cast<float>(cols - 1) * gap;
+    const float gridH = static_cast<float>(rows) * keyH + static_cast<float>(rows - 1) * gap;
+    const float panelW = gridW + padX * 2.0f;
+    const float panelH = padTop + gridH + padBot;
+    const float panelLeft = std::floor((vp.viewW - panelW) * 0.5f);
+    const float panelBottom = std::floor(vp.KeyguideY() - 18.0f);
+    const float panelTop = panelBottom - panelH;
+    vk.panelBounds = D2D1::RectF(panelLeft, panelTop, panelLeft + panelW, panelBottom);
+    vk.previewBounds = D2D1::RectF(panelLeft + padX, panelTop + 16.0f, panelLeft + panelW - padX, panelTop + 58.0f);
+
+    const float gridLeft = panelLeft + padX;
+    const float gridTop = panelTop + padTop;
+    for (auto& k : vk.keys) {
+        const float x0 = gridLeft + static_cast<float>(k.col) * (keyW + gap);
+        const float w = static_cast<float>(k.colSpan) * keyW + static_cast<float>(k.colSpan - 1) * gap;
+        const float y0 = gridTop + static_cast<float>(k.row) * (keyH + gap);
+        k.bounds = D2D1::RectF(x0, y0, x0 + w, y0 + keyH);
+    }
+}
+
+// 激活虚拟键盘中的单个按键：输入字符或执行 Shift / 空格 / 退格 / 换行 / 清空 / 确认 / 取消
+// Activate a single key on the virtual keyboard: insert char or execute Shift / Space / Backspace / Newline / Clear / Confirm / Cancel
+void UiController::ActivateVirtualKey(const VirtualKeyCell& cell, std::size_t maxLen) {
+    switch (cell.kind) {
+        case VirtualKeyKind::Char:
+            InsertTextAtCaret(cell.insertText, maxLen);
+            break;
+        case VirtualKeyKind::Shift:
+            m_model.virtualKeyboard.shiftOn = !m_model.virtualKeyboard.shiftOn;
+            break;
+        case VirtualKeyKind::Space:
+            InsertTextAtCaret(" ", maxLen);
+            break;
+        case VirtualKeyKind::Backspace:
+            if (m_model.editingCaret != m_model.editingSelAnchor) {
+                DeleteSelectedText();
+            } else if (m_model.editingCaret > 0) {
+                const std::size_t prev = PrevUtf8Boundary(m_model.editingBuffer, m_model.editingCaret);
+                m_model.editingBuffer.erase(prev, m_model.editingCaret - prev);
+                m_model.editingCaret = prev;
+                m_model.editingSelAnchor = prev;
+            }
+            break;
+        case VirtualKeyKind::Clear:
+            m_model.editingBuffer.clear();
+            m_model.editingCaret = 0;
+            m_model.editingSelAnchor = 0;
+            break;
+        case VirtualKeyKind::Newline:
+            if (!m_model.editingIsHexColor && !m_model.editingNumeric) {
+                m_model.editingMultiline = true;
+                InsertTextAtCaret("\n", std::max<std::size_t>(maxLen, 512u));
+            }
+            break;
+        case VirtualKeyKind::Confirm:
+            CommitTextEdit();
+            break;
+        case VirtualKeyKind::Cancel:
+            CancelTextEdit();
+            break;
+    }
+}
+
+// 构建可点击的虚拟手柄测试面板几何布局（锚定在右下角按键提示栏上方）
+// Build the clickable virtual gamepad test panel layout (anchored above the bottom-right keyguide bar)
+void UiController::BuildVirtualGamepadLayout(const ViewportMetrics& vp) {
+    auto& gp = m_model.virtualGamepad;
+    gp.buttons.clear();
+    gp.active = HostConfigStore::Instance().GetSnapshot().virtual_gamepad_overlay;
+    if (!gp.active) {
+        gp.panelBounds = {0, 0, 0, 0};
+        return;
+    }
+
+    const float panelW = 316.0f;
+    const float panelH = 224.0f;
+    const float right = vp.viewW - 44.0f;
+    const float bottom = vp.KeyguideY() - 18.0f;
+    const float left = right - panelW;
+    const float top = bottom - panelH;
+    gp.panelBounds = D2D1::RectF(left, top, right, bottom);
+
+    auto addBtn = [&](VirtualPadButtonId id, unsigned bit, float x, float y, float w, float h) {
+        gp.buttons.push_back({ id, bit, D2D1::RectF(x, y, x + w, y + h) });
+    };
+
+    // 顶部肩键与 Start：LT / Start / RT
+    // Top triggers and Start: LT / Start / RT
+    addBtn(VirtualPadButtonId::LT,    16, left + 16.0f,  top + 14.0f, 64.0f, 38.0f);
+    addBtn(VirtualPadButtonId::Start,  4, left + 126.0f, top + 14.0f, 64.0f, 38.0f);
+    addBtn(VirtualPadButtonId::RT,    17, right - 80.0f, top + 14.0f, 64.0f, 38.0f);
+
+    // 左半十字键（↑ ↓ ← →）
+    // Left D-pad (Up / Down / Left / Right)
+    const float dCx = left + 74.0f;
+    const float dCy = top + 136.0f;
+    constexpr float kBtnS = 44.0f;
+    addBtn(VirtualPadButtonId::Up,    0, dCx - kBtnS * 0.5f, dCy - kBtnS * 1.5f, kBtnS, kBtnS);
+    addBtn(VirtualPadButtonId::Down,  1, dCx - kBtnS * 0.5f, dCy + kBtnS * 0.5f, kBtnS, kBtnS);
+    addBtn(VirtualPadButtonId::Left,  2, dCx - kBtnS * 1.5f, dCy - kBtnS * 0.5f, kBtnS, kBtnS);
+    addBtn(VirtualPadButtonId::Right, 3, dCx + kBtnS * 0.5f, dCy - kBtnS * 0.5f, kBtnS, kBtnS);
+
+    // 右半功能键（Y 上 / X 左 / B 右 / A 下）
+    // Right face buttons (Y top / X left / B right / A bottom)
+    const float fCx = right - 74.0f;
+    const float fCy = top + 136.0f;
+    addBtn(VirtualPadButtonId::Y, 15, fCx - kBtnS * 0.5f, fCy - kBtnS * 1.5f, kBtnS, kBtnS);
+    addBtn(VirtualPadButtonId::A, 12, fCx - kBtnS * 0.5f, fCy + kBtnS * 0.5f, kBtnS, kBtnS);
+    addBtn(VirtualPadButtonId::X, 14, fCx - kBtnS * 1.5f, fCy - kBtnS * 0.5f, kBtnS, kBtnS);
+    addBtn(VirtualPadButtonId::B, 13, fCx + kBtnS * 0.5f, fCy - kBtnS * 0.5f, kBtnS, kBtnS);
+}
+
+// 处理虚拟手柄测试面板的鼠标点击：把点击翻译为与真实手柄一致的动作或编辑操作；返回 true 表示点击已被消费
+// Handle mouse clicks on the virtual gamepad test panel: translate clicks into exact gamepad actions/edits; returns true when consumed
+bool UiController::HandleVirtualGamepadClick(const MouseState& mouse, std::vector<OverlayAction>& actions) {
+    const auto& gp = m_model.virtualGamepad;
+    if (!gp.active || !mouse.valid || !PointInRect(mouse.x, mouse.y, gp.panelBounds)) {
+        return false;
+    }
+    if (!mouse.leftClicked) {
+        return false;
+    }
+    for (const auto& btn : gp.buttons) {
+        if (!PointInRect(mouse.x, mouse.y, btn.bounds)) continue;
+        if (m_model.isEditingText) {
+            switch (btn.id) {
+                case VirtualPadButtonId::Up:    actions.push_back(OverlayAction::NavUp); break;
+                case VirtualPadButtonId::Down:  actions.push_back(OverlayAction::NavDown); break;
+                case VirtualPadButtonId::Left:  actions.push_back(OverlayAction::NavLeft); break;
+                case VirtualPadButtonId::Right: actions.push_back(OverlayAction::NavRight); break;
+                case VirtualPadButtonId::A:     actions.push_back(OverlayAction::Activate); break;
+                case VirtualPadButtonId::B:     actions.push_back(OverlayAction::BackOrClose); break;
+                case VirtualPadButtonId::Y:     actions.push_back(OverlayAction::ResetDefault); break;
+                case VirtualPadButtonId::Start: actions.push_back(OverlayAction::SaveSettings); break;
+                case VirtualPadButtonId::X:
+                    if (m_model.editingCaret != m_model.editingSelAnchor) {
+                        DeleteSelectedText();
+                    } else if (m_model.editingCaret > 0) {
+                        const std::size_t prev = PrevUtf8Boundary(m_model.editingBuffer, m_model.editingCaret);
+                        m_model.editingBuffer.erase(prev, m_model.editingCaret - prev);
+                        m_model.editingCaret = prev;
+                        m_model.editingSelAnchor = prev;
+                    }
+                    break;
+                case VirtualPadButtonId::LT:
+                    m_model.editingCaret = PrevUtf8Boundary(m_model.editingBuffer, m_model.editingCaret);
+                    m_model.editingSelAnchor = m_model.editingCaret;
+                    break;
+                case VirtualPadButtonId::RT:
+                    m_model.editingCaret = NextUtf8Boundary(m_model.editingBuffer, m_model.editingCaret);
+                    m_model.editingSelAnchor = m_model.editingCaret;
+                    break;
+            }
+        } else {
+            switch (btn.id) {
+                case VirtualPadButtonId::Up:    actions.push_back(OverlayAction::NavUp); break;
+                case VirtualPadButtonId::Down:  actions.push_back(OverlayAction::NavDown); break;
+                case VirtualPadButtonId::Left:  actions.push_back(OverlayAction::NavLeft); break;
+                case VirtualPadButtonId::Right: actions.push_back(OverlayAction::NavRight); break;
+                case VirtualPadButtonId::A:
+                case VirtualPadButtonId::X:     actions.push_back(OverlayAction::Activate); break;
+                case VirtualPadButtonId::B:     actions.push_back(OverlayAction::BackOrClose); break;
+                case VirtualPadButtonId::Y:     actions.push_back(OverlayAction::ResetDefault); break;
+                case VirtualPadButtonId::LT:    actions.push_back(OverlayAction::PrevTab); break;
+                case VirtualPadButtonId::RT:    actions.push_back(OverlayAction::NextTab); break;
+                case VirtualPadButtonId::Start: actions.push_back(OverlayAction::SaveSettings); break;
+            }
+        }
+        return true;
+    }
+    return true;
+}
+
+// 处理文本编辑状态下的输入：同时兼容手柄虚拟键盘、物理键盘与鼠标交互
+// Handle input while text editing: supports gamepad virtual keyboard, physical keyboard and mouse interaction together
+void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions, const MouseState& mouse) {
+    // 编辑长度上限：优先取设置项自身的 max_length，否则多行 1024、单行 128
+    // Edit length cap: prefer the item's own max_length, else 1024 for multiline, 128 for single-line
+    const std::size_t maxLen = (m_model.editingRowIndex < m_model.rows.size() &&
+                                m_model.rows[m_model.editingRowIndex].item.max_length > 0)
+                                   ? m_model.rows[m_model.editingRowIndex].item.max_length
+                                   : (m_model.editingMultiline ? 1024u : 128u);
+
+    // 手柄驱动虚拟键盘（若在编辑态下收到手柄方向键/A键且虚拟键盘未打开，自动唤出）
+    // Gamepad drives the virtual keyboard (auto-opens if a gamepad nav/activate action arrives while editing)
+    for (OverlayAction act : actions) {
+        if (!m_model.virtualKeyboard.active &&
+            (act == OverlayAction::NavUp || act == OverlayAction::NavDown ||
+             act == OverlayAction::NavLeft || act == OverlayAction::NavRight ||
+             act == OverlayAction::Activate)) {
+            m_model.virtualKeyboard.active = true;
+            m_model.virtualKeyboard.selectedRow = 0;
+            m_model.virtualKeyboard.selectedCol = 0;
+            continue;
+        }
+        if (act == OverlayAction::BackOrClose || act == OverlayAction::ToggleOpen) {
+            CancelTextEdit();
+            return;
+        }
+        if (act == OverlayAction::SaveSettings) {
+            CommitTextEdit();
+            return;
+        }
+        if (!m_model.virtualKeyboard.active) continue;
+
+        auto& vk = m_model.virtualKeyboard;
+        auto countColsInRow = [&](int r) -> int {
+            int cnt = 0;
+            for (const auto& k : vk.keys) if (k.row == r) ++cnt;
+            return cnt;
+        };
+        switch (act) {
+            case OverlayAction::NavUp:
+                if (vk.rowCount > 0) {
+                    vk.selectedRow = (vk.selectedRow + vk.rowCount - 1) % vk.rowCount;
+                    vk.selectedCol = std::clamp(vk.selectedCol, 0, std::max(0, countColsInRow(vk.selectedRow) - 1));
+                }
+                break;
+            case OverlayAction::NavDown:
+                if (vk.rowCount > 0) {
+                    vk.selectedRow = (vk.selectedRow + 1) % vk.rowCount;
+                    vk.selectedCol = std::clamp(vk.selectedCol, 0, std::max(0, countColsInRow(vk.selectedRow) - 1));
+                }
+                break;
+            case OverlayAction::NavLeft: {
+                const int cnt = countColsInRow(vk.selectedRow);
+                if (cnt > 0) vk.selectedCol = (vk.selectedCol + cnt - 1) % cnt;
+                break;
+            }
+            case OverlayAction::NavRight: {
+                const int cnt = countColsInRow(vk.selectedRow);
+                if (cnt > 0) vk.selectedCol = (vk.selectedCol + 1) % cnt;
+                break;
+            }
+            case OverlayAction::ResetDefault:
+                // 手柄 Y 键：文本模式切换大小写并立即刷新键面，数值/Hex 模式清空输入
+                // Gamepad Y button: toggles Shift in text mode and refreshes keys immediately; clears input in numeric/hex mode
+                if (!m_model.editingNumeric && !m_model.editingIsHexColor) {
+                    vk.shiftOn = !vk.shiftOn;
+                    BuildVirtualKeyboardLayout(vp);
+                } else {
+                    m_model.editingBuffer.clear();
+                    m_model.editingCaret = 0;
+                    m_model.editingSelAnchor = 0;
+                }
+                break;
+            case OverlayAction::Activate: {
+                int idxInRow = 0;
+                for (const auto& k : vk.keys) {
+                    if (k.row != vk.selectedRow) continue;
+                    if (idxInRow == vk.selectedCol) {
+                        const bool wasShift = (k.kind == VirtualKeyKind::Shift);
+                        ActivateVirtualKey(k, maxLen);
+                        if (!m_model.isEditingText) return;
+                        if (wasShift) BuildVirtualKeyboardLayout(vp);
+                        break;
+                    }
+                    ++idxInRow;
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
     if (mouse.rightClicked) {
         // 右键直接取消文本编辑
         // Right-click cancels text editing directly
@@ -280,6 +667,19 @@ void UiController::ProcessTextEditInput(const MouseState& mouse) {
     }
     const std::wstring lblNewline = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_newline", "Newline"));
     if (mouse.leftClicked) {
+        // 若虚拟键盘处于开启态，优先命中虚拟键盘按键
+        // When the virtual keyboard is active, prioritize virtual keyboard key hits
+        if (m_model.virtualKeyboard.active) {
+            for (const auto& k : m_model.virtualKeyboard.keys) {
+                if (PointInRect(mouse.x, mouse.y, k.bounds)) {
+                    ActivateVirtualKey(k, maxLen);
+                    return;
+                }
+            }
+            if (PointInRect(mouse.x, mouse.y, m_model.virtualKeyboard.panelBounds)) {
+                return;
+            }
+        }
         // 优先响应底部按键提示栏按钮点击（换行/保存/取消/确认）
         // Prioritize bottom keyguide button clicks (Newline/Save/Cancel/Confirm)
         for (const auto& kg : m_model.keyguides) {
@@ -287,10 +687,6 @@ void UiController::ProcessTextEditInput(const MouseState& mouse) {
                               mouse.y >= kg.bounds.top - 8.0f && mouse.y <= kg.bounds.bottom + 12.0f);
             if (hit) {
                 if (kg.label == lblNewline) {
-                    const std::size_t maxLen = (m_model.editingRowIndex < m_model.rows.size() &&
-                                                m_model.rows[m_model.editingRowIndex].item.max_length > 0)
-                                                   ? m_model.rows[m_model.editingRowIndex].item.max_length
-                                                   : 1024u;
                     if (m_model.editingBuffer.size() < maxLen) {
                         m_model.editingBuffer.insert(m_model.editingCaret, "\n");
                         m_model.editingCaret += 1;
@@ -320,12 +716,6 @@ void UiController::ProcessTextEditInput(const MouseState& mouse) {
     }
 
     const auto ev = OverlayInput::Instance().ConsumeTextEditEvents();
-    // 编辑长度上限：优先取设置项自身的 max_length，否则多行 1024、单行 128
-    // Edit length cap: prefer the item's own max_length, else 1024 for multiline, 128 for single-line
-    const std::size_t maxLen = (m_model.editingRowIndex < m_model.rows.size() &&
-                                m_model.rows[m_model.editingRowIndex].item.max_length > 0)
-                                   ? m_model.rows[m_model.editingRowIndex].item.max_length
-                                   : (m_model.editingMultiline ? 1024u : 128u);
 
     for (const auto& ke : ev.keyEvents) {
         switch (ke.action) {
@@ -706,6 +1096,11 @@ void UiController::ActivateRow(DisplayRow& row) {
             m_model.editingBuffer = FormatItemValueText(row.item);
             m_model.editingCaret = m_model.editingBuffer.size();
             m_model.editingSelAnchor = m_model.editingCaret;
+            m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
+                                             HostConfigStore::Instance().GetSnapshot().force_gamepad_ui;
+            m_model.virtualKeyboard.shiftOn = false;
+            m_model.virtualKeyboard.selectedRow = 0;
+            m_model.virtualKeyboard.selectedCol = 0;
             OverlayInput::Instance().SetTextEditing(true, false);
             break;
 
@@ -727,6 +1122,11 @@ void UiController::ActivateRow(DisplayRow& row) {
             m_model.editingBuffer = row.item.current_value.str_val;
             m_model.editingCaret = m_model.editingBuffer.size();
             m_model.editingSelAnchor = m_model.editingCaret;
+            m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
+                                             HostConfigStore::Instance().GetSnapshot().force_gamepad_ui;
+            m_model.virtualKeyboard.shiftOn = false;
+            m_model.virtualKeyboard.selectedRow = 0;
+            m_model.virtualKeyboard.selectedCol = 0;
             OverlayInput::Instance().SetTextEditing(true, m_model.editingMultiline);
             break;
 
@@ -739,6 +1139,11 @@ void UiController::ActivateRow(DisplayRow& row) {
             m_model.editingBuffer = FormatItemValueText(row.item);
             m_model.editingCaret = m_model.editingBuffer.size();
             m_model.editingSelAnchor = m_model.editingCaret;
+            m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
+                                             HostConfigStore::Instance().GetSnapshot().force_gamepad_ui;
+            m_model.virtualKeyboard.shiftOn = false;
+            m_model.virtualKeyboard.selectedRow = 0;
+            m_model.virtualKeyboard.selectedCol = 0;
             OverlayInput::Instance().SetTextEditing(true, false);
             break;
 
@@ -977,6 +1382,11 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         m_model.scrollbarThumbBounds = {0, 0, 0, 0};
     }
 
+    // 手柄虚拟键盘与虚拟手柄测试面板布局
+    // Gamepad virtual keyboard and virtual gamepad test panel layouts
+    BuildVirtualKeyboardLayout(vp);
+    BuildVirtualGamepadLayout(vp);
+
     // 底部按键提示栏（锚定到视口底部 vp.KeyguideY()；支持录制热键、编辑文本与常规浏览全场景标准化按键按钮）
     // Bottom keyguide bar (anchored to vp.KeyguideY() at the viewport bottom; supports standardized buttons for capture, text edit and browsing)
     m_model.keyguides.clear();
@@ -1015,10 +1425,24 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         m_model.keyguides.push_back({ kClr.first, kClr.second, lblClear, OverlayAction::ResetDefault, {} });
         m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
     } else if (m_model.isEditingText) {
-        // 文本编辑态：显示标准化的 保存/确认、换行 与 取消 按钮
-        // Text editing state: show standardized Save/Confirm, Newline and Cancel buttons
+        // 文本编辑态：虚拟键盘激活时显示完整手柄操作提示，否则显示标准保存/换行/取消
+        // Text editing state: show full gamepad virtual-keyboard prompts when active, else standard save/newline/cancel
         const auto kBck = makeKey(VK_ESCAPE, 13);
-        if (m_model.editingMultiline) {
+        if (m_model.virtualKeyboard.active) {
+            const std::wstring lblInput = Utf8ToWide(I18nManager::Instance().GetText("cmm_vk_input", "Input"));
+            const std::wstring lblBksp  = Utf8ToWide(I18nManager::Instance().GetText("cmm_vk_backspace", "Backspace"));
+            const std::wstring lblShift = Utf8ToWide(I18nManager::Instance().GetText("cmm_vk_shift", "Shift"));
+            const auto kInp = makeKey(VK_RETURN, 12);
+            const auto kBsp = makeKey(VK_BACK, 14);
+            const auto kShf = makeKey(VK_SHIFT, 15);
+            const auto kCfm = makeKey(VK_RETURN, 4);
+            m_model.keyguides.push_back({ kInp.first, kInp.second, lblInput, OverlayAction::None, {} });
+            m_model.keyguides.push_back({ kBsp.first, kBsp.second, lblBksp, OverlayAction::None, {} });
+            m_model.keyguides.push_back({ kShf.first, kShf.second,
+                (!m_model.editingNumeric && !m_model.editingIsHexColor) ? lblShift : lblClear, OverlayAction::None, {} });
+            m_model.keyguides.push_back({ kCfm.first, kCfm.second, lblConfirm, OverlayAction::SaveSettings, {} });
+            m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
+        } else if (m_model.editingMultiline) {
             const auto kSav = makeKey(VK_RETURN, 4);
             const auto kNewLine = makeKey(VK_RETURN, 14);
             m_model.keyguides.push_back({ kNewLine.first, kNewLine.second, lblNewline, OverlayAction::Activate, {} });
@@ -1154,7 +1578,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
     }
 
     if (m_model.isEditingText) {
-        ProcessTextEditInput(mouse);
+        ProcessTextEditInput(vp, actions, mouse);
         return true;
     }
 
@@ -1636,7 +2060,8 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     }
     const ViewportMetrics vp = ComputeViewportMetrics(screenWidth, screenHeight, clientW, clientH);
 
-    const InputDevice dev = OverlayInput::Instance().GetActiveDevice();
+    const auto hostCfg = HostConfigStore::Instance().GetSnapshot();
+    const InputDevice dev = hostCfg.force_gamepad_ui ? InputDevice::Gamepad : OverlayInput::Instance().GetActiveDevice();
     MouseState mouse = OverlayInput::Instance().GetMouseStateAndClearEvents();
     // 屏幕坐标转换到虚拟坐标系，供布局命中测试使用
     // Convert screen coordinates into the virtual coordinate space used by layout hit-testing
@@ -1649,7 +2074,13 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     m_model.Rebuild(currentLanguage);
     ComputeLayout(vp, dev, currentLanguage);
 
-    const auto actions = OverlayInput::Instance().ConsumePendingActions();
+    auto actions = OverlayInput::Instance().ConsumePendingActions();
+    // 若鼠标点击落在虚拟手柄测试面板内，注入模拟手柄事件并消费本次鼠标点击避免穿透底层 UI
+    // If the mouse click hits the virtual gamepad test panel, inject simulated gamepad actions and consume the click
+    if (HandleVirtualGamepadClick(virtualMouse, actions)) {
+        virtualMouse.leftClicked = false;
+        virtualMouse.rightClicked = false;
+    }
     // ProcessInputs 返回 false 表示请求关闭菜单：仅在自动保存开启时静默保存全部模组，避免覆盖弹窗中的“不保存”选择
     // A false return from ProcessInputs requests closing the menu: only auto-save all mods when auto-save is enabled so a modal Discard is never overwritten
     if (!ProcessInputs(vp, actions, virtualMouse, currentLanguage)) {
@@ -1757,6 +2188,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     ctx.mouseX = virtualMouse.x;
     ctx.mouseY = virtualMouse.y;
     ctx.mouseValid = virtualMouse.valid;
+    ctx.forceShowCursor = hostCfg.force_gamepad_ui || hostCfg.virtual_gamepad_overlay;
     ctx.openAlpha = openAlpha;
     ctx.focusPulse = focusPulse;
     ctx.focusLineAlpha = focusLineAlpha;
@@ -1797,10 +2229,25 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         Widgets::RenderCursor(ctx);
     }
 
+    // 若手柄虚拟键盘激活，在底部按键提示栏之上绘制虚拟键盘面板
+    // If the gamepad virtual keyboard is active, render it above the main content
+    if (m_model.virtualKeyboard.active && m_model.isEditingText) {
+        Widgets::RenderVirtualKeyboard(ctx);
+        Widgets::RenderCursor(ctx);
+    }
+
     // 若保存提示弹窗激活，在最顶层绘制模态框
     // If the save prompt modal is active, render it on the topmost layer
     if (m_model.savePrompt.active) {
         Widgets::RenderSavePromptModal(ctx);
+    }
+
+    // 若虚拟手柄测试面板激活，始终绘制在最顶层（光标之下）以便随时测试弹窗与虚拟键盘
+    // If the virtual gamepad test panel is active, render it on top (below the cursor) so modals and virtual keyboard can be tested
+    if (m_model.virtualGamepad.active) {
+        Widgets::RenderVirtualGamepad(ctx);
+    }
+    if (m_model.savePrompt.active || m_model.virtualGamepad.active || (m_model.virtualKeyboard.active && m_model.isEditingText)) {
         Widgets::RenderCursor(ctx);
     }
 

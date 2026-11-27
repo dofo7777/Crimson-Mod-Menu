@@ -1365,10 +1365,172 @@ void RenderSavePromptModal(const RenderContext& ctx) {
     }
 }
 
-// 渲染鼠标光标（仅键鼠设备且鼠标位置有效时），绘制 32x32 覆盖层光标图标
-// Renders the mouse cursor (keyboard/mouse device only, when the mouse position is valid), drawing the 32x32 overlay cursor icon
+// 渲染手柄虚拟键盘：对齐游戏原生深色面板、实时输入预览框与原版金框按键网格
+// Renders the gamepad virtual keyboard: aligned with game-native dark panel, live input preview bar and native gold-framed key grid
+void RenderVirtualKeyboard(const RenderContext& ctx) {
+    const auto& vk = ctx.model->virtualKeyboard;
+    if (!vk.active || !ctx.model->isEditingText || vk.keys.empty()) return;
+
+    const D2D1_RECT_F& pb = vk.panelBounds;
+    const float panelW = pb.right - pb.left;
+
+    // [GameCSS] cdcommon.css:28 & settingsview.css:57 面板底板与游戏原生主任务卡片纹理
+    // [GameCSS] cdcommon.css:28 & settingsview.css:57 dark panel backplate with native main-quest card texture
+    ID2D1SolidColorBrush* panelBg = ctx.theme->BrushByColor(D2D1::ColorF(0x18 / 255.0f, 0x17 / 255.0f, 0x16 / 255.0f, 0.96f));
+    if (panelBg) {
+        ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(pb, 3.0f, 3.0f), panelBg);
+    }
+    OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::ItemSlot_MainQuestListCard, pb, 0.78f);
+    if (ctx.theme->GoldDim()) {
+        ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(pb, 3.0f, 3.0f), ctx.theme->GoldDim(), 1.5f);
+    }
+
+    // 1. 顶部实时输入预览栏（显示当前缓冲文本 + 橙色闪烁光标）
+    // 1. Top live input preview bar (displays current edit buffer + blinking orange caret)
+    const D2D1_RECT_F& pr = vk.previewBounds;
+    ID2D1SolidColorBrush* previewBg = ctx.theme->BrushByColor(D2D1::ColorF(0x12 / 255.0f, 0x12 / 255.0f, 0x11 / 255.0f, 0.92f));
+    if (previewBg) {
+        ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(pr, 2.0f, 2.0f), previewBg);
+    }
+    if (ctx.theme->EditBorder()) {
+        ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(pr, 2.0f, 2.0f), ctx.theme->EditBorder(), 1.0f);
+    }
+
+    const std::size_t caretByte = std::min(ctx.model->editingCaret, ctx.model->editingBuffer.size());
+    std::string previewUtf8 = ctx.model->editingBuffer;
+    // 将多行预览中的换行符替换为可见符号，避免单行预览框折行溢出
+    // Replace newlines in the single-line preview bar with a visible symbol to prevent overflow
+    for (char& ch : previewUtf8) {
+        if (ch == '\n' || ch == '\r') ch = ' ';
+    }
+    const std::wstring beforeW = Utf8ToWide(previewUtf8.substr(0, caretByte));
+    const std::wstring fullW = Utf8ToWide(previewUtf8);
+    const D2D1_RECT_F textRect = D2D1::RectF(pr.left + 12.0f, pr.top, pr.right - 12.0f, pr.bottom);
+    ctx.dc->PushAxisAlignedClip(textRect, D2D1_ANTIALIAS_MODE_ALIASED);
+    if (fullW.empty()) {
+        const std::wstring ph = Utf8ToWide(I18nManager::Instance().GetText("cmm_val_empty", "(Empty)"));
+        ctx.theme->DrawTextShadowed(ctx.dc, ph, ctx.theme->FormatValueLeft(), textRect, ctx.theme->TextDim());
+    } else {
+        ctx.theme->DrawTextShadowed(ctx.dc, fullW, ctx.theme->FormatValueLeft(), textRect, ctx.theme->White());
+    }
+    // [GameCSS] cdcommon.css:183 .builtin_text_caret: #f19408 闪烁插入光标
+    // [GameCSS] cdcommon.css:183 .builtin_text_caret: #f19408 blinking text caret
+    if ((GetTickCount64() / 450) % 2 == 0 && ctx.theme->Orange()) {
+        const float beforeWpx = ctx.theme->MeasureTextWidth(beforeW, ctx.theme->FormatValueLeft(), std::max(10.0f, textRect.right - textRect.left));
+        const float cx = std::floor(std::min(textRect.left + beforeWpx, textRect.right - 2.0f)) + 0.5f;
+        ctx.dc->DrawLine(D2D1::Point2F(cx, pr.top + 9.0f), D2D1::Point2F(cx, pr.bottom - 9.0f), ctx.theme->Orange(), 1.5f);
+    }
+    ctx.dc->PopAxisAlignedClip();
+
+    // 预览栏下方平滑渐隐分割线
+    // Smooth horizontal fade divider below the preview bar
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, pb.left + 20.0f, pr.bottom + 8.0f, panelW - 40.0f, 1.0f,
+                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.35f));
+
+    // 2. 绘制按键网格（追踪每行逻辑列序号与 selectedRow/selectedCol 匹配）
+    // 2. Draw key grid (track per-row logical column index to match selectedRow/selectedCol)
+    int curRow = -1;
+    int colIdxInRow = 0;
+    for (const auto& k : vk.keys) {
+        if (k.row != curRow) {
+            curRow = k.row;
+            colIdxInRow = 0;
+        }
+        const bool selected = (k.row == vk.selectedRow && colIdxInRow == vk.selectedCol);
+        ++colIdxInRow;
+        const bool hovered = PointInRect(ctx.mouseX, ctx.mouseY, k.bounds);
+        const bool highlighted = selected || hovered;
+        const bool isActiveShift = (k.kind == VirtualKeyKind::Shift && vk.shiftOn);
+
+        // [GameCSS] settingsview.css:63 & selection.css:1 按键深色底板与原版按钮材质
+        // [GameCSS] settingsview.css:63 & selection.css:1 dark key backplate with native button texture
+        ID2D1SolidColorBrush* kbg = ctx.theme->BrushByColor(
+            isActiveShift
+                ? D2D1::ColorF(0x3a / 255.0f, 0x33 / 255.0f, 0x26 / 255.0f, 0.94f)
+                : D2D1::ColorF(0x25 / 255.0f, 0x24 / 255.0f, 0x23 / 255.0f, 0.90f));
+        if (kbg) {
+            ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(k.bounds, 3.0f, 3.0f), kbg);
+        }
+        OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::ItemSlot_InventoryButtonBg00, k.bounds, highlighted ? 0.92f : 0.65f);
+
+        // [GameCSS] itemlist.css:4,37,40 & settingsview.css:36-39 聚焦/悬停态斜纹 + 原生金框
+        // [GameCSS] itemlist.css:4,37,40 & settingsview.css:36-39 focused/hovered diagonal wash + native gold frame
+        if (highlighted) {
+            OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, k.bounds, 0.16f);
+            ID2D1SolidColorBrush* gw = ctx.theme->BrushByColor(D2D1::ColorF(0xee / 255.0f, 0xd6 / 255.0f, 0xa6 / 255.0f, 0.16f));
+            if (gw) {
+                ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(k.bounds, 3.0f, 3.0f), gw);
+            }
+            if (ctx.theme->Gold()) {
+                const D2D1_RECT_F br = D2D1::RectF(std::floor(k.bounds.left) + 1.5f, std::floor(k.bounds.top) + 1.5f,
+                                                   std::floor(k.bounds.right) - 1.5f, std::floor(k.bounds.bottom) - 1.5f);
+                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(br, 3.0f, 3.0f), ctx.theme->Gold(), 3.0f);
+            }
+        } else if (isActiveShift && ctx.theme->GoldDim()) {
+            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(k.bounds, 3.0f, 3.0f), ctx.theme->GoldDim(), 1.5f);
+        } else {
+            ID2D1SolidColorBrush* nb = ctx.theme->BrushByColor(D2D1::ColorF(0x4a / 255.0f, 0x43 / 255.0f, 0x38 / 255.0f, 0.78f));
+            if (nb) {
+                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(k.bounds, 3.0f, 3.0f), nb, 1.0f);
+            }
+        }
+
+        ID2D1Brush* fg = (highlighted || isActiveShift)
+            ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
+            : static_cast<ID2D1Brush*>(ctx.theme->White());
+        ctx.theme->DrawTextShadowed(ctx.dc, k.label, ctx.theme->FormatValue(), k.bounds, fg);
+    }
+}
+
+// 渲染可点击的虚拟手柄测试面板：展示游戏原生手柄图标（LT/Start/RT、十字键、A/B/X/Y），方便键鼠用户直接测试手柄交互
+// Renders the clickable virtual gamepad test overlay: displays native gamepad icons (LT/Start/RT, D-pad, A/B/X/Y) for testing gamepad interaction with a mouse
+void RenderVirtualGamepad(const RenderContext& ctx) {
+    const auto& gp = ctx.model->virtualGamepad;
+    if (!gp.active || gp.buttons.empty()) return;
+
+    const D2D1_RECT_F& pb = gp.panelBounds;
+    // [GameCSS] cdcommon.css:28 & settingsview.css:57 深炭黑半透明测试面板底板与细暗金框
+    // [GameCSS] cdcommon.css:28 & settingsview.css:57 dark charcoal translucent panel backplate with subtle dark-gold border
+    ID2D1SolidColorBrush* bg = ctx.theme->BrushByColor(D2D1::ColorF(0x16 / 255.0f, 0x16 / 255.0f, 0x15 / 255.0f, 0.90f));
+    if (bg) {
+        ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(pb, 4.0f, 4.0f), bg);
+    }
+    if (ctx.theme->GoldDim()) {
+        ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(pb, 4.0f, 4.0f), ctx.theme->GoldDim(), 1.2f);
+    }
+
+    for (const auto& btn : gp.buttons) {
+        const bool hovered = PointInRect(ctx.mouseX, ctx.mouseY, btn.bounds);
+        ID2D1SolidColorBrush* bbg = ctx.theme->BrushByColor(
+            hovered
+                ? D2D1::ColorF(0x3a / 255.0f, 0x33 / 255.0f, 0x26 / 255.0f, 0.95f)
+                : D2D1::ColorF(0x25 / 255.0f, 0x24 / 255.0f, 0x23 / 255.0f, 0.88f));
+        if (bbg) {
+            ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(btn.bounds, 4.0f, 4.0f), bbg);
+        }
+        ID2D1Brush* border = hovered ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
+                                     : static_cast<ID2D1Brush*>(ctx.theme->GoldDim());
+        if (border) {
+            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(btn.bounds, 4.0f, 4.0f), border, hovered ? 2.0f : 1.0f);
+        }
+
+        const KeyIconRect kr = PadIconRectForBit(btn.padIconBit);
+        if (kr.valid) {
+            const float iconH = std::min(32.0f, (btn.bounds.bottom - btn.bounds.top) - 6.0f);
+            const float iconW = iconH * (kr.w / std::max(1.0f, kr.h));
+            const float cx = (btn.bounds.left + btn.bounds.right) * 0.5f;
+            const float cy = (btn.bounds.top + btn.bounds.bottom) * 0.5f;
+            DrawKeyIconFitted(ctx.dc, AtlasId::Keyguide00,
+                              D2D1::RectF(kr.x, kr.y, kr.x + kr.w, kr.y + kr.h),
+                              cx - iconW * 0.5f, cy, iconH, hovered ? 1.0f : 0.88f, nullptr);
+        }
+    }
+}
+
+// 渲染鼠标光标（键鼠模式或强制显示光标时且鼠标位置有效），绘制 32x32 覆盖层光标图标
+// Renders the mouse cursor (in keyboard/mouse mode or when forceShowCursor is set, with valid mouse pos), drawing the 32x32 overlay cursor icon
 void RenderCursor(const RenderContext& ctx) {
-    if (ctx.device != InputDevice::KeyboardMouse || !ctx.mouseValid) return;
+    if ((!ctx.forceShowCursor && ctx.device != InputDevice::KeyboardMouse) || !ctx.mouseValid) return;
     const SpriteInfo cur = GetSpriteInfo(SpriteId::Cursor_Default);
     OverlayAssets::Instance().DrawAtlasRegion(
         ctx.dc, cur.atlas, cur.rect,

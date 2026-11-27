@@ -27,6 +27,9 @@ struct RenderContext {
     float              mouseX = 0.0f;
     float              mouseY = 0.0f;
     bool               mouseValid = false;
+    // 是否在强制手柄 UI 或测试面板开启时仍显示鼠标光标
+    // Whether to keep showing the mouse cursor when force-gamepad UI or the test overlay is enabled
+    bool               forceShowCursor = false;
     // 打开动画透明度
     // Open-animation alpha
     float              openAlpha = 1.0f;
@@ -69,6 +72,12 @@ namespace Widgets {
     // 绘制保存提示模态框
     // Draw the save-prompt modal
     void RenderSavePromptModal(const RenderContext& ctx);
+    // 绘制手柄虚拟键盘
+    // Draw the gamepad virtual keyboard
+    void RenderVirtualKeyboard(const RenderContext& ctx);
+    // 绘制可点击的虚拟手柄测试面板
+    // Draw the clickable virtual gamepad test overlay
+    void RenderVirtualGamepad(const RenderContext& ctx);
     // 绘制鼠标光标（菜单打开时）
     // Draw the mouse cursor (while the menu is open)
     void RenderCursor(const RenderContext& ctx);

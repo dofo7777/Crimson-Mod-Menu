@@ -1498,7 +1498,7 @@ bool ModRegistry::GetVisibleItems(const std::string& mod_id, CrimsonVisibleItemI
 // Invalidate the host mod's Overlays tab cache while locked so layer list/order changes reflect immediately in UI
 void ModRegistry::InvalidateHostOverlaysTabLocked() {
     for (auto& m : m_mods) {
-        if (m.mod_id != "crimson_mod_menu") continue;
+        if (m.mod_id != "CDModMenu") continue;
         for (auto& t : m.tabs) {
             if (t.key == "Overlays") {
                 t.content_loaded = false;

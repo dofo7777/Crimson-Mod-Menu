@@ -226,6 +226,38 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
+        "cmm_vk_input",
+        {
+            "Input", "输入", "輸入", "입력", "入力",
+            "Eingeben", "Saisir", "Introducir", "Introducir", "Inserir",
+            "Ввести", "Inserisci", "Wpisz", "Gir", "إدخال"
+        }
+    },
+    {
+        "cmm_vk_backspace",
+        {
+            "Backspace", "退格", "退格", "지우기", "削除",
+            "Löschen", "Effacer", "Borrar", "Borrar", "Apagar",
+            "Удалить", "Cancella", "Usuń", "Sil", "مسح"
+        }
+    },
+    {
+        "cmm_vk_space",
+        {
+            "Space", "空格", "空白", "공백", "空白",
+            "Leer", "Espace", "Espacio", "Espacio", "Espaço",
+            "Пробел", "Spazio", "Spacja", "Boşluk", "مسافة"
+        }
+    },
+    {
+        "cmm_vk_shift",
+        {
+            "Shift", "大小写", "大小寫", "대소문자", "大文字",
+            "Umschalt", "Maj", "Mayús", "Mayús", "Maiúsc.",
+            "Регистр", "Maiusc", "Shift", "Büyük/Küçük", "حالة الأحرف"
+        }
+    },
+    {
         "cmm_keybind_listening",
         {
             "Listening...", "等待按键...", "等待按鍵...", "입력 대기 중...", "入力待機中...",

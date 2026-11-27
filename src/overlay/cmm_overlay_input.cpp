@@ -1546,14 +1546,61 @@ void OverlayInput::UpdateGamepad() {
     }
 
     if (m_textEditing.load(std::memory_order_acquire)) {
-        // 文本编辑态下手柄 B 键取消编辑
-        // While text editing, gamepad B cancels editing
-        if (pressed & XINPUT_GAMEPAD_B) {
+        // 文本编辑态下手柄驱动虚拟键盘：B 取消、A 输入、X 退格、Y 大小写/清空、Start 确认、LT/RT 移动光标、十字键/左摇杆选键
+        // In text-editing mode the gamepad drives the virtual keyboard: B cancel, A input, X backspace, Y shift/clear, Start confirm, LT/RT move caret, d-pad/left-stick navigate keys
+        if (pressed & XINPUT_GAMEPAD_B)     PushAction(OverlayAction::BackOrClose);
+        if (pressed & XINPUT_GAMEPAD_A)     PushAction(OverlayAction::Activate);
+        if (pressed & XINPUT_GAMEPAD_Y)     PushAction(OverlayAction::ResetDefault);
+        if (pressed & XINPUT_GAMEPAD_START) PushAction(OverlayAction::SaveSettings);
+        if (pressed & XINPUT_GAMEPAD_X) {
             std::lock_guard<std::mutex> lock(m_mutex);
-            m_textEvents.cancel = true;
-            m_textEvents.keyEvents.push_back({ TextKeyAction::Cancel, false });
+            ++m_textEvents.backspaceCount;
+            m_textEvents.keyEvents.push_back({ TextKeyAction::Backspace, false });
         }
+        const bool ltPressed = (state.Gamepad.bLeftTrigger > 120) && (m_prevLeftTrigger <= 120);
+        const bool rtPressed = (state.Gamepad.bRightTrigger > 120) && (m_prevRightTrigger <= 120);
+        if (ltPressed || (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER)) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_textEvents.keyEvents.push_back({ TextKeyAction::MoveLeft, false });
+        }
+        if (rtPressed || (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_textEvents.keyEvents.push_back({ TextKeyAction::MoveRight, false });
+        }
+
+        constexpr short kEditDeadzone = 12000;
+        int editDir = 0;
+        if ((buttons & XINPUT_GAMEPAD_DPAD_UP) || state.Gamepad.sThumbLY > kEditDeadzone)        editDir = 1;
+        else if ((buttons & XINPUT_GAMEPAD_DPAD_DOWN) || state.Gamepad.sThumbLY < -kEditDeadzone) editDir = 2;
+        else if ((buttons & XINPUT_GAMEPAD_DPAD_LEFT) || state.Gamepad.sThumbLX < -kEditDeadzone) editDir = 3;
+        else if ((buttons & XINPUT_GAMEPAD_DPAD_RIGHT) || state.Gamepad.sThumbLX > kEditDeadzone) editDir = 4;
+
+        if (editDir != 0) {
+            bool fire = false;
+            if (editDir != m_lastNavDir) {
+                m_lastNavDir = editDir;
+                m_navHoldStartTick = now;
+                m_lastNavRepeatTick = now;
+                fire = true;
+            } else if (now - m_navHoldStartTick >= 300 && now - m_lastNavRepeatTick >= 110) {
+                m_lastNavRepeatTick = now;
+                fire = true;
+            }
+            if (fire) {
+                if (editDir == 1) PushAction(OverlayAction::NavUp);
+                else if (editDir == 2) PushAction(OverlayAction::NavDown);
+                else if (editDir == 3) PushAction(OverlayAction::NavLeft);
+                else if (editDir == 4) PushAction(OverlayAction::NavRight);
+            }
+        } else {
+            m_lastNavDir = 0;
+            m_navHoldStartTick = 0;
+            m_lastNavRepeatTick = 0;
+        }
+
         m_prevGamepadButtons = buttons;
+        m_prevLeftTrigger = state.Gamepad.bLeftTrigger;
+        m_prevRightTrigger = state.Gamepad.bRightTrigger;
         return;
     }
 

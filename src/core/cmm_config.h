@@ -20,6 +20,10 @@ struct HostConfig {
                                                  // Default LB + View (XInput button combo)
     bool        auto_save         = false;       // 默认关闭“自动保存”：修改与保存分离，退出前弹窗询问是否保存
                                                  // Auto-save off by default: edits and saves are separated, prompt before exit
+    bool        force_gamepad_ui  = false;       // 强制使用手柄风格 UI（键鼠用户也可预览手柄图标与虚拟键盘）
+                                                 // Force gamepad-style UI (lets keyboard/mouse users preview gamepad icons and virtual keyboard)
+    bool        virtual_gamepad_overlay = false; // 显示可点击的虚拟手柄测试面板，用鼠标模拟手柄按键驱动 UI
+                                                 // Show clickable virtual gamepad test overlay to drive the UI with simulated gamepad buttons
 };
 
 // 配置仓库单例：内存快照 + 后台线程异步落盘
@@ -52,6 +56,8 @@ public:
     void UpdateToggleKey(const std::string& binding_str);
     void UpdateGamepadToggle(const std::string& binding_str);
     void UpdateAutoSave(bool enabled);
+    void UpdateForceGamepadUi(bool enabled);
+    void UpdateVirtualGamepadOverlay(bool enabled);
     // 恢复为内置默认值
     // Restore built-in default values
     void ResetDefaults();

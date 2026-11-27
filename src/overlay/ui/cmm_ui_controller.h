@@ -60,9 +60,21 @@ private:
     // Consume this frame's actions and mouse state to drive navigation/activation/text-editing interactions
     bool ProcessInputs(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions,
                        const MouseState& mouse, const std::string& langCode);
-    // 处理文本编辑框内的鼠标交互（光标定位、选区拖拽）
-    // Handle mouse interaction inside the text edit box (caret placement, selection drag)
-    void ProcessTextEditInput(const MouseState& mouse);
+    // 处理文本编辑框内的鼠标交互与手柄虚拟键盘输入
+    // Handle mouse interaction and gamepad virtual-keyboard input while editing text
+    void ProcessTextEditInput(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions, const MouseState& mouse);
+    // 构建手柄虚拟键盘按键网格与几何布局
+    // Build the gamepad virtual keyboard key grid and geometry layout
+    void BuildVirtualKeyboardLayout(const ViewportMetrics& vp);
+    // 激活虚拟键盘中的指定按键单元格
+    // Activate the given key cell on the virtual keyboard
+    void ActivateVirtualKey(const VirtualKeyCell& cell, std::size_t maxLen);
+    // 构建可点击的虚拟手柄测试面板几何布局
+    // Build the clickable virtual gamepad test panel geometry layout
+    void BuildVirtualGamepadLayout(const ViewportMetrics& vp);
+    // 处理虚拟手柄测试面板的鼠标点击，将模拟手柄事件注入当前帧动作队列或文本编辑态；返回 true 表示点击已被面板消费
+    // Handle mouse clicks on the virtual gamepad test panel, injecting simulated gamepad actions or text-edit ops; returns true when consumed
+    bool HandleVirtualGamepadClick(const MouseState& mouse, std::vector<OverlayAction>& actions);
 
     // 删除当前选区文本
     // Delete the current selection

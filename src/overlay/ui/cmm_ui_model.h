@@ -190,6 +190,76 @@ enum class SavePromptExitTarget : std::uint8_t {
     CloseMenu
 };
 
+// 虚拟键盘按键类型（普通字符或功能键）
+// Virtual keyboard key kind (character or special action key)
+enum class VirtualKeyKind : std::uint8_t {
+    Char = 0,
+    Shift,
+    Space,
+    Backspace,
+    Clear,
+    Newline,
+    Confirm,
+    Cancel
+};
+
+// 虚拟键盘单个按键单元格
+// Single key cell on the virtual keyboard
+struct VirtualKeyCell {
+    VirtualKeyKind kind = VirtualKeyKind::Char;
+    std::string    insertText;
+    std::wstring   label;
+    int            row = 0;
+    int            col = 0;
+    int            colSpan = 1;
+    D2D1_RECT_F    bounds{0, 0, 0, 0};
+};
+
+// 手柄可用虚拟键盘状态（文本 / 数值 / 十六进制颜色自动切换布局）
+// Gamepad-accessible virtual keyboard state (auto-switches layout for text / numeric / hex color)
+struct VirtualKeyboardState {
+    bool                        active = false;
+    bool                        shiftOn = false;
+    int                         selectedRow = 0;
+    int                         selectedCol = 0;
+    int                         rowCount = 0;
+    D2D1_RECT_F                 panelBounds{0, 0, 0, 0};
+    D2D1_RECT_F                 previewBounds{0, 0, 0, 0};
+    std::vector<VirtualKeyCell> keys;
+};
+
+// 虚拟手柄测试面板的模拟按钮类型
+// Simulated button kind for the virtual gamepad test panel
+enum class VirtualPadButtonId : std::uint8_t {
+    Up = 0,
+    Down,
+    Left,
+    Right,
+    A,
+    B,
+    X,
+    Y,
+    LT,
+    RT,
+    Start
+};
+
+// 虚拟手柄测试面板单个按钮
+// Single button on the virtual gamepad test panel
+struct VirtualPadButton {
+    VirtualPadButtonId id = VirtualPadButtonId::A;
+    unsigned           padIconBit = 12;
+    D2D1_RECT_F        bounds{0, 0, 0, 0};
+};
+
+// 虚拟手柄测试叠加层状态
+// Virtual gamepad test overlay state
+struct VirtualGamepadState {
+    bool                          active = false;
+    D2D1_RECT_F                   panelBounds{0, 0, 0, 0};
+    std::vector<VirtualPadButton> buttons;
+};
+
 // 保存提示模态框状态
 // Save-prompt modal state
 struct SavePromptModal {
@@ -277,6 +347,8 @@ struct UiModel {
     D2D1_RECT_F                     scrollbarTrackBounds{0, 0, 0, 0};
     D2D1_RECT_F                     scrollbarThumbBounds{0, 0, 0, 0};
     SavePromptModal                 savePrompt{};
+    VirtualKeyboardState            virtualKeyboard{};
+    VirtualGamepadState             virtualGamepad{};
     std::string                     focusedCustomRowModId;
     std::string                     focusedCustomRowTabKey;
     std::string                     focusedCustomRowItemKey;
