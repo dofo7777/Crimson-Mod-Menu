@@ -659,11 +659,10 @@ void OverlayInput::SetMenuOpen(bool open) {
     g_suppressGameInput.store(open, std::memory_order_release);
 
     if (open && !prev) {
-        // 刚打开：重置输入状态并释放光标
-        // Just opened: reset input state and free the cursor
+        // 刚打开：重置输入状态并释放光标（实际隐藏光标由窗口线程 WM_SETCURSOR 执行，避免跨线程调用 SetCursor）
+        // Just opened: reset input state and free clip rect (actual cursor hiding runs on the window thread via WM_SETCURSOR)
         Reset();
         ::ClipCursor(nullptr);
-        SetCursor(nullptr);
     } else if (!open && prev) {
         // 刚关闭：退出文本编辑与按键录制，并通知窗口线程恢复光标
         // Just closed: leave text editing and keybind capture, and tell the window thread to restore the cursor
@@ -1059,6 +1058,11 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     }
 
     if (msg == kMsgRestoreCursor) {
+        // 若菜单已被快速重新打开，则忽略延迟到达的恢复光标消息
+        // Ignore stale cursor-restore messages if the menu was already reopened
+        if (self.IsMenuOpen()) {
+            return 0;
+        }
         // 恢复菜单打开前保存的光标，并通知原 WndProc 刷新光标
         // Restore the cursor saved before the menu opened, and notify the original WndProc to refresh it
         HCURSOR restore = self.m_savedCursor ? self.m_savedCursor : LoadCursorW(nullptr, IDC_ARROW);

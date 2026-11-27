@@ -536,6 +536,7 @@ int TestFontLoaderLanguageResolution() {
 // Tests the overlay input state machine: Win32 message to OverlayAction mapping, text-edit events, keyboard/gamepad capture mutual exclusion, and mouse state
 int TestOverlayInputStateMachine() {
     auto& input = cmm::OverlayInput::Instance();
+    input.SetToggleBindings("Key:0+116", "Pad:288");
     input.Reset();
 
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, 0);

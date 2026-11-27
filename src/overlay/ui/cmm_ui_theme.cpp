@@ -136,9 +136,9 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     // [GameCSS] selection.css:23 #9e9e9e 圆点灰画刷
     // [GameCSS] selection.css:23 #9e9e9e dot gray brush
     dc->CreateSolidColorBrush(D2D1::ColorF(158.0f / 255.0f, 158.0f / 255.0f, 158.0f / 255.0f, 1.0f), &m_dotGrayBrush);
-    // [GameCSS] settingsview.css:44 #515151 禁用灰画刷
-    // [GameCSS] settingsview.css:44 #515151 disabled gray brush
-    dc->CreateSolidColorBrush(D2D1::ColorF(81.0f / 255.0f, 81.0f / 255.0f, 81.0f / 255.0f, 1.0f), &m_disabledBrush);
+    // [GameCSS] settingsview.css:44 + 实机截图禁用行文字对比度（清晰可读的柔和暗灰，不至于过暗）
+    // [GameCSS] settingsview.css:44 + live screenshot disabled-row text contrast (legible muted gray)
+    dc->CreateSolidColorBrush(D2D1::ColorF(112.0f / 255.0f, 110.0f / 255.0f, 108.0f / 255.0f, 1.0f), &m_disabledBrush);
     // [GameCSS] settingsview.css:57 #171717 (0.96 深度遮蔽底层游戏界面与暂停菜单) 背景遮罩画刷
     // [GameCSS] settingsview.css:57 #171717 (0.96 alpha deeply dims underlying game UI and pause menu) backdrop overlay brush
     dc->CreateSolidColorBrush(D2D1::ColorF(23.0f / 255.0f, 23.0f / 255.0f, 23.0f / 255.0f, 0.96f), &m_backdropBrush);
@@ -201,35 +201,42 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), &m_pureBlackBrush);
     dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_lineBrush);
 
-    // 底部暗底渐变（起点/终点在绘制时随 viewH 动态对齐，零分配）
-    // Bottom dark fade gradient (start/end re-aligned to viewH at draw time, zero allocation)
+    // [GameCSS] templatecommon.css:581 + gamecommon.css:1298 preset-horizontal-keyguide-bg：
+    // 顶部平滑 4 次方指数衰减（_linearGradientMaskFalloff: 4.0）的底部渐隐带（零逐帧分配）
+    // [GameCSS] templatecommon.css:581 + gamecommon.css:1298 preset-horizontal-keyguide-bg:
+    // Bottom fade band with 4th-power exponential falloff (_linearGradientMaskFalloff: 4.0, zero per-frame allocation)
     {
-        // 渐变断点：顶部全透明 -> 底部 0.88 暗色
-        // Gradient stops: fully transparent top -> 0.88-alpha dark bottom
-        D2D1_GRADIENT_STOP stops[2] = {
-            { 0.0f, D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.0f) },
-            { 1.0f, D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.88f) }
+        const D2D1_GRADIENT_STOP stops[5] = {
+            { 0.00f, D2D1::ColorF(20.0f / 255.0f, 21.0f / 255.0f, 22.0f / 255.0f, 0.00f) },
+            { 0.35f, D2D1::ColorF(20.0f / 255.0f, 21.0f / 255.0f, 22.0f / 255.0f, 0.05f) },
+            { 0.62f, D2D1::ColorF(20.0f / 255.0f, 21.0f / 255.0f, 22.0f / 255.0f, 0.20f) },
+            { 0.82f, D2D1::ColorF(20.0f / 255.0f, 21.0f / 255.0f, 22.0f / 255.0f, 0.50f) },
+            { 1.00f, D2D1::ColorF(20.0f / 255.0f, 21.0f / 255.0f, 22.0f / 255.0f, 0.86f) }
         };
         ID2D1GradientStopCollection* col = nullptr;
-        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &col)) && col) {
+        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 5, &col)) && col) {
             dc->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(0.0f, 145.0f)),
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(0.0f, 260.0f)),
                 col, &m_bottomFadeBrush);
             col->Release();
         }
     }
 
-    // [GameCSS] templatecommon.css:2856 .modal-message-bg 模态宽幅横带左右渐隐渐变画刷（零逐帧分配）
-    // [GameCSS] templatecommon.css:2856 .modal-message-bg modal wide-ribbon horizontal edge-fade gradient brush (zero per-frame allocation)
+    // [GameCSS] templatecommon.css:2856 .modal-message-bg + gamecommon.css:1690 preset-modal-message-bg：
+    // 6 断点平滑 S 曲线横向边缘渐隐渐变画刷（复刻 _rectangleMask_2_Falloff，零逐帧分配）
+    // [GameCSS] templatecommon.css:2856 .modal-message-bg + gamecommon.css:1690 preset-modal-message-bg:
+    // 6-stop smooth S-curve horizontal edge-fade gradient brush (matches _rectangleMask_2_Falloff, zero per-frame allocation)
     {
-        const D2D1_GRADIENT_STOP stops[4] = {
+        const D2D1_GRADIENT_STOP stops[6] = {
             { 0.00f, D2D1::ColorF(0x16 / 255.0f, 0x17 / 255.0f, 0x18 / 255.0f, 0.00f) },
-            { 0.14f, D2D1::ColorF(0x18 / 255.0f, 0x19 / 255.0f, 0x1b / 255.0f, 0.93f) },
-            { 0.86f, D2D1::ColorF(0x18 / 255.0f, 0x19 / 255.0f, 0x1b / 255.0f, 0.93f) },
+            { 0.07f, D2D1::ColorF(0x17 / 255.0f, 0x18 / 255.0f, 0x1a / 255.0f, 0.42f) },
+            { 0.16f, D2D1::ColorF(0x18 / 255.0f, 0x19 / 255.0f, 0x1b / 255.0f, 0.93f) },
+            { 0.84f, D2D1::ColorF(0x18 / 255.0f, 0x19 / 255.0f, 0x1b / 255.0f, 0.93f) },
+            { 0.93f, D2D1::ColorF(0x17 / 255.0f, 0x18 / 255.0f, 0x1a / 255.0f, 0.42f) },
             { 1.00f, D2D1::ColorF(0x16 / 255.0f, 0x17 / 255.0f, 0x18 / 255.0f, 0.00f) }
         };
         ID2D1GradientStopCollection* col = nullptr;
-        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 4, &col)) && col) {
+        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 6, &col)) && col) {
             dc->CreateLinearGradientBrush(
                 D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(1100.0f, 0.0f)),
                 col, &m_modalRibbonBrush);
@@ -256,22 +263,22 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
         }
     }
 
-    // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg：
-    // #eed6a6 从 x=1px 到 x=636.6px 向右渐隐（start-opacity: 0.5 -> end-opacity: 0.1），叠在 #3f3b36 行底上复刻实机暖金聚焦条
-    // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg: #eed6a6 fades rightward from x=1px to x=636.6px (start-opacity: 0.5 -> end-opacity: 0.1),
-    // layered over the #3f3b36 row base to reproduce the on-device warm-gold focus bar
+    // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg + 实机截图像素实测：
+    // 左侧 RGB(115,103,83) 平滑渐隐至右侧 RGB(65,59,50)，精准还原暖金聚焦行底光
+    // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg + live screenshot pixel match:
+    // Smooth warm-gold wash fading from RGB(115,103,83) on the left to RGB(65,59,50) on the right
     {
-        // 暖金聚焦遮罩断点：0.34 -> 0.08
-        // Warm-gold focus mask stops: alpha 0.34 -> 0.08
+        // 暖金聚焦遮罩断点：0.48 -> 0.16
+        // Warm-gold focus mask stops: alpha 0.48 -> 0.16
         D2D1_GRADIENT_STOP stops[2] = {
-            { 0.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.34f) },
-            { 1.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.08f) }
+            { 0.0f, D2D1::ColorF(232.0f / 255.0f, 206.0f / 255.0f, 155.0f / 255.0f, 0.48f) },
+            { 1.0f, D2D1::ColorF(232.0f / 255.0f, 206.0f / 255.0f, 155.0f / 255.0f, 0.16f) }
         };
         ID2D1GradientStopCollection* col = nullptr;
         if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &col)) && col) {
             dc->CreateLinearGradientBrush(
                 D2D1::LinearGradientBrushProperties(D2D1::Point2F(Layout::kListLeft + 1.0f, 0.0f),
-                                                    D2D1::Point2F(Layout::kListLeft + 636.625f, 0.0f)),
+                                                    D2D1::Point2F(Layout::kListLeft + 720.0f, 0.0f)),
                 col, &m_focusInkMaskBrush);
             col->Release();
         }
@@ -288,10 +295,10 @@ ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float startY, float bottomY) 
     return m_bottomFadeBrush;
 }
 
-// 按底边 Y 动态调整底部渐变画刷的起止点（145px 高的暗化带）
-// Re-align the bottom fade brush's start/end points to bottomY (a 145px-tall darkening band)
+// 按底边 Y 动态调整底部渐变画刷的起止点（260px 指数衰减暗化带）
+// Re-align the bottom fade brush's start/end points to bottomY (260px exponential darkening band)
 ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float bottomY) const noexcept {
-    return BottomFadeBrush(bottomY - 145.0f, bottomY);
+    return BottomFadeBrush(bottomY - 260.0f, bottomY);
 }
 
 // 按左右 X 动态调整模态横带左右渐隐渐变画刷（零逐帧 COM 分配）
@@ -355,7 +362,7 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
 
     // 按各文本用途设置对齐与换行：页签/值居中，标题/正文左对齐，长文本允许换行
     // Set alignment and wrapping per text role: tabs/values centered, titles/body leading, long text wraps
-    if (m_formatTab)           { m_formatTab->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); m_formatTab->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); m_formatTab->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
+    if (m_formatTab)           { m_formatTab->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); m_formatTab->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); m_formatTab->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP); }
     if (m_formatSection)       { m_formatSection->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatSection->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); }
     if (m_formatItem)          { m_formatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatItem->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); m_formatItem->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
     if (m_formatValue)         { m_formatValue->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); m_formatValue->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); m_formatValue->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
@@ -445,13 +452,23 @@ void UiTheme::DrawTextShadowed(ID2D1RenderTarget* dc, const std::wstring& text,
     dc->DrawText(text.c_str(), len, fmt, rect, fg);
 }
 
-// 带偏移阴影/描边绘制文字；shadow3 为 true 时偏移 2px，否则 1px
-// Draw text with an offset shadow/stroke; offset is 2px when shadow3 else 1px
+// [GameCSS] keyguide.css:27 text-stroke-width: 1; text-stroke-color: #00000066 + text-shadow: 2px 2px 1px #181818
+// 仅用于底部按键提示等少量标签，绘制 4 向 1px 柔和暗描边与 2px 阴影，对齐游戏 UIRenderer2 文字描边表现
+// [GameCSS] keyguide.css:27 text-stroke-width: 1; text-stroke-color: #00000066 + text-shadow: 2px 2px 1px #181818
+// Used on the handful of bottom keyguide labels: draws a crisp 4-way 1px dark stroke + drop shadow matching UIRenderer2
 void UiTheme::DrawTextStroked(ID2D1RenderTarget* dc, const std::wstring& text,
                               IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
                               ID2D1Brush* fg, bool shadow3) const {
     if (!dc || !fmt || !fg || text.empty()) return;
     const auto len = static_cast<UINT32>(text.size());
+    if (m_strokeBrush) {
+        static constexpr float kDirs[4][2] = { { -1.0f, 0.0f }, { 1.0f, 0.0f }, { 0.0f, -1.0f }, { 0.0f, 1.0f } };
+        for (const auto& d : kDirs) {
+            dc->DrawText(text.c_str(), len, fmt,
+                         D2D1::RectF(rect.left + d[0], rect.top + d[1], rect.right + d[0], rect.bottom + d[1]),
+                         m_strokeBrush);
+        }
+    }
     if (m_shadowBrush) {
         const float off = shadow3 ? 2.0f : 1.0f;
         dc->DrawText(text.c_str(), len, fmt,

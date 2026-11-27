@@ -256,7 +256,9 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
     // - Tile_Band_Diag (60px source): [GameCSS] settingsview.css:77 background-size: 60px 60px (scale 1.0)
     // 各平铺的缩放系数，与上方 CSS background-size 一一对应
     // Per-tile scale factors, one-to-one with the CSS background-size values above
-    const float tileScales[kTileSlotCount] = { 1.0f, 0.5f, 64.0f / 60.0f, 0.5f, 0.5f, 1.0f };
+    // [GameCSS] cdcommon.css:9 #MainMenuDimmed 未指定 background-size，cd_common_pattern_noise_01 以原始 256px (scale 1.0) 平铺
+    // [GameCSS] cdcommon.css:9 #MainMenuDimmed omits background-size, so cd_common_pattern_noise_01 tiles at native 256px (scale 1.0)
+    const float tileScales[kTileSlotCount] = { 1.0f, 0.5f, 64.0f / 60.0f, 1.0f, 0.5f, 1.0f };
     // 逐个生成平铺位图并创建对应的位图画刷
     // Generate each tile bitmap and create its bitmap brush
     for (std::size_t i = 0; i < kTileSlotCount; ++i) {

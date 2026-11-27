@@ -51,7 +51,7 @@ struct ViewportMetrics {
     float DecoHorRight() const noexcept  { return std::floor(viewW - 110.0f); }
     float KeyguideY() const noexcept     { return std::floor(viewH - 48.0f - 40.0f); }
     float KeyguideRight() const noexcept { return std::floor(viewW - 87.0f); }
-    float BottomFadeTop() const noexcept { return std::floor(viewH - 145.0f); }
+    float BottomFadeTop() const noexcept { return std::floor(viewH - 260.0f); }
 
     // 客户区物理像素 <-> 1920x1080 设计逻辑坐标（先映射至游戏渲染分辨率，再变换到逻辑坐标）
     // Client-area physical pixels <-> 1920x1080 design logical coordinates (map to the render resolution first, then to logical coordinates)
@@ -138,11 +138,11 @@ namespace Layout {
     constexpr float kListTop         = 140.0f;
     constexpr float kListWidth       = 1000.0f;
 
-    // 设置行尺寸（.setting-*-item-wrap height:53px, margin: 2px 0）
-    // Settings row size (.setting-*-item-wrap height:53px, margin: 2px 0)
+    // 设置行尺寸（.setting-*-item-wrap height:53px, margin: 2px 0；CSS 相邻外边距折叠后行距为 2px）
+    // Settings row size (.setting-*-item-wrap height:53px, margin: 2px 0; vertical margins collapse to 2px in CSS)
     constexpr float kRowHeight       = 53.0f;
     constexpr float kMultilineRowH   = 118.0f;
-    constexpr float kRowGap          = 4.0f;
+    constexpr float kRowGap          = 2.0f;
     constexpr float kControlColW     = 400.0f;
     constexpr float kArrowW          = 24.0f;
     constexpr float kArrowH          = 33.0f;
@@ -158,10 +158,21 @@ namespace Layout {
     constexpr float kDecoVerTop      = 127.0f;
     constexpr float kDecoHorWidth    = 500.0f;
 
-    // 底部按键提示栏（.keyguide-horizontal-section；对齐实机截图 28px 键帽高度与 40px 栏高）
-    // Bottom keyguide bar (.keyguide-horizontal-section; aligned with live game 28px keycap height and 40px bar height)
+    // 底部按键提示栏（[GameCSS] keyguide.css:304 & cdcommon.css:303,369,371：方键 40x40，宽键 50x30，栏高 40px）
+    // Bottom keyguide bar ([GameCSS] keyguide.css:304 & cdcommon.css:303,369,371: square keys 40x40, wide keys 50x30, bar height 40px)
     constexpr float kKeyguideBarH    = 40.0f;
-    constexpr float kKeyguideIconH   = 28.0f;
+    constexpr float kKeyguideIconH   = 40.0f;
+    constexpr float kKeyguideWideH   = 30.0f;
+
+    // 根据图集源尺寸计算底部按键图标的绘制宽高（对齐 cdcommon.css:303/369/371）
+    // Compute bottom keyguide icon draw dimensions from atlas source size (aligned with cdcommon.css:303/369/371)
+    inline void ComputeKeyguideIconSize(float srcW, float srcH, float& outW, float& outH) noexcept {
+        const float safeW = (srcW > 1.0f) ? srcW : 1.0f;
+        const float safeH = (srcH > 1.0f) ? srcH : 1.0f;
+        const bool isWide = (safeW > safeH * 1.15f);
+        outH = isWide ? kKeyguideWideH : kKeyguideIconH;
+        outW = outH * (safeW / safeH);
+    }
 } // namespace Layout
 
 // 游戏原生配色与预创建 D2D/DWrite 主题资源（零逐帧分配）

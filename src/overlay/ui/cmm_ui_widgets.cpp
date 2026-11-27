@@ -139,15 +139,25 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
 
     auto& assets = OverlayAssets::Instance();
 
-    // [GameCSS] settingsview.css:74-77 #SliderBackBg (opacity:0.6 #252423) + .setting-slider-list-back-color (opacity:1.0 diagonal_03_1 × #3f3b36) 行/滑条背景配色
-    // [GameCSS] settingsview.css:74-77 #SliderBackBg (opacity:0.6 #252423) + .setting-slider-list-back-color (opacity:1.0 diagonal_03_1 × #3f3b36) — row/slider background colors
-    // 1. 水墨底纹（tex_ink_row.png：#252423 底板）
-    // 1. Ink row base texture (tex_ink_row.png: #252423 base plate)
-    assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, row.bounds, 1.0f);
-
-    // 2. 设置行斜纹材质带（settingsview.css:76-77：60px diagonal_03_1 × #3f3b36，左侧实色 0.85 -> 右侧淡出，形成清晰深炭灰行条）
-    // 2. Diagonal texture band on the setting row (settingsview.css:76-77: 60px diagonal_03_1 × #3f3b36, solid 0.85 on the left fading out to the right, forming a clear dark-charcoal row strip)
-    assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.85f);
+    // [GameCSS] settingsview.html:55,66,68,69：
+    // 1) #SliderBackBg: cd_ink_bg_setting_list_mask × #252423 (opacity 0.6)
+    // 2) .setting-slider-list-back-color-wrap: 60px diagonal_03_1 × #3f3b36，经 RowDiagMaskBrush (start:100px 1.0 -> width:600px 0.3) 向右渐隐
+    // [GameCSS] settingsview.html:55,66,68,69:
+    // 1) #SliderBackBg: cd_ink_bg_setting_list_mask x #252423 (opacity 0.6)
+    // 2) .setting-slider-list-back-color-wrap: 60px diagonal_03_1 x #3f3b36 masked by RowDiagMaskBrush (start:100px 1.0 -> width:600px 0.3)
+    assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, row.bounds, 0.62f);
+    if (ctx.theme->RowDiagMaskBrush()) {
+        D2D1_LAYER_PARAMETERS dlp{};
+        dlp.contentBounds = row.bounds;
+        dlp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_ALIASED;
+        dlp.opacity = 1.0f;
+        dlp.opacityBrush = ctx.theme->RowDiagMaskBrush();
+        ctx.dc->PushLayer(dlp, nullptr);
+        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.72f);
+        ctx.dc->PopLayer();
+    } else {
+        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.58f);
+    }
 
     // 3. 悬停态斜纹叠加（itemlist.css @keyframes hover-list-item-bg 0.15s:
     // 3. Hover-state diagonal overlay (itemlist.css @keyframes hover-list-item-bg 0.15s:
@@ -194,12 +204,12 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
         }
     }
 
-    // 4. 聚焦态（对齐 settingsview.html + itemlist.css:37 .color-long-bg：#eed6a6 向右 635.6px 渐隐 + settingsview.css:36-39 #f9d598 4px 实线圆角外框）
-    // 4. Focused state (aligned with settingsview.html + itemlist.css:37 .color-long-bg: #eed6a6 fading right over 635.6px + settingsview.css:36-39 #f9d598 4px solid rounded frame)
+    // 4. 聚焦态（对齐 settingsview.html + itemlist.css:37 .color-long-bg：#eed6a6 向右 635.6px 渐隐 + settingsview.css:36-39 #f9d598 4px 实线圆角外框 + preset-list-item-focus-line 颗粒纹理）
+    // 4. Focused state (aligned with settingsview.html + itemlist.css:37 .color-long-bg: #eed6a6 fading right over 635.6px + settingsview.css:36-39 #f9d598 4px frame + preset-list-item-focus-line grain)
     if (focused) {
         const float borderIn = std::max(0.45f, ctx.focusLineAlpha);
-        const D2D1_RECT_F inner = D2D1::RectF(std::floor(row.bounds.left) + 4.0f, std::floor(row.bounds.top) + 4.0f,
-                                              std::floor(row.bounds.right) - 4.0f, std::floor(row.bounds.bottom) - 4.0f);
+        const D2D1_RECT_F inner = D2D1::RectF(std::floor(row.bounds.left) + 2.0f, std::floor(row.bounds.top) + 2.0f,
+                                              std::floor(row.bounds.right) - 2.0f, std::floor(row.bounds.bottom) - 2.0f);
 
         if (ctx.theme->FocusInkMaskBrush()) {
             const float prevOp = ctx.theme->FocusInkMaskBrush()->GetOpacity();
@@ -209,21 +219,30 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
         } else if (ctx.theme->FocusWash()) {
             ctx.dc->FillRectangle(inner, ctx.theme->FocusWash());
         }
+        // 聚焦行内部叠加细微噪点颗粒，还原游戏 UIMaterialCommon_CD 着色器的纸墨质感
+        // Subtle noise grain inside the focused row, matching the game's UIMaterialCommon_CD ink-paper shader feel
+        assets.DrawTiled(ctx.dc, SpriteId::Pattern_Noise01, inner, 0.045f * borderIn);
 
-        // [GameCSS] settingsview.css:36-39 & itemlist.css:4,217 (.material-list-item-focus-line)：
-        // 游戏 UIMaterialCommon_CD 着色器将 4px CSS 边框边缘柔化为 1.5px 清晰香槟金外线 + 柔和内晕光
-        // [GameCSS] settingsview.css:36-39 & itemlist.css:4,217 (.material-list-item-focus-line):
-        // The game's UIMaterialCommon_CD shader softens the 4px CSS border into a crisp 1.5px champagne-gold outer hairline + subtle inner halo
+        // [GameCSS] settingsview.css:36-39 & itemlist.css:4,217,311 (.material-list-item-focus-line, _4wayMaskRatio:0.5)：
+        // 先绘制柔和内晕光与 2px 香槟金边框，再用噪点斜纹微调外框质感（避免生硬纯矢量线）
+        // [GameCSS] settingsview.css:36-39 & itemlist.css:4,217,311 (.material-list-item-focus-line, _4wayMaskRatio:0.5):
+        // Draw soft inner halo + 2px champagne-gold border, modulated by subtle grain to avoid a sterile flat vector outline
         const D2D1_RECT_F haloRect = D2D1::RectF(std::floor(row.bounds.left) + 2.0f, std::floor(row.bounds.top) + 2.0f,
                                                  std::floor(row.bounds.right) - 2.0f, std::floor(row.bounds.bottom) - 2.0f);
-        const float haloAlpha = (0.18f + 0.05f * ctx.focusPulse) * borderIn;
+        const float haloAlpha = (0.22f + 0.05f * ctx.focusPulse) * borderIn;
         if (auto* haloBrush = ctx.theme->BrushByColor(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, haloAlpha))) {
-            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(haloRect, 2.0f, 2.0f), haloBrush, 3.0f);
+            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(haloRect, 3.0f, 3.0f), haloBrush, 3.5f);
         }
-        const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 0.75f, std::floor(row.bounds.top) + 0.75f,
-                                                   std::floor(row.bounds.right) - 0.75f, std::floor(row.bounds.bottom) - 0.75f);
-        if (auto* crispGold = ctx.theme->BrushByColor(D2D1::ColorF(232.0f / 255.0f, 204.0f / 255.0f, 152.0f / 255.0f, 0.90f * borderIn))) {
-            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(borderRect, 2.0f, 2.0f), crispGold, 1.5f);
+        const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 1.0f, std::floor(row.bounds.top) + 1.0f,
+                                                   std::floor(row.bounds.right) - 1.0f, std::floor(row.bounds.bottom) - 1.0f);
+        if (auto* crispGold = ctx.theme->BrushByColor(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.88f * borderIn))) {
+            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(borderRect, 3.0f, 3.0f), crispGold, 2.0f);
+        }
+        if (auto* grainBrush = assets.GetTileBrush(SpriteId::Pattern_Noise01)) {
+            const float prevOp = grainBrush->GetOpacity();
+            grainBrush->SetOpacity(0.18f * borderIn);
+            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(borderRect, 3.0f, 3.0f), grainBrush, 3.0f);
+            grainBrush->SetOpacity(prevOp);
         }
     }
 
@@ -857,7 +876,9 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
                 const bool pad = (ctx.device == InputDevice::Gamepad);
                 const KeyIconRect kr = pad ? PadIconRectForBit(14) : KeyIconRectForVK('F');
                 if (kr.valid) {
-                    constexpr float kInlineIconH = 26.0f;
+                    // [GameCSS] cdcommon.css:431 .small-keyguide (32x32)
+                    // [GameCSS] cdcommon.css:431 .small-keyguide (32x32)
+                    constexpr float kInlineIconH = 32.0f;
                     const float iconW = kInlineIconH * (kr.w / std::max(1.0f, kr.h));
                     const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
                     DrawKeyIconFitted(ctx.dc, pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01,
@@ -1070,7 +1091,9 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
                 const bool pad = (ctx.device == InputDevice::Gamepad);
                 const KeyIconRect kr = pad ? PadIconRectForBit(14) : KeyIconRectForVK('F');
                 if (kr.valid) {
-                    constexpr float kInlineIconH = 26.0f;
+                    // [GameCSS] cdcommon.css:431 .small-keyguide (32x32)
+                    // [GameCSS] cdcommon.css:431 .small-keyguide (32x32)
+                    constexpr float kInlineIconH = 32.0f;
                     const float iconW = kInlineIconH * (kr.w / std::max(1.0f, kr.h));
                     const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
                     DrawKeyIconFitted(ctx.dc, pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01,
@@ -1100,19 +1123,20 @@ void RenderBackdrop(const RenderContext& ctx, float screenW, float screenH) {
     const D2D1_RECT_F full = D2D1::RectF(0.0f, 0.0f, screenW, screenH);
     auto& assets = OverlayAssets::Instance();
 
-    // 1. [GameCSS] MainMenuDimmedView.html:15 + settingsview.css:57 底层半透暗灰幕（不过度不透明，让底层游戏与噪点肌理自然透出）
-    // 1. [GameCSS] MainMenuDimmedView.html:15 + settingsview.css:57 translucent dark base veil (avoids over-darkening so grain & subtle scene bleed-through match the game)
-    if (auto* baseVeil = ctx.theme->BrushByColor(D2D1::ColorF(0x17 / 255.0f, 0x18 / 255.0f, 0x1a / 255.0f, 0.62f * ctx.openAlpha))) {
+    // 1. [GameCSS] MainMenuDimmedView.html:15 + settingsview.css:57 底层暗灰幕（#171717, opacity: 0.8）
+    // 1. [GameCSS] MainMenuDimmedView.html:15 + settingsview.css:57 dark base veil (#171717, opacity: 0.8)
+    if (auto* baseVeil = ctx.theme->BrushByColor(D2D1::ColorF(0x17 / 255.0f, 0x17 / 255.0f, 0x17 / 255.0f, 0.76f * ctx.openAlpha))) {
         ctx.dc->FillRectangle(full, baseVeil);
     }
 
-    // 2. [GameCSS] cdcommon.css:9 #MainMenuDimmed: cd_common_pattern_noise_01 平铺细腻颗粒纹理
-    // 2. [GameCSS] cdcommon.css:9 #MainMenuDimmed: cd_common_pattern_noise_01 tiled fine grain texture
-    assets.DrawTiled(ctx.dc, SpriteId::Tile_Noise_Dark, full, 0.64f * ctx.openAlpha);
+    // 2. [GameCSS] cdcommon.css:9 cd_commonimage_mainmenu_dimmed 四周柔和暗角（置于颗粒之下避免遮蔽噪点）
+    // 2. [GameCSS] cdcommon.css:9 cd_commonimage_mainmenu_dimmed soft peripheral vignette (placed under grain so it does not wash out the noise)
+    assets.DrawSprite(ctx.dc, SpriteId::Dimmed_MainMenu, full, 0.42f * ctx.openAlpha);
 
-    // 3. [GameCSS] cdcommon.css:9 cd_commonimage_mainmenu_dimmed 四周柔和暗角
-    // 3. [GameCSS] cdcommon.css:9 cd_commonimage_mainmenu_dimmed soft peripheral vignette
-    assets.DrawSprite(ctx.dc, SpriteId::Dimmed_MainMenu, full, 0.56f * ctx.openAlpha);
+    // 3. [GameCSS] cdcommon.css:9 #MainMenuDimmed: cd_common_pattern_noise_01 1:1 平铺细腻颗粒纹理（叠加轻量原图噪点还原实机纸墨颗粒感）
+    // 3. [GameCSS] cdcommon.css:9 #MainMenuDimmed: cd_common_pattern_noise_01 1:1 tiled fine grain texture (subtle raw noise pass matches live game parchment grain)
+    assets.DrawTiled(ctx.dc, SpriteId::Tile_Noise_Dark, full, 0.45f * ctx.openAlpha);
+    assets.DrawTiled(ctx.dc, SpriteId::Pattern_Noise01, full, 0.065f * ctx.openAlpha);
 }
 
 // 渲染外框与页签栏：右上角版本号、装饰线、手柄 LT/RT 切换提示、各页签的激活/悬停高亮与标题文本
@@ -1131,10 +1155,10 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
     // [GameHTML] settingsview.html:149,163 #SettingsView_SettingDecoLineVer (1px×780px) 与 #TitleLineHor02 (说明区顶部渐隐横线)
     // [GameHTML] settingsview.html:149,163 #SettingsView_SettingDecoLineVer (1px×780px) and #TitleLineHor02 (top fade rule above description panel)
     ctx.theme->DrawVerticalFadeLine(ctx.dc, vp.DecoVerX(), Layout::kDecoVerTop, 1.0f,
-                                    vp.DecoVerH(), D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.08f));
+                                    vp.DecoVerH(), D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.16f));
     ctx.theme->DrawHorizontalFadeLine(ctx.dc, vp.DescLeft() - 35.0f, Layout::kDecoVerTop,
                                       std::min(570.0f, vp.DecoVerX() - (vp.DescLeft() - 35.0f) + 25.0f), 1.0f,
-                                      D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.10f));
+                                      D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.18f));
 
     // tabbar.thtml:152 active-only-from-input-source="GamePad"：仅手柄模式显示 LT/RT，键鼠不显示 Q/E
     // tabbar.thtml:152 active-only-from-input-source="GamePad": LT/RT shown only in gamepad mode; Q/E not shown for keyboard/mouse
@@ -1176,9 +1200,9 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
             ID2D1BitmapBrush* tabGlow = assets.GetTabGlowBrush();
             if (commonBgAtlas && tabGlow) {
                 const float prevOp = tabGlow->GetOpacity();
-                // [GameCSS] tabbar.css:131-143 @keyframes header-focus-light 呼吸光晕脉动
-                // [GameCSS] tabbar.css:131-143 @keyframes header-focus-light breathing glow pulse
-                tabGlow->SetOpacity((0.38f + 0.65f * ctx.tabLightPulse) * tabEase);
+                // [GameCSS] tabbar.css:131-143 @keyframes header-focus-light 呼吸光晕脉动（柔和过渡，避免过亮生硬条纹）
+                // [GameCSS] tabbar.css:131-143 @keyframes header-focus-light breathing glow pulse (softened to match live game)
+                tabGlow->SetOpacity((0.22f + 0.45f * ctx.tabLightPulse) * tabEase);
                 const D2D1_ANTIALIAS_MODE prevAA = ctx.dc->GetAntialiasMode();
                 ctx.dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
                 ctx.dc->FillOpacityMask(commonBgAtlas, tabGlow, D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
@@ -1275,27 +1299,24 @@ void RenderDetailsPanel(const RenderContext& ctx) {
     }
     const float descLeft = ctx.viewport.DescLeft();
 
-    // [GameHTML] settingsview.html:168-176 #SettingDescWrap (#SettingOptionDesc: font-text-caption-white 17px #f6f0f0) 描述文字样式
-    // [GameHTML] settingsview.html:168-176 #SettingDescWrap (#SettingOptionDesc: font-text-caption-white 17px #f6f0f0) — description text style
-    // [GameCSS] settingsview.css:35 .setting-desc-wrap (width: 455px, right: 120px) 描述面板几何, cdcommon_font.css:12 .font-text-main-yellow (24px #ffd292) 标题字体
-    // [GameCSS] settingsview.css:35 .setting-desc-wrap (width: 455px, right: 120px), cdcommon_font.css:12 .font-text-main-yellow (24px #ffd292) — desc panel geometry + title font
-    const std::wstring title = Utf8ToWide(row.title_utf8);
-    ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatDescTitle(),
-                                D2D1::RectF(descLeft, Layout::kDescTop, descLeft + Layout::kDescWidth, Layout::kDescTop + 68.0f),
-                                ctx.theme->Yellow());
-
-    float curY = Layout::kDescTop + 42.0f;
-    if (row.kind == RowKind::ModHeader && !row.subtitle_utf8.empty()) {
-        const std::wstring sub = Utf8ToWide(row.subtitle_utf8);
-        ctx.theme->DrawTextShadowed(ctx.dc, sub, ctx.theme->FormatSmall(),
-                                    D2D1::RectF(descLeft, curY, descLeft + Layout::kDescWidth, curY + 26.0f),
-                                    ctx.theme->TextDim());
-        curY += 32.0f;
+    // [GameHTML] settingsview.html:168-176 + 实机截图：右侧说明区以干净 17px #f6f0f0 正文为主，不再在设置详情页绘制突兀的 24px 大黄标题与硬分割线
+    // [GameHTML] settingsview.html:168-176 + live screenshot: right description panel shows clean 17px #f6f0f0 body copy without an oversized 24px yellow title or heavy divider on settings pages
+    float curY = Layout::kDescTop;
+    if (!ctx.model->inDetail || row.kind == RowKind::ModHeader) {
+        const std::wstring title = Utf8ToWide(row.title_utf8);
+        ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatDescTitle(),
+                                    D2D1::RectF(descLeft, curY, descLeft + Layout::kDescWidth, curY + 56.0f),
+                                    ctx.theme->Yellow());
+        curY += 38.0f;
+        if (!row.subtitle_utf8.empty()) {
+            const std::wstring sub = Utf8ToWide(row.subtitle_utf8);
+            ctx.theme->DrawTextShadowed(ctx.dc, sub, ctx.theme->FormatSmall(),
+                                        D2D1::RectF(descLeft, curY, descLeft + Layout::kDescWidth, curY + 26.0f),
+                                        ctx.theme->TextDim());
+            curY += 30.0f;
+        }
+        curY += 10.0f;
     }
-
-    ctx.theme->DrawHorizontalFadeLine(ctx.dc, descLeft, curY + 6.0f, Layout::kDescWidth, 1.0f,
-                                      D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.30f));
-    curY += 24.0f;
 
     const std::string& desc = row.desc_utf8;
     if (!desc.empty()) {
@@ -1358,16 +1379,16 @@ void RenderKeyguideBar(const RenderContext& ctx) {
                                                      kcx + gw * 0.5f, kg.bounds.bottom + 2.0f);
             const SpriteInfo underlineInfo = GetSpriteInfo(SpriteId::CommonBg_CircleHalfUnderline);
             ID2D1Bitmap* commonBgAtlas = OverlayAssets::Instance().GetAtlas(underlineInfo.atlas);
-            ID2D1BitmapBrush* diagGlow = OverlayAssets::Instance().GetTabGlowBrush();
-            if (commonBgAtlas && diagGlow) {
-                const float prevOp = diagGlow->GetOpacity();
-                diagGlow->SetOpacity(0.80f * ctx.keyguideHoverAlpha);
-                const D2D1_ANTIALIAS_MODE prevAA = ctx.dc->GetAntialiasMode();
-                ctx.dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-                ctx.dc->FillOpacityMask(commonBgAtlas, diagGlow, D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
-                                        &glowRect, &underlineInfo.rect);
-                ctx.dc->SetAntialiasMode(prevAA);
-                diagGlow->SetOpacity(prevOp);
+            // [GameCSS] keyguide.css:319 + 实机截图：底部按键悬停呈柔和纯白半圆晕光（而非黄色斜纹），配合纯白渐隐下划线
+            // [GameCSS] keyguide.css:319 + live screenshot: bottom keyguide hover uses a soft pure-white half-circle mist (not yellow stripes) with a pure-white fade underline
+            if (commonBgAtlas) {
+                if (auto* mistBrush = ctx.theme->BrushByColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f * ctx.keyguideHoverAlpha))) {
+                    const D2D1_ANTIALIAS_MODE prevAA = ctx.dc->GetAntialiasMode();
+                    ctx.dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+                    ctx.dc->FillOpacityMask(commonBgAtlas, mistBrush, D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
+                                            &glowRect, &underlineInfo.rect);
+                    ctx.dc->SetAntialiasMode(prevAA);
+                }
             }
             // [GameCSS] keyguide.css:319 悬停底部高亮白线（中间明亮纯白、两端渐隐，复刻游戏实机按键悬停效果）
             // [GameCSS] keyguide.css:319 hover bottom luminous white fade hairline (matches live game keyguide hover)
@@ -1376,8 +1397,11 @@ void RenderKeyguideBar(const RenderContext& ctx) {
                 D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f * ctx.keyguideHoverAlpha));
         }
         float iconW = 0.0f;
+        float iconH = Layout::kKeyguideIconH;
+        Layout::ComputeKeyguideIconSize(kg.iconSrc.right - kg.iconSrc.left,
+                                        kg.iconSrc.bottom - kg.iconSrc.top, iconW, iconH);
         DrawKeyIconFitted(ctx.dc, kg.iconAtlas, kg.iconSrc, kg.bounds.left + 12.0f, cy,
-                          Layout::kKeyguideIconH, hover ? 1.0f : 0.92f, &iconW);
+                          iconH, hover ? 1.0f : 0.92f, &iconW);
         const D2D1_RECT_F textRect = D2D1::RectF(kg.bounds.left + 12.0f + iconW + 8.0f, kg.bounds.top,
                                                  kg.bounds.right - 12.0f, kg.bounds.bottom);
         ctx.theme->DrawTextStroked(ctx.dc, kg.label, ctx.theme->FormatKeyguide(), textRect,

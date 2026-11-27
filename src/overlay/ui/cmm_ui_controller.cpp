@@ -1738,7 +1738,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     m_model.nextTabGuideBounds = {0, 0, 0, 0};
 
     const bool showTabNavGuides = (dev == InputDevice::Gamepad) && m_model.inDetail && m_model.tabs.size() > 1u;
-    float tabX = Layout::kTabbarLeft;
+    // 键鼠模式首枚页签与左侧设置列表左缘对齐（对齐实机截图 Video 对齐 Screen Mode）；手柄模式为 LT 留出 35px 间距
+    // Align first tab with the left edge of the settings list in KB/M mode (matches live screenshot); leave LT spacing in gamepad mode
+    float tabX = Layout::kListLeft - 10.0f;
     if (showTabNavGuides) {
         const float guideY = Layout::kTabbarTop + (Layout::kTabbarHeight - Layout::kTabKeyguideSize) * 0.5f;
         m_model.prevTabGuideBounds = D2D1::RectF(Layout::kTabbarLeft, guideY,
@@ -2279,7 +2281,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     for (auto it = m_model.keyguides.rbegin(); it != m_model.keyguides.rend(); ++it) {
         const float srcW = std::max(1.0f, it->iconSrc.right - it->iconSrc.left);
         const float srcH = std::max(1.0f, it->iconSrc.bottom - it->iconSrc.top);
-        const float iconW = Layout::kKeyguideIconH * (srcW / srcH);
+        float iconW = 0.0f;
+        float iconH = 0.0f;
+        Layout::ComputeKeyguideIconSize(srcW, srcH, iconW, iconH);
         const float textW = std::max(36.0f, m_theme.MeasureTextWidth(it->label, m_theme.FormatKeyguide(), 260.0f));
         const float itemW = 12.0f + iconW + 8.0f + textW + 18.0f;
         it->bounds = D2D1::RectF(curRight - itemW, barY, curRight, barY + Layout::kKeyguideBarH);
@@ -2684,8 +2688,11 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
     for (OverlayAction act : actions) {
         switch (act) {
             case OverlayAction::ToggleOpen:
-                // 开关热键（默认 F5）：直接请求关闭菜单（若有未保存修改则弹出询问弹窗）
-                // Toggle hotkey (default F5): request closing the menu directly (opens save prompt when unsaved changes exist)
+                // 开关热键（默认 F5）：打开后 200ms 内忽略残余关闭请求，防止连按抖动
+                // Toggle hotkey (default F5): ignore residual close within 200ms after opening to prevent rapid-toggle bounce
+                if (GetTickCount64() - m_model.openAnimStartTick < 200ull) {
+                    return true;
+                }
                 return RequestCloseMenu();
 
             case OverlayAction::BackOrClose:
