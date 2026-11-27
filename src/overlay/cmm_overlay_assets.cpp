@@ -7,6 +7,8 @@
 #include <wincodec.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <vector>
 
 namespace cmm {
 
@@ -314,45 +316,105 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
         }
     }
 
-    // 预生成聚焦行金边颗粒材质画刷（对齐 itemlist.css:311 preset-list-item-focus-line：#f9d598 基底 + Pattern_Noise01 颗粒明暗变化）
-    // Pre-generate focused-row gold grain border brush (aligned with itemlist.css:311 preset-list-item-focus-line: #f9d598 base + Pattern_Noise01 grain modulation)
+    // 预生成聚焦行金边颗粒材质画刷（对齐 itemlist.css:311 preset-list-item-focus-line：读取 Pattern_Noise01 绿通道作为 _4wayMask）
+    // Pre-generate focused-row gold grain border brush (itemlist.css:311 preset-list-item-focus-line: sample Pattern_Noise01 green channel as _4wayMask)
     {
         const SpriteInfo ninfo = GetSpriteInfo(SpriteId::Pattern_Noise01);
-        const auto pIdx = static_cast<std::size_t>(ninfo.atlas);
-        if (pIdx < m_atlases.size() && m_atlases[pIdx]) {
-            const float nw = ninfo.rect.right - ninfo.rect.left;
-            const float nh = ninfo.rect.bottom - ninfo.rect.top;
-            ID2D1BitmapRenderTarget* rt = nullptr;
-            const D2D1_SIZE_F desired = D2D1::SizeF(nw, nh);
-            if (SUCCEEDED(dc->CreateCompatibleRenderTarget(&desired, nullptr, nullptr,
-                                                         D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &rt)) && rt) {
-                ID2D1SolidColorBrush* baseGold = nullptr;
-                ID2D1SolidColorBrush* hiGold = nullptr;
-                rt->CreateSolidColorBrush(D2D1::ColorF(212.0f / 255.0f, 174.0f / 255.0f, 114.0f / 255.0f, 0.72f), &baseGold);
-                rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 232.0f / 255.0f, 186.0f / 255.0f, 0.95f), &hiGold);
-                rt->BeginDraw();
-                rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-                const D2D1_RECT_F full = D2D1::RectF(0.0f, 0.0f, nw, nh);
-                if (baseGold) {
-                    rt->FillRectangle(full, baseGold);
-                    baseGold->Release();
+        const int nw = static_cast<int>(ninfo.rect.right - ninfo.rect.left);
+        const int nh = static_cast<int>(ninfo.rect.bottom - ninfo.rect.top);
+        std::vector<std::uint8_t> noiseBg;
+        if (nw > 0 && nh > 0 && mod) {
+            if (HRSRC hRes = FindResourceW(mod, MAKEINTRESOURCEW(IDR_TEX_PATTERN_00), RT_RCDATA)) {
+                const DWORD sz = SizeofResource(mod, hRes);
+                HGLOBAL hLoaded = LoadResource(mod, hRes);
+                const void* pData = hLoaded ? LockResource(hLoaded) : nullptr;
+                IWICStream* stream = nullptr;
+                IWICBitmapDecoder* decoder = nullptr;
+                IWICBitmapFrameDecode* frame = nullptr;
+                IWICFormatConverter* conv = nullptr;
+                if (pData && sz > 0 &&
+                    SUCCEEDED(m_wicFactory->CreateStream(&stream)) && stream &&
+                    SUCCEEDED(stream->InitializeFromMemory(reinterpret_cast<BYTE*>(const_cast<void*>(pData)), sz)) &&
+                    SUCCEEDED(m_wicFactory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) && decoder &&
+                    SUCCEEDED(decoder->GetFrame(0, &frame)) && frame &&
+                    SUCCEEDED(m_wicFactory->CreateFormatConverter(&conv)) && conv &&
+                    SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0f, WICBitmapPaletteTypeCustom))) {
+                    noiseBg.resize(static_cast<std::size_t>(nw) * static_cast<std::size_t>(nh) * 4u);
+                    WICRect wr{ static_cast<INT>(ninfo.rect.left), static_cast<INT>(ninfo.rect.top), nw, nh };
+                    if (FAILED(conv->CopyPixels(&wr, static_cast<UINT>(nw * 4), static_cast<UINT>(noiseBg.size()), noiseBg.data()))) {
+                        noiseBg.clear();
+                    }
                 }
-                if (hiGold) {
-                    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-                    rt->FillOpacityMask(m_atlases[pIdx], hiGold, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &full, &ninfo.rect);
-                    hiGold->Release();
-                }
-                rt->EndDraw();
-                rt->GetBitmap(&m_goldBorderTile);
-                rt->Release();
+                SafeRelease(&conv);
+                SafeRelease(&frame);
+                SafeRelease(&decoder);
+                SafeRelease(&stream);
             }
-            if (m_goldBorderTile) {
+        }
+
+        if (!noiseBg.empty()) {
+            const UINT stride = static_cast<UINT>(nw * 4);
+            const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+
+            // 1) 聚焦行 4px 金边：_4wayMaskRatio: 0.5 调制 #f9d598（alpha 0.45..1.0，保留颗粒明暗对比）
+            // 1) Focused-row 4px gold border: _4wayMaskRatio 0.5 modulates #f9d598 (alpha 0.45..1.0)
+            std::vector<std::uint8_t> goldPx(noiseBg.size());
+            // 2) 滚动条滑块：Pattern_Noise01 × #f6f0f0 正片叠底
+            // 2) Scrollbar thumb: Pattern_Noise01 x #f6f0f0 multiply
+            std::vector<std::uint8_t> thumbPx(noiseBg.size());
+            // 3) 真实噪点颗粒层：RGB 亮度转预乘 alpha 颗粒
+            // 3) True noise grain pass: green-channel luminance mapped to premultiplied alpha grain
+            std::vector<std::uint8_t> grainPx(noiseBg.size());
+
+            for (std::size_t p = 0; p < noiseBg.size(); p += 4) {
+                const float g = static_cast<float>(noiseBg[p + 1]) / 255.0f;
+                const float n = std::clamp((g - 0.62f) / 0.34f, 0.0f, 1.0f);
+
+                const float goldA = 0.45f + 0.55f * n;
+                goldPx[p + 0] = static_cast<std::uint8_t>(std::lround(152.0f * goldA));
+                goldPx[p + 1] = static_cast<std::uint8_t>(std::lround(213.0f * goldA));
+                goldPx[p + 2] = static_cast<std::uint8_t>(std::lround(249.0f * goldA));
+                goldPx[p + 3] = static_cast<std::uint8_t>(std::lround(255.0f * goldA));
+
+                const float thumbMul = 0.52f + 0.48f * n;
+                thumbPx[p + 0] = static_cast<std::uint8_t>(std::lround(240.0f * thumbMul));
+                thumbPx[p + 1] = static_cast<std::uint8_t>(std::lround(240.0f * thumbMul));
+                thumbPx[p + 2] = static_cast<std::uint8_t>(std::lround(246.0f * thumbMul));
+                thumbPx[p + 3] = 255u;
+
+                const std::uint8_t gn = static_cast<std::uint8_t>(std::lround(255.0f * n));
+                grainPx[p + 0] = gn;
+                grainPx[p + 1] = gn;
+                grainPx[p + 2] = gn;
+                grainPx[p + 3] = gn;
+            }
+
+            if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(nw, nh), goldPx.data(), stride, props, &m_goldBorderTile)) && m_goldBorderTile) {
                 dc->CreateBitmapBrush(m_goldBorderTile, &m_goldBorderBrush);
                 if (m_goldBorderBrush) {
                     m_goldBorderBrush->SetExtendModeX(D2D1_EXTEND_MODE_WRAP);
                     m_goldBorderBrush->SetExtendModeY(D2D1_EXTEND_MODE_WRAP);
                     m_goldBorderBrush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                     m_goldBorderBrush->SetTransform(D2D1::Matrix3x2F::Scale(0.5f, 0.5f));
+                }
+            }
+            if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(nw, nh), thumbPx.data(), stride, props, &m_scrollThumbTile)) && m_scrollThumbTile) {
+                dc->CreateBitmapBrush(m_scrollThumbTile, &m_scrollThumbBrush);
+                if (m_scrollThumbBrush) {
+                    m_scrollThumbBrush->SetExtendModeX(D2D1_EXTEND_MODE_WRAP);
+                    m_scrollThumbBrush->SetExtendModeY(D2D1_EXTEND_MODE_WRAP);
+                    m_scrollThumbBrush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                    const float sc = 100.0f / std::max(1.0f, static_cast<float>(nw));
+                    m_scrollThumbBrush->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc));
+                }
+            }
+            if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(nw, nh), grainPx.data(), stride, props, &m_noiseGrainTile)) && m_noiseGrainTile) {
+                dc->CreateBitmapBrush(m_noiseGrainTile, &m_noiseGrainBrush);
+                if (m_noiseGrainBrush) {
+                    m_noiseGrainBrush->SetExtendModeX(D2D1_EXTEND_MODE_WRAP);
+                    m_noiseGrainBrush->SetExtendModeY(D2D1_EXTEND_MODE_WRAP);
+                    m_noiseGrainBrush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                 }
             }
         }
@@ -443,6 +505,10 @@ void OverlayAssets::ReleaseResources() {
     for (ID2D1Bitmap*& bmp : m_atlases) {
         SafeRelease(&bmp);
     }
+    SafeRelease(&m_noiseGrainBrush);
+    SafeRelease(&m_noiseGrainTile);
+    SafeRelease(&m_scrollThumbBrush);
+    SafeRelease(&m_scrollThumbTile);
     SafeRelease(&m_goldBorderBrush);
     SafeRelease(&m_goldBorderTile);
     SafeRelease(&m_tabGlowBrush);

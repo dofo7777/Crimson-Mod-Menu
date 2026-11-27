@@ -97,6 +97,9 @@ XInputGetStateFn    g_origXInputGetState = nullptr;
 // 菜单打开时置位：所有 Hook 在此时吞掉、清零游戏收到的输入
 // Set while the menu is open: all hooks swallow/zero the input the game would receive
 std::atomic<bool>         g_suppressGameInput{false};
+// 关闭菜单后短暂屏蔽 ESC 键（250ms），避免抬起/原始输入泄漏给游戏触发系统暂停菜单
+// Short post-close grace window (250ms) suppressing ESC raw/async/key state so key-up does not leak to the game
+std::atomic<ULONGLONG>    g_postCloseKeyGraceUntilTick{0};
 
 // 内联 XInput 钩子（拦截所有 xinput1_4 / xinput1_3 / xinput9_1_0 动态调用与 XInputGetStateEx）
 // Inline XInput hooks (intercept dynamic calls to xinput1_4 / xinput1_3 / xinput9_1_0 and XInputGetStateEx)

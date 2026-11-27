@@ -60,6 +60,14 @@ public:
     // Focused-row gold grain border brush (aligned with itemlist.css preset-list-item-focus-line _4wayMaskRatio: 0.5)
     ID2D1BitmapBrush* GetGoldBorderBrush() const { return m_goldBorderBrush; }
 
+    // 滚动条颗粒画刷（对齐 cdcommon.css:75 .builtin-vscroll-thumb）
+    // Scrollbar thumb grain brush (aligned with cdcommon.css:75 .builtin-vscroll-thumb)
+    ID2D1BitmapBrush* GetScrollThumbBrush() const { return m_scrollThumbBrush; }
+
+    // 真实 RGB 通道提取的噪点颗粒画刷（用于 OverNoise / 聚焦行内颗粒）
+    // True RGB-channel-extracted noise grain brush (for OverNoise / focused-row grain)
+    ID2D1BitmapBrush* GetNoiseGrainBrush() const { return m_noiseGrainBrush; }
+
     // 获取预创建平铺画刷（如 Pattern_Diagonal01Alpha 等）
     // Get pre-created tile brush (e.g. Pattern_Diagonal01Alpha)
     ID2D1BitmapBrush* GetTileBrush(SpriteId id) const;
@@ -100,6 +108,14 @@ private:
     // Focused-row gold grain border tile bitmap and brush
     ID2D1Bitmap* m_goldBorderTile = nullptr;
     ID2D1BitmapBrush* m_goldBorderBrush = nullptr;
+    // 滚动条颗粒平铺位图与画刷
+    // Scrollbar thumb grain tile bitmap and brush
+    ID2D1Bitmap* m_scrollThumbTile = nullptr;
+    ID2D1BitmapBrush* m_scrollThumbBrush = nullptr;
+    // 真实噪点颗粒平铺位图与画刷
+    // True noise grain tile bitmap and brush
+    ID2D1Bitmap* m_noiseGrainTile = nullptr;
+    ID2D1BitmapBrush* m_noiseGrainBrush = nullptr;
     // WIC 图像工厂（用于解码 PNG 资源）
     // WIC imaging factory (used to decode PNG resources)
     IWICImagingFactory* m_wicFactory = nullptr;
