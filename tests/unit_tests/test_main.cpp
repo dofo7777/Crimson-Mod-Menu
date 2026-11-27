@@ -1414,6 +1414,297 @@ int TestGamepadVirtualKeyboard() {
     return 0;
 }
 
+// 验证 TSF 候选词快照与输入法激活时 ESC 优先级（第一次按 ESC 仅取消候选/拼音，不退出编辑；第二次按 ESC 才取消编辑）
+// Verifies TSF candidate snapshot and ESC priority while IME is active (first ESC cancels IME only; second ESC cancels editing)
+int TestTsfImeSnapshotAndEscPriority() {
+    auto& tsf = cmm::TsfImeManager::Instance();
+    auto& input = cmm::OverlayInput::Instance();
+    input.Reset();
+    input.SetMenuOpen(true);
+    input.SetTextEditing(true, false);
+
+    cmm::ImeCandidateSnapshot snap{};
+    snap.visible = true;
+    snap.candidates = { "你好", "拟好", "泥嚎" };
+    snap.selectedInPage = 0;
+    snap.totalCount = 3;
+    snap.pageCount = 1;
+    tsf.SetImmFallbackSnapshot(snap);
+
+    const auto got = tsf.GetSnapshot();
+    CMM_EXPECT(got.visible == true);
+    CMM_EXPECT(got.candidates.size() == 3u);
+    CMM_EXPECT(got.candidates[0] == "你好");
+
+    // 第一次按 ESC：仅清空输入法候选，绝不触发 TextKeyAction::Cancel
+    // First ESC: clears IME candidates only, must NOT emit TextKeyAction::Cancel
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    const auto ev1 = input.ConsumeTextEditEvents();
+    CMM_EXPECT(ev1.cancel == false);
+    CMM_EXPECT(ev1.keyEvents.empty());
+    CMM_EXPECT(tsf.GetSnapshot().visible == false);
+
+    // 第二次按 ESC：候选已关闭，此时正常取消文本编辑
+    // Second ESC: candidates are closed, now cancels text editing normally
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    const auto ev2 = input.ConsumeTextEditEvents();
+    CMM_EXPECT(ev2.cancel == true);
+
+    input.SetTextEditing(false, false);
+    input.SetMenuOpen(false);
+    tsf.ClearSnapshot();
+    std::printf("[PASS] TestTsfImeSnapshotAndEscPriority\n");
+    return 0;
+}
+
+// 验证新控件（可折叠分组、按钮确认弹窗、多选复选、范围双滑块、进度条、状态徽章、表格、全屏文件浏览器、多行弹窗与搜索）
+// Verifies new controls (collapsible section, button confirm modal, multi-select, range slider, progress bar, status badge, table, full-screen file browser, multiline modal, search)
+int TestNewControlsAndFileBrowser() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    auto& registry = cmm::ModRegistry::Instance();
+    registry.Clear();
+
+    // 验证范围双滑块格式化与解析工具
+    // Verify range slider format/parse helpers
+    float lo = 0.0f, hi = 0.0f;
+    CMM_EXPECT(crimson::ParseRangeValue("15,65", lo, hi));
+    CMM_EXPECT(lo == 15.0f && hi == 65.0f);
+    CMM_EXPECT(crimson::FormatRangeValue(20.0f, 80.0f, true) == "20,80");
+
+    struct AdvState {
+        int btnClicks = 0;
+        int multiMask = 5;
+        std::string rangeVal = "15,65";
+        std::string notes = "Line1\nLine2";
+        std::string filePath;
+    };
+    static AdvState s_st;
+    s_st = {};
+
+    CrimsonModRegistration reg{};
+    reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.mod_id = "test_adv_mod";
+    reg.fallback_name = "Test Adv Mod";
+    reg.get_tabs = [](const char*, CrimsonModTabList* out, void*) -> int {
+        static CrimsonModTabDescriptor tabs[1] = { { "tab_adv", "Advanced" } };
+        out->tabs = tabs;
+        out->tab_count = 1;
+        return 1;
+    };
+    reg.get_tab_content = [](const char*, const char*, CrimsonModTabContent* out, void*) -> int {
+        static const char* kMultiOpts[] = { "OptA", "OptB", "OptC" };
+        static const char* kHeaders[] = { "Col1", "Col2" };
+        static const char* kCells[] = { "Row1A", "Row1B", "Row2A", "Row2B" };
+        static CrimsonModSettingItem items[8];
+        static CrimsonModSection secs[2];
+
+        items[0] = crimson::Button("Adv.ConfirmBtn", "Danger Action", "Run", "Needs confirmation");
+        items[0].constraints.confirm_title = "Confirm?";
+        items[0].constraints.confirm_message = "Proceed with action?";
+        items[0].constraints.confirm_yes_text = "Yes";
+        items[0].constraints.confirm_no_text = "No";
+
+        items[1] = {};
+        items[1].key = "Adv.Multi";
+        items[1].title = "Multi Flags";
+        items[1].control_type = CRIMSON_CONTROL_MULTI_SELECT;
+        items[1].default_value = crimson::Value(5);
+        items[1].current_value = crimson::Value(s_st.multiMask);
+        items[1].constraints.options = kMultiOpts;
+        items[1].constraints.option_count = 3;
+
+        items[2] = {};
+        items[2].key = "Adv.Range";
+        items[2].title = "Spawn Range";
+        items[2].control_type = CRIMSON_CONTROL_RANGE_SLIDER;
+        items[2].default_value = crimson::Value("15,65");
+        items[2].current_value = crimson::Value(s_st.rangeVal.c_str());
+        items[2].constraints.min_value = 0.0f;
+        items[2].constraints.max_value = 100.0f;
+        items[2].constraints.step = 5.0f;
+        items[2].constraints.is_integer = 1;
+
+        items[3] = {};
+        items[3].key = "Adv.Prog";
+        items[3].title = "Load Progress";
+        items[3].control_type = CRIMSON_CONTROL_PROGRESS_BAR;
+        items[3].default_value = crimson::Value(60.0f);
+        items[3].current_value = crimson::Value(60.0f);
+        items[3].constraints.min_value = 0.0f;
+        items[3].constraints.max_value = 100.0f;
+        items[3].constraints.status_tone = CRIMSON_STATUS_OK;
+        items[3].constraints.overlay_text = "60% Ready";
+        items[3].read_only = 1;
+
+        items[4] = {};
+        items[4].key = "Adv.Badge";
+        items[4].title = "Hook Badge";
+        items[4].control_type = CRIMSON_CONTROL_STATUS_BADGE;
+        items[4].default_value = crimson::Value("Degraded");
+        items[4].current_value = crimson::Value("Degraded");
+        items[4].constraints.status_tone = CRIMSON_STATUS_WARNING;
+        items[4].read_only = 1;
+
+        items[5] = {};
+        items[5].key = "Adv.Table";
+        items[5].title = "Diag Table";
+        items[5].control_type = CRIMSON_CONTROL_TABLE;
+        items[5].constraints.table_headers = kHeaders;
+        items[5].constraints.table_column_count = 2;
+        items[5].constraints.table_cells = kCells;
+        items[5].constraints.table_row_count = 2;
+        items[5].read_only = 1;
+
+        items[6] = {};
+        items[6].key = "Adv.File";
+        items[6].title = "Save File";
+        items[6].control_type = CRIMSON_CONTROL_FILE_PATH;
+        items[6].default_value = crimson::Value("");
+        items[6].current_value = crimson::Value(s_st.filePath.c_str());
+        items[6].constraints.file_dialog_mode = CRIMSON_FILE_SAVE;
+        items[6].constraints.confirm_overwrite = 1;
+
+        items[7] = crimson::MultilineText("Adv.Notes", "Multiline Notes", "Line1\nLine2", 512, "Multiline");
+        items[7].current_value = crimson::Value(s_st.notes.c_str());
+
+        secs[0] = { "sec_main", "Main Controls", items, 7, 0, 0, {0, 0} };
+        secs[1] = { "sec_fold", "Folded Section", items + 7, 1, 1, 1, {0, 0} };
+        out->sections = secs;
+        out->section_count = 2;
+        return 1;
+    };
+    reg.on_button_clicked = [](const char*, const char* key, void*) {
+        if (std::strcmp(key, "Adv.ConfirmBtn") == 0) ++s_st.btnClicks;
+    };
+    reg.on_setting_changed = [](const char*, const char* key, const CrimsonSettingValue* val, void*) {
+        if (std::strcmp(key, "Adv.Multi") == 0 && val->type == CRIMSON_VALUE_INT) s_st.multiMask = val->int_val;
+        else if (std::strcmp(key, "Adv.Range") == 0 && val->type == CRIMSON_VALUE_STRING && val->str_val) s_st.rangeVal = val->str_val;
+        else if (std::strcmp(key, "Adv.Notes") == 0 && val->type == CRIMSON_VALUE_STRING && val->str_val) s_st.notes = val->str_val;
+        else if (std::strcmp(key, "Adv.File") == 0 && val->type == CRIMSON_VALUE_STRING && val->str_val) s_st.filePath = val->str_val;
+    };
+    CMM_EXPECT(registry.RegisterMod(&reg));
+
+    ID2D1Factory* d2dFactory = nullptr;
+    IDWriteFactory* dwriteFactory = nullptr;
+    CMM_EXPECT(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr, reinterpret_cast<void**>(&d2dFactory))));
+    CMM_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwriteFactory))));
+
+    HDC memDc = CreateCompatibleDC(nullptr);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = 1920;
+    bmi.bmiHeader.biHeight = -1200;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ prev = SelectObject(memDc, dib);
+
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    ID2D1DCRenderTarget* dcRt = nullptr;
+    CMM_EXPECT(SUCCEEDED(d2dFactory->CreateDCRenderTarget(&props, &dcRt)));
+    RECT rc{0, 0, 1920, 1200};
+    CMM_EXPECT(SUCCEEDED(dcRt->BindDC(memDc, &rc)));
+
+    cmm::ui::UiController ctrl;
+    CMM_EXPECT(ctrl.Initialize(dcRt, dwriteFactory, nullptr));
+    ctrl.NotifyOpened();
+
+    auto renderOnce = [&]() -> bool {
+        dcRt->BeginDraw();
+        const bool keep = ctrl.RenderFrame(dcRt, 1920.0f, 1200.0f, "eng");
+        dcRt->EndDraw();
+        return keep;
+    };
+
+    auto& input = cmm::OverlayInput::Instance();
+    input.Reset();
+    input.SetMenuOpen(true);
+
+    // 1. 进入详情页（渲染全部新控件：确认按钮、多选、范围双滑块、进度条、徽章、表格、文件浏览与折叠分组）
+    // 1. Enter detail page (renders all new controls: confirm button, multi-select, range slider, progress bar, badge, table, file browser, collapsible section)
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(ctrl.IsInDetail() == true);
+
+    // 2. 激活确认按钮：弹出确认框时不立即触发回调；按 Esc 取消不触发；再次激活并按 F 确认才触发回调
+    // 2. Activate confirm button: opens modal without firing; Esc cancels; activating again + F confirms and fires callback
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(s_st.btnClicks == 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(s_st.btnClicks == 0);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(s_st.btnClicks == 1);
+
+    // 3. 下移至范围双滑块（跳过 MultiSelect）：右移调整下界 15 -> 20，再按 F 切换上界，右移调整上界 65 -> 70
+    // 3. Navigate to range slider: Right adjusts low 15 -> 20; Activate switches to high; Right adjusts high 65 -> 70
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // MultiSelect
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // RangeSlider
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'D', 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(s_st.rangeVal == "20,65");
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'D', 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(s_st.rangeVal == "20,70");
+
+    // 4. 下移至 FilePath 行并按 F 打开全屏文件浏览器，渲染一帧后按 Esc 关闭
+    // 4. Navigate to FilePath row, press F to open full-screen file browser, render one frame, then Esc to close
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // ProgressBar
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // StatusBadge
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // Table
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // FilePath
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(renderOnce() == true);
+
+    // 5. 下移至默认折叠分组，按 F 展开，下移到多行文本行并激活打开多行弹窗
+    // 5. Move to default-collapsed section, press F to expand, move to multiline text and activate to open multiline modal
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // Folded Section
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0); // Expand
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // Multiline Notes
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0); // Open multiline modal
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(input.IsTextEditing() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(input.IsTextEditing() == false);
+
+    ctrl.Release();
+    registry.Clear();
+    input.SetMenuOpen(false);
+    cmm::OverlayAssets::Instance().ReleaseResources();
+    cmm::FontLoader::Instance().Shutdown();
+    dcRt->Release();
+    dwriteFactory->Release();
+    d2dFactory->Release();
+    SelectObject(memDc, prev);
+    DeleteObject(dib);
+    DeleteDC(memDc);
+    CoUninitialize();
+    std::printf("[PASS] TestNewControlsAndFileBrowser\n");
+    return 0;
+}
+
 } // namespace 匿名命名空间结束
 // end of anonymous namespace
 
@@ -1432,6 +1723,8 @@ int main() {
     if (TestOverlayTwoLevelNavigationAndMouseHitTest() != 0) return 1;
     if (TestSavePromptModalHotkeysAndEscBack() != 0) return 1;
     if (TestGamepadVirtualKeyboard() != 0) return 1;
+    if (TestTsfImeSnapshotAndEscPriority() != 0) return 1;
+    if (TestNewControlsAndFileBrowser() != 0) return 1;
     if (TestReproGameFontRenderFrame() != 0) return 1;
     // 退出前主动停止全局单例，避免进程退出时静态析构产生悬空 COM 释放
     // Stop global singletons before exit to avoid dangling COM releases during static destruction

@@ -1,0 +1,416 @@
+// cmm_tsf_ime.cpp — TSF UI-Less 输入法候选词采集实现（支持微软拼音、搜狗、微信/QQ、Rime/小狼毫，失败时安全放行系统候选窗）
+// cmm_tsf_ime.cpp — TSF UI-Less IME candidate collector implementation (supports Microsoft Pinyin, Sogou, WeChat/QQ, Rime/Weasel with fail-open native fallback)
+#include "cmm_tsf_ime.h"
+#include "../core/cmm_log.h"
+
+#include <msctf.h>
+#include <objbase.h>
+#include <oleauto.h>
+
+#include <algorithm>
+#include <atomic>
+#include <vector>
+
+namespace cmm {
+namespace {
+
+// 每页最多采集的候选词数量上限（有界防止异常输入法返回超大列表）
+// Upper bound on candidates collected per page (bounded against misbehaving IMEs)
+constexpr std::uint32_t kMaxCandidatesPerPage = 16u;
+// 默认每页候选词数（当输入法未实现 GetPageIndex 时回退使用）
+// Default page size when an IME does not implement GetPageIndex
+constexpr std::uint32_t kDefaultPageSize = 9u;
+
+// 宽字符串转 UTF-8
+// Convert wide string to UTF-8
+std::string BstrToUtf8(BSTR bstr) {
+    if (!bstr) return {};
+    const UINT wlen = SysStringLen(bstr);
+    if (wlen == 0) return {};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, bstr, static_cast<int>(wlen), nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return {};
+    std::string out(static_cast<std::size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, bstr, static_cast<int>(wlen), out.data(), bytes, nullptr, nullptr);
+    while (!out.empty() && out.back() == '\0') out.pop_back();
+    return out;
+}
+
+// 从 ITfCandidateListUIElement 提取有界候选词快照；失败时返回 false 以便回退放行原生候选窗
+// Extract a bounded candidate snapshot from ITfCandidateListUIElement; returns false on failure so native UI can fall back open
+bool ExtractCandidateSnapshot(ITfCandidateListUIElement* candElem, ImeCandidateSnapshot& outSnap) {
+    if (!candElem) return false;
+    UINT count = 0;
+    if (FAILED(candElem->GetCount(&count)) || count == 0) {
+        // 严格兜底：词数为 0 或读取失败时返回 false，确保 BeginUIElement 放行 *pbShow = TRUE（兼容 Wine / Steam Deck / 异常第三方输入法）
+        // Strict fail-open: return false when count == 0 or read fails so BeginUIElement keeps *pbShow = TRUE (Wine / Steam Deck / third-party IME safety)
+        return false;
+    }
+
+    UINT selection = 0;
+    if (FAILED(candElem->GetSelection(&selection))) {
+        selection = 0;
+    }
+
+    UINT currentPage = 0;
+    if (FAILED(candElem->GetCurrentPage(&currentPage))) {
+        currentPage = 0;
+    }
+
+    UINT pageStart = 0;
+    UINT pageEnd = count;
+    UINT totalPages = 1;
+
+    // 读取分页表（微软拼音完整支持；部分第三方输入法可能返回失败或 0 页，此时按固定每页 9 项兜底）
+    // Read page index table (fully supported by Microsoft Pinyin; fallback to 9-per-page for third-party IMEs that omit it)
+    UINT pageCount = 0;
+    if (SUCCEEDED(candElem->GetPageIndex(nullptr, 0, &pageCount)) && pageCount > 0 && pageCount <= 256u) {
+        std::vector<UINT> pageIndices(pageCount, 0u);
+        UINT fetched = pageCount;
+        if (SUCCEEDED(candElem->GetPageIndex(pageIndices.data(), pageCount, &fetched)) && fetched > 0) {
+            totalPages = fetched;
+            if (currentPage >= fetched) currentPage = fetched - 1;
+            pageStart = pageIndices[currentPage];
+            pageEnd = (currentPage + 1 < fetched) ? pageIndices[currentPage + 1] : count;
+        }
+    } else if (count > 0) {
+        totalPages = (count + kDefaultPageSize - 1u) / kDefaultPageSize;
+        currentPage = selection / kDefaultPageSize;
+        pageStart = currentPage * kDefaultPageSize;
+        pageEnd = std::min(count, pageStart + kDefaultPageSize);
+    }
+
+    if (pageStart > count) pageStart = 0;
+    if (pageEnd > count) pageEnd = count;
+    if (pageEnd < pageStart) pageEnd = pageStart;
+    if (pageEnd - pageStart > kMaxCandidatesPerPage) {
+        pageEnd = pageStart + kMaxCandidatesPerPage;
+    }
+
+    outSnap.candidates.clear();
+    outSnap.candidates.reserve(pageEnd - pageStart);
+    for (UINT i = pageStart; i < pageEnd; ++i) {
+        BSTR bstr = nullptr;
+        if (SUCCEEDED(candElem->GetString(i, &bstr)) && bstr != nullptr) {
+            outSnap.candidates.push_back(BstrToUtf8(bstr));
+            SysFreeString(bstr);
+        } else {
+            if (bstr) SysFreeString(bstr);
+            // 逐条读取失败时放弃隐藏原生候选窗（防止某些搜狗/Rime 特殊状态下出现空壳候选框）
+            // Abort hiding the native UI if item reading fails (prevents blank boxes on buggy third-party IME states)
+            return false;
+        }
+    }
+
+    outSnap.totalCount = count;
+    outSnap.pageStart = pageStart;
+    outSnap.pageIndex = currentPage;
+    outSnap.pageCount = std::max(1u, totalPages);
+    outSnap.selectedInPage = (selection >= pageStart && selection < pageEnd) ? (selection - pageStart) : 0u;
+    outSnap.visible = !outSnap.candidates.empty();
+    outSnap.fromTsf = true;
+    return true;
+}
+
+} // namespace
+
+// TSF 内部 COM 状态与 ITfUIElementSink 接收器
+// Internal COM state and ITfUIElementSink receiver for TSF
+struct TsfImeManager::Impl final : public ITfUIElementSink {
+    TsfImeManager*       owner = nullptr;
+    std::atomic<LONG>    refCount{1};
+    bool                 comInitializedByUs = false;
+    bool                 activatedByUs = false;
+    DWORD                windowThreadId = 0;
+    TfClientId           clientId = TF_CLIENTID_NULL;
+    ITfThreadMgrEx*      threadMgrEx = nullptr;
+    ITfUIElementMgr*     uiElemMgr = nullptr;
+    ITfSource*           source = nullptr;
+    DWORD                sinkCookie = TF_INVALID_COOKIE;
+    DWORD                activeCandidateId = TF_INVALID_UIELEMENTID;
+    DWORD                activeReadingId = TF_INVALID_UIELEMENTID;
+
+    explicit Impl(TsfImeManager* o) : owner(o) {}
+
+    // IUnknown 接口实现
+    // IUnknown implementation
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObj) override {
+        if (!ppvObj) return E_INVALIDARG;
+        *ppvObj = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfUIElementSink)) {
+            *ppvObj = static_cast<ITfUIElementSink*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(refCount.fetch_add(1, std::memory_order_relaxed) + 1);
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const LONG r = refCount.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (r == 0) {
+            delete this;
+        }
+        return static_cast<ULONG>(r);
+    }
+
+    // 刷新候选词或读音 UI 元素数据；返回 true 表示已成功接管并可隐藏系统原生候选窗
+    // Refresh candidate or reading UI element data; returns true when successfully captured and native UI may be hidden
+    bool RefreshElement(DWORD dwUIElementId, bool isBegin) {
+        if (!uiElemMgr || !owner) return false;
+        ITfUIElement* elem = nullptr;
+        if (FAILED(uiElemMgr->GetUIElement(dwUIElementId, &elem)) || !elem) {
+            return false;
+        }
+
+        bool captured = false;
+
+        // 1. 优先尝试 ITfCandidateListUIElement（微软拼音 / 搜狗 / 微信 / QQ / Rime 标准候选词接口）
+        // 1. Try ITfCandidateListUIElement first (standard candidate interface for MS Pinyin / Sogou / WeChat / QQ / Rime)
+        ITfCandidateListUIElement* candElem = nullptr;
+        if (SUCCEEDED(elem->QueryInterface(IID_ITfCandidateListUIElement, reinterpret_cast<void**>(&candElem))) && candElem) {
+            ImeCandidateSnapshot snap{};
+            if (ExtractCandidateSnapshot(candElem, snap)) {
+                activeCandidateId = dwUIElementId;
+                std::lock_guard<std::mutex> lock(owner->m_snapshotMutex);
+                snap.readingUtf8 = owner->m_snapshot.readingUtf8;
+                owner->m_snapshot = std::move(snap);
+                captured = true;
+            } else if (isBegin) {
+                // BeginUIElement 时某些输入法尚未填充词条（GetCount=0 时 Extract 会返回 true 且 candidates 为空），
+                // 仅当接口读取出错时放行系统原生候选窗
+                // Some IMEs haven't populated items on BeginUIElement (GetCount==0 still returns true with empty list);
+                // only fall back to native UI when interface calls fail
+                captured = false;
+            }
+            candElem->Release();
+        }
+
+        // 2. 尝试 ITfReadingInformationUIElement（注音/仓颉/部分输入法的读音串）
+        // 2. Try ITfReadingInformationUIElement (reading string for Zhuyin/Cangjie/etc.)
+        if (!captured) {
+            ITfReadingInformationUIElement* readElem = nullptr;
+            if (SUCCEEDED(elem->QueryInterface(IID_ITfReadingInformationUIElement, reinterpret_cast<void**>(&readElem))) && readElem) {
+                BSTR bstr = nullptr;
+                if (SUCCEEDED(readElem->GetString(&bstr))) {
+                    const std::string reading = BstrToUtf8(bstr);
+                    if (bstr) SysFreeString(bstr);
+                    if (!reading.empty()) {
+                        activeReadingId = dwUIElementId;
+                        std::lock_guard<std::mutex> lock(owner->m_snapshotMutex);
+                        owner->m_snapshot.readingUtf8 = reading;
+                        owner->m_snapshot.fromTsf = true;
+                        captured = true;
+                    }
+                }
+                readElem->Release();
+            }
+        }
+
+        elem->Release();
+        return captured;
+    }
+
+    // ITfUIElementSink::BeginUIElement — 仅在菜单文本编辑态且成功接管数据时返回 *pbShow = FALSE
+    // ITfUIElementSink::BeginUIElement — set *pbShow = FALSE only while editing in our overlay and capture succeeded
+    HRESULT STDMETHODCALLTYPE BeginUIElement(DWORD dwUIElementId, BOOL* pbShow) override {
+        if (!pbShow) return E_INVALIDARG;
+        if (!owner || !owner->m_editingActive.load(std::memory_order_acquire)) {
+            *pbShow = TRUE;
+            return S_OK;
+        }
+        const bool ok = RefreshElement(dwUIElementId, true);
+        *pbShow = ok ? FALSE : TRUE;
+        return S_OK;
+    }
+
+    // ITfUIElementSink::UpdateUIElement — 候选词翻页、云候选更新或拼音变化时同步刷新
+    // ITfUIElementSink::UpdateUIElement — sync refresh on page change, cloud candidates or composition updates
+    HRESULT STDMETHODCALLTYPE UpdateUIElement(DWORD dwUIElementId) override {
+        if (!owner || !owner->m_editingActive.load(std::memory_order_acquire)) {
+            return S_OK;
+        }
+        RefreshElement(dwUIElementId, false);
+        return S_OK;
+    }
+
+    // ITfUIElementSink::EndUIElement — 候选会话结束时清空对应快照
+    // ITfUIElementSink::EndUIElement — clear corresponding snapshot when the candidate session ends
+    HRESULT STDMETHODCALLTYPE EndUIElement(DWORD dwUIElementId) override {
+        if (!owner) return S_OK;
+        std::lock_guard<std::mutex> lock(owner->m_snapshotMutex);
+        if (dwUIElementId == activeCandidateId) {
+            activeCandidateId = TF_INVALID_UIELEMENTID;
+            owner->m_snapshot.visible = false;
+            owner->m_snapshot.candidates.clear();
+            owner->m_snapshot.totalCount = 0;
+            owner->m_snapshot.selectedInPage = 0;
+            owner->m_snapshot.pageStart = 0;
+            owner->m_snapshot.pageIndex = 0;
+            owner->m_snapshot.pageCount = 1;
+        }
+        if (dwUIElementId == activeReadingId) {
+            activeReadingId = TF_INVALID_UIELEMENTID;
+            owner->m_snapshot.readingUtf8.clear();
+        }
+        return S_OK;
+    }
+};
+
+TsfImeManager& TsfImeManager::Instance() {
+    static TsfImeManager s_instance;
+    return s_instance;
+}
+
+TsfImeManager::~TsfImeManager() {
+    // 若析构时仍未释放，仅在同线程上清理以避免跨线程释放 COM
+    // If still attached at destruction, only detach on the owning thread to avoid cross-thread COM release
+    if (m_impl && m_impl->windowThreadId == GetCurrentThreadId()) {
+        DetachOnWindowThread();
+    }
+}
+
+void TsfImeManager::EnsureAttachedOnWindowThread(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    if (m_impl && m_impl->sinkCookie != TF_INVALID_COOKIE) return;
+
+    const DWORD tid = GetCurrentThreadId();
+    auto* impl = new Impl(this);
+    impl->windowThreadId = tid;
+
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (hrCo == S_OK || hrCo == S_FALSE) {
+        impl->comInitializedByUs = true;
+    } else if (hrCo != RPC_E_CHANGED_MODE) {
+        LogWarn("TSF IME: CoInitializeEx failed (hr=0x%08X)", static_cast<unsigned>(hrCo));
+        impl->Release();
+        return;
+    }
+
+    HRESULT hr = CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_ITfThreadMgrEx, reinterpret_cast<void**>(&impl->threadMgrEx));
+    if (FAILED(hr) || !impl->threadMgrEx) {
+        LogWarn("TSF IME: CoCreateInstance(ITfThreadMgrEx) failed (hr=0x%08X)", static_cast<unsigned>(hr));
+        if (impl->comInitializedByUs) CoUninitialize();
+        impl->Release();
+        return;
+    }
+
+    hr = impl->threadMgrEx->ActivateEx(&impl->clientId, TF_TMAE_UIELEMENTENABLEDONLY);
+    if (FAILED(hr)) {
+        LogWarn("TSF IME: ActivateEx(TF_TMAE_UIELEMENTENABLEDONLY) failed (hr=0x%08X)", static_cast<unsigned>(hr));
+        impl->threadMgrEx->Release();
+        impl->threadMgrEx = nullptr;
+        if (impl->comInitializedByUs) CoUninitialize();
+        impl->Release();
+        return;
+    }
+    impl->activatedByUs = true;
+
+    hr = impl->threadMgrEx->QueryInterface(IID_ITfUIElementMgr, reinterpret_cast<void**>(&impl->uiElemMgr));
+    if (FAILED(hr) || !impl->uiElemMgr) {
+        LogWarn("TSF IME: QueryInterface(ITfUIElementMgr) failed (hr=0x%08X)", static_cast<unsigned>(hr));
+        impl->threadMgrEx->Deactivate();
+        impl->threadMgrEx->Release();
+        if (impl->comInitializedByUs) CoUninitialize();
+        impl->Release();
+        return;
+    }
+
+    hr = impl->uiElemMgr->QueryInterface(IID_ITfSource, reinterpret_cast<void**>(&impl->source));
+    if (FAILED(hr) || !impl->source) {
+        LogWarn("TSF IME: QueryInterface(ITfSource) failed (hr=0x%08X)", static_cast<unsigned>(hr));
+        impl->uiElemMgr->Release();
+        impl->threadMgrEx->Deactivate();
+        impl->threadMgrEx->Release();
+        if (impl->comInitializedByUs) CoUninitialize();
+        impl->Release();
+        return;
+    }
+
+    hr = impl->source->AdviseSink(IID_ITfUIElementSink, static_cast<ITfUIElementSink*>(impl), &impl->sinkCookie);
+    if (FAILED(hr) || impl->sinkCookie == TF_INVALID_COOKIE) {
+        LogWarn("TSF IME: AdviseSink(IID_ITfUIElementSink) failed (hr=0x%08X)", static_cast<unsigned>(hr));
+        impl->source->Release();
+        impl->uiElemMgr->Release();
+        impl->threadMgrEx->Deactivate();
+        impl->threadMgrEx->Release();
+        if (impl->comInitializedByUs) CoUninitialize();
+        impl->Release();
+        return;
+    }
+
+    m_impl = impl;
+    LogInfo("TSF IME: UI-Less sink attached on window thread %lu (cookie=%lu)", tid, impl->sinkCookie);
+}
+
+void TsfImeManager::DetachOnWindowThread() {
+    ClearSnapshot();
+    Impl* impl = m_impl;
+    m_impl = nullptr;
+    if (!impl) return;
+
+    if (impl->source && impl->sinkCookie != TF_INVALID_COOKIE) {
+        impl->source->UnadviseSink(impl->sinkCookie);
+        impl->sinkCookie = TF_INVALID_COOKIE;
+    }
+    if (impl->source) {
+        impl->source->Release();
+        impl->source = nullptr;
+    }
+    if (impl->uiElemMgr) {
+        impl->uiElemMgr->Release();
+        impl->uiElemMgr = nullptr;
+    }
+    if (impl->threadMgrEx) {
+        if (impl->activatedByUs) {
+            impl->threadMgrEx->Deactivate();
+            impl->activatedByUs = false;
+        }
+        impl->threadMgrEx->Release();
+        impl->threadMgrEx = nullptr;
+    }
+    const bool uninit = impl->comInitializedByUs;
+    impl->owner = nullptr;
+    impl->Release();
+    if (uninit) {
+        CoUninitialize();
+    }
+}
+
+void TsfImeManager::SetEditingActive(bool active) {
+    m_editingActive.store(active, std::memory_order_release);
+    if (!active) {
+        ClearSnapshot();
+    }
+}
+
+ImeCandidateSnapshot TsfImeManager::GetSnapshot() const {
+    std::lock_guard<std::mutex> lock(m_snapshotMutex);
+    return m_snapshot;
+}
+
+bool TsfImeManager::HasActiveTsfCandidates() const {
+    std::lock_guard<std::mutex> lock(m_snapshotMutex);
+    return m_snapshot.fromTsf && m_snapshot.visible && !m_snapshot.candidates.empty();
+}
+
+void TsfImeManager::SetImmFallbackSnapshot(const ImeCandidateSnapshot& snap) {
+    std::lock_guard<std::mutex> lock(m_snapshotMutex);
+    // TSF 已采集到候选词时不覆盖
+    // Do not overwrite when TSF already holds active candidates
+    if (m_snapshot.fromTsf && m_snapshot.visible && !m_snapshot.candidates.empty()) {
+        return;
+    }
+    m_snapshot = snap;
+    m_snapshot.fromTsf = false;
+}
+
+void TsfImeManager::ClearSnapshot() {
+    std::lock_guard<std::mutex> lock(m_snapshotMutex);
+    m_snapshot = {};
+}
+
+} // namespace cmm

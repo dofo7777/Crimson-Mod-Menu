@@ -100,6 +100,28 @@ struct RegisteredItem {
     // Reorder item order index and total count
     std::int32_t             order_index = 0;
     std::int32_t             order_total = 0;
+    // 按钮确认弹窗属性（当 confirm_message 非空时生效）
+    // Button confirmation modal properties (active when confirm_message is non-empty)
+    std::string              confirm_title;
+    std::string              confirm_message;
+    std::string              confirm_yes_text;
+    std::string              confirm_no_text;
+    // 状态徽章 / 进度条色调与自定义填充文本
+    // Status badge / progress bar tone and custom fill text
+    std::int32_t             status_tone = CRIMSON_STATUS_NEUTRAL;
+    std::string              overlay_text;
+    // 表格列头与按行优先存储的单元格数据
+    // Table column headers and row-major cell data
+    std::vector<std::string> table_headers;
+    std::vector<std::string> table_cells;
+    std::uint32_t            table_column_count = 0;
+    std::uint32_t            table_row_count = 0;
+    // 文件浏览/保存模式约束
+    // File browser / save constraints
+    std::uint8_t             file_dialog_mode = CRIMSON_FILE_OPEN;
+    std::uint8_t             confirm_overwrite = 1;
+    std::string              file_filter;
+    std::string              initial_directory;
     // 是否只读
     // Whether read-only
     bool                     read_only = false;
@@ -120,6 +142,10 @@ struct RegisteredSection {
     // 是否隐藏
     // Whether hidden
     bool                        hidden = false;
+    // 是否支持折叠与默认折叠状态
+    // Whether collapsible and default collapsed state
+    bool                        collapsible = false;
+    bool                        default_collapsed = false;
     // 分组内的设置项
     // Items in this section
     std::vector<RegisteredItem> items;

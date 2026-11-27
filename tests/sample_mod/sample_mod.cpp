@@ -32,6 +32,12 @@ std::string g_hotkey = "Pad:196608"; // LT (65536) | RT (131072) 组合键示例
 // gamepad LT+RT combo example: 65536 | 131072 = 196608
 std::string g_route_hotkey = "Key:0+113"; // 默认 F2（虚拟键码 113 = VK_F2）
 // default F2 (virtual-key code 113 = VK_F2)
+int g_multi_flags = 5; // 二进制 0101：默认选中第 1、3 项
+// binary 0101: items 1 & 3 selected by default
+std::string g_spawn_range = "15,65";
+std::string g_open_file_path;
+std::string g_export_folder_path;
+std::string g_save_preset_path;
 
 // 各类回调计数器与路线颜色，供导出函数读取
 // Callback counters and route color, exposed via the exported functions
@@ -433,13 +439,180 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
                                              : "Calls CrimsonModMenu_UpdateItem live to modify type, value, constraints, title, etc."));
 
         const uint32_t coreCount = static_cast<uint32_t>(s_items.size());
+
+        // 新增高级控件演示分组（支持折叠，涵盖确认按钮、多选复选、范围双滑块、进度条、状态徽章、表格与全屏文件浏览/保存）
+        // New advanced controls showcase section (collapsible; covers confirm button, multi-select, range slider, progress bar, status badges, table and full-screen file browser/save)
+        const uint32_t advStart = static_cast<uint32_t>(s_items.size());
+        {
+            // 1. 带自定义确认弹窗的按钮
+            // 1. Button with custom confirmation modal
+            auto btnConfirm = crimson::Button(
+                "General.ConfirmDanger",
+                zh ? "清理测试缓存（带弹窗确认）" : "Purge Test Cache (Confirm)",
+                zh ? "清理" : "Purge",
+                zh ? "点击后先弹出游戏原生风格的确认弹窗，可自定义提示正文与是/否按钮文案。"
+                   : "Opens a game-native confirmation modal with custom prompt and Yes/No labels before executing.");
+            btnConfirm.constraints.confirm_title = zh ? "确认清理缓存" : "Confirm Cache Purge";
+            btnConfirm.constraints.confirm_message = zh ? "确定要立即清理全部测试缓存吗？此操作演示按钮的自定义确认弹窗属性。"
+                                                        : "Are you sure you want to purge all test cache? Demonstrates custom button confirm modal.";
+            btnConfirm.constraints.confirm_yes_text = zh ? "立即清理" : "Yes, Purge";
+            btnConfirm.constraints.confirm_no_text = zh ? "暂不清理" : "Keep Cache";
+            s_items.push_back(btnConfirm);
+
+            // 2. 多选/复选组
+            // 2. Multi-select checkbox group
+            static const char* kMultiOptsZh[] = { "显示主线标记", "显示支线标记", "显示采集点", "显示传送点" };
+            static const char* kMultiOptsEn[] = { "Main Quests", "Side Quests", "Gathering Nodes", "Fast Travel" };
+            CrimsonModSettingItem multi{};
+            multi.key = "General.MultiFlags";
+            multi.title = zh ? "地图标记过滤（多选复选）" : "Map Marker Filter (Multi-Select)";
+            multi.description = zh ? "展开后可多选多个复选框，采用位掩码存储。" : "Expands to native checkboxes stored as a bitmask.";
+            multi.control_type = CRIMSON_CONTROL_MULTI_SELECT;
+            multi.default_value = crimson::Value(5);
+            multi.current_value = crimson::Value(g_multi_flags);
+            multi.constraints.options = zh ? kMultiOptsZh : kMultiOptsEn;
+            multi.constraints.option_count = 4;
+            s_items.push_back(multi);
+
+            // 3. 范围双滑块（min ~ max）
+            // 3. Dual-thumb range slider (min ~ max)
+            CrimsonModSettingItem range{};
+            range.key = "General.SpawnRange";
+            range.title = zh ? "随机刷新距离区间 (m)" : "Spawn Distance Range (m)";
+            range.description = zh ? "单行双游标滑块：鼠标拖动最近游标，键盘/手柄按确认键切换调节下界或上界。"
+                                   : "Dual-thumb range slider: drag nearest thumb with mouse, or press Activate to switch min/max thumb.";
+            range.control_type = CRIMSON_CONTROL_RANGE_SLIDER;
+            range.default_value = crimson::Value("15,65");
+            range.current_value = crimson::Value(g_spawn_range.c_str());
+            range.constraints.min_value = 0.0f;
+            range.constraints.max_value = 100.0f;
+            range.constraints.step = 5.0f;
+            range.constraints.is_integer = 1;
+            s_items.push_back(range);
+
+            // 4. 只读进度指示条（支持自定义填充文本与语义色调）
+            // 4. Read-only progress bar (custom overlay text and semantic tone)
+            CrimsonModSettingItem prog{};
+            prog.key = "General.LoadProgress";
+            prog.title = zh ? "资源预热进度" : "Asset Warmup Progress";
+            prog.description = zh ? "只读进度条控件，支持自定义填充文本与语义色调。" : "Read-only progress bar with custom fill text and semantic tone.";
+            prog.control_type = CRIMSON_CONTROL_PROGRESS_BAR;
+            prog.default_value = crimson::Value(72.0f);
+            prog.current_value = crimson::Value(72.0f);
+            prog.constraints.min_value = 0.0f;
+            prog.constraints.max_value = 100.0f;
+            prog.constraints.status_tone = CRIMSON_STATUS_OK;
+            prog.constraints.overlay_text = zh ? "72% — 已就绪" : "72% — Ready";
+            prog.read_only = 1;
+            s_items.push_back(prog);
+
+            // 5. 只读状态徽章（正常绿 / 降级黄 / 失败红）
+            // 5. Read-only status badges (green OK / yellow warning / red error)
+            CrimsonModSettingItem stOk{};
+            stOk.key = "General.StatusOk";
+            stOk.title = zh ? "渲染 Hook 状态" : "Render Hook Status";
+            stOk.description = zh ? "只读状态徽章（绿色正常）。" : "Read-only status badge (green OK).";
+            stOk.control_type = CRIMSON_CONTROL_STATUS_BADGE;
+            stOk.default_value = crimson::Value(zh ? "正常 (DX12)" : "Active (DX12)");
+            stOk.current_value = stOk.default_value;
+            stOk.constraints.status_tone = CRIMSON_STATUS_OK;
+            stOk.read_only = 1;
+            s_items.push_back(stOk);
+
+            CrimsonModSettingItem stWarn{};
+            stWarn.key = "General.StatusWarn";
+            stWarn.title = zh ? "输入法桥接状态" : "IME Bridge Status";
+            stWarn.description = zh ? "只读状态徽章（黄色降级）。" : "Read-only status badge (yellow warning).";
+            stWarn.control_type = CRIMSON_CONTROL_STATUS_BADGE;
+            stWarn.default_value = crimson::Value(zh ? "降级 (兼容模式)" : "Degraded (Fallback)");
+            stWarn.current_value = stWarn.default_value;
+            stWarn.constraints.status_tone = CRIMSON_STATUS_WARNING;
+            stWarn.read_only = 1;
+            s_items.push_back(stWarn);
+
+            CrimsonModSettingItem stErr{};
+            stErr.key = "General.StatusErr";
+            stErr.title = zh ? "实验性签名契约" : "Experimental Signature";
+            stErr.description = zh ? "只读状态徽章（红色失败）。" : "Read-only status badge (red error).";
+            stErr.control_type = CRIMSON_CONTROL_STATUS_BADGE;
+            stErr.default_value = crimson::Value(zh ? "未命中 (已安全停用)" : "Failed (Fail-Closed)");
+            stErr.current_value = stErr.default_value;
+            stErr.constraints.status_tone = CRIMSON_STATUS_ERROR;
+            stErr.read_only = 1;
+            s_items.push_back(stErr);
+
+            // 6. 结构化表格控件
+            // 6. Structured table control
+            static const char* kTblHeadersZh[] = { "模块", "状态", "耗时" };
+            static const char* kTblHeadersEn[] = { "Module", "Status", "Latency" };
+            static const char* kTblCellsZh[] = {
+                "DXGI Present", "已安装", "0.08 ms",
+                "TSF 输入法",   "UI-Less", "0.02 ms",
+                "配置持久化",   "异步写回", "0.15 ms"
+            };
+            static const char* kTblCellsEn[] = {
+                "DXGI Present", "Installed", "0.08 ms",
+                "TSF IME",      "UI-Less",   "0.02 ms",
+                "Config Store", "Async I/O", "0.15 ms"
+            };
+            CrimsonModSettingItem tbl{};
+            tbl.key = "General.DiagTable";
+            tbl.title = zh ? "诊断状态表（表格控件）" : "Diagnostics Table";
+            tbl.description = zh ? "结构化只读表格控件，支持自定义列头与多行单元格。" : "Structured read-only table control with headers and rows.";
+            tbl.control_type = CRIMSON_CONTROL_TABLE;
+            tbl.constraints.table_headers = zh ? kTblHeadersZh : kTblHeadersEn;
+            tbl.constraints.table_column_count = 3;
+            tbl.constraints.table_cells = zh ? kTblCellsZh : kTblCellsEn;
+            tbl.constraints.table_row_count = 3;
+            tbl.read_only = 1;
+            s_items.push_back(tbl);
+
+            // 7. 全屏游戏设置风格文件浏览 / 文件夹选择 / 文件保存（含覆盖确认）
+            // 7. Full-screen game-settings-styled file open / folder select / file save (with overwrite confirm)
+            CrimsonModSettingItem fpOpen{};
+            fpOpen.key = "General.OpenConfigFile";
+            fpOpen.title = zh ? "浏览配置文件（打开文件）" : "Browse Config File (Open)";
+            fpOpen.description = zh ? "打开全屏原生风格文件浏览器选择 .ini / .json 文件。" : "Opens full-screen native file browser for .ini / .json files.";
+            fpOpen.control_type = CRIMSON_CONTROL_FILE_PATH;
+            fpOpen.default_value = crimson::Value("");
+            fpOpen.current_value = crimson::Value(g_open_file_path.c_str());
+            fpOpen.constraints.file_dialog_mode = CRIMSON_FILE_OPEN;
+            fpOpen.constraints.file_filter = ".ini;.json;.txt";
+            s_items.push_back(fpOpen);
+
+            CrimsonModSettingItem fpDir{};
+            fpDir.key = "General.SelectExportDir";
+            fpDir.title = zh ? "导出目录（选择文件夹）" : "Export Directory (Select Folder)";
+            fpDir.description = zh ? "使用全屏原生风格文件浏览器选择目标文件夹。" : "Select a destination folder using the full-screen native browser.";
+            fpDir.control_type = CRIMSON_CONTROL_FILE_PATH;
+            fpDir.default_value = crimson::Value("");
+            fpDir.current_value = crimson::Value(g_export_folder_path.c_str());
+            fpDir.constraints.file_dialog_mode = CRIMSON_FILE_SELECT_FOLDER;
+            s_items.push_back(fpDir);
+
+            CrimsonModSettingItem fpSave{};
+            fpSave.key = "General.SavePresetFile";
+            fpSave.title = zh ? "保存预设文件（含覆盖确认）" : "Save Preset File (Overwrite Confirm)";
+            fpSave.description = zh ? "支持输入新文件名或选择已有文件，覆盖已有文件时弹出原生确认弹窗。"
+                                    : "Supports entering a filename or picking an existing file with native overwrite confirmation.";
+            fpSave.control_type = CRIMSON_CONTROL_FILE_PATH;
+            fpSave.default_value = crimson::Value("");
+            fpSave.current_value = crimson::Value(g_save_preset_path.c_str());
+            fpSave.constraints.file_dialog_mode = CRIMSON_FILE_SAVE;
+            fpSave.constraints.confirm_overwrite = 1;
+            fpSave.constraints.file_filter = ".ini;.json";
+            s_items.push_back(fpSave);
+        }
+        const uint32_t advCount = static_cast<uint32_t>(s_items.size()) - advStart;
+        const uint32_t fillerStart = static_cast<uint32_t>(s_items.size());
         AppendFillerItems(s_items, s_pool, "General.Filler", "常规测试项", "General Filler", 90, zh);
 
-        // 切分为 3 个分区：核心项加两批填充项（分区指针指向 s_items 内部）
-        // Split into 3 sections: core items plus two filler batches (section pointers point into s_items)
-        s_sections.push_back({ "sec_core", zh ? "核心选项" : "Core Options", s_items.data(), coreCount });
-        s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + coreCount, 45 });
-        s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90)" : "General Batch B (46-90)", s_items.data() + coreCount + 45, 45 });
+        // 切分为 4 个分区：核心项、可折叠的高级新控件演示区、以及两批填充项（第二批默认折叠）
+        // Split into 4 sections: core items, collapsible new-controls showcase, and two filler batches (collapsible)
+        s_sections.push_back({ "sec_core", zh ? "核心选项" : "Core Options", s_items.data(), coreCount, 0, 0, {0, 0} });
+        s_sections.push_back({ "sec_new_controls", zh ? "新控件与交互演示（可折叠）" : "New Controls Showcase (Collapsible)", s_items.data() + advStart, advCount, 1, 0, {0, 0} });
+        s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + fillerStart, 45, 1, 0, {0, 0} });
+        s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90，默认折叠)" : "General Batch B (46-90, Collapsed)", s_items.data() + fillerStart + 45, 45, 1, 1, {0, 0} });
     // 视觉页签：透明度、颜色主题与自定义颜色
     // Visuals tab: opacity, color theme and custom color
     } else if (std::strcmp(tab_key, "tab_visuals") == 0) {
@@ -533,6 +706,16 @@ void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingVa
         g_hotkey = new_value->str_val ? new_value->str_val : "";
     } else if (std::strcmp(key, "General.RouteHotkey") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
         g_route_hotkey = new_value->str_val ? new_value->str_val : "";
+    } else if (std::strcmp(key, "General.MultiFlags") == 0 && new_value->type == CRIMSON_VALUE_INT) {
+        g_multi_flags = new_value->int_val;
+    } else if (std::strcmp(key, "General.SpawnRange") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        g_spawn_range = new_value->str_val ? new_value->str_val : "15,65";
+    } else if (std::strcmp(key, "General.OpenConfigFile") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        g_open_file_path = new_value->str_val ? new_value->str_val : "";
+    } else if (std::strcmp(key, "General.SelectExportDir") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        g_export_folder_path = new_value->str_val ? new_value->str_val : "";
+    } else if (std::strcmp(key, "General.SavePresetFile") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        g_save_preset_path = new_value->str_val ? new_value->str_val : "";
     } else if (std::strcmp(key, "General.EmptyAction") == 0) {
         ++g_button_handler_count;
     } else if (std::strcmp(key, "Visuals.Opacity") == 0 && new_value->type == CRIMSON_VALUE_FLOAT) {

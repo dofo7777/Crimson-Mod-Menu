@@ -11,6 +11,33 @@
 
 namespace cmm::ui {
 
+namespace {
+
+// 不区分大小写的 UTF-8 子串匹配（ASCII 折叠小写，非 ASCII 按原字节匹配）
+// Case-insensitive UTF-8 substring match (ASCII folded to lowercase, non-ASCII matched verbatim)
+bool ContainsCaseInsensitive(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) return true;
+    if (haystack.size() < needle.size()) return false;
+    auto lowerAscii = [](unsigned char c) -> unsigned char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + 32) : c;
+    };
+    const std::size_t limit = haystack.size() - needle.size();
+    for (std::size_t i = 0; i <= limit; ++i) {
+        bool match = true;
+        for (std::size_t j = 0; j < needle.size(); ++j) {
+            if (lowerAscii(static_cast<unsigned char>(haystack[i + j])) !=
+                lowerAscii(static_cast<unsigned char>(needle[j]))) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
+} // namespace
+
 // UTF-8 转宽字符串（供 DirectWrite 绘制使用）
 // Convert UTF-8 to a wide string (for DirectWrite rendering)
 std::wstring Utf8ToWide(const std::string& u8) {
@@ -213,11 +240,66 @@ std::string FormatItemValueText(const RegisteredItem& item) {
         // Time: default placeholder when empty
         case CRIMSON_CONTROL_TIME:
             return item.current_value.str_val.empty() ? "12:00:00" : item.current_value.str_val;
-        // 长文本/自定义行：正文由详情页渲染，这里返回空
-        // Long text / custom row: body is rendered by the detail page, return empty here
+        // 长文本/自定义行/表格：正文由行内直接渲染，这里返回空
+        // Long text / custom row / table: body is rendered directly in the row, return empty here
         case CRIMSON_CONTROL_LONG_TEXT:
         case CRIMSON_CONTROL_CUSTOM_ROW:
+        case CRIMSON_CONTROL_TABLE:
             return {};
+        // 多选/复选组：显示已选数量或逗号拼接的已选项
+        // Multi-select / checkbox group: show selected count or comma-joined selected labels
+        case CRIMSON_CONTROL_MULTI_SELECT: {
+            const std::uint32_t mask = static_cast<std::uint32_t>(item.current_value.int_val);
+            std::string joined;
+            std::size_t count = 0;
+            for (std::size_t i = 0; i < item.options.size() && i < 32u; ++i) {
+                if ((mask & (1u << i)) != 0u) {
+                    if (!joined.empty()) joined += ", ";
+                    joined += item.options[i];
+                    ++count;
+                }
+            }
+            if (count == 0) {
+                return I18nManager::Instance().GetText("cmm_val_empty", "(Empty)");
+            }
+            if (count <= 2 && joined.size() <= 28u) {
+                return joined;
+            }
+            return std::to_string(count) + " / " + std::to_string(item.options.size());
+        }
+        // 范围双滑块：格式化为 "low ~ high"
+        // Range slider: format as "low ~ high"
+        case CRIMSON_CONTROL_RANGE_SLIDER: {
+            float lo = item.min_value;
+            float hi = item.max_value;
+            crimson::ParseRangeValue(item.current_value.str_val, lo, hi);
+            char buf[64]{};
+            if (item.is_integer) {
+                std::snprintf(buf, sizeof(buf), "%d ~ %d",
+                              static_cast<int>(std::lround(lo)), static_cast<int>(std::lround(hi)));
+            } else {
+                std::snprintf(buf, sizeof(buf), "%.2f ~ %.2f", lo, hi);
+            }
+            return buf;
+        }
+        // 进度条：优先显示自定义填充文本，否则显示百分比
+        // Progress bar: prefer custom overlay_text, else percentage
+        case CRIMSON_CONTROL_PROGRESS_BAR: {
+            if (!item.overlay_text.empty()) return item.overlay_text;
+            const float span = std::max(0.0001f, item.max_value - item.min_value);
+            const float ratio = std::clamp((item.current_value.float_val - item.min_value) / span, 0.0f, 1.0f);
+            char buf[32]{};
+            std::snprintf(buf, sizeof(buf), "%d%%", static_cast<int>(std::lround(ratio * 100.0f)));
+            return buf;
+        }
+        // 状态徽章：优先显示 overlay_text，其次 current_value.str_val
+        // Status badge: prefer overlay_text, else current_value.str_val
+        case CRIMSON_CONTROL_STATUS_BADGE:
+            return !item.overlay_text.empty() ? item.overlay_text : item.current_value.str_val;
+        // 文件路径：直接返回当前路径字符串
+        // File path: return the current path string directly
+        case CRIMSON_CONTROL_FILE_PATH:
+            return item.current_value.str_val;
     }
     // 未覆盖的控件类型交给注册表默认格式化
     // Control types not handled above defer to the registry's default formatter
@@ -272,16 +354,23 @@ void UiModel::Rebuild(const std::string& langCode) {
         tabs.push_back(std::move(rootTab));
         activeTabIndex = 0;
 
-        // 每个模组一行：名称 + 描述，副标题为版本号与作者
-        // One row per mod: name + description, subtitle with version and author
+        // 每个模组一行：名称 + 描述，副标题为版本号与作者（支持搜索词实时过滤）
+        // One row per mod: name + description, subtitle with version and author (supports live search filtering)
         for (std::size_t mi = 0; mi < mods.size(); ++mi) {
             const auto& mod = mods[mi];
+            const std::string displayName = !mod.mod_name.empty() ? mod.mod_name : (!mod.fallback_name.empty() ? mod.fallback_name : mod.mod_id);
+            if (!search.query.empty() &&
+                !ContainsCaseInsensitive(displayName, search.query) &&
+                !ContainsCaseInsensitive(mod.mod_id, search.query) &&
+                !ContainsCaseInsensitive(mod.mod_author, search.query) &&
+                !ContainsCaseInsensitive(mod.mod_description, search.query)) {
+                continue;
+            }
             DisplayRow row;
             row.kind = RowKind::ModHeader;
             row.mod_id = mod.mod_id;
             row.mod_index = mi;
-            row.title_utf8 = !mod.mod_name.empty() ? mod.mod_name : mod.fallback_name;
-            if (row.title_utf8.empty()) row.title_utf8 = mod.mod_id;
+            row.title_utf8 = displayName;
             row.desc_utf8 = mod.mod_description;
             if (!mod.mod_version.empty()) row.subtitle_utf8 = "v" + mod.mod_version;
             if (!mod.mod_author.empty()) {
@@ -308,9 +397,21 @@ void UiModel::Rebuild(const std::string& langCode) {
         return;
     }
     if (activeTabIndex >= mods[activeIdx].tabs.size()) activeTabIndex = 0;
+    const bool hasSearchQuery = !search.query.empty();
     if (!mods[activeIdx].tabs.empty()) {
-        registry.EnsureTabContentLoaded(activeIdx, activeTabIndex, langCode);
-        mods = registry.GetModsSnapshot();
+        if (hasSearchQuery) {
+            // 搜索模式下加载该模组的所有页签内容，支持跨页签全局搜索
+            // In search mode, load all tabs of the active mod to enable cross-tab search
+            for (std::size_t ti = 0; ti < mods[activeIdx].tabs.size(); ++ti) {
+                if (!mods[activeIdx].tabs[ti].is_homepage) {
+                    registry.EnsureTabContentLoaded(activeIdx, ti, langCode);
+                }
+            }
+            mods = registry.GetModsSnapshot();
+        } else {
+            registry.EnsureTabContentLoaded(activeIdx, activeTabIndex, langCode);
+            mods = registry.GetModsSnapshot();
+        }
     }
 
     const auto& mod = mods[activeIdx];
@@ -334,9 +435,9 @@ void UiModel::Rebuild(const std::string& langCode) {
     if (activeTabIndex >= tabs.size()) activeTabIndex = 0;
 
     const auto& activeTab = mod.tabs[activeTabIndex];
-    // 首页 tab：单个长文本行展示标题与摘要
-    // Homepage tab: one long-text row with title and summary
-    if (activeTab.is_homepage) {
+    // 首页 tab：单个长文本行展示标题与摘要（无搜索词时展示）
+    // Homepage tab: one long-text row with title and summary (shown when no search query is active)
+    if (!hasSearchQuery && activeTab.is_homepage) {
         DisplayRow hrow;
         hrow.kind = RowKind::LongText;
         hrow.mod_id = mod.mod_id;
@@ -367,36 +468,66 @@ void UiModel::Rebuild(const std::string& langCode) {
         return;
     }
 
+    // 构建需要遍历的页签索引列表：普通模式仅当前页签，搜索模式遍历全部非首页页签
+    // Build list of tab indices to walk: active tab in normal mode, all non-homepage tabs in search mode
+    std::vector<std::size_t> tabIndices;
+    if (hasSearchQuery) {
+        for (std::size_t ti = 0; ti < mod.tabs.size(); ++ti) {
+            if (!mod.tabs[ti].is_homepage) tabIndices.push_back(ti);
+        }
+    } else {
+        tabIndices.push_back(activeTabIndex);
+    }
+
     // 依次展开各分节：先发分节标题行，再发该分节下的控件行
     // Walk sections in order: emit the section header row, then each item row under it
-    for (std::size_t si = 0; si < activeTab.sections.size(); ++si) {
-        const auto& sec = activeTab.sections[si];
-        if (sec.hidden) continue;
-        if (!sec.title.empty()) {
-            DisplayRow srow;
-            srow.kind = RowKind::Section;
-            srow.mod_id = mod.mod_id;
-            srow.mod_index = activeIdx;
-            srow.tab_index = activeTabIndex;
-            srow.sec_index = si;
-            srow.title_utf8 = sec.title;
-            srow.row_height = Layout::kRowHeight;
-            rows.push_back(std::move(srow));
-        }
+    for (std::size_t ti : tabIndices) {
+        const auto& curTab = mod.tabs[ti];
+        const std::string tabDisplayName = !curTab.title.empty() ? curTab.title : curTab.key;
+        for (std::size_t si = 0; si < curTab.sections.size(); ++si) {
+            const auto& sec = curTab.sections[si];
+            if (sec.hidden) continue;
+            const bool secMatched = hasSearchQuery && ContainsCaseInsensitive(sec.title, search.query);
+            const std::string secStateKey = mod.mod_id + ":" + curTab.key + ":" + sec.key;
+            const bool isCollapsed = sec.collapsible && !hasSearchQuery &&
+                (toggledSections.contains(secStateKey) ? !sec.default_collapsed : sec.default_collapsed);
+            if (!hasSearchQuery && !sec.title.empty()) {
+                DisplayRow srow;
+                srow.kind = RowKind::Section;
+                srow.mod_id = mod.mod_id;
+                srow.mod_index = activeIdx;
+                srow.tab_index = ti;
+                srow.sec_index = si;
+                srow.title_utf8 = sec.title;
+                srow.collapsible = sec.collapsible;
+                srow.expanded = !isCollapsed;
+                srow.row_height = Layout::kRowHeight;
+                rows.push_back(std::move(srow));
+            }
+            if (isCollapsed) continue;
 
-        for (std::size_t ii = 0; ii < sec.items.size(); ++ii) {
-            const auto& item = sec.items[ii];
-            if (item.hidden) continue;
-            DisplayRow row;
-            row.mod_id = mod.mod_id;
-            row.mod_index = activeIdx;
-            row.tab_index = activeTabIndex;
-            row.sec_index = si;
-            row.item_index = ii;
-            row.item = item;
-            row.title_utf8 = !item.title.empty() ? item.title : item.key;
-            row.desc_utf8 = item.description;
-            row.row_height = Layout::kRowHeight;
+            for (std::size_t ii = 0; ii < sec.items.size(); ++ii) {
+                const auto& item = sec.items[ii];
+                if (item.hidden) continue;
+                const std::string rawTitle = !item.title.empty() ? item.title : item.key;
+                if (hasSearchQuery && !secMatched &&
+                    !ContainsCaseInsensitive(rawTitle, search.query) &&
+                    !ContainsCaseInsensitive(item.key, search.query) &&
+                    !ContainsCaseInsensitive(item.description, search.query)) {
+                    continue;
+                }
+                DisplayRow row;
+                row.mod_id = mod.mod_id;
+                row.mod_index = activeIdx;
+                row.tab_index = ti;
+                row.sec_index = si;
+                row.item_index = ii;
+                row.item = item;
+                row.title_utf8 = (hasSearchQuery && mod.tabs.size() > 1u)
+                    ? ("[" + tabDisplayName + "] " + rawTitle)
+                    : rawTitle;
+                row.desc_utf8 = item.description;
+                row.row_height = Layout::kRowHeight;
 
             // 当前值与默认值逐类型比较，标记“已修改”
             // Compare current vs default value per type to flag "modified"
@@ -435,21 +566,15 @@ void UiModel::Rebuild(const std::string& langCode) {
                 case CRIMSON_CONTROL_GAMEPAD_BIND: row.kind = RowKind::GamepadBind; break;
                 case CRIMSON_CONTROL_TEXT: {
                     row.kind = RowKind::Text;
-                    // 超过 128 字符、含换行或正在多行编辑时升级为多行高度
-                    // Upgrade to multiline height when over 128 chars, containing a newline, or being edited multiline
+                    // 超过 128 字符或含换行时标记为多行文本（列表中仍保持标准 53px 单行 "..." 预览，点击弹出多行编辑弹窗）
+                    // Flag as multiline when over 128 chars or containing a newline (list stays standard 53px single-line "..." preview; activating opens the multiline editor modal)
                     const bool hasNewline = item.current_value.str_val.find('\n') != std::string::npos;
-                    const bool isBeingEditedMultiline = isEditingText && editingMultiline &&
-                                                        editingRowIndex == rows.size();
-                    row.is_multiline_text = (item.max_length > 128u) || hasNewline || isBeingEditedMultiline;
-                    if (row.is_multiline_text) {
-                        row.row_height = Layout::kMultilineRowH;
-                    }
+                    row.is_multiline_text = (item.max_length > 128u) || hasNewline;
                     break;
                 }
                 case CRIMSON_CONTROL_MULTILINE_TEXT:
                     row.kind = RowKind::Text;
                     row.is_multiline_text = true;
-                    row.row_height = Layout::kMultilineRowH;
                     break;
                 case CRIMSON_CONTROL_DATE:        row.kind = RowKind::Date; break;
                 case CRIMSON_CONTROL_TIME:        row.kind = RowKind::Time; break;
@@ -472,14 +597,56 @@ void UiModel::Rebuild(const std::string& langCode) {
                     row.kind = RowKind::CustomRow;
                     row.row_height = std::clamp(item.custom_height, 24.0f, 600.0f);
                     break;
+                case CRIMSON_CONTROL_MULTI_SELECT:
+                    row.kind = RowKind::MultiSelectHeader;
+                    break;
+                case CRIMSON_CONTROL_RANGE_SLIDER:
+                    row.kind = RowKind::RangeSlider;
+                    break;
+                case CRIMSON_CONTROL_PROGRESS_BAR:
+                    row.kind = RowKind::ProgressBar;
+                    break;
+                case CRIMSON_CONTROL_STATUS_BADGE:
+                    row.kind = RowKind::StatusBadge;
+                    break;
+                case CRIMSON_CONTROL_TABLE: {
+                    row.kind = RowKind::Table;
+                    const std::uint32_t dataRows = std::max<std::uint32_t>(1u, item.table_row_count);
+                    const float headerH = item.table_headers.empty() ? 0.0f : 38.0f;
+                    const float titleH = row.title_utf8.empty() ? 0.0f : 34.0f;
+                    row.row_height = std::clamp(titleH + headerH + static_cast<float>(dataRows) * 34.0f + 20.0f, 80.0f, 1200.0f);
+                    break;
+                }
+                case CRIMSON_CONTROL_FILE_PATH:
+                    row.kind = RowKind::FilePath;
+                    break;
             }
 
-            // 颜色控件：展开时追加 R/G/B/A 通道行与 Hex 行
-            // Color control: when expanded, append R/G/B/A channel rows plus a hex row
-            const std::string colorKey = mod.mod_id + ":" + item.key;
-            const bool colorExpanded = (row.kind == RowKind::ColorHeader) && expandedColors.contains(colorKey);
-            row.expanded = colorExpanded;
+            // 颜色控件 / 多选复选组：展开时追加子行
+            // Color control / multi-select group: append sub-rows when expanded
+            const std::string itemExpandKey = mod.mod_id + ":" + item.key;
+            const bool colorExpanded = (row.kind == RowKind::ColorHeader) && expandedColors.contains(itemExpandKey);
+            const bool multiExpanded = (row.kind == RowKind::MultiSelectHeader) && expandedMultiSelects.contains(itemExpandKey);
+            row.expanded = colorExpanded || multiExpanded;
             rows.push_back(row);
+
+            if (multiExpanded) {
+                for (std::size_t oi = 0; oi < item.options.size() && oi < 32u; ++oi) {
+                    DisplayRow orow;
+                    orow.kind = RowKind::MultiSelectOption;
+                    orow.mod_id = mod.mod_id;
+                    orow.mod_index = activeIdx;
+                    orow.tab_index = ti;
+                    orow.sec_index = si;
+                    orow.item_index = ii;
+                    orow.sub_index = static_cast<std::uint8_t>(oi);
+                    orow.item = item;
+                    orow.title_utf8 = "    " + item.options[oi];
+                    orow.desc_utf8 = row.desc_utf8;
+                    orow.row_height = Layout::kRowHeight;
+                    rows.push_back(std::move(orow));
+                }
+            }
 
             if (colorExpanded) {
                 // 通道行的 i18n 键与回退文案（R/G/B/A）
@@ -491,7 +658,7 @@ void UiModel::Rebuild(const std::string& langCode) {
                     crow.kind = RowKind::ColorChannel;
                     crow.mod_id = mod.mod_id;
                     crow.mod_index = activeIdx;
-                    crow.tab_index = activeTabIndex;
+                    crow.tab_index = ti;
                     crow.sec_index = si;
                     crow.item_index = ii;
                     crow.sub_index = ch;
@@ -505,7 +672,7 @@ void UiModel::Rebuild(const std::string& langCode) {
                 hrow.kind = RowKind::ColorHex;
                 hrow.mod_id = mod.mod_id;
                 hrow.mod_index = activeIdx;
-                hrow.tab_index = activeTabIndex;
+                hrow.tab_index = ti;
                 hrow.sec_index = si;
                 hrow.item_index = ii;
                 hrow.item = item;
@@ -515,6 +682,7 @@ void UiModel::Rebuild(const std::string& langCode) {
                 rows.push_back(std::move(hrow));
             }
         }
+    }
     }
     // 重建完成：把焦点修正到合法的可聚焦行
     // Rebuild finished: move focus to a valid focusable row

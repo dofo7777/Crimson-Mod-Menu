@@ -26,10 +26,10 @@ std::string SafeStr(const char* s) {
     return s ? std::string(s) : std::string();
 }
 
-// 校验控件类型是否落在合法枚举区间 [TOGGLE, REORDER_ITEM]
-// Check the control type is within the valid enum range [TOGGLE, REORDER_ITEM]
+// 校验控件类型是否落在合法枚举区间 [TOGGLE, FILE_PATH]
+// Check the control type is within the valid enum range [TOGGLE, FILE_PATH]
 bool ValidControlType(CrimsonControlType t) noexcept {
-    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_REORDER_ITEM;
+    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_FILE_PATH;
 }
 
 // 校验绑定字符串与控件类型是否匹配（键盘绑定不能含手柄键，手柄绑定反之）
@@ -289,6 +289,35 @@ bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) 
                              : 64.0f;
     item.order_index = c_item.constraints.order_index;
     item.order_total = c_item.constraints.order_total;
+    item.confirm_title = SafeStr(c_item.constraints.confirm_title);
+    item.confirm_message = SafeStr(c_item.constraints.confirm_message);
+    item.confirm_yes_text = SafeStr(c_item.constraints.confirm_yes_text);
+    item.confirm_no_text = SafeStr(c_item.constraints.confirm_no_text);
+    item.status_tone = c_item.constraints.status_tone;
+    item.overlay_text = SafeStr(c_item.constraints.overlay_text);
+
+    item.table_headers.clear();
+    item.table_cells.clear();
+    item.table_column_count = std::min<std::uint32_t>(c_item.constraints.table_column_count, 8u);
+    item.table_row_count = std::min<std::uint32_t>(c_item.constraints.table_row_count, 64u);
+    if (c_item.constraints.table_headers && item.table_column_count > 0) {
+        item.table_headers.reserve(item.table_column_count);
+        for (std::uint32_t c = 0; c < item.table_column_count; ++c) {
+            item.table_headers.push_back(SafeStr(c_item.constraints.table_headers[c]));
+        }
+    }
+    if (c_item.constraints.table_cells && item.table_column_count > 0 && item.table_row_count > 0) {
+        const std::size_t totalCells = static_cast<std::size_t>(item.table_row_count) * item.table_column_count;
+        item.table_cells.reserve(totalCells);
+        for (std::size_t idx = 0; idx < totalCells; ++idx) {
+            item.table_cells.push_back(SafeStr(c_item.constraints.table_cells[idx]));
+        }
+    }
+
+    item.file_dialog_mode = c_item.constraints.file_dialog_mode;
+    item.confirm_overwrite = (c_item.constraints.confirm_overwrite == 2u) ? 0u : 1u;
+    item.file_filter = SafeStr(c_item.constraints.file_filter);
+    item.initial_directory = SafeStr(c_item.constraints.initial_directory);
     item.read_only = (c_item.read_only != 0);
     item.hidden = (c_item.hidden != 0);
 
@@ -316,6 +345,8 @@ bool ParseSections(const CrimsonModTabContent& content, std::vector<RegisteredSe
         // Generate a section key from its index when missing
         sec.key = c_sec.key ? c_sec.key : std::format("sec_{}", s);
         sec.title = SafeStr(c_sec.title);
+        sec.collapsible = (c_sec.collapsible != 0);
+        sec.default_collapsed = sec.collapsible && (c_sec.default_collapsed != 0);
 
         // 同上：分区内 item 数量非零但指针为空则非法
         // Same as above: a non-zero item count with a null pointer is invalid

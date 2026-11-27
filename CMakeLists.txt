@@ -48,6 +48,7 @@ set(CMM_CORE_SOURCES
     src/overlay/cmm_overlay_assets.cpp
     src/overlay/cmm_font_loader.cpp
     src/overlay/cmm_overlay_input.cpp
+    src/overlay/cmm_tsf_ime.cpp
     src/overlay/hook/cmm_function_hooks.cpp
     src/overlay/hook/cmm_present_backend.cpp
     src/overlay/hook/cmm_dxgi_present_hook.cpp
@@ -97,6 +98,8 @@ target_link_libraries(CrimsonModMenu PRIVATE
     gdi32
     user32
     imm32
+    ole32
+    oleaut32
 )
 
 # 输出文件名为 CrimsonModMenu.asi（无 lib 前缀、.asi 后缀）

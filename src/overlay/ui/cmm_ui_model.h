@@ -77,7 +77,28 @@ enum class RowKind : std::uint8_t {
     EmptyRow,
     // 原生排序项（支持上下移动排序与开关启用）
     // Native reorder item (supports moving up/down in order and toggle switch)
-    ReorderItem
+    ReorderItem,
+    // 多选/复选组头部（可展开）
+    // Multi-select / checkbox group header (expandable)
+    MultiSelectHeader,
+    // 多选/复选组单个子选项
+    // Single option inside an expanded multi-select / checkbox group
+    MultiSelectOption,
+    // 范围双滑块（min ~ max 双游标）
+    // Dual-thumb range slider (min ~ max interval)
+    RangeSlider,
+    // 只读进度条（支持自定义填充文本与语义色调）
+    // Read-only progress bar (supports custom fill text and semantic tone)
+    ProgressBar,
+    // 只读状态徽章（绿/黄/红/中性状态指示）
+    // Read-only status badge (green/yellow/red/neutral status indicator)
+    StatusBadge,
+    // 结构化表格控件
+    // Structured table control
+    Table,
+    // 文件浏览 / 文件夹选择 / 文件保存控件
+    // File browse / folder select / file save control
+    FilePath
 };
 
 // 单行显示数据（含命中区，坐标基于 1920x1080 设计坐标系）
@@ -99,6 +120,9 @@ struct DisplayRow {
     RegisteredItem item;
     bool           is_modified = false;
     bool           expanded = false;
+    // 分组行是否允许折叠（允许折叠时该行可聚焦、可点击切换展开/收起）
+    // Whether this section row is collapsible (focusable and clickable to toggle collapse/expand)
+    bool           collapsible = false;
     // 文本项是否启用多行编辑/展示
     // Whether the text item supports multiline editing/display
     bool           is_multiline_text = false;
@@ -123,10 +147,10 @@ struct DisplayRow {
     int            order_index = 0;
     int            order_total = 0;
 
-    // [GameHTML] itemlist.thtml: Section 行不可聚焦；LongText 可聚焦以便键盘与手柄导航检视
-    // [GameHTML] itemlist.thtml: Section rows are not focusable; LongText is focusable for keyboard and gamepad navigation
+    // [GameHTML] itemlist.thtml: 普通 Section 行不可聚焦；可折叠 Section 行与其它控件均可聚焦
+    // [GameHTML] itemlist.thtml: non-collapsible Section rows are not focusable; collapsible Sections and all other controls are focusable
     bool IsFocusable() const noexcept {
-        return kind != RowKind::Section;
+        return kind != RowKind::Section || collapsible;
     }
 };
 
@@ -272,6 +296,96 @@ struct SavePromptModal {
     D2D1_RECT_F          buttonBounds[3]{};
 };
 
+// 多行文本编辑模态框状态（点击单行 "..." 预览行弹出）
+// Multiline text editor modal state (opened when activating a single-line "..." preview row)
+struct MultilineEditModal {
+    bool        active = false;
+    std::string title_utf8;
+    D2D1_RECT_F panelBounds{0, 0, 0, 0};
+    D2D1_RECT_F editorBounds{0, 0, 0, 0};
+    D2D1_RECT_F confirmBtnBounds{0, 0, 0, 0};
+    D2D1_RECT_F cancelBtnBounds{0, 0, 0, 0};
+};
+
+// 通用确认弹窗目的类型（按钮确认或文件覆盖确认）
+// Purpose of the generic confirmation modal (button confirmation or file overwrite confirmation)
+enum class ConfirmModalPurpose : std::uint8_t {
+    ButtonAction = 0,
+    FileOverwrite
+};
+
+// 通用游戏原生风格确认弹窗状态（用于按钮确认属性与文件保存覆盖确认）
+// Reusable game-native confirmation modal state (used by button confirm property and file-save overwrite prompt)
+struct ConfirmModalState {
+    bool                active = false;
+    ConfirmModalPurpose purpose = ConfirmModalPurpose::ButtonAction;
+    std::string         title_utf8;
+    std::string         message_utf8;
+    std::string         yes_text_utf8;
+    std::string         no_text_utf8;
+    // 选中的按钮：0 = Yes, 1 = No
+    // Selected button: 0 = Yes, 1 = No
+    int                 selectedButton = 0;
+    // 目标行坐标（用于按钮确认后执行对应回调）
+    // Target row indices (used to fire button callbacks on confirmation)
+    std::size_t         mod_index = 0;
+    std::size_t         tab_index = 0;
+    std::size_t         sec_index = 0;
+    std::size_t         item_index = 0;
+    // 待覆盖保存的完整文件路径（FileOverwrite 模式使用）
+    // Pending full file path to overwrite (used in FileOverwrite mode)
+    std::string         pendingFilePath;
+    D2D1_RECT_F         panelBounds{0, 0, 0, 0};
+    D2D1_RECT_F         buttonBounds[2]{};
+};
+
+// 文件浏览器单条目录/文件项
+// Single directory or file entry in the game-native file browser
+struct FileBrowserEntry {
+    std::string name_utf8;
+    std::string full_path_utf8;
+    bool        is_dir = false;
+    bool        is_parent = false;
+    D2D1_RECT_F bounds{0, 0, 0, 0};
+};
+
+// 游戏设置风格文件浏览 / 文件夹选择 / 文件保存模态框状态
+// Game-settings-styled file browser / folder picker / save dialog modal state
+struct FileBrowserModal {
+    bool                          active = false;
+    std::uint8_t                  mode = CRIMSON_FILE_OPEN;
+    bool                          confirmOverwrite = true;
+    std::string                   title_utf8;
+    std::string                   filter_utf8;
+    std::string                   currentDir;
+    std::string                   fileNameBuffer;
+    bool                          editingFileName = false;
+    std::size_t                   targetModIndex = 0;
+    std::size_t                   targetTabIndex = 0;
+    std::size_t                   targetSecIndex = 0;
+    std::size_t                   targetItemIndex = 0;
+    std::vector<std::string>      drives;
+    std::vector<D2D1_RECT_F>      driveBounds;
+    std::vector<FileBrowserEntry> entries;
+    std::size_t                   selectedEntry = 0;
+    float                         scrollOffset = 0.0f;
+    D2D1_RECT_F                   panelBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   upBtnBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   listBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   fileNameBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   confirmBtnBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   cancelBtnBounds{0, 0, 0, 0};
+};
+
+// 设置搜索栏状态（支持模组列表过滤与详情页跨页签搜索）
+// Settings search bar state (supports mod-list filtering and cross-tab search in detail view)
+struct SearchBarState {
+    bool        editing = false;
+    std::string query;
+    D2D1_RECT_F barBounds{0, 0, 0, 0};
+    D2D1_RECT_F clearBtnBounds{0, 0, 0, 0};
+};
+
 // UI 状态模型：维护两级导航、行/页签快照、焦点、滚动、展开状态、文本光标/选区与状态提示
 // UI state model: maintains two-level navigation, row/tab snapshots, focus, scrolling, expanded state, text caret/selection and the status banner
 struct UiModel {
@@ -287,6 +401,18 @@ struct UiModel {
     // 已展开的颜色项集合（key 为 mod:tab:item）
     // Expanded color items (keyed by mod:tab:item)
     std::unordered_set<std::string> expandedColors;
+    // 已展开的多选复选组集合（key 为 mod:item）
+    // Expanded multi-select checkbox groups (keyed by mod:item)
+    std::unordered_set<std::string> expandedMultiSelects;
+    // 可折叠分组的当前折叠状态覆盖表（key 为 mod:tab:section，存在即表示已切换过默认状态）
+    // Toggle-override map for collapsible sections (keyed by mod:tab:section; presence flips default_collapsed)
+    std::unordered_set<std::string> toggledSections;
+    // 范围双滑块当前激活的游标：0 = 下界 (min)，1 = 上界 (max)
+    // Active thumb index for dual-thumb range slider: 0 = low (min), 1 = high (max)
+    std::uint8_t                    activeRangeThumb = 0;
+    // 鼠标拖拽范围双滑块时锁定的游标（0 = 下界，1 = 上界）
+    // Locked thumb while dragging a range slider with the mouse (0 = low, 1 = high)
+    std::uint8_t                    draggedRangeThumb = 0;
 
     // 文本行内编辑状态（支持单行 / 多行、数字、日期/时间、光标、选区、IME 组合串）
     // Inline text-editing state (single/multi-line, numeric, date/time, caret, selection, IME composition string)
@@ -305,9 +431,18 @@ struct UiModel {
     std::string                     imeComposition;
     int                             imeCursorPos = -1;
     bool                            imeActive = false;
+    // TSF / IMM32 候选词快照与光标设计坐标（用于游戏风格自绘候选框）
+    // TSF / IMM32 candidate snapshot and caret design coordinates (for game-native self-drawn candidate popup)
+    ImeCandidateSnapshot            imeCandidates{};
+    mutable float                   imeCaretDesignX = 0.0f;
+    mutable float                   imeCaretDesignY = 0.0f;
+    mutable float                   imeCaretDesignH = 24.0f;
     // 多行输入框垂直滚动偏移
     // Multiline edit box vertical scroll offset
     mutable float                   multilineScrollY = 0.0f;
+    // 是否正在使用鼠标拖拽选择文本
+    // Whether the user is currently drag-selecting text with the mouse
+    bool                            isDraggingTextSel = false;
 
     // 平滑滚动与拖拽状态
     // Smooth-scroll and drag state
@@ -347,6 +482,10 @@ struct UiModel {
     D2D1_RECT_F                     scrollbarTrackBounds{0, 0, 0, 0};
     D2D1_RECT_F                     scrollbarThumbBounds{0, 0, 0, 0};
     SavePromptModal                 savePrompt{};
+    ConfirmModalState               confirmModal{};
+    FileBrowserModal                fileBrowser{};
+    MultilineEditModal              multilineModal{};
+    SearchBarState                  search{};
     VirtualKeyboardState            virtualKeyboard{};
     VirtualGamepadState             virtualGamepad{};
     std::string                     focusedCustomRowModId;

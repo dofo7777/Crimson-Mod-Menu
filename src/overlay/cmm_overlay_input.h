@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cmm_tsf_ime.h"
+
 #include <windows.h>
 #include <xinput.h>
 
@@ -63,7 +65,10 @@ enum class OverlayAction : std::uint16_t {
     PrevTab,
     // 下一个页签
     // Next tab
-    NextTab
+    NextTab,
+    // 打开设置搜索框（Ctrl+F）
+    // Open settings search bar (Ctrl+F)
+    Search
 };
 
 // 鼠标状态快照（由窗口消息采集，供 UI 每帧消费并清空事件位）
@@ -171,12 +176,13 @@ public:
                                                     // Legacy single-test compatibility field
         bool                      confirm = false;
         bool                      cancel = false;
-        // IME 组合状态
-        // IME composition state
+        // IME 组合状态与 TSF/IMM32 候选词快照
+        // IME composition state and TSF/IMM32 candidate snapshot
         std::string               imeComposition;
         std::string               imeCommitted;
         int                       imeCursorPos = -1;
         bool                      imeActive = false;
+        ImeCandidateSnapshot      imeCandidates{};
     };
 
     // 线程安全切换文本编辑态（通过 PostMessage 切回窗口线程操作 IMM32，避免跨线程崩溃）
@@ -277,6 +283,9 @@ private:
     std::atomic<int>             m_imeCaretY{0};
     std::atomic<int>             m_imeLineH{24};
     std::atomic<bool>            m_imePosDirty{false};
+    // 若游戏原本解绑了 IMM 上下文，记录是否由我们在编辑期间临时恢复默认上下文（仅窗口线程访问）
+    // Whether we temporarily restored the default IMM context while editing because the game detached it (window thread only)
+    bool                         m_restoredDefaultImc = false;
 
     // 受互斥锁保护的待消费队列与状态
     // Pending queues and state protected by the mutex

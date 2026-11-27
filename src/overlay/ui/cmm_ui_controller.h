@@ -85,6 +85,10 @@ private:
     // 垂直移动光标（可扩展选区）
     // Move the caret vertically (optionally extending the selection)
     void MoveCaretVertical(int lineDelta, bool extendSelection);
+    // 用 DirectWrite 命中测试把虚拟鼠标坐标映射为 UTF-8 字节偏移（支持单行与多行鼠标点击定位与拖拽选区）
+    // Map virtual mouse coordinates to a UTF-8 byte offset via DirectWrite HitTestPoint (for single- and multi-line click/drag selection)
+    std::size_t HitTestTextByteOffset(const std::string& utf8, const D2D1_RECT_F& textRect,
+                                      float mouseX, float mouseY, float scrollY, bool multiline) const;
 
     // 按方向调整行值（开关/枚举/滑块/数字等）
     // Adjust a row's value in the given direction (toggle/enum/slider/number etc.)
@@ -119,6 +123,22 @@ private:
     // 统一处理关闭菜单请求（若存在未保存修改则弹出保存询问弹窗）；返回 false 表示立即关闭菜单
     // Unified menu-close request handler (opens save prompt when unsaved changes exist); returns false to close immediately
     bool RequestCloseMenu();
+
+    // 打开游戏设置风格文件浏览/保存模态框
+    // Open the game-settings-styled file browser / save dialog modal
+    void OpenFileBrowserForRow(const DisplayRow& row);
+    // 刷新文件浏览器当前目录的子目录与文件列表
+    // Refresh the subdirectory and file entries for the file browser's current directory
+    void RefreshFileBrowserEntries();
+    // 执行文件浏览器确认选择（保存模式下检测覆盖并按需弹出覆盖确认框）
+    // Execute file browser confirmation (in save mode, checks overwrite and opens confirm modal when needed)
+    void CommitFileBrowserSelection();
+    // 最终提交选中的文件路径到对应设置项并关闭文件浏览器
+    // Commit the final selected file path to the target setting item and close the file browser
+    void CommitFileBrowserPath(const std::string& fullPath);
+    // 执行通用确认弹窗选择（0 = 是/确认，1 = 否/取消）
+    // Execute the generic confirm modal choice (0 = Yes/Confirm, 1 = No/Cancel)
+    void ExecuteConfirmModalChoice(int choice);
 
     IDWriteFactory* m_dwriteFactory = nullptr;
     HMODULE         m_selfModule = nullptr;

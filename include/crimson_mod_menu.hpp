@@ -5,6 +5,8 @@
 #include <windows.h>
 #include <xinput.h>
 #include <charconv>
+#include <cmath>
+#include <cstdio>
 #include <string>
 #include <string_view>
 
@@ -473,6 +475,34 @@ inline bool DrawText(void* d2d1_render_target, const wchar_t* text_wide, float x
     HMODULE host = detail::HostModule();
     auto fn = host ? reinterpret_cast<CrimsonModMenuDrawTextWideExFn>(GetProcAddress(host, "CrimsonModMenu_DrawTextWideEx")) : nullptr;
     return fn ? (fn(d2d1_render_target, text_wide, x, y, width, height, &params) != 0) : false;
+}
+
+// 序列化与解析范围双滑块值（"low,high" 格式）
+// Serialize and parse dual-thumb range slider values ("low,high" format)
+inline std::string FormatRangeValue(float low, float high, bool is_integer = false) {
+    char buf[64]{};
+    if (is_integer) {
+        std::snprintf(buf, sizeof(buf), "%d,%d", static_cast<int>(std::lround(low)), static_cast<int>(std::lround(high)));
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.2f,%.2f", low, high);
+    }
+    return buf;
+}
+
+// 解析范围双滑块值（支持 "low,high" 或 "low~high"）
+// Parse a range slider string (supports "low,high" or "low~high")
+inline bool ParseRangeValue(std::string_view text, float& out_low, float& out_high) {
+    const std::size_t sep = text.find_first_of(",~");
+    if (sep == std::string_view::npos) return false;
+    try {
+        const float a = std::stof(std::string(text.substr(0, sep)));
+        const float b = std::stof(std::string(text.substr(sep + 1)));
+        out_low = (a <= b) ? a : b;
+        out_high = (a <= b) ? b : a;
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 } // namespace crimson

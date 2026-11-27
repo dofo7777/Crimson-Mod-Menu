@@ -57,6 +57,9 @@ namespace Widgets {
     // 绘制顶部页签栏与装饰线
     // Draw the top tab bar and decoration lines
     void RenderChromeAndTabbar(const RenderContext& ctx);
+    // 绘制设置搜索栏（位于列表上方右侧）
+    // Draw the settings search bar (positioned above the right edge of the list)
+    void RenderSearchBar(const RenderContext& ctx);
     // 绘制左侧设置列表（含滚动条）
     // Draw the left settings list (including the scrollbar)
     void RenderSettingList(const RenderContext& ctx);
@@ -72,9 +75,21 @@ namespace Widgets {
     // 绘制保存提示模态框
     // Draw the save-prompt modal
     void RenderSavePromptModal(const RenderContext& ctx);
+    // 绘制通用确认弹窗（按钮确认 / 文件覆盖确认）
+    // Draw the generic confirmation modal (button confirmation / file overwrite confirmation)
+    void RenderConfirmModal(const RenderContext& ctx);
+    // 绘制游戏设置风格文件浏览 / 保存模态框
+    // Draw the game-settings-styled file browser / save dialog modal
+    void RenderFileBrowserModal(const RenderContext& ctx);
+    // 绘制多行文本编辑模态框
+    // Draw the multiline text editor modal
+    void RenderMultilineEditModal(const RenderContext& ctx);
     // 绘制手柄虚拟键盘
     // Draw the gamepad virtual keyboard
     void RenderVirtualKeyboard(const RenderContext& ctx);
+    // 绘制游戏原生风格的 TSF/IMM32 输入法候选词弹窗
+    // Draw the game-native TSF/IMM32 IME candidate popup
+    void RenderImeCandidatePopup(const RenderContext& ctx);
     // 绘制可点击的虚拟手柄测试面板
     // Draw the clickable virtual gamepad test overlay
     void RenderVirtualGamepad(const RenderContext& ctx);

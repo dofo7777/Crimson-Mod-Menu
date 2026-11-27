@@ -20,11 +20,12 @@
 namespace cmm {
 namespace {
 
-// 自定义 WM_APP 消息：跨线程安全同步 IME 开关、候选窗位置与光标恢复
-// Custom WM_APP messages: cross-thread-safe IME state sync, candidate-window position sync and cursor restore
+// 自定义 WM_APP 消息：跨线程安全同步 IME 开关、候选窗位置、光标恢复与 TSF 卸载
+// Custom WM_APP messages: cross-thread-safe IME state sync, candidate-window position sync, cursor restore and TSF detach
 constexpr UINT kMsgSyncImeState  = WM_APP + 0x431;
 constexpr UINT kMsgSyncImePos    = WM_APP + 0x432;
 constexpr UINT kMsgRestoreCursor = WM_APP + 0x433;
+constexpr UINT kMsgDetachTsf     = WM_APP + 0x434;
 
 // 把定长宽字符串切片转成 UTF-8（自动去掉结尾 NUL）
 // Convert a fixed-length wide-char slice to UTF-8 (trailing NULs stripped)
@@ -628,6 +629,15 @@ void OverlayInput::DetachFromWindow() {
     // Close the menu first
     SetMenuOpen(false);
     HWND hwnd = m_attachedHwnd.exchange(nullptr, std::memory_order_acq_rel);
+    if (hwnd && IsWindow(hwnd)) {
+        // 若在窗口线程上直接卸载 TSF，否则异步投递到窗口线程安全清理
+        // Detach TSF directly on the window thread, or post asynchronously to clean up safely
+        if (GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) {
+            TsfImeManager::Instance().DetachOnWindowThread();
+        } else {
+            SendMessageTimeoutW(hwnd, kMsgDetachTsf, 0, 0, SMTO_ABORTIFHUNG, 100, nullptr);
+        }
+    }
     if (hwnd && m_origWndProc && IsWindow(hwnd)) {
         LONG_PTR cur = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
         // 仅当 WndProc 仍是我们的才恢复，避免覆盖别人后装的子类
@@ -732,6 +742,7 @@ MouseState OverlayInput::GetMouseStateAndClearEvents() {
 void OverlayInput::SetTextEditing(bool editing, bool multiline) {
     const bool prev = m_textEditing.exchange(editing, std::memory_order_acq_rel);
     m_textMultiline.store(multiline, std::memory_order_release);
+    TsfImeManager::Instance().SetEditingActive(editing);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_textEvents = {};
@@ -772,25 +783,46 @@ void OverlayInput::SetImeCaretClientPos(int clientX, int clientY, int lineHeight
     }
 }
 
-// 在游戏窗口所属线程上同步 IME 开关状态
-// Sync the IME open state on the game window's own thread
+// 在游戏窗口所属线程上同步 IME 开关状态（同时激活 TSF UI-Less 并在游戏解绑 IMM 时临时恢复默认上下文）
+// Sync the IME open state on the game window's own thread (also activates TSF UI-Less and temporarily restores default IMM context if detached)
 void OverlayInput::SyncImeOnWindowThread(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) return;
-    // 仅在窗口所属线程调用 IMM32；不自行 ImmCreateContext/ImmAssociateContext 破坏游戏原有上下文
-    // Only call IMM32 on the window's own thread; never create/associate our own context and break the game's existing one
-    HIMC imc = ImmGetContext(hwnd);
-    if (!imc) return;
     const bool open = m_textEditing.load(std::memory_order_acquire);
-    if (!open) {
-        // 关闭编辑时取消正在进行的组合串
-        // Cancel any ongoing composition when editing ends
-        ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-    }
-    ImmSetOpenStatus(imc, open ? TRUE : FALSE);
+
+    // 激活或暂停 TSF UI-Less 候选词监听（微软拼音 / 搜狗 / 微信 / Rime 全屏兼容核心）
+    // Activate or pause TSF UI-Less candidate sink (core fullscreen compatibility for MS Pinyin / Sogou / WeChat / Rime)
     if (open) {
-        UpdateImeCandidatePositionOnWindowThread(hwnd);
+        TsfImeManager::Instance().EnsureAttachedOnWindowThread(hwnd);
     }
-    ImmReleaseContext(hwnd, imc);
+    TsfImeManager::Instance().SetEditingActive(open);
+
+    HIMC imc = ImmGetContext(hwnd);
+    if (!imc && open) {
+        // 部分游戏启动时会调用 ImmAssociateContext(hwnd, nullptr) 彻底关闭输入法；编辑期间临时恢复默认上下文
+        // Some games detach IMM at startup via ImmAssociateContext(hwnd, nullptr); temporarily restore default context while editing
+        if (ImmAssociateContextEx(hwnd, nullptr, IACE_DEFAULT)) {
+            m_restoredDefaultImc = true;
+            imc = ImmGetContext(hwnd);
+        }
+    }
+    if (imc) {
+        if (!open) {
+            // 关闭编辑时取消正在进行的组合串
+            // Cancel any ongoing composition when editing ends
+            ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+        }
+        ImmSetOpenStatus(imc, open ? TRUE : FALSE);
+        if (open) {
+            UpdateImeCandidatePositionOnWindowThread(hwnd);
+        }
+        ImmReleaseContext(hwnd, imc);
+    }
+    if (!open && m_restoredDefaultImc) {
+        // 退出编辑后恢复游戏原本的无 IMM 状态，避免影响游戏常规按键
+        // Restore the game's original detached IMM state after editing ends so gameplay keys stay unaffected
+        ImmAssociateContextEx(hwnd, nullptr, 0);
+        m_restoredDefaultImc = false;
+    }
 }
 
 // 在窗口线程上把组合窗、候选窗移动到输入光标处
@@ -902,6 +934,50 @@ bool OverlayInput::HandleImeMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return true;
         }
         case WM_IME_NOTIFY: {
+            // 纯 IMM32 输入法兜底：当 TSF 未提供候选词时，尝试通过 ImmGetCandidateListW 采集
+            // Pure-IMM32 fallback: when TSF has not provided candidates, try reading via ImmGetCandidateListW
+            if (wParam == IMN_CLOSECANDIDATE) {
+                if (!TsfImeManager::Instance().HasActiveTsfCandidates()) {
+                    TsfImeManager::Instance().ClearSnapshot();
+                }
+            } else if ((wParam == IMN_OPENCANDIDATE || wParam == IMN_CHANGECANDIDATE) &&
+                       !TsfImeManager::Instance().HasActiveTsfCandidates()) {
+                HIMC imc = ImmGetContext(hwnd);
+                if (imc) {
+                    const DWORD bytes = ImmGetCandidateListW(imc, 0, nullptr, 0);
+                    if (bytes >= sizeof(CANDIDATELIST) && bytes <= 65536u) {
+                        std::vector<std::uint8_t> buf(bytes, 0);
+                        auto* cl = reinterpret_cast<CANDIDATELIST*>(buf.data());
+                        if (ImmGetCandidateListW(imc, 0, cl, bytes) > 0 && cl->dwCount > 0) {
+                            ImeCandidateSnapshot snap{};
+                            const std::uint32_t pageSize = cl->dwPageSize > 0 ? cl->dwPageSize : 9u;
+                            const std::uint32_t pageStart = std::min(static_cast<std::uint32_t>(cl->dwPageStart),
+                                                                     static_cast<std::uint32_t>(cl->dwCount));
+                            const std::uint32_t pageEnd = std::min(static_cast<std::uint32_t>(cl->dwCount),
+                                                                   pageStart + std::min(pageSize, 16u));
+                            for (std::uint32_t i = pageStart; i < pageEnd; ++i) {
+                                const DWORD off = cl->dwOffset[i];
+                                if (off < bytes) {
+                                    const auto* ws = reinterpret_cast<const wchar_t*>(buf.data() + off);
+                                    const std::size_t maxChars = (bytes - off) / sizeof(wchar_t);
+                                    const std::size_t len = wcsnlen(ws, maxChars);
+                                    snap.candidates.push_back(WideToUtf8Slice(ws, static_cast<int>(len)));
+                                }
+                            }
+                            snap.totalCount = cl->dwCount;
+                            snap.pageStart = pageStart;
+                            snap.pageCount = std::max<std::uint32_t>(1u, (static_cast<std::uint32_t>(cl->dwCount) + pageSize - 1u) / pageSize);
+                            snap.pageIndex = pageStart / pageSize;
+                            snap.selectedInPage = (cl->dwSelection >= pageStart && cl->dwSelection < pageEnd)
+                                ? (cl->dwSelection - pageStart) : 0u;
+                            snap.visible = !snap.candidates.empty();
+                            snap.fromTsf = false;
+                            TsfImeManager::Instance().SetImmFallbackSnapshot(snap);
+                        }
+                    }
+                    ImmReleaseContext(hwnd, imc);
+                }
+            }
             if (outResult) *outResult = DefWindowProcW(hwnd, msg, wParam, lParam);
             return true;
         }
@@ -919,6 +995,7 @@ OverlayInput::TextEditEvents OverlayInput::ConsumeTextEditEvents() {
     out.imeComposition = m_imeComp;
     out.imeCursorPos = m_imeCursorPos;
     out.imeActive = m_imeActive;
+    out.imeCandidates = TsfImeManager::Instance().GetSnapshot();
     if (!m_imePendingCommit.empty()) {
         out.imeCommitted = m_imePendingCommit;
         m_imePendingCommit.clear();
@@ -966,6 +1043,10 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     // Safely sync IME state and candidate-window position on the window thread
     if (msg == kMsgSyncImeState) {
         self.SyncImeOnWindowThread(hwnd);
+        return 0;
+    }
+    if (msg == kMsgDetachTsf) {
+        TsfImeManager::Instance().DetachOnWindowThread();
         return 0;
     }
     // 候选窗位置脏标记：在窗口线程刷新候选窗
@@ -1251,10 +1332,28 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     m_textEvents.confirm = true;
                     m_textEvents.keyEvents.push_back({ TextKeyAction::Confirm, false });
                     return true;
-                case VK_ESCAPE:
+                case VK_ESCAPE: {
+                    // 输入法组合串或候选词框激活时，第一次按 ESC 仅取消当前拼音/候选窗，绝不退出编辑或关闭菜单
+                    // When IME composition or candidate list is active, first ESC only cancels the IME session without exiting editing or closing the menu
+                    const bool imeComposing = m_imeActive || !m_imeComp.empty() ||
+                                              TsfImeManager::Instance().GetSnapshot().visible;
+                    if (imeComposing) {
+                        if (hwnd && IsWindow(hwnd)) {
+                            if (HIMC imc = ImmGetContext(hwnd)) {
+                                ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+                                ImmReleaseContext(hwnd, imc);
+                            }
+                        }
+                        m_imeComp.clear();
+                        m_imeActive = false;
+                        m_imeCursorPos = -1;
+                        TsfImeManager::Instance().ClearSnapshot();
+                        return true;
+                    }
                     m_textEvents.cancel = true;
                     m_textEvents.keyEvents.push_back({ TextKeyAction::Cancel, false });
                     return true;
+                }
                 case VK_BACK:
                     ++m_textEvents.backspaceCount;
                     m_textEvents.keyEvents.push_back({ TextKeyAction::Backspace, shift });
@@ -1321,7 +1420,15 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 case 'D':       PushAction(OverlayAction::NavRight); return true;
                 // 对齐游戏 inputmap_common.xml：SettingViewUiCommonX = F, SettingViewUiCommonA = Space（同时保留 Enter）
                 // Aligned with the game's inputmap_common.xml: SettingViewUiCommonX = F, SettingViewUiCommonA = Space (Enter kept as well)
+                // Ctrl+F 打开设置搜索框；单独 F 键保持激活当前项
+                // Ctrl+F opens settings search bar; plain F keeps activating the focused item
                 case 'F':
+                    if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) {
+                        if (!isRepeat) PushAction(OverlayAction::Search);
+                        return true;
+                    }
+                    if (!isRepeat) PushAction(OverlayAction::Activate);
+                    return true;
                 case VK_SPACE:
                 case VK_RETURN: if (!isRepeat) PushAction(OverlayAction::Activate); return true;
                 // 对齐游戏 SubMenuMoveLeft2/Right2 (Z/C) 与 SettingViewSubMenuMoveLeft/Right (Q/E)

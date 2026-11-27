@@ -99,9 +99,45 @@ typedef enum CrimsonControlType {
                                        // Fully custom-drawn row (width host-decided, height adjustable by the mod at runtime)
     CRIMSON_CONTROL_EMPTY_ROW      = 15, // 空设置行 / 动作行（右侧无控件，类似空白动作按钮；可用于自定动作或排版间隔）
                                        // Empty setting row / action row (no right-side control, behaves like a blank action button)
-    CRIMSON_CONTROL_REORDER_ITEM   = 16  // 排序项控件（原生支持上下移动调整次序与开关启用）
+    CRIMSON_CONTROL_REORDER_ITEM   = 16, // 排序项控件（原生支持上下移动调整次序与开关启用）
                                        // Reorder item control (native support for up/down ordering and toggle enable)
+    CRIMSON_CONTROL_MULTI_SELECT   = 17, // 多选/复选组控件（INT 位掩码，点击展开原生复选子项）
+                                       // Multi-select / checkbox group (INT bitmask, expands native checkbox sub-rows)
+    CRIMSON_CONTROL_RANGE_SLIDER   = 18, // 范围双滑块控件（STRING "low,high"，使用游戏原生轨道与双游标）
+                                       // Dual-thumb range slider (STRING "low,high", uses native gauge track and dual cursors)
+    CRIMSON_CONTROL_PROGRESS_BAR   = 19, // 只读进度指示条（FLOAT 值落在 [min_value, max_value]，支持自定义填充文本与语义色调）
+                                       // Read-only progress bar (FLOAT value in [min_value, max_value], supports custom overlay text and tone)
+    CRIMSON_CONTROL_STATUS_BADGE   = 20, // 只读状态徽章（绿/黄/红/中性语义状态与自定义文本，适合诊断状态展示）
+                                       // Read-only status badge (green/yellow/red/neutral semantic tone and custom text, ideal for diagnostics)
+    CRIMSON_CONTROL_TABLE          = 21, // 结构化只读表格控件（表头 + 多行多列单元格）
+                                       // Structured read-only table control (headers + multi-row multi-column cells)
+    CRIMSON_CONTROL_FILE_PATH      = 22  // 文件浏览 / 文件夹选择 / 文件保存控件（游戏设置风格文件浏览器弹窗与覆盖确认）
+                                       // File browse / folder select / file save control (game-settings-styled browser modal with overwrite prompt)
 } CrimsonControlType;
+
+// 状态徽章与进度条语义色调（对应游戏 cdcommon.css 语义色）
+// Semantic tones for status badges and progress bars (matched to game cdcommon.css semantic colors)
+typedef enum CrimsonStatusTone {
+    CRIMSON_STATUS_NEUTRAL = 0, // 中性灰 (#acacac)
+                                // Neutral gray (#acacac)
+    CRIMSON_STATUS_OK      = 1, // 正常绿 (#31ba7e)
+                                // Normal green (#31ba7e)
+    CRIMSON_STATUS_WARNING = 2, // 警告/降级金黄 (#f9d598)
+                                // Warning/degraded gold-yellow (#f9d598)
+    CRIMSON_STATUS_ERROR   = 3  // 失败/错误红 (#d14d45)
+                                // Failure/error red (#d14d45)
+} CrimsonStatusTone;
+
+// 文件浏览器模式（用于 CRIMSON_CONTROL_FILE_PATH）
+// File browser dialog mode (for CRIMSON_CONTROL_FILE_PATH)
+typedef enum CrimsonFileDialogMode {
+    CRIMSON_FILE_OPEN          = 0, // 选择已有文件
+                                    // Browse and open an existing file
+    CRIMSON_FILE_SELECT_FOLDER = 1, // 选择文件夹
+                                    // Select a folder
+    CRIMSON_FILE_SAVE          = 2  // 保存文件（支持输入文件名及覆盖确认）
+                                    // Save file (supports filename input and overwrite confirmation)
+} CrimsonFileDialogMode;
 
 // 设置值类型枚举
 // Setting value type enum
@@ -218,6 +254,48 @@ typedef struct CrimsonSettingConstraints {
     // 列表总项数（用于显示例如 1/3 并限制上下边界）
     // Total items in list (used to display e.g. 1/3 and clamp bounds)
     int32_t     order_total;
+
+    // 按钮确认弹窗属性（用于 BUTTON：当 confirm_message 非空时，点击先弹出原生风格确认框）
+    // Button confirmation modal properties (for BUTTON: when confirm_message is non-empty, clicking opens a native confirm prompt first)
+    const char* confirm_title;      // 可选确认框标题（为空时回退使用按钮项标题）
+                                    // Optional confirm modal title (falls back to item title when empty)
+    const char* confirm_message;    // 确认框提示正文（非空时启用确认弹窗）
+                                    // Confirm modal prompt body (enables the confirm modal when non-empty)
+    const char* confirm_yes_text;   // 自定义“是/确认”按钮文案（为空时使用本地化 Confirm）
+                                    // Custom Yes/Confirm button label (uses localized Confirm when empty)
+    const char* confirm_no_text;    // 自定义“否/取消”按钮文案（为空时使用本地化 Cancel）
+                                    // Custom No/Cancel button label (uses localized Cancel when empty)
+
+    // 状态徽章与进度条约束（用于 PROGRESS_BAR / STATUS_BADGE）
+    // Status badge and progress bar constraints (for PROGRESS_BAR / STATUS_BADGE)
+    int32_t     status_tone;        // CrimsonStatusTone（0=中性, 1=绿/正常, 2=黄/降级, 3=红/失败）
+                                    // CrimsonStatusTone (0=neutral, 1=green/ok, 2=yellow/warning, 3=red/error)
+    const char* overlay_text;       // 可选覆盖/填充文本（为空时进度条默认显示百分比，徽章显示 current_value.str_val）
+                                    // Optional overlay/fill text (progress bar defaults to percentage; badge defaults to current_value.str_val)
+
+    // 表格数据约束（用于 TABLE）
+    // Table data constraints (for TABLE)
+    const char* const* table_headers;      // 列标题数组（UTF-8）
+                                           // Column header array (UTF-8)
+    uint32_t           table_column_count; // 列数（上限 8）
+                                           // Column count (capped at 8)
+    const char* const* table_cells;        // 按行优先展开的单元格数组（大小 = table_row_count * table_column_count）
+                                           // Row-major flat cell array (size = table_row_count * table_column_count)
+    uint32_t           table_row_count;    // 行数（上限 64）
+                                           // Row count (capped at 64)
+
+    // 文件浏览/保存约束（用于 FILE_PATH）
+    // File browser / save constraints (for FILE_PATH)
+    uint8_t     file_dialog_mode;   // CrimsonFileDialogMode（0=打开文件, 1=选择文件夹, 2=保存文件）
+                                    // CrimsonFileDialogMode (0=open file, 1=select folder, 2=save file)
+    uint8_t     confirm_overwrite;  // 保存模式下覆盖已有文件时是否弹窗确认（0 表示默认在保存模式启用确认；显式 2 表示跳过确认）
+                                    // Whether to prompt on overwrite in save mode (0 = prompt by default in save mode; 1 = prompt; 2 = skip prompt)
+    uint8_t     file_reserved[2];   // 对齐保留字节
+                                    // Alignment padding bytes
+    const char* file_filter;        // 分号分隔的扩展名过滤，如 ".ini;.json"（为空则显示全部文件）
+                                    // Semicolon-separated extension filter, e.g. ".ini;.json" (empty shows all files)
+    const char* initial_directory;  // 可选初始浏览目录（UTF-8）
+                                    // Optional initial browse directory (UTF-8)
 } CrimsonSettingConstraints;
 
 // 单个设置项定义（由模组按宿主传入的 lang_code 动态返回本地化文本）
@@ -264,6 +342,15 @@ typedef struct CrimsonModSection {
     // 设置项数量
     // Setting item count
     uint32_t                     item_count;
+    // 是否允许折叠/展开该分组（0 = 固定展开，1 = 可折叠）
+    // Whether this section can be collapsed/expanded (0 = always expanded, 1 = collapsible)
+    uint8_t                      collapsible;
+    // 初始是否默认折叠（仅 collapsible = 1 时生效）
+    // Whether collapsed by default (effective only when collapsible = 1)
+    uint8_t                      default_collapsed;
+    // 对齐保留字节
+    // Alignment padding bytes
+    uint8_t                      sec_reserved[2];
 } CrimsonModSection;
 
 // 页签描述符（打开模组时按需请求）

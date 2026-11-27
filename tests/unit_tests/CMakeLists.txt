@@ -13,6 +13,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_assets.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_font_loader.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_input.cpp
+    ${CMAKE_SOURCE_DIR}/src/overlay/cmm_tsf_ime.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_present_backend.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_function_hooks.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_dxgi_present_hook.cpp
@@ -55,6 +56,8 @@ target_link_libraries(cmm_unit_tests PRIVATE
     gdi32
     user32
     imm32
+    ole32
+    oleaut32
 )
 
 # 测试依赖示例模组先构建（用于模组发现相关测试）
