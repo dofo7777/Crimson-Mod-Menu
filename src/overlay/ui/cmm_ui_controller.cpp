@@ -99,6 +99,43 @@ void UiController::SaveAllModsSilent() {
     HostConfigStore::Instance().RequestAsyncSave();
 }
 
+// 执行保存提示弹窗的指定选项（0=保存, 1=不保存, 2=取消）；返回 false 表示关闭菜单
+// Execute the selected save-prompt choice (0=Save, 1=Discard, 2=Cancel); returns false to close the menu
+bool UiController::ExecuteSavePromptChoice(int choice) {
+    const auto target = m_model.savePrompt.exitTarget;
+    m_model.savePrompt.active = false;
+    if (choice == 0) {
+        // 保存当前模组并执行退出目标
+        // Save the current mod and execute the exit target
+        ModRegistry::Instance().SaveMod(m_model.activeModIndex);
+        HostConfigStore::Instance().RequestAsyncSave();
+        if (target == SavePromptExitTarget::CloseMenu) return false;
+        ReturnToModListDirect();
+    } else if (choice == 1) {
+        // 丢弃当前模组未保存修改并执行退出目标
+        // Discard unsaved changes for the current mod and execute the exit target
+        ModRegistry::Instance().DiscardModChanges(m_model.activeModIndex);
+        if (target == SavePromptExitTarget::CloseMenu) return false;
+        ReturnToModListDirect();
+    }
+    // choice == 2 为取消，保留在当前页面
+    // choice == 2 is cancel; remain on the current page
+    return true;
+}
+
+// 统一处理关闭菜单请求（详情页存在未保存修改且未开启自动保存时弹出询问弹窗）；返回 false 表示立即关闭菜单
+// Unified menu-close request handler (opens save prompt when in details with unsaved changes and auto-save off); returns false to close immediately
+bool UiController::RequestCloseMenu() {
+    if (m_model.inDetail && !HostConfigStore::Instance().GetSnapshot().auto_save &&
+        ModRegistry::Instance().HasUnsavedChanges(m_model.activeModIndex)) {
+        m_model.savePrompt.active = true;
+        m_model.savePrompt.exitTarget = SavePromptExitTarget::CloseMenu;
+        m_model.savePrompt.selectedButton = 0;
+        return true;
+    }
+    return false;
+}
+
 // 提交当前文本编辑：按编辑类型（十六进制颜色 / 数值 / 普通文本）把缓冲区写回模组设置
 // Commit the active text edit: write the buffer back to the mod setting as hex color, number, or plain text depending on the edit mode
 void UiController::CommitTextEdit() {
@@ -439,16 +476,23 @@ void UiController::SaveCurrentMod(const std::string& langCode) {
 void UiController::AdjustRowValue(DisplayRow& row, int direction) {
     if (row.item.read_only) return;
     if (row.kind == RowKind::ReorderItem) {
-        // 如果是叠加层项，直接调用 MoveOverlayLayerOrder
-        // If this is an overlay layer item, call MoveOverlayLayerOrder directly
+        // 如果是叠加层项，直接调用 MoveOverlayLayerOrder 并让焦点跟随移动
+        // If this is an overlay layer item, call MoveOverlayLayerOrder directly and keep focus following the moved row
         if (row.item.key.starts_with("Overlay.Layer:")) {
             const auto rest = row.item.key.substr(14);
             const auto sep = rest.find(':');
             if (sep != std::string::npos) {
                 const std::string modId = rest.substr(0, sep);
                 const std::string layerId = rest.substr(sep + 1);
-                ModRegistry::Instance().MoveOverlayLayerOrder(modId, layerId, direction);
-                AutoSaveActiveMod();
+                if (ModRegistry::Instance().MoveOverlayLayerOrder(modId, layerId, direction)) {
+                    const int nextRow = static_cast<int>(m_model.selectedRowIndex) + (direction < 0 ? -1 : 1);
+                    if (nextRow >= 0 && static_cast<std::size_t>(nextRow) < m_model.rows.size() &&
+                        m_model.rows[static_cast<std::size_t>(nextRow)].kind == RowKind::ReorderItem) {
+                        m_model.selectedRowIndex = static_cast<std::size_t>(nextRow);
+                        m_model.ScrollFocusIntoView();
+                    }
+                    AutoSaveActiveMod();
+                }
                 return;
             }
         }
@@ -827,10 +871,14 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         }
 
         if (row.kind == RowKind::ReorderItem) {
-            const float cy = std::floor(full.top + h * 0.5f);
-            row.upArrowBounds = D2D1::RectF(ctrlLeft + 70.0f, cy - 14.0f, ctrlLeft + 102.0f, cy + 14.0f);
-            row.downArrowBounds = D2D1::RectF(ctrlLeft + 108.0f, cy - 14.0f, ctrlLeft + 140.0f, cy + 14.0f);
-            row.toggleBounds = D2D1::RectF(ctrlRight - 180.0f, cy - 16.0f, ctrlRight - 20.0f, cy + 16.0f);
+            // [GameCSS] settingsview.css:39-41 使用原生 24x33 左右箭头布局排序区域，右侧保留开关与分页点点击区
+            // [GameCSS] settingsview.css:39-41 use native 24x33 left/right arrows for ordering, with the toggle area on the right
+            row.upArrowBounds = D2D1::RectF(ctrlLeft + Layout::kArrowMargin, arrowTop,
+                                            ctrlLeft + Layout::kArrowMargin + Layout::kArrowW, arrowTop + Layout::kArrowH);
+            row.downArrowBounds = D2D1::RectF(ctrlLeft + 150.0f, arrowTop,
+                                              ctrlLeft + 150.0f + Layout::kArrowW, arrowTop + Layout::kArrowH);
+            row.toggleBounds = D2D1::RectF(ctrlLeft + 210.0f, full.top + 4.0f,
+                                           ctrlRight - 20.0f, full.bottom - 4.0f);
         } else {
             row.upArrowBounds = {0, 0, 0, 0};
             row.downArrowBounds = {0, 0, 0, 0};
@@ -896,19 +944,18 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         }
     }
 
-    // 保存询问模态弹窗几何布局：屏幕中心面板与底部水平排列的三选按钮
-    // 保存提示弹窗几何布局：居中大面板，下方横向排列 3 选项游戏风格操作按钮
-    // Save-prompt modal geometry layout: centered large panel with horizontally arranged 3-choice game-styled buttons
+    // 保存提示弹窗几何布局：视口居中大面板，下方横向排列 3 个原生风格操作按钮
+    // Save-prompt modal geometry layout: viewport-centered panel with 3 horizontally arranged native-styled action buttons
     if (m_model.savePrompt.active) {
-        const float cx = vp.viewW * 0.5f;
-        const float cy = vp.viewH * 0.5f;
-        m_model.savePrompt.panelBounds = D2D1::RectF(cx - 360.0f, cy - 150.0f, cx + 360.0f, cy + 150.0f);
-        const float btnW = 180.0f;
-        const float btnH = 46.0f;
-        const float btnGap = 24.0f;
+        const float cx = std::floor(vp.viewW * 0.5f);
+        const float cy = std::floor(vp.viewH * 0.5f);
+        m_model.savePrompt.panelBounds = D2D1::RectF(cx - 380.0f, cy - 152.0f, cx + 380.0f, cy + 152.0f);
+        const float btnW = 212.0f;
+        const float btnH = 48.0f;
+        const float btnGap = 20.0f;
         const float totalW = 3.0f * btnW + 2.0f * btnGap;
-        const float startX = cx - totalW * 0.5f;
-        const float by = cy + 62.0f;
+        const float startX = std::floor(cx - totalW * 0.5f);
+        const float by = std::floor(cy + 64.0f);
         for (int i = 0; i < 3; ++i) {
             const float bx = startX + i * (btnW + btnGap);
             m_model.savePrompt.buttonBounds[i] = D2D1::RectF(bx, by, bx + btnW, by + btnH);
@@ -946,6 +993,8 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     };
 
     const std::wstring lblSelect  = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_select", "Select"));
+    const std::wstring lblToggle  = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_toggle", "Toggle"));
+    const std::wstring lblReorder = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_reorder", "Reorder"));
     const std::wstring lblRestore = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_restore", "Restore"));
     const std::wstring lblSave    = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_save", "Save"));
     const std::wstring lblBack    = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_back", "Back"));
@@ -955,7 +1004,10 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     const std::wstring lblConfirm = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_confirm", "Confirm"));
     const std::wstring lblNewline = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_newline", "Newline"));
 
-    if (m_model.capturingRowIndex != SIZE_MAX) {
+    if (m_model.savePrompt.active) {
+        // 保存询问弹窗激活时，快捷键直接呈现在弹窗各按钮内，底部不再重复显示主页面提示
+        // While the save-prompt modal is active, hotkeys are shown directly on modal buttons; suppress main-page keyguides
+    } else if (m_model.capturingRowIndex != SIZE_MAX) {
         // 热键录制态：显示标准化的 清除 与 取消 按钮
         // Keybind capture state: show standardized Clear and Cancel buttons
         const auto kClr = makeKey(VK_DELETE, 15);
@@ -992,24 +1044,24 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     } else {
         // [GameHTML] settingsview.html：恢复默认 = R / 手柄 Y，选择 = F / 手柄 X，保存 = Tab / 手柄 Start，返回 = Esc / 手柄 B
         // [GameHTML] settingsview.html: Restore default = R / pad Y, Select = F / pad X, Save = Tab / pad Start, Back = Esc / pad B
+        const bool isReorderSelected = (m_model.selectedRowIndex < m_model.rows.size() &&
+                                        m_model.rows[m_model.selectedRowIndex].kind == RowKind::ReorderItem);
         const auto kRes = makeKey('R', 15);
         const auto kSel = makeKey('F', 14);
         const auto kSav = makeKey(VK_TAB, 4);
-        const auto kBck = makeKey(VK_BACK, 13);
-        const auto kCls = makeKey(VK_ESCAPE, 13);
-        m_model.keyguides.push_back({ kRes.first, kRes.second, lblRestore, OverlayAction::ResetDefault, {} });
-        m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
-        m_model.keyguides.push_back({ kSav.first, kSav.second, lblSave, OverlayAction::SaveSettings, {} });
-        if (pad) {
-            // 手柄上单 B 键兼具返回与关闭功能，仅显示单个 B 键提示避免重复
-            // Gamepad B button handles both back and close; display a single B button guide to avoid duplicates
-            m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
+        const auto kBck = makeKey(VK_ESCAPE, 13);
+        if (isReorderSelected) {
+            // 选中排序项时动态展示 调整顺序（A/D 或手柄左右）与 切换开关（F / 手柄 X），与其它控件按键提示风格统一
+            // When a reorder item is selected, dynamically display Reorder (A/D or pad L/R) and Toggle (F / pad X), consistent with other controls
+            const SpriteInfo sp = GetSpriteInfo(pad ? SpriteId::Pad_Dpad_LeftRight : SpriteId::Key_A_D);
+            m_model.keyguides.push_back({ sp.atlas, sp.rect, lblReorder, OverlayAction::None, {} });
+            m_model.keyguides.push_back({ kSel.first, kSel.second, lblToggle, OverlayAction::Activate, {} });
         } else {
-            // 键鼠模式分别显示 Backspace 返回与 Esc 关闭
-            // Keyboard/mouse mode displays Backspace for Back and Esc for Close separately
-            m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
-            m_model.keyguides.push_back({ kCls.first, kCls.second, lblClose, OverlayAction::ToggleOpen, {} });
+            m_model.keyguides.push_back({ kRes.first, kRes.second, lblRestore, OverlayAction::ResetDefault, {} });
+            m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
         }
+        m_model.keyguides.push_back({ kSav.first, kSav.second, lblSave, OverlayAction::SaveSettings, {} });
+        m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
     }
 
     float curRight = vp.KeyguideRight();
@@ -1106,8 +1158,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
         return true;
     }
 
-    // 优先处理保存确认模态弹窗输入（屏蔽底层一切交互）
-    // Prioritize save-prompt modal inputs (blocks all underlying interactions)
+    // 优先处理保存确认模态弹窗输入（屏蔽底层一切交互；支持左右选按钮、确认键以及各按钮直达快捷键）
+    // Prioritize save-prompt modal inputs (blocks all underlying interactions; supports L/R focus, Activate, and direct button hotkeys)
     if (m_model.savePrompt.active) {
         for (OverlayAction act : actions) {
             switch (act) {
@@ -1117,33 +1169,21 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 case OverlayAction::NavRight:
                     m_model.savePrompt.selectedButton = (m_model.savePrompt.selectedButton + 1) % 3;
                     break;
+                case OverlayAction::SaveSettings:
+                    // 直达快捷键（Tab / 手柄 Start）：保存并离开
+                    // Direct hotkey (Tab / pad Start): save and leave
+                    return ExecuteSavePromptChoice(0);
+                case OverlayAction::ResetDefault:
+                    // 直达快捷键（R / 手柄 Y）：不保存并离开
+                    // Direct hotkey (R / pad Y): discard and leave
+                    return ExecuteSavePromptChoice(1);
                 case OverlayAction::BackOrClose:
-                    // 取消保存提示弹窗，保留在当前页
-                    // Cancel save prompt modal and stay on the current screen
-                    m_model.savePrompt.active = false;
-                    break;
-                case OverlayAction::Activate: {
-                    const int sel = m_model.savePrompt.selectedButton;
-                    const auto target = m_model.savePrompt.exitTarget;
-                    m_model.savePrompt.active = false;
-                    if (sel == 0) {
-                        // 保存并执行退出目标
-                        // Save and perform the exit target
-                        ModRegistry::Instance().SaveMod(m_model.activeModIndex);
-                        HostConfigStore::Instance().RequestAsyncSave();
-                        if (target == SavePromptExitTarget::CloseMenu) return false;
-                        ReturnToModListDirect();
-                    } else if (sel == 1) {
-                        // 丢弃未保存修改并执行退出目标
-                        // Discard unsaved changes and perform the exit target
-                        ModRegistry::Instance().DiscardModChanges(m_model.activeModIndex);
-                        if (target == SavePromptExitTarget::CloseMenu) return false;
-                        ReturnToModListDirect();
-                    }
-                    // sel == 2 为取消，保持原状
-                    // sel == 2 is cancel, stay in place
-                    break;
-                }
+                case OverlayAction::ToggleOpen:
+                    // 直达快捷键（Esc / 手柄 B / 菜单开关热键）：取消弹窗并停留在当前页
+                    // Direct hotkey (Esc / pad B / menu toggle): cancel modal and stay on current page
+                    return ExecuteSavePromptChoice(2);
+                case OverlayAction::Activate:
+                    return ExecuteSavePromptChoice(m_model.savePrompt.selectedButton);
                 default:
                     break;
             }
@@ -1153,26 +1193,13 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 if (PointInRect(mouse.x, mouse.y, m_model.savePrompt.buttonBounds[i])) {
                     m_model.savePrompt.selectedButton = i;
                     if (mouse.leftClicked) {
-                        const auto target = m_model.savePrompt.exitTarget;
-                        m_model.savePrompt.active = false;
-                        if (i == 0) {
-                            ModRegistry::Instance().SaveMod(m_model.activeModIndex);
-                            HostConfigStore::Instance().RequestAsyncSave();
-                            if (target == SavePromptExitTarget::CloseMenu) return false;
-                            ReturnToModListDirect();
-                        } else if (i == 1) {
-                            ModRegistry::Instance().DiscardModChanges(m_model.activeModIndex);
-                            if (target == SavePromptExitTarget::CloseMenu) return false;
-                            ReturnToModListDirect();
-                        }
-                        return true;
+                        return ExecuteSavePromptChoice(i);
                     }
                 }
             }
         }
         if (mouse.rightClicked) {
-            m_model.savePrompt.active = false;
-            return true;
+            return ExecuteSavePromptChoice(2);
         }
         return true;
     }
@@ -1248,18 +1275,9 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
     for (OverlayAction act : actions) {
         switch (act) {
             case OverlayAction::ToggleOpen:
-                // 详情页若有未保存修改且未开启自动保存，弹出保存确认模态框
-                // If in details with unsaved changes and auto-save is off, trigger save prompt
-                if (m_model.inDetail && !HostConfigStore::Instance().GetSnapshot().auto_save &&
-                    ModRegistry::Instance().HasUnsavedChanges(m_model.activeModIndex)) {
-                    m_model.savePrompt.active = true;
-                    m_model.savePrompt.exitTarget = SavePromptExitTarget::CloseMenu;
-                    m_model.savePrompt.selectedButton = 0;
-                    return true;
-                }
-                // 收到开关菜单动作时请求关闭菜单
-                // The toggle action requests closing the menu
-                return false;
+                // 开关热键（默认 F5）：直接请求关闭菜单（若有未保存修改则弹出询问弹窗）
+                // Toggle hotkey (default F5): request closing the menu directly (opens save prompt when unsaved changes exist)
+                return RequestCloseMenu();
 
             case OverlayAction::BackOrClose:
                 if (m_model.inDetail) {
@@ -1469,7 +1487,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     return false;
                 }
                 if (kg.action == OverlayAction::ToggleOpen) {
-                    return false;
+                    return RequestCloseMenu();
                 }
                 if (kg.action == OverlayAction::ResetDefault) { ResetCurrentPageDefaults(langCode); return true; }
                 if (kg.action == OverlayAction::SaveSettings) { SaveCurrentMod(langCode); return true; }
@@ -1590,49 +1608,6 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
     return true;
 }
 
-namespace {
-
-// 分段线性插值：按 (t, value) 停点表求值，t 超出范围时取端点值
-// Piecewise-linear evaluation over (t, value) stops, clamped to the end values outside the range
-float EvalPiecewiseLinear(float t, const std::pair<float, float>* stops, std::size_t count) {
-    if (count == 0) return 0.0f;
-    if (t <= stops[0].first) return stops[0].second;
-    for (std::size_t i = 1; i < count; ++i) {
-        if (t <= stops[i].first) {
-            const float span = std::max(1e-5f, stops[i].first - stops[i - 1].first);
-            const float u = (t - stops[i - 1].first) / span;
-            return stops[i - 1].second + (stops[i].second - stops[i - 1].second) * u;
-        }
-    }
-    return stops[count - 1].second;
-}
-
-// [GameCSS] tabbar.css @keyframes header-focus-light (1.5s infinite Linear) 页签头部聚焦呼吸光
-// [GameCSS] tabbar.css @keyframes header-focus-light (1.5s infinite Linear) tab header focus breathing light
-float EvalHeaderFocusLight(ULONGLONG tickMs) {
-    static constexpr std::pair<float, float> kStops[] = {
-        {0.00f, 0.20f}, {0.10f, 0.15f}, {0.22f, 0.25f}, {0.34f, 0.22f},
-        {0.42f, 0.30f}, {0.50f, 0.24f}, {0.62f, 0.27f}, {0.74f, 0.18f},
-        {0.85f, 0.22f}, {0.92f, 0.15f}, {1.00f, 0.20f},
-    };
-    const float t = static_cast<float>(tickMs % 1500ULL) / 1500.0f;
-    return EvalPiecewiseLinear(t, kStops, sizeof(kStops) / sizeof(kStops[0]));
-}
-
-// [GameCSS] itemlist.css @keyframes ani-item-focus-line (0.8s infinite Linear: 1.0 -> 1.04 -> 1.0, normalized 0..1) 聚焦行线条脉冲
-// [GameCSS] itemlist.css @keyframes ani-item-focus-line (0.8s infinite Linear: 1.0 -> 1.04 -> 1.0, normalized 0..1) focus line pulse
-float EvalFocusLinePulse(ULONGLONG tickMs) {
-    static constexpr std::pair<float, float> kStops[] = {
-        {0.00f, 0.00f}, {0.30f, 0.75f}, {0.50f, 1.00f}, {0.70f, 0.75f}, {1.00f, 0.00f},
-    };
-    const float t = static_cast<float>(tickMs % 800ULL) / 800.0f;
-    return EvalPiecewiseLinear(t, kStops, sizeof(kStops) / sizeof(kStops[0]));
-}
-
-// 匿名命名空间结束
-// End of anonymous namespace
-} // namespace
-
 // 渲染一帧：重建模型、计算布局、处理输入、更新动画计时，最后绘制背景/页签栏/列表/详情页/提示栏/光标
 // Render one frame: rebuild the model, compute layout, process input, update animation timers, then draw backdrop/tabbar/list/details/keyguides/cursor
 bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float screenHeight,
@@ -1675,10 +1650,12 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     ComputeLayout(vp, dev, currentLanguage);
 
     const auto actions = OverlayInput::Instance().ConsumePendingActions();
-    // ProcessInputs 返回 false 表示请求关闭菜单：静默保存全部模组后退出
-    // A false return from ProcessInputs requests closing the menu: save all mods silently, then exit
+    // ProcessInputs 返回 false 表示请求关闭菜单：仅在自动保存开启时静默保存全部模组，避免覆盖弹窗中的“不保存”选择
+    // A false return from ProcessInputs requests closing the menu: only auto-save all mods when auto-save is enabled so a modal Discard is never overwritten
     if (!ProcessInputs(vp, actions, virtualMouse, currentLanguage)) {
-        SaveAllModsSilent();
+        if (HostConfigStore::Instance().GetSnapshot().auto_save) {
+            SaveAllModsSilent();
+        }
         return false;
     }
 

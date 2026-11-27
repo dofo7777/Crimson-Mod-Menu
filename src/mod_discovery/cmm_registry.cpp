@@ -1494,6 +1494,21 @@ bool ModRegistry::GetVisibleItems(const std::string& mod_id, CrimsonVisibleItemI
     return true;
 }
 
+// 在持锁状态下使宿主模组的 Overlays 页签缓存失效，确保叠加层列表与排序变更立即在 UI 生效
+// Invalidate the host mod's Overlays tab cache while locked so layer list/order changes reflect immediately in UI
+void ModRegistry::InvalidateHostOverlaysTabLocked() {
+    for (auto& m : m_mods) {
+        if (m.mod_id != "crimson_mod_menu") continue;
+        for (auto& t : m.tabs) {
+            if (t.key == "Overlays") {
+                t.content_loaded = false;
+                break;
+            }
+        }
+        break;
+    }
+}
+
 // 注册（或更新）游戏叠加层；同一 mod_id+layer_id 会覆盖旧记录
 // Register (or update) an overlay layer; the same mod_id+layer_id overwrites the old entry
 bool ModRegistry::RegisterOverlayLayer(const std::string& mod_id, const std::string& layer_id, const std::string& display_name,
@@ -1510,6 +1525,7 @@ bool ModRegistry::RegisterOverlayLayer(const std::string& mod_id, const std::str
             l.z_order = z_order;
             l.render_fn = render_fn;
             l.user_data = user_data;
+            InvalidateHostOverlaysTabLocked();
             ++m_revision;
             return true;
         }
@@ -1523,6 +1539,7 @@ bool ModRegistry::RegisterOverlayLayer(const std::string& mod_id, const std::str
         render_fn,
         user_data
     });
+    InvalidateHostOverlaysTabLocked();
     ++m_revision;
     return true;
 }
@@ -1536,6 +1553,7 @@ bool ModRegistry::UnregisterOverlayLayer(const std::string& mod_id, const std::s
         return l.mod_id == mod_id && l.layer_id == layer_id;
     });
     if (m_overlay_layers.size() != prev) {
+        InvalidateHostOverlaysTabLocked();
         ++m_revision;
         return true;
     }
@@ -1549,6 +1567,7 @@ bool ModRegistry::SetOverlayLayerOrder(const std::string& mod_id, const std::str
     for (auto& l : m_overlay_layers) {
         if (l.mod_id == mod_id && l.layer_id == layer_id) {
             l.z_order = z_order;
+            InvalidateHostOverlaysTabLocked();
             ++m_revision;
             return true;
         }
@@ -1584,11 +1603,13 @@ bool ModRegistry::MoveOverlayLayerOrder(const std::string& mod_id, const std::st
     if (direction < 0 && targetIdx > 0) {
         std::swap(m_overlay_layers[targetIdx], m_overlay_layers[targetIdx - 1]);
         std::swap(m_overlay_layers[targetIdx].z_order, m_overlay_layers[targetIdx - 1].z_order);
+        InvalidateHostOverlaysTabLocked();
         ++m_revision;
         return true;
     } else if (direction > 0 && targetIdx + 1 < m_overlay_layers.size()) {
         std::swap(m_overlay_layers[targetIdx], m_overlay_layers[targetIdx + 1]);
         std::swap(m_overlay_layers[targetIdx].z_order, m_overlay_layers[targetIdx + 1].z_order);
+        InvalidateHostOverlaysTabLocked();
         ++m_revision;
         return true;
     }
@@ -1602,6 +1623,7 @@ bool ModRegistry::SetOverlayLayerEnabled(const std::string& mod_id, const std::s
     for (auto& l : m_overlay_layers) {
         if (l.mod_id == mod_id && l.layer_id == layer_id) {
             l.enabled = enabled;
+            InvalidateHostOverlaysTabLocked();
             ++m_revision;
             return true;
         }

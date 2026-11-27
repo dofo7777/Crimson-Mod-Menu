@@ -569,6 +569,10 @@ private:
     // Private constructor, singleton pattern
     ModRegistry() = default;
 
+    // 在持锁状态下使宿主模组的 Overlays 页签缓存失效，确保叠加层列表与排序变更立即在 UI 生效
+    // Invalidate the host mod's Overlays tab cache while locked so layer list/order changes reflect immediately in UI
+    void InvalidateHostOverlaysTabLocked();
+
     // 保护以下所有成员的互斥锁
     // Mutex guarding all members below
     mutable std::mutex                  m_mutex;

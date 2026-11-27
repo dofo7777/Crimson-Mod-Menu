@@ -101,6 +101,12 @@ private:
     // 静默保存全部模组
     // Silently save all mods
     void SaveAllModsSilent();
+    // 执行保存提示弹窗的指定选项（0=保存, 1=不保存, 2=取消）；返回 false 表示关闭菜单
+    // Execute the selected save-prompt choice (0=Save, 1=Discard, 2=Cancel); returns false to close the menu
+    bool ExecuteSavePromptChoice(int choice);
+    // 统一处理关闭菜单请求（若存在未保存修改则弹出保存询问弹窗）；返回 false 表示立即关闭菜单
+    // Unified menu-close request handler (opens save prompt when unsaved changes exist); returns false to close immediately
+    bool RequestCloseMenu();
 
     IDWriteFactory* m_dwriteFactory = nullptr;
     HMODULE         m_selfModule = nullptr;

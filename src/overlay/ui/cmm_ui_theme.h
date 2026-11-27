@@ -34,23 +34,22 @@ struct ViewportMetrics {
                              // Vertical centering offset (centered for 16:10 / 4:3 narrow aspect)
 
     // [GameCSS] settingsview.css:26,33,35 .setting-option-wrap (top:140px), .setting-container (left:100px, width:1000px, height:800px), .setting-desc-wrap (right:120px, width:455px)
-    // [GameCSS] settingsview.css:26,33,35 对应中文：设置项包裹 top:140px；设置容器 left:100px、宽1000px、高800px；右侧说明区 right:120px、宽455px
     // [GameCSS] settingsview.css:26,33,35 — .setting-option-wrap top:140px; .setting-container left:100px width:1000px height:800px; .setting-desc-wrap right:120px width:455px
-    // [GameCSS] settingsview.css:12-13 #SettingDecoLineVer (top:127px, right:100px, height:780px), #SettingDecoLineHor (top:950px, right:110px, width:500px)
-    // [GameCSS] settingsview.css:12-13 对应中文：竖装饰线 top:127px、right:100px、高780px；横装饰线 top:950px、right:110px、宽500px
-    // [GameCSS] settingsview.css:12-13 — #SettingDecoLineVer top:127px right:100px height:780px; #SettingDecoLineHor top:950px right:110px width:500px
+    // [GameHTML] settingsview.html:52-76 ui-scale-left-top (页签栏) / ui-scale-center-mid (设置列表与装饰线) / ui-scale-right-bot (底部按键提示栏)
+    // [GameHTML] settingsview.html:52-76 ui-scale-left-top (tabbar) / ui-scale-center-mid (settings list & deco lines) / ui-scale-right-bot (bottom keyguide bar)
+    // [GameCSS] settingsview.css:12-13 #SettingDecoLineVer (top:127px, right:100px, height:780px@1080p), #SettingDecoLineHor (top:950px@1080p, right:110px, width:500px)
+    // [GameCSS] settingsview.css:12-13 — #SettingDecoLineVer top:127px right:100px height:780px@1080p; #SettingDecoLineHor top:950px@1080p right:110px width:500px
     // [GameCSS] keyguide.css:402,404 .keyguide-horizontal-section.right-sticky (padding-bottom:48px, padding-right:87px)
-    // [GameCSS] keyguide.css:402,404 对应中文：右侧固定按键提示区 padding-bottom:48px、padding-right:87px
     // [GameCSS] keyguide.css:402,404 — .keyguide-horizontal-section.right-sticky padding-bottom:48px padding-right:87px
-    float ListTop() const noexcept     { return 140.0f; }
-    float ListBottom() const noexcept  { return 940.0f; }
-    float ListHeight() const noexcept  { return 800.0f; }
-    float DescLeft() const noexcept    { return std::floor(viewW - 120.0f - 455.0f); }
-    float DecoVerX() const noexcept    { return std::floor(viewW - 100.0f); }
-    float DecoVerH() const noexcept    { return 780.0f; }
-    float DecoHorY() const noexcept    { return 950.0f; }
-    float DecoHorRight() const noexcept{ return std::floor(viewW - 110.0f); }
-    float KeyguideY() const noexcept   { return std::floor(viewH - 48.0f - 40.0f); }
+    float ListTop() const noexcept       { return 140.0f; }
+    float ListBottom() const noexcept    { return std::floor(viewH - 140.0f); }
+    float ListHeight() const noexcept    { return std::max(240.0f, ListBottom() - ListTop()); }
+    float DescLeft() const noexcept      { return std::floor(viewW - 120.0f - 455.0f); }
+    float DecoVerX() const noexcept      { return std::floor(viewW - 100.0f); }
+    float DecoVerH() const noexcept      { return std::max(200.0f, ListHeight() - 20.0f); }
+    float DecoHorY() const noexcept      { return std::floor(ListBottom() + 10.0f); }
+    float DecoHorRight() const noexcept  { return std::floor(viewW - 110.0f); }
+    float KeyguideY() const noexcept     { return std::floor(viewH - 48.0f - 40.0f); }
     float KeyguideRight() const noexcept { return std::floor(viewW - 87.0f); }
     float BottomFadeTop() const noexcept { return std::floor(viewH - 145.0f); }
 
@@ -74,16 +73,16 @@ struct ViewportMetrics {
     }
 };
 
-// [GameCSS] gamecommon.css:73-78 .ui-view-max-size-21-9 (max-width:2520px, max-height:1080px, top:50%, left:50%, translate(-50%,-50%))
-// [GameCSS] gamecommon.css:73-78 .ui-view-max-size-21-9 (max-width:2520px, max-height:1080px, top:50%, left:50%, translate(-50%,-50%))
-// [GameCSS] gamecommon.css:78 .reference-size (1920px × 1080px)
-// [GameCSS] gamecommon.css:78 .reference-size (1920px x 1080px)
+// [GameCSS] gamecommon.css:74 .ui-view-max-size-21-9（max-width:2520px）与 settingsview.html:52-76 边角锚定容器（ui-scale-left-top / ui-scale-right-bot）
+// [GameCSS] gamecommon.css:74 .ui-view-max-size-21-9 (max-width:2520px) and settingsview.html:52-76 corner-anchored layers (ui-scale-left-top / ui-scale-right-bot)
+// [GameCSS] gamecommon.css:78 .reference-size（1920px × 1080px 设计基准）
+// [GameCSS] gamecommon.css:78 .reference-size (1920px x 1080px design baseline)
 // 视口度量计算：
 // Viewport metrics computation:
-// 1. 宽屏/超宽屏（宽高比 >= 16:9，如 16:9, 21:9, 32:9）：按 1080p 屏高缩放，宽度在 21:9 上限 2520px 并水平居中
-// 1. Widescreen/Ultrawide (aspect >= 16:9, e.g. 16:9, 21:9, 32:9): scale by 1080p height, width capped at 2520px (21:9) and centered horizontally
-// 2. 窄屏/16:10（宽高比 < 16:9，如 16:10, 4:3, 5:4）：按 1920 设计宽度缩放，保障 1000px 列表与 455px 详情面板不互相挤压，高度 1080px 并在垂直方向居中对齐
-// 2. Narrower/16:10 (aspect < 16:9, e.g. 16:10, 4:3, 5:4): scale by 1920 design width, preserving list/details panel layout, with 1080px height centered vertically
+// 1. 宽屏/超宽屏（宽高比 >= 16:9，如 16:9, 21:9, 32:9）：按 1080p 屏高缩放，宽度上限 2520px 并水平居中
+// 1. Widescreen/Ultrawide (aspect >= 16:9, e.g. 16:9, 21:9, 32:9): scale by 1080p height, width capped at 2520px and centered horizontally
+// 2. 16:10 / 4:3 等竖向更高屏幕（宽高比 < 16:9）：按 1920 设计宽度缩放，逻辑高度自然展开为 screenH / scale（如 16:10 为 1200px），顶部页签与底部提示栏贴紧真实屏幕边缘，不上下加黑边
+// 2. Taller aspects like 16:10 / 4:3 (aspect < 16:9): scale by 1920 design width and expand logical height to screenH / scale (e.g. 1200px on 16:10), keeping top tabbar and bottom keyguide anchored to real screen edges with no letterboxing
 inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
                                               float clientW = 0.0f, float clientH = 0.0f) noexcept {
     ViewportMetrics m{};
@@ -93,9 +92,9 @@ inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
     m.clientH = (clientH > 1.0f) ? clientH : m.screenH;
 
     const float aspect = m.screenW / m.screenH;
-    constexpr float kDesignAspect = 1920.0f / 1080.0f; // 16:9 = 1.7777778f
     // 16:9 基准宽高比
     // 16:9 design aspect ratio baseline
+    constexpr float kDesignAspect = 1920.0f / 1080.0f;
 
     if (aspect >= kDesignAspect - 0.001f) {
         m.scale = m.screenH / 1080.0f;
@@ -108,9 +107,9 @@ inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
         m.scale = m.screenW / 1920.0f;
         if (m.scale < 0.25f) m.scale = 0.25f;
         m.viewW = 1920.0f;
-        m.viewH = 1080.0f;
+        m.viewH = std::max(1080.0f, m.screenH / m.scale);
         m.originX = 0.0f;
-        m.originY = std::floor((m.screenH - m.viewH * m.scale) * 0.5f);
+        m.originY = 0.0f;
     }
     return m;
 }
@@ -161,8 +160,6 @@ namespace Layout {
     // Bottom keyguide bar (.keyguide-horizontal-section)
     constexpr float kKeyguideBarH    = 40.0f;
     constexpr float kKeyguideIconH   = 34.0f;
-    constexpr float kKeyguideY       = 952.0f;
-    constexpr float kDetailsRight    = 1820.0f;
 } // namespace Layout
 
 // 游戏原生配色与预创建 D2D/DWrite 主题资源（零逐帧分配）

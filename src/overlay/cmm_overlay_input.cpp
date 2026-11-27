@@ -54,6 +54,21 @@ bool IsModifierVk(UINT vk) {
            vk == VK_LWIN || vk == VK_RWIN;
 }
 
+// 在输入法激活时将 VK_PROCESSKEY (0xE5) 还原为真实的虚拟键码
+// Resolve VK_PROCESSKEY (0xE5) back to the real virtual-key code when an IME is active
+UINT ResolveProcessKeyVk(HWND hwnd, UINT vk, LPARAM lParam) {
+    if (vk != VK_PROCESSKEY) return vk;
+    UINT realVk = hwnd ? ImmGetVirtualKey(hwnd) : 0;
+    if (realVk == 0 || realVk == VK_PROCESSKEY) {
+        const UINT scancode = static_cast<UINT>((lParam >> 16) & 0xFF);
+        realVk = MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK_EX);
+        if (realVk == 0) {
+            realVk = MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK);
+        }
+    }
+    return (realVk != 0 && realVk != VK_PROCESSKEY) ? realVk : vk;
+}
+
 // 引入公共绑定序列化函数
 // Import public binding serialization function
 using crimson::SerializeBinding;
@@ -1062,25 +1077,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     if (m_capturingKeybind.load(std::memory_order_acquire)) {
         const KeybindCaptureMode mode = m_captureMode.load(std::memory_order_acquire);
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
-            UINT vk = static_cast<UINT>(wParam);
-
-            // 当输入法激活时，字母键（QWERTYU等）与数字键会产生 VK_PROCESSKEY (0xE5)
-            // 此时通过 ImmGetVirtualKey 与硬件扫描码转换还原真实的虚拟键码
-            // When IME is active, letter keys (QWERTYU etc.) and number keys generate VK_PROCESSKEY (0xE5)
-            // Resolve the true virtual-key code via ImmGetVirtualKey and hardware scancode mapping
-            if (vk == VK_PROCESSKEY) {
-                UINT realVk = ImmGetVirtualKey(hwnd);
-                if (realVk == 0 || realVk == VK_PROCESSKEY) {
-                    const UINT scancode = static_cast<UINT>((lParam >> 16) & 0xFF);
-                    realVk = MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK_EX);
-                    if (realVk == 0) {
-                        realVk = MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK);
-                    }
-                }
-                if (realVk != 0 && realVk != VK_PROCESSKEY) {
-                    vk = realVk;
-                }
-            }
+            const UINT vk = ResolveProcessKeyVk(hwnd, static_cast<UINT>(wParam), lParam);
 
             // Esc 取消录制（键盘与手柄录制模式均支持按 Esc 取消）
             // Esc cancels capture (both keyboard and gamepad capture modes support Esc to cancel)
@@ -1298,20 +1295,22 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
             m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
-            const UINT vk = static_cast<UINT>(wParam);
+            // 还原输入法激活态下的 VK_PROCESSKEY，避免中文输入法开启时导航/快捷键失效
+            // Resolve VK_PROCESSKEY when IME is active so navigation and hotkeys still work under CJK IME
+            const UINT vk = ResolveProcessKeyVk(hwnd, static_cast<UINT>(wParam), lParam);
+            // bit 30 表示按键自动重复；导航键允许连发，单次触发动作键忽略重复按下
+            // bit 30 marks key auto-repeat; navigation keys allow repeat, single-shot action keys ignore repeats
+            const bool isRepeat = (lParam & (1LL << 30)) != 0;
             // 再按一次开关热键则关闭菜单
             // Pressing the toggle hotkey again closes the menu
             if (MatchesToggleKey(vk)) {
-                PushAction(OverlayAction::ToggleOpen);
+                if (!isRepeat) PushAction(OverlayAction::ToggleOpen);
                 return true;
             }
             switch (vk) {
-                // Esc 键在菜单打开时始终直接关闭菜单（对齐游戏通用交互逻辑）
-                // Esc key always closes the menu directly while open (aligned with game common interaction)
-                case VK_ESCAPE: PushAction(OverlayAction::ToggleOpen); return true;
-                // Backspace 键在详情页返回列表，在根列表关闭菜单
-                // Backspace key returns to list in detail view, or closes menu at root
-                case VK_BACK:   PushAction(OverlayAction::BackOrClose); return true;
+                // Esc 键作为逐级返回键：取消弹窗 -> 退出第三层 -> 返回模组列表 -> 关闭菜单（开关热键 F5 负责直接切换开关）
+                // Esc acts as hierarchical Back: cancel modal -> exit custom page -> return to mod list -> close menu (toggle hotkey F5 directly toggles the menu)
+                case VK_ESCAPE: if (!isRepeat) PushAction(OverlayAction::BackOrClose); return true;
                 case VK_UP:
                 case 'W':       PushAction(OverlayAction::NavUp); return true;
                 case VK_DOWN:
@@ -1324,21 +1323,21 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 // Aligned with the game's inputmap_common.xml: SettingViewUiCommonX = F, SettingViewUiCommonA = Space (Enter kept as well)
                 case 'F':
                 case VK_SPACE:
-                case VK_RETURN: PushAction(OverlayAction::Activate); return true;
+                case VK_RETURN: if (!isRepeat) PushAction(OverlayAction::Activate); return true;
                 // 对齐游戏 SubMenuMoveLeft2/Right2 (Z/C) 与 SettingViewSubMenuMoveLeft/Right (Q/E)
                 // Aligned with the game's SubMenuMoveLeft2/Right2 (Z/C) and SettingViewSubMenuMoveLeft/Right (Q/E)
                 case 'Q':
                 case 'Z':
-                case VK_PRIOR:  PushAction(OverlayAction::PrevTab); return true;
+                case VK_PRIOR:  if (!isRepeat) PushAction(OverlayAction::PrevTab); return true;
                 case 'E':
                 case 'C':
-                case VK_NEXT:   PushAction(OverlayAction::NextTab); return true;
+                case VK_NEXT:   if (!isRepeat) PushAction(OverlayAction::NextTab); return true;
                 // 对齐游戏 SettingViewUiCommonY：键盘为 R（手柄为 Y）
                 // Aligned with the game's SettingViewUiCommonY: R on keyboard (Y on gamepad)
-                case 'R':       PushAction(OverlayAction::ResetDefault); return true;
+                case 'R':       if (!isRepeat) PushAction(OverlayAction::ResetDefault); return true;
                 // Tab 保存设置
                 // Tab saves the settings
-                case VK_TAB:    PushAction(OverlayAction::SaveSettings); return true;
+                case VK_TAB:    if (!isRepeat) PushAction(OverlayAction::SaveSettings); return true;
                 default:        break;
             }
             return false;

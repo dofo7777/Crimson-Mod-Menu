@@ -447,39 +447,61 @@ float UiTheme::MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt
     return metrics.widthIncludingTrailingWhitespace;
 }
 
-// 画水平渐隐线：两端各 18% 宽度降到 40% 透明度，中段保持原色
-// Draw a horizontal fade line: both end segments (18% of width each) drop to 40% alpha, middle keeps the center color
+// 画水平平滑渐隐线：两端各 24% 宽度分 8 步平滑衰减至透明，消除硬台阶断节，复刻 CSS mask-gradient
+// Draw a smooth horizontal fade line: each 24% end tapers smoothly to transparent in 8 steps, eliminating hard step seams and matching CSS mask-gradient
 void UiTheme::DrawHorizontalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
                                      float height, const D2D1_COLOR_F& centerColor) const {
     if (!dc || !m_lineBrush || width <= 1.0f || height <= 0.0f) return;
     const float sx = std::floor(x);
     const float sy = std::floor(y);
-    const float edgeW = std::floor(width * 0.18f);
-    D2D1_COLOR_F edgeColor = centerColor;
-    edgeColor.a *= 0.40f;
-    m_lineBrush->SetColor(edgeColor);
-    if (edgeW > 0.5f) {
-        dc->FillRectangle(D2D1::RectF(sx, sy, sx + edgeW, sy + height), m_lineBrush);
-        dc->FillRectangle(D2D1::RectF(sx + width - edgeW, sy, sx + width, sy + height), m_lineBrush);
+    const float edgeW = std::floor(width * 0.24f);
+    constexpr int kSteps = 8;
+    if (edgeW >= static_cast<float>(kSteps)) {
+        const float stepW = edgeW / static_cast<float>(kSteps);
+        for (int i = 0; i < kSteps; ++i) {
+            const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kSteps);
+            D2D1_COLOR_F c = centerColor;
+            c.a *= t * t;
+            m_lineBrush->SetColor(c);
+            const float lx0 = sx + static_cast<float>(i) * stepW;
+            const float lx1 = sx + static_cast<float>(i + 1) * stepW;
+            dc->FillRectangle(D2D1::RectF(lx0, sy, lx1, sy + height), m_lineBrush);
+            const float rx0 = sx + width - static_cast<float>(i + 1) * stepW;
+            const float rx1 = sx + width - static_cast<float>(i) * stepW;
+            dc->FillRectangle(D2D1::RectF(rx0, sy, rx1, sy + height), m_lineBrush);
+        }
+        m_lineBrush->SetColor(centerColor);
+        dc->FillRectangle(D2D1::RectF(sx + edgeW, sy, sx + width - edgeW, sy + height), m_lineBrush);
+    } else {
+        m_lineBrush->SetColor(centerColor);
+        dc->FillRectangle(D2D1::RectF(sx, sy, sx + width, sy + height), m_lineBrush);
     }
-    m_lineBrush->SetColor(centerColor);
-    dc->FillRectangle(D2D1::RectF(sx + edgeW, sy, sx + width - edgeW, sy + height), m_lineBrush);
 }
 
-// 画竖直渐隐线：前 65% 保持原色，剩余尾段降到 35% 透明度
-// Draw a vertical fade line: the leading 65% keeps the top color, the remaining tail drops to 35% alpha
+// 画竖直平滑渐隐线：前 60% 保持原色，底部 40% 分 8 步平滑衰减至透明
+// Draw a smooth vertical fade line: top 60% keeps the base color, bottom 40% tapers smoothly to transparent in 8 steps
 void UiTheme::DrawVerticalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
                                    float height, const D2D1_COLOR_F& topColor) const {
     if (!dc || !m_lineBrush || height <= 1.0f || width <= 0.0f) return;
     const float sx = std::floor(x);
     const float sy = std::floor(y);
-    const float h1 = std::floor(height * 0.65f);
+    const float solidH = std::floor(height * 0.60f);
     m_lineBrush->SetColor(topColor);
-    dc->FillRectangle(D2D1::RectF(sx, sy, sx + width, sy + h1), m_lineBrush);
-    D2D1_COLOR_F tailColor = topColor;
-    tailColor.a *= 0.35f;
-    m_lineBrush->SetColor(tailColor);
-    dc->FillRectangle(D2D1::RectF(sx, sy + h1, sx + width, sy + height), m_lineBrush);
+    dc->FillRectangle(D2D1::RectF(sx, sy, sx + width, sy + solidH), m_lineBrush);
+    const float tailH = height - solidH;
+    constexpr int kSteps = 8;
+    if (tailH >= static_cast<float>(kSteps)) {
+        const float stepH = tailH / static_cast<float>(kSteps);
+        for (int i = 0; i < kSteps; ++i) {
+            const float t = 1.0f - (static_cast<float>(i) + 0.5f) / static_cast<float>(kSteps);
+            D2D1_COLOR_F c = topColor;
+            c.a *= t * t;
+            m_lineBrush->SetColor(c);
+            const float y0 = sy + solidH + static_cast<float>(i) * stepH;
+            const float y1 = sy + solidH + static_cast<float>(i + 1) * stepH;
+            dc->FillRectangle(D2D1::RectF(sx, y0, sx + width, y1), m_lineBrush);
+        }
+    }
 }
 
 } // namespace cmm::ui

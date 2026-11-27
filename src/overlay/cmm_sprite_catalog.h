@@ -77,6 +77,7 @@ enum class SpriteId : std::uint16_t {
     Pad_Dpad_Right,
     Pad_Dpad_Up,
     Pad_Dpad_Down,
+    Pad_Dpad_LeftRight,
     Pad_LeftStick,
     Pad_RightStick,
     Pad_Start,
@@ -92,6 +93,7 @@ enum class SpriteId : std::uint16_t {
     Key_E,
     Key_R,
     Key_S,
+    Key_A_D,
     Key_Up,
     Key_Down,
     Key_Left,
@@ -234,6 +236,10 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
             return { AtlasId::Keyguide00, { 329.0f, 821.0f, 329.0f + 80.0f, 821.0f + 80.0f } };
         case SpriteId::Pad_Dpad_Down:
             return { AtlasId::Keyguide00, { 903.0f, 247.0f, 903.0f + 80.0f, 247.0f + 80.0f } };
+        // [GameXML] cd_icon_keyguide_00.xml:111 Common_Icon_Keyguide_XB_Padl_Padr (329, 493, 80, 80) 手柄左右方向组合图标
+        // [GameXML] cd_icon_keyguide_00.xml:111 Common_Icon_Keyguide_XB_Padl_Padr (329, 493, 80, 80) gamepad left/right combined icon
+        case SpriteId::Pad_Dpad_LeftRight:
+            return { AtlasId::Keyguide00, { 329.0f, 493.0f, 329.0f + 80.0f, 493.0f + 80.0f } };
         case SpriteId::Pad_LeftStick:
             return { AtlasId::Keyguide00, { 657.0f, 329.0f, 657.0f + 80.0f, 329.0f + 80.0f } };
         case SpriteId::Pad_RightStick:
@@ -261,6 +267,10 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
             return { AtlasId::Keyguide01, { 739.0f, 731.0f, 739.0f + 80.0f, 731.0f + 80.0f } };
         case SpriteId::Key_S:
             return { AtlasId::Keyguide01, { 1.0f, 805.0f, 1.0f + 80.0f, 805.0f + 80.0f } };
+        // [GameXML] cd_icon_keyguide_01.xml:236 Common_Icon_Keyguide_Keyboard_A_D (493, 231, 80, 80) 键盘 A/D 左右组合图标
+        // [GameXML] cd_icon_keyguide_01.xml:236 Common_Icon_Keyguide_Keyboard_A_D (493, 231, 80, 80) keyboard A/D left/right combined icon
+        case SpriteId::Key_A_D:
+            return { AtlasId::Keyguide01, { 493.0f, 231.0f, 493.0f + 80.0f, 231.0f + 80.0f } };
         case SpriteId::Key_Up:
             return { AtlasId::Keyguide01, { 411.0f, 805.0f, 411.0f + 80.0f, 805.0f + 80.0f } };
         case SpriteId::Key_Down:

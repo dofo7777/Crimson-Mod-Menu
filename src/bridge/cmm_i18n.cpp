@@ -210,6 +210,22 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
+        "cmm_key_reorder",
+        {
+            "Reorder", "调整顺序", "調整順序", "순서 변경", "順序変更",
+            "Reihenfolge", "Réorganiser", "Reordenar", "Reordenar", "Reordenar",
+            "Порядок", "Riordina", "Kolejność", "Sırala", "إعادة الترتيب"
+        }
+    },
+    {
+        "cmm_key_toggle",
+        {
+            "Toggle", "切换开关", "切換開關", "전환", "切替",
+            "Umschalten", "Basculer", "Alternar", "Alternar", "Alternar",
+            "Переключить", "Attiva/Disattiva", "Przełącz", "Değiştir", "تبديل"
+        }
+    },
+    {
         "cmm_keybind_listening",
         {
             "Listening...", "等待按键...", "等待按鍵...", "입력 대기 중...", "入力待機中...",

@@ -541,11 +541,20 @@ int TestOverlayInputStateMachine() {
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::ToggleOpen);
 
+    // Esc 为逐级返回键（不再使用 Backspace 作为返回键）；重按 auto-repeat 须被忽略
+    // Esc is the hierarchical Back key (Backspace is no longer mapped to Back); key auto-repeat must be ignored
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
-    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::ToggleOpen);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::BackOrClose);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, (1LL << 30));
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::None);
 
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_BACK, 0);
-    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::BackOrClose);
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::None);
+
+    // 常规模式下中文 IME 的 VK_PROCESSKEY 也应正确还原为动作（例如硬件扫描码 0x21 为 'F'）
+    // Regular mode must also resolve CJK IME VK_PROCESSKEY into actions (e.g. scancode 0x21 = 'F')
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_PROCESSKEY, static_cast<LPARAM>(0x21 << 16));
+    CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::Activate);
 
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_UP, 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NavUp);
@@ -703,15 +712,25 @@ int TestOverlayInputStateMachine() {
 // 测试响应式视口缩放、屏幕/虚拟坐标映射以及文本编辑（单行/多行、退格去重）事件
 // Tests responsive viewport scaling, screen/virtual coordinate mapping and text-edit events (single/multi-line, backspace de-duplication)
 int TestTextEditMultilineAndViewportScaling() {
-    // 1. 验证响应式视口缩放（窄屏按 1920 宽度缩放垂直居中，21:9 限宽 2520 水平居中）
-    // 1. Verify responsive viewport scaling (narrow aspects scaled to 1920 width centered vertically; 21:9 clamped to 2520 centered horizontally)
+    // 验证新增的排序与开关提示多语言文本及图标精灵
+    // Verify newly added reorder/toggle localized keyguide strings and sprite icons
+    CMM_EXPECT(cmm::I18nManager::Instance().GetTextForLanguage("zho-cn", "cmm_key_reorder") == "调整顺序");
+    CMM_EXPECT(cmm::I18nManager::Instance().GetTextForLanguage("zho-cn", "cmm_key_toggle") == "切换开关");
+    const auto keyAD = cmm::GetSpriteInfo(cmm::SpriteId::Key_A_D);
+    CMM_EXPECT(keyAD.atlas == cmm::AtlasId::Keyguide01 && keyAD.rect.left == 493.0f && keyAD.rect.top == 231.0f);
+    const auto padLR = cmm::GetSpriteInfo(cmm::SpriteId::Pad_Dpad_LeftRight);
+    CMM_EXPECT(padLR.atlas == cmm::AtlasId::Keyguide00 && padLR.rect.left == 329.0f && padLR.rect.top == 493.0f);
+
+    // 1. 验证游戏原生自适应视口缩放（16:10 展开逻辑高度至 1200px 贴合真实屏幕顶底，21:9 限宽 2520px 水平居中）
+    // 1. Verify native-aligned responsive viewport scaling (16:10 expands logical height to 1200px flush with screen edges; 21:9 clamps to 2520px horizontally centered)
     const auto vp1610 = cmm::ui::ComputeViewportMetrics(1920.0f, 1200.0f);
     CMM_EXPECT(std::fabs(vp1610.scale - 1.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.viewW - 1920.0f) < 0.1f);
-    CMM_EXPECT(std::fabs(vp1610.viewH - 1080.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.viewH - 1200.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.originX - 0.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.originY - 60.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.ListHeight() - 800.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.originY - 0.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.ListHeight() - 920.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.KeyguideY() - 1112.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.DescLeft() - 1345.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.DecoVerX() - 1820.0f) < 0.001f);
 
@@ -720,25 +739,33 @@ int TestTextEditMultilineAndViewportScaling() {
     const auto vp2560x1600 = cmm::ui::ComputeViewportMetrics(2560.0f, 1600.0f);
     CMM_EXPECT(std::fabs(vp2560x1600.scale - (2560.0f / 1920.0f)) < 0.001f);
     CMM_EXPECT(std::fabs(vp2560x1600.viewW - 1920.0f) < 0.1f);
-    CMM_EXPECT(std::fabs(vp2560x1600.viewH - 1080.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp2560x1600.viewH - 1200.0f) < 0.1f);
     CMM_EXPECT(std::fabs(vp2560x1600.originX - 0.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp2560x1600.originY - 80.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vp2560x1600.originY - 0.0f) < 0.1f);
 
     // 验证 1280x800 (Steam Deck 16:10)
     // Verify 1280x800 (Steam Deck 16:10)
     const auto vpSteamDeck = cmm::ui::ComputeViewportMetrics(1280.0f, 800.0f);
     CMM_EXPECT(std::fabs(vpSteamDeck.scale - (1280.0f / 1920.0f)) < 0.001f);
     CMM_EXPECT(std::fabs(vpSteamDeck.viewW - 1920.0f) < 0.1f);
-    CMM_EXPECT(std::fabs(vpSteamDeck.viewH - 1080.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vpSteamDeck.viewH - 1200.0f) < 0.1f);
     CMM_EXPECT(std::fabs(vpSteamDeck.originX - 0.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vpSteamDeck.originY - 40.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vpSteamDeck.originY - 0.0f) < 0.1f);
 
-    // 验证 16:10 下鼠标屏幕坐标与虚拟坐标双向变换
-    // Verify two-way mouse coordinate mapping between screen and virtual space under 16:10
+    // 验证 16:10 下鼠标屏幕坐标与虚拟坐标双向变换（顶部与底部直接贴合屏幕边缘，originY = 0）
+    // Verify two-way mouse coordinate mapping under 16:10 (top and bottom flush with screen edges, originY = 0)
     CMM_EXPECT(std::fabs(vp1610.ScreenToVirtualX(100.0f) - 100.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.ScreenToVirtualY(60.0f + 140.0f) - 140.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.ScreenToVirtualY(140.0f) - 140.0f) < 0.001f);
     CMM_EXPECT(vp1610.VirtualToClientX(100.0f) == 100);
-    CMM_EXPECT(vp1610.VirtualToClientY(140.0f) == 200);
+    CMM_EXPECT(vp1610.VirtualToClientY(140.0f) == 140);
+
+    // 验证 1920x1080 严格保持原有 800px 列表高度与 992px 按键提示栏坐标
+    // Verify 1920x1080 strictly preserves the original 800px list height and 992px keyguide Y
+    const auto vp1080 = cmm::ui::ComputeViewportMetrics(1920.0f, 1080.0f);
+    CMM_EXPECT(std::fabs(vp1080.ListHeight() - 800.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1080.DecoVerH() - 780.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1080.DecoHorY() - 950.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1080.KeyguideY() - 992.0f) < 0.001f);
 
     const auto vp219 = cmm::ui::ComputeViewportMetrics(3440.0f, 1440.0f);
     CMM_EXPECT(std::fabs(vp219.scale - (1440.0f / 1080.0f)) < 0.001f);
@@ -1147,6 +1174,120 @@ int TestModSettingsAbiVersionAndRegistrationContract() {
     return 0;
 }
 
+// 验证保存询问弹窗快捷键（Esc 取消 / R 不保存 / Tab 保存）与 Esc 逐级返回逻辑
+// Verifies save-prompt modal hotkeys (Esc cancel / R discard / Tab save) and hierarchical Esc Back logic
+int TestSavePromptModalHotkeysAndEscBack() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    wchar_t exe_dir[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
+    cmm::ModRegistry::Instance().Clear();
+
+    std::wstring path(exe_dir);
+    size_t slash = path.find_last_of(L"\\/");
+    std::wstring sample_path = (slash != std::wstring::npos ? path.substr(0, slash + 1) : L"") + L"sample_mod.asi";
+    HMODULE sample_mod = LoadLibraryW(sample_path.c_str());
+    CMM_EXPECT(sample_mod != nullptr);
+    for (int wait = 0; wait < 50 && cmm::ModRegistry::Instance().GetModCount() == 0; ++wait) Sleep(20);
+
+    // 关闭自动保存以便触发保存询问弹窗
+    // Disable auto-save so unsaved changes trigger the save-prompt modal
+    cmm::HostConfigStore::Instance().UpdateAutoSave(false);
+
+    ID2D1Factory* d2dFactory = nullptr;
+    IDWriteFactory* dwriteFactory = nullptr;
+    CMM_EXPECT(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr, reinterpret_cast<void**>(&d2dFactory))));
+    CMM_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwriteFactory))));
+
+    HDC memDc = CreateCompatibleDC(nullptr);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = 1920;
+    bmi.bmiHeader.biHeight = -1200;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ prev = SelectObject(memDc, dib);
+
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    ID2D1DCRenderTarget* dcRt = nullptr;
+    CMM_EXPECT(SUCCEEDED(d2dFactory->CreateDCRenderTarget(&props, &dcRt)));
+    RECT rc{0, 0, 1920, 1200};
+    CMM_EXPECT(SUCCEEDED(dcRt->BindDC(memDc, &rc)));
+
+    cmm::ui::UiController ctrl;
+    CMM_EXPECT(ctrl.Initialize(dcRt, dwriteFactory, nullptr));
+    ctrl.NotifyOpened();
+
+    auto renderOnce = [&]() -> bool {
+        dcRt->BeginDraw();
+        const bool keep = ctrl.RenderFrame(dcRt, 1920.0f, 1200.0f, "zho-cn");
+        dcRt->EndDraw();
+        return keep;
+    };
+
+    auto& input = cmm::OverlayInput::Instance();
+    input.Reset();
+
+    // 1. 根列表进入模组详情页
+    // 1. Enter mod detail page from the root list
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(ctrl.IsInDetail() == true);
+
+    // 2. 切到 General 页并修改一项设置以产生未保存状态
+    // 2. Switch to General tab and modify a setting to mark unsaved changes
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'E', 0);
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(cmm::ModRegistry::Instance().HasUnsavedChanges(0) == true);
+
+    // 3. 按 Esc 触发保存询问弹窗，再按 Esc 应取消弹窗并停留在详情页
+    // 3. Press Esc to open the save prompt; pressing Esc again cancels the modal and stays in details
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(ctrl.IsInDetail() == true);
+
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(ctrl.IsInDetail() == true);
+    CMM_EXPECT(cmm::ModRegistry::Instance().HasUnsavedChanges(0) == true);
+
+    // 4. 按 Esc 再次打开弹窗，按 R（不保存直达快捷键）应丢弃修改并返回模组列表
+    // 4. Press Esc again to open the modal, then press R (Discard direct hotkey) to discard and return to mod list
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'R', 0);
+    CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(ctrl.IsInDetail() == false);
+    CMM_EXPECT(cmm::ModRegistry::Instance().HasUnsavedChanges(0) == false);
+
+    // 5. 在根列表按 Esc 应直接关闭菜单（返回 false）
+    // 5. Pressing Esc on the root list closes the menu directly (returns false)
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(renderOnce() == false);
+
+    ctrl.Release();
+    cmm::OverlayAssets::Instance().ReleaseResources();
+    cmm::FontLoader::Instance().Shutdown();
+    dcRt->Release();
+    dwriteFactory->Release();
+    d2dFactory->Release();
+    SelectObject(memDc, prev);
+    DeleteObject(dib);
+    DeleteDC(memDc);
+    FreeLibrary(sample_mod);
+    CoUninitialize();
+    std::printf("[PASS] TestSavePromptModalHotkeysAndEscBack\n");
+    return 0;
+}
+
 } // namespace 匿名命名空间结束
 // end of anonymous namespace
 
@@ -1163,6 +1304,7 @@ int main() {
     if (TestTextEditMultilineAndViewportScaling() != 0) return 1;
     if (TestOverlayAtlasResourceLoading() != 0) return 1;
     if (TestOverlayTwoLevelNavigationAndMouseHitTest() != 0) return 1;
+    if (TestSavePromptModalHotkeysAndEscBack() != 0) return 1;
     if (TestReproGameFontRenderFrame() != 0) return 1;
     // 退出前主动停止全局单例，避免进程退出时静态析构产生悬空 COM 释放
     // Stop global singletons before exit to avoid dangling COM releases during static destruction

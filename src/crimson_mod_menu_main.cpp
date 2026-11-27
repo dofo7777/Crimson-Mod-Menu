@@ -161,6 +161,26 @@ const LangText kSelfOverlayEmptyDesc[] = {
     { "ara", "لا توجد طبقات تراكب للتعديلات مسجلة حاليًا.\nعندما تسجل التعديلات الأخرى تراكبات، ستظهر هنا مع مفاتيح تبديل وعناصر تحكم في ترتيب العرض." }
 };
 
+// 单个叠加层条目的自然功能说明多语言表（不含按键提示，按键提示由选中后的底部提示栏动态展示）
+// Localized natural description of an overlay layer item (no inline hotkey instructions; keyguides appear dynamically when selected)
+const LangText kSelfOverlayLayerDesc[] = {
+    { "eng", "Controls the visibility and render order of this mod screen overlay. Lower order numbers draw first; higher order numbers appear on top." },
+    { "zho-cn", "控制此 Mod 屏幕叠加层的启用状态与渲染顺序。序号越靠前越先绘制，序号越靠后显示越靠上。" },
+    { "zho-tw", "控制此 Mod 螢幕疊加層的啟用狀態與渲染順序。序號越靠前越先繪製，序號越靠後顯示越靠上。" },
+    { "kor", "이 모드 화면 오버레이의 표시 여부와 렌더링 순서를 관리합니다. 번호가 낮을수록 먼저 그려지고 높을수록 위에 표시됩니다." },
+    { "jpn", "このMOD画面オーバーレイの有効/無効と描画順序を管理します。番号が小さいほど先に描画され、大きいほど前面に表示されます。" },
+    { "ger", "Steuert Sichtbarkeit und Render-Reihenfolge dieser Mod-Overlay-Ebene. Niedrigere Nummern werden zuerst gezeichnet, höhere liegen darüber." },
+    { "fre", "Contrôle l'activation et l'ordre d'affichage de cette superposition de mod. Les numéros inférieurs sont dessinés en premier, les supérieurs au-dessus." },
+    { "spa-es", "Controla la visibilidad y el orden de renderizado de esta capa de superposición. Los números menores se dibujan primero y los mayores encima." },
+    { "spa-mx", "Controla la visibilidad y el orden de renderizado de esta capa de superposición. Los números menores se dibujan primero y los mayores encima." },
+    { "por-br", "Controla a visibilidade e a ordem de renderização desta camada de sobreposição. Números menores desenham primeiro e maiores ficam por cima." },
+    { "rus", "Управляет включением и порядком отрисовки этого слоя оверлея. Слои с меньшим номером рисуются раньше, с большим — поверх." },
+    { "ita", "Controlla l'attivazione e l'ordine di rendering di questo livello di sovrapposizione. I numeri più bassi vengono disegnati prima, i più alti sopra." },
+    { "pol", "Zarządza widocznością i kolejnością renderowania tej warstwy nakładki. Niższe numery są rysowane najpierw, a wyższe na wierzchu." },
+    { "tur", "Bu mod ekran bindirmesinin etkinleştirme durumunu ve çizim sırasını yönetir. Küçük numaralar önce, büyük numaralar üstte çizilir." },
+    { "ara", "يتحكم في تفعيل طبقة التراكب هذه وترتيب عرضها. تُرسم الأرقام الأصغر أولاً وتظهر الأرقام الأكبر في الأعلى." }
+};
+
 // "语言与本地化" 区块标题的多语言表
 // Localized titles of the "Language & Localization" section
 const LangText kSelfSecLocalization[] = {
@@ -544,7 +564,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         s_layer_keys.reserve(layers.size());
         s_layer_titles.reserve(layers.size());
 
-        const bool zh = (lang_code && (std::strstr(lang_code, "zh") || std::strstr(lang_code, "zho")));
+        const char* layerDesc = PickByLang(
+            lang_code, kSelfOverlayLayerDesc, std::size(kSelfOverlayLayerDesc), kSelfOverlayLayerDesc[0].text);
         const int32_t totalLayers = static_cast<int32_t>(layers.size());
         for (std::size_t i = 0; i < layers.size(); ++i) {
             const auto& l = layers[i];
@@ -559,8 +580,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
                 l.enabled,
                 static_cast<int32_t>(i),
                 totalLayers,
-                zh ? "方向键或点击 ▲/▼ 调整图层排序次序，点击开关启用或关闭实时渲染。"
-                   : "Adjust render layer order via arrow keys or ▲/▼, click switch to toggle live rendering.");
+                layerDesc);
             s_layer_items.push_back(item);
         }
 
