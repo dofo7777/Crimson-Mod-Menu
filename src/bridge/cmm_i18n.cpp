@@ -6,6 +6,9 @@
 
 #include <array>
 #include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace cmm {
 // 匿名命名空间：仅本编译单元可见的内部数据与工具
@@ -380,19 +383,19 @@ const std::array<LanguageDescriptor, 16>& I18nManager::GetSupportedLanguages() {
 // Map a language code/alias/native name to an index into kSupportedLanguages (unrecognized -> 0 = Auto)
 int I18nManager::FindLanguageOptionIndex(std::string_view codeOrName) {
     const std::string norm = NormalizeLang(codeOrName);
-    // 依次匹配各种别名：auto、ISO 639-1/2、BCP-35、英文全称等
-    // Match aliases in turn: auto, ISO 639-1/2 codes, BCP-35 tags, English full names
+    // 依次匹配各种别名：auto、ISO 639-1/2、BCP-35、游戏内代码、Steam 语言名与英文全称等
+    // Match aliases in turn: auto, ISO 639-1/2, BCP-35, in-game codes, Steam language names, and English full names
     if (norm.empty() || norm == "auto" || norm == "automatic" || norm == "default" || norm == "system") return 0;
-    if (norm == "zh" || norm == "zh-cn" || norm == "zh-hans" || norm == "zh-sg" || norm == "zho-cn" || norm == "simplifiedchinese") return 1;
-    if (norm == "zh-tw" || norm == "zh-hk" || norm == "zh-mo" || norm == "zh-hant" || norm == "zho-tw" || norm == "traditionalchinese") return 2;
+    if (norm == "zh" || norm == "zh-cn" || norm == "zh-hans" || norm == "zh-sg" || norm == "zho-cn" || norm == "chs" || norm == "cn" || norm == "schinese" || norm == "simplifiedchinese") return 1;
+    if (norm == "zh-tw" || norm == "zh-hk" || norm == "zh-mo" || norm == "zh-hant" || norm == "zho-tw" || norm == "cht" || norm == "tw" || norm == "tchinese" || norm == "traditionalchinese") return 2;
     if (norm == "en" || norm == "en-us" || norm == "en-gb" || norm == "eng" || norm == "english") return 3;
-    if (norm == "ko" || norm == "ko-kr" || norm == "kor" || norm == "korean") return 4;
+    if (norm == "ko" || norm == "ko-kr" || norm == "kr" || norm == "kor" || norm == "korean" || norm == "koreana") return 4;
     if (norm == "ja" || norm == "ja-jp" || norm == "jp" || norm == "jpn" || norm == "japanese") return 5;
     if (norm == "de" || norm == "de-de" || norm == "ger" || norm == "deu" || norm == "german") return 6;
     if (norm == "fr" || norm == "fr-fr" || norm == "fre" || norm == "fra" || norm == "french") return 7;
     if (norm == "es" || norm == "es-es" || norm == "spa-es" || norm == "spanish") return 8;
-    if (norm == "es-mx" || norm == "es-419" || norm == "spa-mx") return 9;
-    if (norm == "pt" || norm == "pt-br" || norm == "pt-pt" || norm == "por-br" || norm == "brazilianportuguese" || norm == "portuguese") return 10;
+    if (norm == "es-mx" || norm == "es-419" || norm == "spa-mx" || norm == "latam") return 9;
+    if (norm == "pt" || norm == "pt-br" || norm == "pt-pt" || norm == "por-br" || norm == "brazilian" || norm == "brazilianportuguese" || norm == "portuguese") return 10;
     if (norm == "ru" || norm == "ru-ru" || norm == "rus" || norm == "russian") return 11;
     if (norm == "it" || norm == "it-it" || norm == "ita" || norm == "italian") return 12;
     if (norm == "pl" || norm == "pl-pl" || norm == "pol" || norm == "polish") return 13;
@@ -466,6 +469,99 @@ std::string I18nManager::ResolveSystemLanguageCode() {
     return "eng";
 }
 
+// 从游戏 user_engine_option_save.xml 中解析 _textLanguage 属性值（若不存在或未识别则返回空串）
+// Parse the _textLanguage attribute value from the game's user_engine_option_save.xml (returns empty if missing/unrecognized)
+std::string I18nManager::ParseGameLanguageFromOptionXml(std::string_view xmlText) {
+    const std::size_t keyPos = xmlText.find("Name=\"_textLanguage\"");
+    if (keyPos == std::string_view::npos) return {};
+    const std::size_t tagEnd = xmlText.find('>', keyPos);
+    const std::size_t searchEnd = (tagEnd == std::string_view::npos) ? xmlText.size() : tagEnd;
+    const std::string_view tagSlice = xmlText.substr(keyPos, searchEnd - keyPos);
+    const std::size_t valPos = tagSlice.find("_value=\"");
+    if (valPos == std::string_view::npos) return {};
+    const std::size_t valStart = valPos + 8;
+    const std::size_t valEnd = tagSlice.find('"', valStart);
+    if (valEnd == std::string_view::npos || valEnd <= valStart) return {};
+    const std::string_view raw = tagSlice.substr(valStart, valEnd - valStart);
+    const int idx = FindLanguageOptionIndex(raw);
+    return (idx > 0) ? std::string(kSupportedLanguages[static_cast<std::size_t>(idx)].code) : std::string();
+}
+
+// 查找最新的 user_engine_option_save.xml 路径（优先 Pearl Abyss\CD\save，兼容旧路径 Pearl Abyss\save）
+// Locate the newest user_engine_option_save.xml path (preferring Pearl Abyss\CD\save, falling back to Pearl Abyss\save)
+std::filesystem::path FindGameOptionXmlPath() {
+    wchar_t localAppData[MAX_PATH]{};
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    const std::filesystem::path base(localAppData);
+    const std::array<std::filesystem::path, 2> candidates = {
+        base / L"Pearl Abyss" / L"CD" / L"save" / L"user_engine_option_save.xml",
+        base / L"Pearl Abyss" / L"save" / L"user_engine_option_save.xml"
+    };
+    std::filesystem::path bestPath;
+    std::filesystem::file_time_type bestTime{};
+    for (const auto& cand : candidates) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(cand, ec)) {
+            const auto wt = std::filesystem::last_write_time(cand, ec);
+            if (bestPath.empty() || (!ec && wt > bestTime)) {
+                bestPath = cand;
+                bestTime = wt;
+            }
+        }
+    }
+    return bestPath;
+}
+
+// 解析游戏选项文件所在目录（若文件尚未生成但目录已存在，也返回对应目录以支持监听）
+// Resolve the directory containing the game option XML (returns the directory if it exists even before the file is created)
+std::wstring I18nManager::ResolveGameOptionDirectory() {
+    const std::filesystem::path xmlPath = FindGameOptionXmlPath();
+    if (!xmlPath.empty()) return xmlPath.parent_path().wstring();
+
+    wchar_t localAppData[MAX_PATH]{};
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    const std::filesystem::path base(localAppData);
+    std::error_code ec;
+    const std::filesystem::path cdSave = base / L"Pearl Abyss" / L"CD" / L"save";
+    if (std::filesystem::is_directory(cdSave, ec)) return cdSave.wstring();
+    const std::filesystem::path legacySave = base / L"Pearl Abyss" / L"save";
+    if (std::filesystem::is_directory(legacySave, ec)) return legacySave.wstring();
+    return {};
+}
+
+// 检测游戏当前语言：读取 user_engine_option_save.xml 的 _textLanguage，缺失时回退 Windows 系统区域
+// Detect the game's active language: read _textLanguage from user_engine_option_save.xml, falling back to Windows locale
+std::string I18nManager::DetectGameLanguageCode() {
+    const std::filesystem::path xmlPath = FindGameOptionXmlPath();
+    if (!xmlPath.empty()) {
+        std::ifstream ifs(xmlPath, std::ios::binary);
+        if (ifs) {
+            std::ostringstream oss;
+            oss << ifs.rdbuf();
+            const std::string xmlLang = ParseGameLanguageFromOptionXml(oss.str());
+            if (!xmlLang.empty()) return xmlLang;
+        }
+    }
+    // 选项文件缺失或未显式设置语言时回退 Windows 系统区域语言
+    // Fall back to the Windows user locale when the option file is missing or omits _textLanguage
+    return ResolveSystemLanguageCode();
+}
+
+// 重新检测游戏语言并在变化时同步到 m_game_lang；返回当前生效语言是否发生变化
+// Re-detect the game language and sync m_game_lang on change; returns true if the active language changed
+bool I18nManager::RefreshDetectedGameLanguage() {
+    const std::string detected = DetectGameLanguageCode();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const std::string prevActive = m_active_lang;
+    m_game_lang = detected;
+    if (!m_manual_override) {
+        m_active_lang = m_game_lang;
+    }
+    return m_active_lang != prevActive;
+}
+
 // 单例访问
 // Singleton access
 I18nManager& I18nManager::Instance() {
@@ -473,11 +569,11 @@ I18nManager& I18nManager::Instance() {
     return s_instance;
 }
 
-// 构造时以系统语言初始化游戏语言与生效语言，并载入内置文案表
-// On construction, initialize game/active language from the system locale and load the built-in string table
+// 构造时优先检测游戏内语言（失败回退 Windows 系统语言）并载入内置文案表
+// On construction, detect the in-game language first (falling back to Windows locale) and load the built-in string table
 I18nManager::I18nManager() {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_game_lang = ResolveSystemLanguageCode();
+    m_game_lang = DetectGameLanguageCode();
     m_active_lang = m_game_lang;
     EnsureBuiltinLocked();
 }

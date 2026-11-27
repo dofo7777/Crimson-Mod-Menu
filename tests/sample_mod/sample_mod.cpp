@@ -1163,7 +1163,7 @@ int SampleCustomPageInput(const char*, const CrimsonCustomInputEvent* event, voi
         return 1;
     }
 
-    return 1;
+    return 0;
 }
 
 // 自绘行焦点进入回调
@@ -1336,7 +1336,9 @@ int SampleCustomRowInput(const char*, const char*, const CrimsonCustomInputEvent
         return 1;
     }
 
-    return 1;
+    // 未处理的事件必须返回 0，避免吞掉宿主的导航/返回等动作
+    // Unhandled events must return 0 so host navigation/back actions are never swallowed
+    return 0;
 }
 
 // 游戏画面叠加层绘制回调：演示 Direct2D 原生图元绘制、游戏字体渲染与 HDR 颜色模式适配
@@ -1464,6 +1466,12 @@ void SampleResetDefaults(const char* tab_key, void*) {
         g_date = "2026-11-21";
         g_time = "11:30:00";
         g_hotkey = "Pad:196608";
+        g_route_hotkey = "Key:0+113";
+        g_multi_flags = 5;
+        g_spawn_range = "15,65";
+        g_open_file_path.clear();
+        g_export_folder_path.clear();
+        g_save_preset_path.clear();
     }
     if (!tab_key || std::strcmp(tab_key, "tab_visuals") == 0) {
         g_route_opacity = 0.85f;

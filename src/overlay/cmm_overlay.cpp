@@ -21,6 +21,7 @@ Overlay& Overlay::Instance() {
 // 打开菜单：置位标志并同步通知输入与渲染器
 // Open the menu: set the flag and notify the input and renderer subsystems
 void Overlay::Open() {
+    m_lastToggleTick = GetTickCount64();
     m_isOpen.store(true, std::memory_order_release);
     OverlayInput::Instance().SetMenuOpen(true);
     OverlayRenderer::Instance().NotifyOpened();
@@ -30,6 +31,7 @@ void Overlay::Open() {
 // 关闭菜单：清除标志并通知输入子系统
 // Close the menu: clear the flag and notify the input subsystem
 void Overlay::Close() {
+    m_lastToggleTick = GetTickCount64();
     m_isOpen.store(false, std::memory_order_release);
     OverlayInput::Instance().SetMenuOpen(false);
     LogInfo("Present Mod Menu closed");
@@ -54,15 +56,48 @@ DWORD WINAPI Overlay::WorkerThreadEntry(void* param) {
     return 0;
 }
 
-// 后台线程主循环：每 200ms 轮询一次后加载的 Streamline 与捕获到的游戏窗口
-// Background loop: every 200 ms polls late-loaded Streamline and refreshes the captured game window
+// 后台线程主循环：监听游戏选项目录文件变更（零轮询热同步语言），并维护后加载的 Streamline 与游戏窗口句柄
+// Background loop: watches the game option directory for file-change events (zero-poll language sync) and maintains late-loaded Streamline & game window handle
 void Overlay::WorkerLoop() {
-    while (WaitForSingleObject(m_stopEvent, 200) == WAIT_TIMEOUT) {
+    HANDLE dirWatch = INVALID_HANDLE_VALUE;
+    const std::wstring optDir = I18nManager::ResolveGameOptionDirectory();
+    if (!optDir.empty()) {
+        // 仅监听顶层目录（不递归存档子目录）的文件写入与重命名事件
+        // Watch only the top-level directory (non-recursive, excluding save slots) for write and rename notifications
+        dirWatch = FindFirstChangeNotificationW(
+            optDir.c_str(),
+            FALSE,
+            FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
+    }
+
+    for (;;) {
+        HANDLE waitHandles[2] = { m_stopEvent, dirWatch };
+        const DWORD handleCount = (dirWatch != INVALID_HANDLE_VALUE) ? 2u : 1u;
+        const DWORD waitRes = WaitForMultipleObjects(handleCount, waitHandles, FALSE, 200);
+        if (waitRes == WAIT_OBJECT_0) {
+            break;
+        }
+        if (dirWatch != INVALID_HANDLE_VALUE && waitRes == WAIT_OBJECT_0 + 1) {
+            // 收到系统文件变更通知：重新解析 user_engine_option_save.xml 并重新武装监听句柄
+            // OS file-change notification received: re-parse user_engine_option_save.xml and re-arm the watch handle
+            if (I18nManager::Instance().RefreshDetectedGameLanguage()) {
+                LogInfo("I18nManager: detected in-game language changed -> %s",
+                        I18nManager::Instance().GetActiveLanguage().c_str());
+            }
+            if (!FindNextChangeNotification(dirWatch)) {
+                FindCloseChangeNotification(dirWatch);
+                dirWatch = INVALID_HANDLE_VALUE;
+            }
+        }
         hook::DxgiPresentHookEngine::Instance().PollLateLoadedStreamline();
         HWND captured = hook::DxgiPresentHookEngine::Instance().GetCapturedGameWindow();
         if (captured && IsWindow(captured)) {
             m_gameWindow.store(captured, std::memory_order_release);
         }
+    }
+
+    if (dirWatch != INVALID_HANDLE_VALUE) {
+        FindCloseChangeNotification(dirWatch);
     }
 }
 
@@ -82,8 +117,11 @@ bool Overlay::Start(HMODULE selfModule) {
         OverlayInput::Instance().UpdateFrame();
         if (!IsOpen()) {
             const auto acts = OverlayInput::Instance().ConsumePendingActions();
+            const ULONGLONG now = GetTickCount64();
             for (OverlayAction a : acts) {
-                if (a == OverlayAction::ToggleOpen) {
+                // 关闭后 200ms 内忽略残余 ToggleOpen，防止刚关又弹回
+                // Ignore residual ToggleOpen within 200 ms after closing to prevent close-then-reopen bounce
+                if (a == OverlayAction::ToggleOpen && (now - m_lastToggleTick >= 200)) {
                     Open();
                     break;
                 }

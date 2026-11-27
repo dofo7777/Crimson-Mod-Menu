@@ -38,9 +38,21 @@ public:
     // 将代码或名称规范化为标准语言代码
     // Canonicalize a code or name into a standard language code
     static std::string CanonicalizeLanguageCode(std::string_view codeOrName);
-    // 解析当前系统/游戏环境的语言代码
-    // Resolve the language code of the current system/game environment
+    // 解析当前系统区域语言代码（作为游戏语言检测失败时的回退）
+    // Resolve the current system locale language code (fallback when game-language detection fails)
     static std::string ResolveSystemLanguageCode();
+    // 从游戏 user_engine_option_save.xml 中解析 <OptionStringVector Name="_textLanguage" _value="..."/>
+    // Parse <OptionStringVector Name="_textLanguage" _value="..."/> from the game's user_engine_option_save.xml
+    static std::string ParseGameLanguageFromOptionXml(std::string_view xmlText);
+    // 解析游戏选项文件（user_engine_option_save.xml）所在目录，供文件系统变更监听使用
+    // Resolve the directory containing user_engine_option_save.xml for OS file-change notifications
+    static std::wstring ResolveGameOptionDirectory();
+    // 检测游戏当前语言：读取 user_engine_option_save.xml 的 _textLanguage，缺失时回退 Windows 系统区域
+    // Detect the game's active language: read _textLanguage from user_engine_option_save.xml, falling back to Windows locale
+    static std::string DetectGameLanguageCode();
+    // 重新检测游戏语言并在变化时同步到 m_game_lang；返回当前生效语言是否发生变化
+    // Re-detect the game language and sync m_game_lang on change; returns true if the active language changed
+    bool RefreshDetectedGameLanguage();
 
     // 由游戏界面自动检测设置当前语言（若用户已手动指定语言则忽略）
     // Set the current language from game-side auto detection (ignored if the user manually set a language)

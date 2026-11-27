@@ -1705,6 +1705,38 @@ int TestNewControlsAndFileBrowser() {
     return 0;
 }
 
+// 测试：游戏内语言识别（user_engine_option_save.xml 的 _textLanguage 与 Auto/手动覆盖逻辑）
+// Test: in-game language detection (_textLanguage in user_engine_option_save.xml and Auto/manual override behavior)
+int TestGameLanguageDetection() {
+    const std::string xmlEng =
+        "<EngineOptionLanguage Name=\"_languageOption\">\n"
+        "  <OptionStringVector Name=\"_textLanguage\" _value=\"ENG\"/>\n"
+        "</EngineOptionLanguage>\n";
+    CMM_EXPECT(cmm::I18nManager::ParseGameLanguageFromOptionXml(xmlEng) == "eng");
+
+    const std::string xmlZhTw =
+        "<OptionStringVector Name=\"_textLanguage\" _value=\"ZHO-TW\"/>";
+    CMM_EXPECT(cmm::I18nManager::ParseGameLanguageFromOptionXml(xmlZhTw) == "zho-tw");
+
+    const std::string xmlMissing = "<EngineOptionLanguage Name=\"_languageOption\"/>";
+    CMM_EXPECT(cmm::I18nManager::ParseGameLanguageFromOptionXml(xmlMissing).empty());
+
+    auto& i18n = cmm::I18nManager::Instance();
+    const std::string savedLang = i18n.GetActiveLanguage();
+    i18n.SetManualLanguageOverride("Auto");
+    i18n.SetActiveLanguage("jpn");
+    CMM_EXPECT(i18n.GetActiveLanguage() == "jpn");
+    i18n.SetManualLanguageOverride("eng");
+    i18n.SetActiveLanguage("kor");
+    CMM_EXPECT(i18n.GetActiveLanguage() == "eng");
+    i18n.SetManualLanguageOverride("Auto");
+    CMM_EXPECT(i18n.GetActiveLanguage() == "kor");
+    i18n.SetActiveLanguage(savedLang);
+
+    std::printf("[PASS] TestGameLanguageDetection\n");
+    return 0;
+}
+
 } // namespace 匿名命名空间结束
 // end of anonymous namespace
 
@@ -1725,6 +1757,7 @@ int main() {
     if (TestGamepadVirtualKeyboard() != 0) return 1;
     if (TestTsfImeSnapshotAndEscPriority() != 0) return 1;
     if (TestNewControlsAndFileBrowser() != 0) return 1;
+    if (TestGameLanguageDetection() != 0) return 1;
     if (TestReproGameFontRenderFrame() != 0) return 1;
     // 退出前主动停止全局单例，避免进程退出时静态析构产生悬空 COM 释放
     // Stop global singletons before exit to avoid dangling COM releases during static destruction

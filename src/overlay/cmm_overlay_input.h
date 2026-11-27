@@ -301,11 +301,18 @@ private:
     int                          m_imeCursorPos = -1;
     bool                         m_imeActive = false;
 
-    // 上一帧的按键状态（用于边沿检测）
-    // Previous-frame key states (used for edge detection)
+    // 上一帧的按键状态（用于边沿检测与 WndProc 冲突兜底）
+    // Previous-frame key states (used for edge detection and WndProc-conflict fallback)
     bool                         m_prevF5Down = false;
     bool                         m_prevEscDown = false;
+    ULONGLONG                    m_toggleRisingTick = 0;
+    ULONGLONG                    m_escRisingTick = 0;
+    bool                         m_toggleFallbackFired = false;
+    bool                         m_escFallbackFired = false;
+    std::atomic<ULONGLONG>       m_lastWndProcToggleTick{0};
     std::atomic<ULONGLONG>       m_lastWndProcEscTick{0};
+    std::atomic<ULONGLONG>       m_lastPollToggleTick{0};
+    std::atomic<ULONGLONG>       m_lastPollEscTick{0};
     bool                         m_prevToggleComboDown = false;
     // 菜单开关绑定：键盘虚拟键码 + 修饰键
     // Menu toggle binding: keyboard VK code + modifiers

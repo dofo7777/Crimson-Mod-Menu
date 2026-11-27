@@ -35,13 +35,27 @@ void UiController::Release() {
     m_dwriteFactory = nullptr;
 }
 
-// 菜单打开时调用：记录打开动画起始时间并重置拖拽状态
-// Called when the menu opens: record the open-animation start tick and reset drag states
+// 菜单打开时调用：记录打开动画起始时间并重置所有瞬时交互/弹窗/拖拽状态
+// Called when the menu opens: record the open-animation start tick and reset all transient modal/edit/drag states
 void UiController::NotifyOpened() {
     m_model.openAnimStartTick = GetTickCount64();
     m_model.isDraggingSlider = false;
     m_model.draggedRowIndex = SIZE_MAX;
     m_model.isDraggingScrollbar = false;
+    m_model.isDraggingTextSel = false;
+    CancelTextEdit();
+    if (m_model.capturingRowIndex != SIZE_MAX) {
+        OverlayInput::Instance().CancelKeybindCapture();
+        m_model.capturingRowIndex = SIZE_MAX;
+    }
+    m_model.savePrompt.active = false;
+    m_model.confirmModal.active = false;
+    m_model.fileBrowser.active = false;
+    m_model.fileBrowser.editingFileName = false;
+    m_model.fileBrowser.isDraggingScrollbar = false;
+    m_model.search.active = false;
+    m_model.search.editing = false;
+    m_model.multilineModal.active = false;
 }
 
 // 强制直接从详情页返回模组列表（不触发弹窗，供保存/丢弃后调用）
