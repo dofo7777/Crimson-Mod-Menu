@@ -367,6 +367,130 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
             "Abbrechen", "Annuler", "Cancelar", "Cancelar", "Cancelar",
             "Отмена", "Annulla", "Anuluj", "İptal", "إلغاء"
         }
+    },
+    {
+        "cmm_key_search",
+        {
+            "Search", "搜索", "搜尋", "검색", "検索",
+            "Suchen", "Rechercher", "Buscar", "Buscar", "Pesquisar",
+            "Поиск", "Cerca", "Szukaj", "Ara", "بحث"
+        }
+    },
+    {
+        "cmm_key_adjust",
+        {
+            "Adjust", "调整", "調整", "조절", "調整",
+            "Anpassen", "Ajuster", "Ajustar", "Ajustar", "Ajustar",
+            "Настроить", "Regola", "Dostosuj", "Ayarla", "تعديل"
+        }
+    },
+    {
+        "cmm_key_edit",
+        {
+            "Edit", "编辑", "編輯", "편집", "編集",
+            "Bearbeiten", "Modifier", "Editar", "Editar", "Editar",
+            "Изменить", "Modifica", "Edytuj", "Düzenle", "تعديل"
+        }
+    },
+    {
+        "cmm_key_browse",
+        {
+            "Browse", "浏览", "瀏覽", "찾아보기", "参照",
+            "Durchsuchen", "Parcourir", "Examinar", "Examinar", "Procurar",
+            "Обзор", "Sfoglia", "Przeglądaj", "Gözat", "استعراض"
+        }
+    },
+    {
+        "cmm_key_expand",
+        {
+            "Expand", "展开", "展開", "펼치기", "展開",
+            "Erweitern", "Déplier", "Expandir", "Expandir", "Expandir",
+            "Развернуть", "Espandi", "Rozwiń", "Genişlet", "توسيع"
+        }
+    },
+    {
+        "cmm_key_record",
+        {
+            "Record", "录制", "錄製", "기록", "記録",
+            "Aufnehmen", "Enregistrer", "Grabar", "Grabar", "Gravar",
+            "Запись", "Registra", "Nagraj", "Kaydet", "تسجيل"
+        }
+    },
+    {
+        "cmm_key_switch",
+        {
+            "Switch", "切换", "切換", "전환", "切替",
+            "Wechseln", "Changer", "Cambiar", "Cambiar", "Alternar",
+            "Переключить", "Cambia", "Przełącz", "Değiştir", "تبديل"
+        }
+    },
+    {
+        "cmm_key_parent",
+        {
+            "Parent", "上级目录", "上層目錄", "상위 폴더", "上の階層",
+            "Übergeordnet", "Parent", "Subir", "Subir", "Acima",
+            "Вверх", "Superiore", "W górę", "Üst Klasör", "الأعلى"
+        }
+    },
+    {
+        "cmm_search_placeholder",
+        {
+            "Search...", "输入关键词搜索...", "輸入關鍵詞搜尋...", "검색어 입력...", "検索...",
+            "Suchen...", "Rechercher...", "Buscar...", "Buscar...", "Pesquisar...",
+            "Поиск...", "Cerca...", "Szukaj...", "Ara...", "بحث..."
+        }
+    },
+    {
+        "cmm_file_folder",
+        {
+            "Folder", "文件夹", "資料夾", "폴더", "フォルダ",
+            "Ordner", "Dossier", "Carpeta", "Carpeta", "Pasta",
+            "Папка", "Cartella", "Folder", "Klasör", "مجلد"
+        }
+    },
+    {
+        "cmm_file_name",
+        {
+            "File Name", "文件名", "檔案名稱", "파일 이름", "ファイル名",
+            "Dateiname", "Nom du fichier", "Nombre", "Nombre", "Nome do arquivo",
+            "Имя файла", "Nome file", "Nazwa pliku", "Dosya Adı", "اسم الملف"
+        }
+    },
+    {
+        "cmm_file_overwrite_title",
+        {
+            "Overwrite File", "覆盖文件", "覆寫檔案", "파일 덮어쓰기", "ファイルの上書き",
+            "Datei überschreiben", "Écraser le fichier", "Sobrescribir", "Sobrescribir", "Sobrescrever",
+            "Перезаписать файл", "Sovrascrivi file", "Nadpisz plik", "Dosyanın Üzerine Yaz", "استبدال الملف"
+        }
+    },
+    {
+        "cmm_file_overwrite_msg",
+        {
+            "The target file already exists. Overwrite it?",
+            "目标文件已存在，是否覆盖？",
+            "目標檔案已存在，是否覆寫？",
+            "대상 파일이 이미 있습니다. 덮어쓰시겠습니까?",
+            "同名のファイルが既に存在します。上書きしますか？",
+            "Die Zieldatei existiert bereits. Überschreiben?",
+            "Le fichier cible existe déjà. L'écraser ?",
+            "El archivo de destino ya existe. ¿Sobrescribir?",
+            "El archivo de destino ya existe. ¿Sobrescribir?",
+            "O arquivo de destino já existe. Sobrescrever?",
+            "Целевой файл уже существует. Перезаписать?",
+            "Il file di destinazione esiste già. Sovrascriverlo?",
+            "Plik docelowy już istnieje. Nadpisać?",
+            "Hedef dosya zaten var. Üzerine yazılsın mı?",
+            "الملف الهدف موجود بالفعل. هل تريد استبداله؟"
+        }
+    },
+    {
+        "cmm_file_overwrite_yes",
+        {
+            "Overwrite", "覆盖", "覆寫", "덮어쓰기", "上書き",
+            "Überschreiben", "Écraser", "Sobrescribir", "Sobrescribir", "Sobrescrever",
+            "Перезаписать", "Sovrascrivi", "Nadpisz", "Üzerine Yaz", "استبدال"
+        }
     }
 };
 

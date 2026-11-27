@@ -224,9 +224,9 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
         assets.DrawTiled(ctx.dc, SpriteId::Pattern_Noise01, inner, 0.045f * borderIn);
 
         // [GameCSS] settingsview.css:36-39 & itemlist.css:4,217,311 (.material-list-item-focus-line, _4wayMaskRatio:0.5)：
-        // 先绘制柔和内晕光与 2px 香槟金边框，再用噪点斜纹微调外框质感（避免生硬纯矢量线）
+        // 使用预生成的颗粒金边画刷（Pattern_Noise01 × #f9d598）绘制聚焦边框，还原游戏材质边线质感
         // [GameCSS] settingsview.css:36-39 & itemlist.css:4,217,311 (.material-list-item-focus-line, _4wayMaskRatio:0.5):
-        // Draw soft inner halo + 2px champagne-gold border, modulated by subtle grain to avoid a sterile flat vector outline
+        // Draw focused border using the pre-generated gold grain brush (Pattern_Noise01 x #f9d598) to match the game's textured border material
         const D2D1_RECT_F haloRect = D2D1::RectF(std::floor(row.bounds.left) + 2.0f, std::floor(row.bounds.top) + 2.0f,
                                                  std::floor(row.bounds.right) - 2.0f, std::floor(row.bounds.bottom) - 2.0f);
         const float haloAlpha = (0.22f + 0.05f * ctx.focusPulse) * borderIn;
@@ -235,14 +235,13 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
         }
         const D2D1_RECT_F borderRect = D2D1::RectF(std::floor(row.bounds.left) + 1.0f, std::floor(row.bounds.top) + 1.0f,
                                                    std::floor(row.bounds.right) - 1.0f, std::floor(row.bounds.bottom) - 1.0f);
-        if (auto* crispGold = ctx.theme->BrushByColor(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.88f * borderIn))) {
+        if (auto* goldTex = assets.GetGoldBorderBrush()) {
+            const float prevOp = goldTex->GetOpacity();
+            goldTex->SetOpacity(0.95f * borderIn);
+            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(borderRect, 3.0f, 3.0f), goldTex, 2.4f);
+            goldTex->SetOpacity(prevOp);
+        } else if (auto* crispGold = ctx.theme->BrushByColor(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.88f * borderIn))) {
             ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(borderRect, 3.0f, 3.0f), crispGold, 2.0f);
-        }
-        if (auto* grainBrush = assets.GetTileBrush(SpriteId::Pattern_Noise01)) {
-            const float prevOp = grainBrush->GetOpacity();
-            grainBrush->SetOpacity(0.18f * borderIn);
-            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(borderRect, 3.0f, 3.0f), grainBrush, 3.0f);
-            grainBrush->SetOpacity(prevOp);
         }
     }
 
@@ -368,20 +367,42 @@ void DrawUnifiedTextField(const RenderContext& ctx,
     }
 
     const float visualCaretTop = caretTop - scrollY;
-    ctx.model->imeCaretDesignX = caretX;
-    ctx.model->imeCaretDesignY = visualCaretTop;
-    ctx.model->imeCaretDesignH = caretH;
-    OverlayInput::Instance().SetImeCaretClientPos(
-        ctx.viewport.VirtualToClientX(caretX),
-        ctx.viewport.VirtualToClientY(visualCaretTop),
-        static_cast<int>(std::lround(caretH * ctx.viewport.scale)));
+    const bool blockedByTopModal = ctx.model->savePrompt.active || ctx.model->confirmModal.active;
+    if (!blockedByTopModal) {
+        ctx.model->imeCaretDesignX = caretX;
+        ctx.model->imeCaretDesignY = visualCaretTop;
+        ctx.model->imeCaretDesignH = caretH;
+        OverlayInput::Instance().SetImeCaretClientPos(
+            ctx.viewport.VirtualToClientX(caretX),
+            ctx.viewport.VirtualToClientY(visualCaretTop),
+            static_cast<int>(std::lround(caretH * ctx.viewport.scale)));
+    }
 
-    if ((GetTickCount64() / 450) % 2 == 0 && ctx.theme->Orange()) {
+    // 输入法组合期间保持插入符常亮，避免输入过程中闪烁
+    // Keep caret steady while IME composition is active to avoid flicker during typing
+    if (!blockedByTopModal && (ctx.model->imeActive || (GetTickCount64() / 450) % 2 == 0) && ctx.theme->Orange()) {
         const float cx = std::floor(std::clamp(caretX, textRect.left, textRect.right - 2.0f)) + 0.5f;
         ctx.dc->DrawLine(D2D1::Point2F(cx, visualCaretTop), D2D1::Point2F(cx, visualCaretTop + caretH), ctx.theme->Orange(), 1.5f);
     }
 
     ctx.dc->PopAxisAlignedClip();
+}
+
+// 绘制游戏原生水墨斜纹输入槽底板（无生硬四边线框，采用暗炭底+斜纹+颗粒+顶底渐隐细线）
+// Draw game-native ink & diagonal input well (no harsh rectangular wireframe box: dark charcoal + diagonal + noise + top/bottom fade hairlines)
+void DrawNativeInputWell(const RenderContext& ctx, const D2D1_RECT_F& rect, bool active) {
+    auto& assets = OverlayAssets::Instance();
+    if (auto* bg = ctx.theme->BrushByColor(D2D1::ColorF(0x16 / 255.0f, 0x15 / 255.0f, 0x13 / 255.0f, active ? 0.86f : 0.72f))) {
+        ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(rect, 3.0f, 3.0f), bg);
+    }
+    assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, rect, active ? 0.44f : 0.30f);
+    assets.DrawTiled(ctx.dc, SpriteId::Pattern_Noise01, rect, 0.045f);
+    const float w = rect.right - rect.left;
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, rect.left + 4.0f, rect.top, w - 8.0f, 1.0f,
+                                      D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, active ? 0.18f : 0.10f));
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, rect.left + 4.0f, rect.bottom - 1.5f, w - 8.0f, 1.5f,
+                                      active ? D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.86f)
+                                             : D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.22f));
 }
 
 // 渲染文本/数值编辑框：非编辑态显示值文本；编辑态绘制选区高亮、IME 组合串下划线、精确光标与闪烁插入符
@@ -456,9 +477,11 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
         return;
     }
 
-    // 编辑态直接复用全局统一输入框渲染框架（选区高亮 / IME 组合下划线 / 闪烁光标 / 候选窗锚点）
-    // Delegate active editing directly to DrawUnifiedTextField (selection highlight / IME underline / caret / candidate anchor)
+    // 编辑态绘制细腻内嵌输入槽并复用全局统一输入框渲染框架
+    // Active editing draws a sleek recessed input well and delegates to DrawUnifiedTextField
     ctx.dc->PopAxisAlignedClip();
+    const D2D1_RECT_F wellRect = D2D1::RectF(ebLeft - 6.0f, ebTop + 2.0f, ebRight + 6.0f, ebBottom - 2.0f);
+    DrawNativeInputWell(ctx, wellRect, true);
     DrawUnifiedTextField(ctx, tr, ctx.model->editingBuffer, ctx.model->editingCaret,
                          ctx.model->editingSelAnchor, false, nullptr);
 }
@@ -1379,14 +1402,21 @@ void RenderKeyguideBar(const RenderContext& ctx) {
                                                      kcx + gw * 0.5f, kg.bounds.bottom + 2.0f);
             const SpriteInfo underlineInfo = GetSpriteInfo(SpriteId::CommonBg_CircleHalfUnderline);
             ID2D1Bitmap* commonBgAtlas = OverlayAssets::Instance().GetAtlas(underlineInfo.atlas);
-            // [GameCSS] keyguide.css:319 + 实机截图：底部按键悬停呈柔和纯白半圆晕光（而非黄色斜纹），配合纯白渐隐下划线
-            // [GameCSS] keyguide.css:319 + live screenshot: bottom keyguide hover uses a soft pure-white half-circle mist (not yellow stripes) with a pure-white fade underline
+            // [GameCSS] keyguide.css:319 底部按键悬停高亮：柔和上扬纯白半圆高光（0.48）+ 斜纹微光 + 纯白渐隐下划线
+            // [GameCSS] keyguide.css:319 bottom keyguide hover highlight: rich upward soft-white half-circle glow (0.48) + diagonal sheen + pure-white fade underline
             if (commonBgAtlas) {
-                if (auto* mistBrush = ctx.theme->BrushByColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f * ctx.keyguideHoverAlpha))) {
+                if (auto* mistBrush = ctx.theme->BrushByColor(D2D1::ColorF(1.0f, 248.0f / 255.0f, 236.0f / 255.0f, 0.48f * ctx.keyguideHoverAlpha))) {
                     const D2D1_ANTIALIAS_MODE prevAA = ctx.dc->GetAntialiasMode();
                     ctx.dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
                     ctx.dc->FillOpacityMask(commonBgAtlas, mistBrush, D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
                                             &glowRect, &underlineInfo.rect);
+                    if (auto* tabGlow = OverlayAssets::Instance().GetTabGlowBrush()) {
+                        const float prevOp = tabGlow->GetOpacity();
+                        tabGlow->SetOpacity(0.28f * ctx.keyguideHoverAlpha);
+                        ctx.dc->FillOpacityMask(commonBgAtlas, tabGlow, D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
+                                                &glowRect, &underlineInfo.rect);
+                        tabGlow->SetOpacity(prevOp);
+                    }
                     ctx.dc->SetAntialiasMode(prevAA);
                 }
             }
@@ -1497,19 +1527,26 @@ void DrawNativeModalKeyguideButton(const RenderContext& ctx,
     const float cy = (bb.top + bb.bottom) * 0.5f;
 
     if (highlighted) {
-        // [GameCSS] keyguide.css:319 柔和上扬半圆白晕 + 底部明亮纯白渐隐细线（随 modalBtnAlpha 从中心向外平滑展开）
-        // [GameCSS] keyguide.css:319 soft upward half-circle white mist + crisp luminous white fade underline (expands smoothly from center via modalBtnAlpha)
+        // [GameCSS] keyguide.css:319 柔和上扬半圆白晕（0.46）+ 斜纹高光 + 底部明亮纯白渐隐细线（随 modalBtnAlpha 从中心向外平滑展开）
+        // [GameCSS] keyguide.css:319 soft upward half-circle white glow (0.46) + diagonal sheen + crisp luminous white fade underline (expands smoothly from center via modalBtnAlpha)
         const float anim = ctx.modalBtnAlpha;
         const float gw = std::max(24.0f, (bw - 16.0f) * anim);
-        const D2D1_RECT_F glowRect = D2D1::RectF(cx - gw * 0.5f, bb.top + bh * 0.18f, cx + gw * 0.5f, bb.bottom - 1.0f);
+        const D2D1_RECT_F glowRect = D2D1::RectF(cx - gw * 0.5f, bb.top + bh * 0.10f, cx + gw * 0.5f, bb.bottom - 1.0f);
         const SpriteInfo underlineInfo = GetSpriteInfo(SpriteId::CommonBg_CircleHalfUnderline);
         ID2D1Bitmap* commonBgAtlas = OverlayAssets::Instance().GetAtlas(underlineInfo.atlas);
-        if (auto* glowBrush = ctx.theme->BrushByColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f * anim))) {
+        if (auto* glowBrush = ctx.theme->BrushByColor(D2D1::ColorF(1.0f, 248.0f / 255.0f, 236.0f / 255.0f, 0.46f * anim))) {
             if (commonBgAtlas) {
                 const D2D1_ANTIALIAS_MODE prevAA = ctx.dc->GetAntialiasMode();
                 ctx.dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
                 ctx.dc->FillOpacityMask(commonBgAtlas, glowBrush, D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
                                         &glowRect, &underlineInfo.rect);
+                if (auto* tabGlow = OverlayAssets::Instance().GetTabGlowBrush()) {
+                    const float prevOp = tabGlow->GetOpacity();
+                    tabGlow->SetOpacity(0.26f * anim);
+                    ctx.dc->FillOpacityMask(commonBgAtlas, tabGlow, D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
+                                            &glowRect, &underlineInfo.rect);
+                    tabGlow->SetOpacity(prevOp);
+                }
                 ctx.dc->SetAntialiasMode(prevAA);
             }
         }
@@ -1859,17 +1896,10 @@ void RenderSearchBar(const RenderContext& ctx) {
     const float panelW = pb.right - pb.left;
     DrawNativeModalRibbon(ctx, pb, false, 0.0f);
 
-    // 1. 顶部统一搜索输入框（深暖炭底 + 底部细金渐隐线，去掉生硬四边盒框）
-    // 1. Top unified search input box (warm dark inner well + subtle bottom gold fade rule, no harsh boxy frame)
+    // 1. 顶部统一搜索输入槽（游戏原生水墨斜纹槽 + 金色底部渐隐线，无生硬四边线框）
+    // 1. Top unified search input well (game-native ink/diagonal well + gold bottom fade rule, no harsh wireframe box)
     const D2D1_RECT_F& ib = sb.barBounds;
-    ID2D1SolidColorBrush* ibg = ctx.theme->BrushByColor(D2D1::ColorF(0x1f / 255.0f, 0x1c / 255.0f, 0x18 / 255.0f, 0.88f));
-    if (ibg) ctx.dc->FillRectangle(ib, ibg);
-    OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, ib, 0.45f);
-    if (auto* ibBorder = ctx.theme->BrushByColor(D2D1::ColorF(0x52 / 255.0f, 0x48 / 255.0f, 0x3b / 255.0f, 0.65f))) {
-        ctx.dc->DrawRectangle(ib, ibBorder, 1.0f);
-    }
-    ctx.theme->DrawHorizontalFadeLine(ctx.dc, ib.left, ib.bottom - 1.0f, ib.right - ib.left, 1.5f,
-                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.78f));
+    DrawNativeInputWell(ctx, ib, sb.editing);
 
     const float clearW = !ctx.model->editingBuffer.empty() ? 38.0f : 12.0f;
     const D2D1_RECT_F tr = D2D1::RectF(ib.left + 14.0f, ib.top + 2.0f, ib.right - clearW, ib.bottom - 2.0f);
@@ -1926,17 +1956,10 @@ void RenderMultilineEditModal(const RenderContext& ctx) {
     const D2D1_RECT_F titleRect = D2D1::RectF(cx - 410.0f, pb.top + 18.0f, cx + 410.0f, pb.top + 54.0f);
     ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(mm.title_utf8), ctx.theme->FormatValue(), titleRect, ctx.theme->Gold());
 
-    // [GameCSS] templatecommon.css:2907 暖炭内嵌文本框 + 斜纹底纹 + 细线外框
-    // [GameCSS] templatecommon.css:2907 warm charcoal inner text box + diagonal pattern + subtle hairline border
+    // [GameCSS] templatecommon.css:2907 游戏原生水墨斜纹多行输入槽
+    // [GameCSS] templatecommon.css:2907 game-native ink & diagonal multiline input well
     const D2D1_RECT_F& eb = mm.editorBounds;
-    ID2D1SolidColorBrush* edBg = ctx.theme->BrushByColor(D2D1::ColorF(0x21 / 255.0f, 0x1d / 255.0f, 0x18 / 255.0f, 0.90f));
-    if (edBg) {
-        ctx.dc->FillRectangle(eb, edBg);
-    }
-    OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, eb, 0.35f);
-    if (auto* edBorder = ctx.theme->BrushByColor(D2D1::ColorF(0x52 / 255.0f, 0x48 / 255.0f, 0x3b / 255.0f, 0.72f))) {
-        ctx.dc->DrawRectangle(eb, edBorder, 1.0f);
-    }
+    DrawNativeInputWell(ctx, eb, true);
 
     // 复用全局统一输入框渲染框架，消除重复排版/选区/IME/光标逻辑
     // Delegate directly to DrawUnifiedTextField to eliminate duplicated layout/selection/IME/caret logic
@@ -2071,7 +2094,7 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
 
         std::wstring metaTag;
         if (e.is_dir) {
-            metaTag = L"Folder";
+            metaTag = Utf8ToWide(I18nManager::Instance().GetText("cmm_file_folder", "Folder"));
         } else {
             const auto dot = e.name_utf8.rfind('.');
             if (dot != std::string::npos && dot + 1 < e.name_utf8.size()) {
@@ -2128,18 +2151,10 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     if (fb.fileNameBounds.right > fb.fileNameBounds.left) {
         const D2D1_RECT_F& fnR = fb.fileNameBounds;
         const D2D1_RECT_F lblR = D2D1::RectF(fnR.left, fnR.top - 26.0f, fnR.right, fnR.top - 4.0f);
-        ctx.theme->DrawTextShadowed(ctx.dc, L"File Name", ctx.theme->FormatVersion(), lblR, ctx.theme->TextDim());
+        const std::wstring fnLabel = Utf8ToWide(I18nManager::Instance().GetText("cmm_file_name", "File Name"));
+        ctx.theme->DrawTextShadowed(ctx.dc, fnLabel, ctx.theme->FormatVersion(), lblR, ctx.theme->TextDim());
 
-        ID2D1SolidColorBrush* fbg = ctx.theme->BrushByColor(D2D1::ColorF(0x1f / 255.0f, 0x1c / 255.0f, 0x18 / 255.0f, 0.88f));
-        if (fbg) ctx.dc->FillRectangle(fnR, fbg);
-        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, fnR, 0.35f);
-        if (auto* fbr = ctx.theme->BrushByColor(D2D1::ColorF(0x52 / 255.0f, 0x48 / 255.0f, 0x3b / 255.0f, 0.72f))) {
-            ctx.dc->DrawRectangle(fnR, fbr, 1.0f);
-        }
-        if (fb.editingFileName) {
-            ctx.theme->DrawHorizontalFadeLine(ctx.dc, fnR.left, fnR.bottom - 1.0f, fnR.right - fnR.left, 1.5f,
-                                              D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.85f));
-        }
+        DrawNativeInputWell(ctx, fnR, fb.editingFileName);
 
         const D2D1_RECT_F tr = D2D1::RectF(fnR.left + 14.0f, fnR.top + 2.0f, fnR.right - 14.0f, fnR.bottom - 2.0f);
         if (fb.editingFileName) {

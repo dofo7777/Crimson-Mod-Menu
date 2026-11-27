@@ -56,6 +56,10 @@ public:
     // Tab-active diagonal warm-gold brush (tabbar.css .sub-tabbar-header-focus-bg: diagonal_01_alpha × #ffe7c4, 35px)
     ID2D1BitmapBrush* GetTabGlowBrush() const { return m_tabGlowBrush; }
 
+    // 聚焦行金边颗粒材质画刷（对齐 itemlist.css preset-list-item-focus-line _4wayMaskRatio: 0.5）
+    // Focused-row gold grain border brush (aligned with itemlist.css preset-list-item-focus-line _4wayMaskRatio: 0.5)
+    ID2D1BitmapBrush* GetGoldBorderBrush() const { return m_goldBorderBrush; }
+
     // 获取预创建平铺画刷（如 Pattern_Diagonal01Alpha 等）
     // Get pre-created tile brush (e.g. Pattern_Diagonal01Alpha)
     ID2D1BitmapBrush* GetTileBrush(SpriteId id) const;
@@ -92,6 +96,10 @@ private:
     // 页签辉光平铺画刷
     // Tab-glow tile brush
     ID2D1BitmapBrush* m_tabGlowBrush = nullptr;
+    // 聚焦行金边颗粒平铺位图与画刷
+    // Focused-row gold grain border tile bitmap and brush
+    ID2D1Bitmap* m_goldBorderTile = nullptr;
+    ID2D1BitmapBrush* m_goldBorderBrush = nullptr;
     // WIC 图像工厂（用于解码 PNG 资源）
     // WIC imaging factory (used to decode PNG resources)
     IWICImagingFactory* m_wicFactory = nullptr;

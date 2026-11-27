@@ -262,6 +262,15 @@ UINT WINAPI HookGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pDat
             // HID: zero the raw data area
             std::memset(raw->data.hid.bRawData, 0, res - offsetof(RAWINPUT, data.hid.bRawData));
         }
+    } else if (res != static_cast<UINT>(-1) && uiCommand == RID_INPUT && pData &&
+               res >= sizeof(RAWINPUTHEADER) &&
+               GetTickCount64() < g_postCloseKeyGraceUntilTick.load(std::memory_order_acquire)) {
+        auto* raw = static_cast<RAWINPUT*>(pData);
+        if (raw->header.dwType == RIM_TYPEKEYBOARD && raw->data.keyboard.VKey == VK_ESCAPE) {
+            raw->data.keyboard.VKey = 0;
+            raw->data.keyboard.MakeCode = 0;
+            raw->data.keyboard.Message = 0;
+        }
     }
     return res;
 }
@@ -280,19 +289,21 @@ UINT WINAPI HookGetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHea
     return res;
 }
 
-// 菜单打开时让 GetAsyncKeyState 永远返回 0（未按下）
-// Make GetAsyncKeyState always report "not pressed" while the menu is open
+// 菜单打开时让 GetAsyncKeyState 永远返回 0（未按下）；关闭后短时间内继续屏蔽 ESC
+// Make GetAsyncKeyState always report "not pressed" while open; keep ESC suppressed briefly after closing
 SHORT WINAPI HookGetAsyncKeyState(int vKey) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     if (g_suppressGameInput.load(std::memory_order_acquire)) return 0;
+    if (vKey == VK_ESCAPE && GetTickCount64() < g_postCloseKeyGraceUntilTick.load(std::memory_order_acquire)) return 0;
     return g_origGetAsyncKeyState ? g_origGetAsyncKeyState(vKey) : ::GetAsyncKeyState(vKey);
 }
 
-// 菜单打开时让 GetKeyState 永远返回 0
-// Make GetKeyState always return 0 while the menu is open
+// 菜单打开时让 GetKeyState 永远返回 0；关闭后短时间内继续屏蔽 ESC
+// Make GetKeyState always return 0 while open; keep ESC suppressed briefly after closing
 SHORT WINAPI HookGetKeyState(int nVirtKey) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     if (g_suppressGameInput.load(std::memory_order_acquire)) return 0;
+    if (nVirtKey == VK_ESCAPE && GetTickCount64() < g_postCloseKeyGraceUntilTick.load(std::memory_order_acquire)) return 0;
     return g_origGetKeyState ? g_origGetKeyState(nVirtKey) : ::GetKeyState(nVirtKey);
 }
 
@@ -664,8 +675,9 @@ void OverlayInput::SetMenuOpen(bool open) {
         Reset();
         ::ClipCursor(nullptr);
     } else if (!open && prev) {
-        // 刚关闭：退出文本编辑与按键录制，并通知窗口线程恢复光标
-        // Just closed: leave text editing and keybind capture, and tell the window thread to restore the cursor
+        // 刚关闭：设置 250ms ESC 防泄漏窗口、退出文本编辑与按键录制，并通知窗口线程恢复光标
+        // Just closed: arm 250ms ESC leak-prevention grace window, leave text editing/keybind capture, and restore cursor on window thread
+        g_postCloseKeyGraceUntilTick.store(GetTickCount64() + 250ull, std::memory_order_release);
         SetTextEditing(false, false);
         m_capturingKeybind.store(false, std::memory_order_release);
         Reset();
@@ -1060,7 +1072,14 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     if (msg == kMsgRestoreCursor) {
         // 若菜单已被快速重新打开，则忽略延迟到达的恢复光标消息
         // Ignore stale cursor-restore messages if the menu was already reopened
-        if (self.IsMenuOpen()) {
+        if (!self.IsMenuOpen() &&
+        (msg == WM_KEYUP || msg == WM_SYSKEYUP || msg == WM_CHAR) &&
+        static_cast<UINT>(wParam) == VK_ESCAPE &&
+        GetTickCount64() < g_postCloseKeyGraceUntilTick.load(std::memory_order_acquire)) {
+        return 0;
+    }
+
+    if (self.IsMenuOpen()) {
             return 0;
         }
         // 恢复菜单打开前保存的光标，并通知原 WndProc 刷新光标
@@ -1091,6 +1110,13 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
             }
             return 0;
         }
+    }
+
+    if (!self.IsMenuOpen() &&
+        (msg == WM_KEYUP || msg == WM_SYSKEYUP || msg == WM_CHAR) &&
+        static_cast<UINT>(wParam) == VK_ESCAPE &&
+        GetTickCount64() < g_postCloseKeyGraceUntilTick.load(std::memory_order_acquire)) {
+        return 0;
     }
 
     if (self.IsMenuOpen()) {

@@ -49,6 +49,9 @@ public:
     // 菜单打开通知（用于播放打开动画等）
     // Menu-opened notification (used to trigger the open animation)
     void NotifyOpened() { m_controller.NotifyOpened(); }
+    // 菜单关闭通知（用于播放关闭淡出动画）
+    // Menu-closing notification (used to trigger the close fade-out animation)
+    void NotifyClosing() { m_controller.NotifyClosing(); }
 
     // 获取 DWrite 工厂实例
     // Get DWrite factory instance

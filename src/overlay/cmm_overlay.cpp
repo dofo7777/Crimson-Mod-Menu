@@ -22,18 +22,30 @@ Overlay& Overlay::Instance() {
 // Open the menu: set the flag and notify the input and renderer subsystems
 void Overlay::Open() {
     m_lastToggleTick = GetTickCount64();
+    m_isClosing.store(false, std::memory_order_release);
     m_isOpen.store(true, std::memory_order_release);
     OverlayInput::Instance().SetMenuOpen(true);
     OverlayRenderer::Instance().NotifyOpened();
     LogInfo("Present Mod Menu opened");
 }
 
-// 关闭菜单：清除标志并通知输入子系统
-// Close the menu: clear the flag and notify the input subsystem
+// 开始关闭菜单：立即释放输入并启动透明度淡出动画
+// Begin closing the menu: immediately release input and start opacity fade-out animation
 void Overlay::Close() {
+    const bool wasOpen = m_isOpen.exchange(false, std::memory_order_acq_rel);
     m_lastToggleTick = GetTickCount64();
-    m_isOpen.store(false, std::memory_order_release);
     OverlayInput::Instance().SetMenuOpen(false);
+    if (wasOpen) {
+        m_isClosing.store(true, std::memory_order_release);
+        OverlayRenderer::Instance().NotifyClosing();
+        LogInfo("Present Mod Menu closing");
+    }
+}
+
+// 淡出动画结束：清除正在关闭标志
+// Fade-out animation finished: clear closing flag
+void Overlay::FinishClose() {
+    m_isClosing.store(false, std::memory_order_release);
     LogInfo("Present Mod Menu closed");
 }
 
@@ -127,9 +139,9 @@ bool Overlay::Start(HMODULE selfModule) {
                 }
             }
         }
-        // 只要菜单打开或有已启用的游戏叠加层，就需要进入渲染管线
-        // Enter the render pipeline whenever the menu is open or any game overlay layer is enabled
-        return IsOpen() || ModRegistry::Instance().HasEnabledOverlayLayers();
+        // 只要菜单打开、正在播放关闭淡出动画，或有已启用的游戏叠加层，就需要进入渲染管线
+        // Enter the render pipeline whenever the menu is open, fading out, or any game overlay layer is enabled
+        return IsOpen() || IsClosing() || ModRegistry::Instance().HasEnabledOverlayLayers();
     };
 
     // 渲染回调：每帧先清屏为全透明（避免关闭菜单后叠加层仍激活时残留菜单旧帧），再绘制游戏叠加层与菜单 UI
@@ -158,18 +170,23 @@ bool Overlay::Start(HMODULE selfModule) {
         oCtx.font_family_name = s_cachedFontFamily.c_str();
         ModRegistry::Instance().RenderOverlayLayers(oCtx);
 
-        // 若菜单处于打开状态，在最上层绘制模组菜单 UI
-        // If the menu is open, render the Mod Menu UI on the topmost layer
-        if (IsOpen()) {
-            return OverlayRenderer::Instance().RenderFrame(dc, width, height, lang);
+        // 若菜单处于打开或关闭淡出状态，在最上层绘制模组菜单 UI
+        // If the menu is open or fading out, render the Mod Menu UI on the topmost layer
+        if (IsOpen() || IsClosing()) {
+            const bool keep = OverlayRenderer::Instance().RenderFrame(dc, width, height, lang);
+            if (!keep && IsOpen()) {
+                Close();
+                return true;
+            }
+            return keep;
         }
         return true;
     };
 
-    // 关闭请求回调：菜单请求关闭时执行
-    // Close-request callback: runs when the menu asks to close
+    // 关闭请求回调：菜单淡出结束后彻底停止渲染
+    // Close-request callback: runs once menu fade-out completes
     auto closeCb = [this]() {
-        Close();
+        FinishClose();
     };
 
     if (!hook::DxgiPresentHookEngine::Instance().Start(selfModule, std::move(prepareCb), std::move(renderCb), std::move(closeCb))) {

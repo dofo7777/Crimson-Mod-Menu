@@ -26,12 +26,16 @@ public:
     // 菜单开启/关闭状态控制
     // Menu open/close state control
     bool IsOpen() const noexcept { return m_isOpen.load(std::memory_order_acquire); }
+    bool IsClosing() const noexcept { return m_isClosing.load(std::memory_order_acquire); }
     // 打开菜单
     // Open the menu
     void Open();
-    // 关闭菜单
-    // Close the menu
+    // 开始关闭菜单（播放淡出动画，同时立即释放游戏输入）
+    // Begin closing the menu (plays fade-out animation while releasing game input immediately)
     void Close();
+    // 淡出动画结束，彻底停止菜单渲染
+    // Fade-out animation finished; stop rendering the menu
+    void FinishClose();
     // 切换菜单开关（带 250ms 防抖）
     // Toggle the menu (with a 250 ms debounce)
     void ToggleOpen();
@@ -63,6 +67,9 @@ private:
     // 菜单是否处于打开状态
     // Whether the menu is currently open
     std::atomic<bool>  m_isOpen{false};
+    // 菜单是否正在播放关闭淡出动画
+    // Whether the menu is playing its close fade-out animation
+    std::atomic<bool>  m_isClosing{false};
     // 正在停止标志（保证 Stop 只执行一次）
     // Stopping flag (ensures Stop runs only once)
     std::atomic<bool>  m_stopping{false};

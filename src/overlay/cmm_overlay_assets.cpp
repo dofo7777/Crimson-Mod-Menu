@@ -314,6 +314,50 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
         }
     }
 
+    // 预生成聚焦行金边颗粒材质画刷（对齐 itemlist.css:311 preset-list-item-focus-line：#f9d598 基底 + Pattern_Noise01 颗粒明暗变化）
+    // Pre-generate focused-row gold grain border brush (aligned with itemlist.css:311 preset-list-item-focus-line: #f9d598 base + Pattern_Noise01 grain modulation)
+    {
+        const SpriteInfo ninfo = GetSpriteInfo(SpriteId::Pattern_Noise01);
+        const auto pIdx = static_cast<std::size_t>(ninfo.atlas);
+        if (pIdx < m_atlases.size() && m_atlases[pIdx]) {
+            const float nw = ninfo.rect.right - ninfo.rect.left;
+            const float nh = ninfo.rect.bottom - ninfo.rect.top;
+            ID2D1BitmapRenderTarget* rt = nullptr;
+            const D2D1_SIZE_F desired = D2D1::SizeF(nw, nh);
+            if (SUCCEEDED(dc->CreateCompatibleRenderTarget(&desired, nullptr, nullptr,
+                                                         D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &rt)) && rt) {
+                ID2D1SolidColorBrush* baseGold = nullptr;
+                ID2D1SolidColorBrush* hiGold = nullptr;
+                rt->CreateSolidColorBrush(D2D1::ColorF(212.0f / 255.0f, 174.0f / 255.0f, 114.0f / 255.0f, 0.72f), &baseGold);
+                rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 232.0f / 255.0f, 186.0f / 255.0f, 0.95f), &hiGold);
+                rt->BeginDraw();
+                rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+                const D2D1_RECT_F full = D2D1::RectF(0.0f, 0.0f, nw, nh);
+                if (baseGold) {
+                    rt->FillRectangle(full, baseGold);
+                    baseGold->Release();
+                }
+                if (hiGold) {
+                    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+                    rt->FillOpacityMask(m_atlases[pIdx], hiGold, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &full, &ninfo.rect);
+                    hiGold->Release();
+                }
+                rt->EndDraw();
+                rt->GetBitmap(&m_goldBorderTile);
+                rt->Release();
+            }
+            if (m_goldBorderTile) {
+                dc->CreateBitmapBrush(m_goldBorderTile, &m_goldBorderBrush);
+                if (m_goldBorderBrush) {
+                    m_goldBorderBrush->SetExtendModeX(D2D1_EXTEND_MODE_WRAP);
+                    m_goldBorderBrush->SetExtendModeY(D2D1_EXTEND_MODE_WRAP);
+                    m_goldBorderBrush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                    m_goldBorderBrush->SetTransform(D2D1::Matrix3x2F::Scale(0.5f, 0.5f));
+                }
+            }
+        }
+    }
+
     // 标记初始化完成并记录当前渲染目标
     // Mark initialization as complete and record current render target
     m_loadedDc = dc;
@@ -399,6 +443,8 @@ void OverlayAssets::ReleaseResources() {
     for (ID2D1Bitmap*& bmp : m_atlases) {
         SafeRelease(&bmp);
     }
+    SafeRelease(&m_goldBorderBrush);
+    SafeRelease(&m_goldBorderTile);
     SafeRelease(&m_tabGlowBrush);
     SafeRelease(&m_tabGlowTile);
     for (ID2D1BitmapBrush*& b : m_tileBrushes) {

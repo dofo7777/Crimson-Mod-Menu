@@ -39,6 +39,9 @@ void UiController::Release() {
 // Called when the menu opens: record the open-animation start tick and reset all transient modal/edit/drag states
 void UiController::NotifyOpened() {
     m_model.openAnimStartTick = GetTickCount64();
+    m_model.isClosing = false;
+    m_model.closeAnimStartTick = 0;
+    m_model.animModalPrevMask = 0;
     m_model.isDraggingSlider = false;
     m_model.draggedRowIndex = SIZE_MAX;
     m_model.isDraggingScrollbar = false;
@@ -56,6 +59,17 @@ void UiController::NotifyOpened() {
     m_model.search.active = false;
     m_model.search.editing = false;
     m_model.multilineModal.active = false;
+}
+
+// 菜单关闭时调用：记录关闭淡出动画起始节拍
+// Called when the menu begins closing: record the close fade-out animation start tick
+void UiController::NotifyClosing() {
+    m_model.isClosing = true;
+    m_model.closeAnimStartTick = GetTickCount64();
+    m_model.isDraggingSlider = false;
+    m_model.draggedRowIndex = SIZE_MAX;
+    m_model.isDraggingScrollbar = false;
+    m_model.isDraggingTextSel = false;
 }
 
 // 强制直接从详情页返回模组列表（不触发弹窗，供保存/丢弃后调用）
@@ -3060,10 +3074,21 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
 
     const ULONGLONG nowTick = GetTickCount64();
     if (m_model.openAnimStartTick == 0) m_model.openAnimStartTick = nowTick;
-    // 打开动画：120ms 内二次缓出（ease-out）的透明度淡入
-    // Open animation: 120ms ease-out fade-in alpha
-    const float openT = std::clamp(static_cast<float>(nowTick - m_model.openAnimStartTick) / 120.0f, 0.0f, 1.0f);
-    const float openAlpha = 1.0f - (1.0f - openT) * (1.0f - openT);
+    // 打开/关闭透明度动画：160ms 内三次缓出（ease-out）的整体透明度淡入/淡出
+    // Open/close opacity animation: 160ms cubic ease-out full-UI fade-in / fade-out
+    float openAlpha = 1.0f;
+    if (m_model.isClosing) {
+        const float closeT = std::clamp(static_cast<float>(nowTick - m_model.closeAnimStartTick) / 160.0f, 0.0f, 1.0f);
+        if (closeT >= 1.0f) {
+            m_model.isClosing = false;
+            return false;
+        }
+        openAlpha = 1.0f - closeT * closeT;
+    } else {
+        const float openT = std::clamp(static_cast<float>(nowTick - m_model.openAnimStartTick) / 160.0f, 0.0f, 1.0f);
+        const float inv = 1.0f - openT;
+        openAlpha = 1.0f - inv * inv * inv;
+    }
     // [GameCSS] tabbar.css:131-143 @keyframes header-focus-light (1.5s: 0% 0.15 -> 50% 0.30 -> 100% 0.15) 页签光晕呼吸动画
     // [GameCSS] tabbar.css:131-143 @keyframes header-focus-light (1.5s: 0% 0.15 -> 50% 0.30 -> 100% 0.15) tab focus-light breathing pulse
     const float tabPhase = static_cast<float>(nowTick % 1500ull) / 1500.0f;
@@ -3098,26 +3123,28 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     m_model.Rebuild(currentLanguage);
     ComputeLayout(vp, dev, currentLanguage);
 
-    auto actions = OverlayInput::Instance().ConsumePendingActions();
-    // 若鼠标点击落在虚拟手柄测试面板内，注入模拟手柄事件并消费本次鼠标点击避免穿透底层 UI
-    // If the mouse click hits the virtual gamepad test panel, inject simulated gamepad actions and consume the click
-    if (HandleVirtualGamepadClick(virtualMouse, actions)) {
-        virtualMouse.leftClicked = false;
-        virtualMouse.rightClicked = false;
-    }
-    // ProcessInputs 返回 false 表示请求关闭菜单：仅在自动保存开启时静默保存全部模组，避免覆盖弹窗中的“不保存”选择
-    // A false return from ProcessInputs requests closing the menu: only auto-save all mods when auto-save is enabled so a modal Discard is never overwritten
-    if (!ProcessInputs(vp, actions, virtualMouse, currentLanguage)) {
-        if (HostConfigStore::Instance().GetSnapshot().auto_save) {
-            SaveAllModsSilent();
+    if (!m_model.isClosing) {
+        auto actions = OverlayInput::Instance().ConsumePendingActions();
+        // 若鼠标点击落在虚拟手柄测试面板内，注入模拟手柄事件并消费本次鼠标点击避免穿透底层 UI
+        // If the mouse click hits the virtual gamepad test panel, inject simulated gamepad actions and consume the click
+        if (HandleVirtualGamepadClick(virtualMouse, actions)) {
+            virtualMouse.leftClicked = false;
+            virtualMouse.rightClicked = false;
         }
-        return false;
-    }
+        // ProcessInputs 返回 false 表示请求关闭菜单：仅在自动保存开启时静默保存全部模组，避免覆盖弹窗中的“不保存”选择
+        // A false return from ProcessInputs requests closing the menu: only auto-save all mods when auto-save is enabled so a modal Discard is never overwritten
+        if (!ProcessInputs(vp, actions, virtualMouse, currentLanguage)) {
+            if (HostConfigStore::Instance().GetSnapshot().auto_save) {
+                SaveAllModsSilent();
+            }
+            return false;
+        }
 
-    // 输入可能改变了模型（选中行、页签等），重新构建并再次计算布局
-    // Input may have changed the model (selection, tab, ...), so rebuild and recompute the layout again
-    m_model.Rebuild(currentLanguage);
-    ComputeLayout(vp, dev, currentLanguage);
+        // 输入可能改变了模型（选中行、页签等），重新构建并再次计算布局
+        // Input may have changed the model (selection, tab, ...), so rebuild and recompute the layout again
+        m_model.Rebuild(currentLanguage);
+        ComputeLayout(vp, dev, currentLanguage);
+    }
 
     // [GameCSS] itemlist.css @keyframes focus-list-item-line (0.05s: 0%->66% opacity 0->1) 选中行聚焦线淡入
     // [GameCSS] itemlist.css @keyframes focus-list-item-line (0.05s: 0%->66% opacity 0->1) selected-row focus line fades in
@@ -3202,8 +3229,33 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         ? std::clamp(static_cast<float>(nowTick - m_model.keyguideHoverAnimTick) / 150.0f, 0.0f, 1.0f)
         : 1.0f;
 
-    // [GameSeq] cd_seq_ui_modalmessage_appear.paseq (_opacity 0 -> 1)：追踪顶层模态弹窗淡入动画
-    // [GameSeq] cd_seq_ui_modalmessage_appear.paseq (_opacity 0 -> 1): track active modal appear fade-in
+    // [GameSeq] cd_seq_ui_modalmessage_appear.paseq (_opacity 0 -> 1)：按独立位掩码追踪每个弹窗的淡入动画，避免多弹窗叠加关闭时底层弹窗重新淡入闪烁
+    // [GameSeq] cd_seq_ui_modalmessage_appear.paseq (_opacity 0 -> 1): track each modal via independent bitmask so closing a top modal never re-fades/flickers underlying modals
+    std::uint32_t modalMask = 0;
+    if (m_model.savePrompt.active) modalMask |= (1u << 1);
+    if (m_model.confirmModal.active) modalMask |= (1u << 2);
+    if (m_model.search.active) modalMask |= (1u << 3);
+    if (m_model.multilineModal.active && m_model.isEditingText) modalMask |= (1u << 4);
+    if (m_model.fileBrowser.active) modalMask |= (1u << 5);
+
+    for (int id = 1; id <= 5; ++id) {
+        const std::uint32_t bit = (1u << id);
+        if ((modalMask & bit) && !(m_model.animModalPrevMask & bit)) {
+            m_model.animModalStartTicks[id] = nowTick;
+        } else if (!(modalMask & bit)) {
+            m_model.animModalStartTicks[id] = 0;
+        }
+    }
+    m_model.animModalPrevMask = modalMask;
+
+    auto getModalAlpha = [&](int id) -> float {
+        const ULONGLONG st = (id >= 1 && id <= 5) ? m_model.animModalStartTicks[id] : 0;
+        if (st == 0) return 1.0f;
+        const float t = std::clamp(static_cast<float>(nowTick - st) / 160.0f, 0.0f, 1.0f);
+        const float inv = 1.0f - t;
+        return 1.0f - inv * inv * inv;
+    };
+
     int curModalId = 0;
     int curModalBtn = -1;
     if (m_model.savePrompt.active) {
@@ -3243,15 +3295,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
             else if (PointInRect(virtualMouse.x, virtualMouse.y, m_model.fileBrowser.cancelBtnBounds)) curModalBtn = 1;
         }
     }
-    if (m_model.animLastModalId != curModalId) {
-        m_model.animLastModalId = curModalId;
-        m_model.modalAnimStartTick = (curModalId != 0) ? nowTick : 0;
-        m_model.animLastModalBtn = -1;
-    }
-    const float modalT = (curModalId != 0 && m_model.modalAnimStartTick > 0)
-        ? std::clamp(static_cast<float>(nowTick - m_model.modalAnimStartTick) / 160.0f, 0.0f, 1.0f)
-        : 1.0f;
-    const float modalAlpha = 1.0f - (1.0f - modalT) * (1.0f - modalT) * (1.0f - modalT);
+    const float modalAlpha = (curModalId != 0) ? getModalAlpha(curModalId) : 1.0f;
 
     const int modalBtnKey = (curModalId << 4) | (curModalBtn + 1);
     if (m_model.animLastModalBtn != modalBtnKey) {
@@ -3326,7 +3370,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     } else if (m_model.fileBrowser.active) {
         // 全屏原生风格文件浏览器页面：直接替换设置列表，保持与游戏设置页一致的全屏两栏视觉
         // Full-screen native file browser page: replaces the settings list with matching full-screen two-column layout
-        renderWithFade((curModalId == 5) ? modalAlpha : 1.0f, [&] { Widgets::RenderFileBrowserModal(ctx); });
+        renderWithFade(getModalAlpha(5), [&] { Widgets::RenderFileBrowserModal(ctx); });
         Widgets::RenderKeyguideBar(ctx);
     } else {
         Widgets::RenderChromeAndTabbar(ctx);
@@ -3341,19 +3385,19 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     // 若居中搜索弹窗激活，绘制在主内容之上（虚拟键盘与 IME 候选窗之下）
     // If the centered search modal is active, draw it above main content (below virtual keyboard and IME popup)
     if (m_model.search.active) {
-        renderWithFade((curModalId == 3) ? modalAlpha : 1.0f, [&] { Widgets::RenderSearchBar(ctx); });
+        renderWithFade(getModalAlpha(3), [&] { Widgets::RenderSearchBar(ctx); });
     }
 
     // 若多行文本编辑模态框激活，绘制在主内容之上（虚拟键盘与 IME 候选窗之下）
     // If the multiline text editor modal is active, draw it above main content (below virtual keyboard and IME popup)
     if (m_model.multilineModal.active && m_model.isEditingText) {
-        renderWithFade((curModalId == 4) ? modalAlpha : 1.0f, [&] { Widgets::RenderMultilineEditModal(ctx); });
+        renderWithFade(getModalAlpha(4), [&] { Widgets::RenderMultilineEditModal(ctx); });
     }
 
     // 若通用确认弹窗激活，绘制在文件浏览器之上
     // If the generic confirm modal is active, draw it above the file browser
     if (m_model.confirmModal.active) {
-        renderWithFade((curModalId == 2) ? modalAlpha : 1.0f, [&] { Widgets::RenderConfirmModal(ctx); });
+        renderWithFade(getModalAlpha(2), [&] { Widgets::RenderConfirmModal(ctx); });
     }
 
     // 若手柄虚拟键盘激活，在底部按键提示栏之上绘制虚拟键盘面板
@@ -3362,16 +3406,17 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         Widgets::RenderVirtualKeyboard(ctx);
     }
 
-    // 绘制游戏原生风格的 TSF/IMM32 输入法候选词弹窗
-    // Render the game-native TSF/IMM32 IME candidate popup
-    if (m_model.isEditingText && !m_model.virtualKeyboard.active) {
+    // 绘制游戏原生风格的 TSF/IMM32 输入法候选词弹窗（顶层遮罩弹窗激活时隐藏，避免互相闪烁）
+    // Render the game-native TSF/IMM32 IME candidate popup (suppressed while a blocking top modal is active to prevent flicker)
+    if (m_model.isEditingText && !m_model.virtualKeyboard.active &&
+        !m_model.savePrompt.active && !m_model.confirmModal.active) {
         Widgets::RenderImeCandidatePopup(ctx);
     }
 
     // 若保存提示弹窗激活，在最顶层绘制模态框
     // If the save prompt modal is active, render it on the topmost layer
     if (m_model.savePrompt.active) {
-        renderWithFade((curModalId == 1) ? modalAlpha : 1.0f, [&] { Widgets::RenderSavePromptModal(ctx); });
+        renderWithFade(getModalAlpha(1), [&] { Widgets::RenderSavePromptModal(ctx); });
     }
 
     // 若虚拟手柄测试面板激活，始终绘制在最顶层（光标之下）以便随时测试弹窗与虚拟键盘

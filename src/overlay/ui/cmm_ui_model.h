@@ -486,6 +486,8 @@ struct UiModel {
     // 动画与状态横幅
     // Animations and status banner
     ULONGLONG                       openAnimStartTick = 0;
+    bool                            isClosing = false;
+    ULONGLONG                       closeAnimStartTick = 0;
     std::size_t                     animLastSelectedRow = SIZE_MAX;
     ULONGLONG                       focusAnimStartTick = 0;
     std::size_t                     animLastHoveredRow = SIZE_MAX;
@@ -496,8 +498,10 @@ struct UiModel {
     ULONGLONG                       tabHoverAnimStartTick = 0;
     std::size_t                     animLastHoveredKeyguide = SIZE_MAX;
     ULONGLONG                       keyguideHoverAnimTick = 0;
-    // 模态弹窗与按钮高亮动画状态（对齐 cd_seq_ui_modalmessage_appear.paseq）
-    // Modal appear and button highlight animation state (aligned with cd_seq_ui_modalmessage_appear.paseq)
+    // 模态弹窗与按钮高亮动画状态（按弹窗位掩码独立记录淡入起点，避免多弹窗叠加关闭时底层弹窗重新淡入闪烁）
+    // Modal appear and button highlight animation state (per-modal start ticks prevent underlying modals from re-fading/flickering when a top modal closes)
+    std::uint32_t                   animModalPrevMask = 0;
+    ULONGLONG                       animModalStartTicks[6]{};
     int                             animLastModalId = 0;
     ULONGLONG                       modalAnimStartTick = 0;
     int                             animLastModalBtn = -1;
