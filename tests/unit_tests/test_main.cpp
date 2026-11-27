@@ -632,7 +632,7 @@ int TestOverlayInputStateMachine() {
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'C', 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::NextTab);
 
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_TAB, 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_SPACE, 0);
     CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::SaveSettings);
 
     CMM_EXPECT(cmm::I18nManager::FindLanguageOptionIndex("Auto") == 0);
@@ -1394,7 +1394,7 @@ int TestGamepadVirtualKeyboard() {
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'R', 0);       // ResetDefault(Y) -> Shift ON
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_DOWN, 0);   // NavDown -> row 1 ('Q')
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0); // Activate -> 'Q'
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_TAB, 0);    // SaveSettings(Start) -> Commit
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_SPACE, 0);  // SaveSettings(Start) -> Commit
     input.SetActiveDevice(cmm::InputDevice::Gamepad);
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(s_vkState.textVal == "ab1Q");

@@ -354,18 +354,11 @@ void UiModel::Rebuild(const std::string& langCode) {
         tabs.push_back(std::move(rootTab));
         activeTabIndex = 0;
 
-        // 每个模组一行：名称 + 描述，副标题为版本号与作者（支持搜索词实时过滤）
-        // One row per mod: name + description, subtitle with version and author (supports live search filtering)
+        // 每个模组一行：名称 + 描述，副标题为版本号与作者
+        // One row per mod: name + description, subtitle with version and author
         for (std::size_t mi = 0; mi < mods.size(); ++mi) {
             const auto& mod = mods[mi];
             const std::string displayName = !mod.mod_name.empty() ? mod.mod_name : (!mod.fallback_name.empty() ? mod.fallback_name : mod.mod_id);
-            if (!search.query.empty() &&
-                !ContainsCaseInsensitive(displayName, search.query) &&
-                !ContainsCaseInsensitive(mod.mod_id, search.query) &&
-                !ContainsCaseInsensitive(mod.mod_author, search.query) &&
-                !ContainsCaseInsensitive(mod.mod_description, search.query)) {
-                continue;
-            }
             DisplayRow row;
             row.kind = RowKind::ModHeader;
             row.mod_id = mod.mod_id;
@@ -379,6 +372,30 @@ void UiModel::Rebuild(const std::string& langCode) {
             }
             row.row_height = Layout::kRowHeight;
             rows.push_back(std::move(row));
+        }
+
+        // 若搜索弹窗激活，在独立结果列表中按关键词过滤模组
+        // When the search modal is active, populate its dedicated result list with matching mods
+        if (search.active) {
+            search.results.clear();
+            for (std::size_t mi = 0; mi < mods.size(); ++mi) {
+                const auto& mod = mods[mi];
+                const std::string displayName = !mod.mod_name.empty() ? mod.mod_name : (!mod.fallback_name.empty() ? mod.fallback_name : mod.mod_id);
+                if (!search.query.empty() &&
+                    !ContainsCaseInsensitive(displayName, search.query) &&
+                    !ContainsCaseInsensitive(mod.mod_id, search.query) &&
+                    !ContainsCaseInsensitive(mod.mod_author, search.query) &&
+                    !ContainsCaseInsensitive(mod.mod_description, search.query)) {
+                    continue;
+                }
+                SearchResultEntry re{};
+                re.title_utf8 = displayName;
+                re.subtitle_utf8 = mod.mod_author.empty() ? mod.mod_id : mod.mod_author;
+                re.mod_id = mod.mod_id;
+                re.mod_index = mi;
+                search.results.push_back(std::move(re));
+            }
+            if (search.selectedResult >= search.results.size()) search.selectedResult = 0;
         }
         // 重建后把焦点修正到第一个可聚焦行
         // After rebuild, move focus to the first focusable row
@@ -397,17 +414,50 @@ void UiModel::Rebuild(const std::string& langCode) {
         return;
     }
     if (activeTabIndex >= mods[activeIdx].tabs.size()) activeTabIndex = 0;
-    const bool hasSearchQuery = !search.query.empty();
+    const bool hasSearchQuery = false;
     if (!mods[activeIdx].tabs.empty()) {
-        if (hasSearchQuery) {
-            // 搜索模式下加载该模组的所有页签内容，支持跨页签全局搜索
-            // In search mode, load all tabs of the active mod to enable cross-tab search
+        if (search.active) {
+            // 搜索弹窗打开时加载当前模组所有页签以构建跨页签搜索结果，但不扰动主列表
+            // When the search modal is open, load all tabs to populate cross-tab search results without altering the main list
             for (std::size_t ti = 0; ti < mods[activeIdx].tabs.size(); ++ti) {
                 if (!mods[activeIdx].tabs[ti].is_homepage) {
                     registry.EnsureTabContentLoaded(activeIdx, ti, langCode);
                 }
             }
             mods = registry.GetModsSnapshot();
+            search.results.clear();
+            const auto& smod = mods[activeIdx];
+            for (std::size_t ti = 0; ti < smod.tabs.size(); ++ti) {
+                const auto& stab = smod.tabs[ti];
+                if (stab.is_homepage) continue;
+                const std::string tabTitle = !stab.title.empty() ? stab.title : stab.key;
+                for (const auto& ssec : stab.sections) {
+                    if (ssec.hidden) continue;
+                    const bool secMatch = !search.query.empty() && ContainsCaseInsensitive(ssec.title, search.query);
+                    for (const auto& sitem : ssec.items) {
+                        if (sitem.hidden) continue;
+                        const std::string itTitle = !sitem.title.empty() ? sitem.title : sitem.key;
+                        if (!search.query.empty() && !secMatch &&
+                            !ContainsCaseInsensitive(itTitle, search.query) &&
+                            !ContainsCaseInsensitive(sitem.key, search.query) &&
+                            !ContainsCaseInsensitive(sitem.description, search.query)) {
+                            continue;
+                        }
+                        SearchResultEntry re{};
+                        re.title_utf8 = itTitle;
+                        re.subtitle_utf8 = tabTitle;
+                        re.mod_id = smod.mod_id;
+                        re.mod_index = activeIdx;
+                        re.tab_index = ti;
+                        re.item_key = sitem.key;
+                        search.results.push_back(std::move(re));
+                        if (search.results.size() >= 120u) break;
+                    }
+                    if (search.results.size() >= 120u) break;
+                }
+                if (search.results.size() >= 120u) break;
+            }
+            if (search.selectedResult >= search.results.size()) search.selectedResult = 0;
         } else {
             registry.EnsureTabContentLoaded(activeIdx, activeTabIndex, langCode);
             mods = registry.GetModsSnapshot();

@@ -157,6 +157,8 @@ void UiController::OpenFileBrowserForRow(const DisplayRow& row) {
     fb.editingFileName = false;
     fb.selectedEntry = 0;
     fb.scrollOffset = 0.0f;
+    fb.targetScrollOffset = 0.0f;
+    fb.isDraggingScrollbar = false;
     fb.fileNameBuffer.clear();
 
     fb.drives.clear();
@@ -190,6 +192,16 @@ void UiController::OpenFileBrowserForRow(const DisplayRow& row) {
         startDir = std::filesystem::current_path(ec);
     }
     fb.currentDir = WideToUtf8(startDir.c_str());
+    fb.currentDriveIndex = 0;
+    if (!fb.currentDir.empty()) {
+        const char drvChar = static_cast<char>(std::toupper(static_cast<unsigned char>(fb.currentDir[0])));
+        for (std::size_t i = 0; i < fb.drives.size(); ++i) {
+            if (!fb.drives[i].empty() && static_cast<char>(std::toupper(static_cast<unsigned char>(fb.drives[i][0]))) == drvChar) {
+                fb.currentDriveIndex = i;
+                break;
+            }
+        }
+    }
     RefreshFileBrowserEntries();
 }
 
@@ -200,6 +212,8 @@ void UiController::RefreshFileBrowserEntries() {
     fb.entries.clear();
     fb.selectedEntry = 0;
     fb.scrollOffset = 0.0f;
+    fb.targetScrollOffset = 0.0f;
+    fb.isDraggingScrollbar = false;
 
     std::vector<std::string> exts;
     if (!fb.filter_utf8.empty()) {
@@ -340,6 +354,62 @@ std::size_t UiController::HitTestTextByteOffset(const std::string& utf8, const D
     return std::min(prefix.size(), utf8.size());
 }
 
+// 打开居中弹窗式设置搜索
+// Open the centered spotlight-style settings search modal
+void UiController::OpenSearchModal() {
+    m_model.search.active = true;
+    m_model.search.editing = true;
+    m_model.search.query.clear();
+    m_model.search.selectedResult = 0;
+    m_model.search.scrollOffset = 0.0f;
+    m_model.isEditingText = true;
+    m_model.editingMultiline = false;
+    m_model.editingNumeric = false;
+    m_model.editingIsHexColor = false;
+    m_model.editingRowIndex = SIZE_MAX;
+    m_model.editingBuffer.clear();
+    m_model.editingCaret = 0;
+    m_model.editingSelAnchor = 0;
+    m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
+                                     HostConfigStore::Instance().GetSnapshot().force_gamepad_ui;
+    OverlayInput::Instance().SetTextEditing(true, false);
+}
+
+// 跳转到搜索弹窗中选中的结果（模组或指定页签的设置项）并关闭搜索弹窗
+// Jump to the selected result in the search modal (mod or tab/item) and close the modal
+void UiController::JumpToSearchResult(std::size_t resultIndex) {
+    if (resultIndex < m_model.search.results.size()) {
+        const auto res = m_model.search.results[resultIndex];
+        if (!m_model.inDetail) {
+            m_model.savedListIndex = resultIndex;
+            m_model.activeModId = res.mod_id;
+            m_model.activeModIndex = res.mod_index;
+            m_model.activeTabIndex = 0;
+            m_model.selectedRowIndex = 0;
+            m_model.scrollOffset = 0.0f;
+            m_model.targetScrollOffset = 0.0f;
+            m_model.inDetail = true;
+        } else {
+            m_model.activeTabIndex = res.tab_index;
+            m_model.search.active = false;
+            m_model.search.editing = false;
+            m_model.search.query.clear();
+            m_model.Rebuild(I18nManager::Instance().GetActiveLanguage());
+            for (std::size_t i = 0; i < m_model.rows.size(); ++i) {
+                if (m_model.rows[i].item.key == res.item_key) {
+                    m_model.selectedRowIndex = i;
+                    m_model.ScrollFocusIntoView();
+                    break;
+                }
+            }
+        }
+    }
+    m_model.search.active = false;
+    m_model.search.editing = false;
+    m_model.search.query.clear();
+    CancelTextEdit();
+}
+
 // 统一处理关闭菜单请求（详情页存在未保存修改且未开启自动保存时弹出询问弹窗）；返回 false 表示立即关闭菜单
 // Unified menu-close request handler (opens save prompt when in details with unsaved changes and auto-save off); returns false to close immediately
 bool UiController::RequestCloseMenu() {
@@ -358,11 +428,9 @@ bool UiController::RequestCloseMenu() {
 void UiController::CommitTextEdit() {
     if (!m_model.isEditingText) return;
     if (m_model.search.editing) {
-        // 搜索框确认：保留当前搜索词，退出文本编辑态以便上下导航结果
-        // Search box confirm: keep current query and exit text-editing mode so user can navigate results
-        m_model.search.query = m_model.editingBuffer;
-        m_model.search.editing = false;
-        CancelTextEdit();
+        // 搜索弹窗确认：跳转到当前高亮的搜索结果并关闭弹窗
+        // Search modal confirm: jump to the highlighted search result and close the modal
+        JumpToSearchResult(m_model.search.selectedResult);
         return;
     }
     if (m_model.fileBrowser.active && m_model.fileBrowser.editingFileName) {
@@ -432,10 +500,12 @@ void UiController::CancelTextEdit() {
     m_model.imeCandidates = {};
     m_model.multilineModal.active = false;
     m_model.fileBrowser.editingFileName = false;
+    m_model.search.active = false;
     m_model.search.editing = false;
     m_model.isDraggingTextSel = false;
     if (wasSearch) {
         m_model.search.query.clear();
+        m_model.search.results.clear();
     }
     m_model.virtualKeyboard.active = false;
     m_model.virtualKeyboard.shiftOn = false;
@@ -948,23 +1018,38 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
             CommitTextEdit();
             return;
         }
-        // 搜索框编辑时的点击处理
-        // Click handling while editing the search bar
-        if (m_model.search.editing) {
-            if (!m_model.search.query.empty() && PointInRect(mouse.x, mouse.y, m_model.search.clearBtnBounds)) {
-                CancelTextEdit();
+        // 搜索弹窗编辑时的点击处理（点击清空按钮、输入框或直接点击结果项跳转）
+        // Click handling while the search modal is active (clear button, input box or clicking a result to jump)
+        if (m_model.search.active) {
+            if (!m_model.editingBuffer.empty() && PointInRect(mouse.x, mouse.y, m_model.search.clearBtnBounds)) {
+                m_model.editingBuffer.clear();
+                m_model.search.query.clear();
+                m_model.editingCaret = 0;
+                m_model.editingSelAnchor = 0;
                 return;
             }
             if (PointInRect(mouse.x, mouse.y, m_model.search.barBounds)) {
                 const auto& sb = m_model.search.barBounds;
-                const D2D1_RECT_F tr = D2D1::RectF(sb.left + 12.0f, sb.top, sb.right - 32.0f, sb.bottom);
+                const D2D1_RECT_F tr = D2D1::RectF(sb.left + 14.0f, sb.top + 2.0f, sb.right - 38.0f, sb.bottom - 2.0f);
                 const std::size_t off = HitTestTextByteOffset(m_model.editingBuffer, tr, mouse.x, mouse.y, 0.0f, false);
                 m_model.editingCaret = off;
                 m_model.editingSelAnchor = off;
                 m_model.isDraggingTextSel = true;
                 return;
             }
-            CommitTextEdit();
+            if (PointInRect(mouse.x, mouse.y, m_model.search.listBounds)) {
+                for (std::size_t i = 0; i < m_model.search.results.size(); ++i) {
+                    if (PointInRect(mouse.x, mouse.y, m_model.search.results[i].bounds)) {
+                        JumpToSearchResult(i);
+                        return;
+                    }
+                }
+                return;
+            }
+            if (!PointInRect(mouse.x, mouse.y, m_model.search.panelBounds)) {
+                CancelTextEdit();
+                return;
+            }
             return;
         }
         // 文件浏览器文件名输入框编辑时的点击处理
@@ -1050,6 +1135,19 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
     if (m_model.multilineModal.active && std::fabs(mouse.wheelDelta) > 0.01f &&
         PointInRect(mouse.x, mouse.y, m_model.multilineModal.editorBounds)) {
         m_model.multilineScrollY = std::max(0.0f, m_model.multilineScrollY - mouse.wheelDelta * 48.0f);
+    }
+
+    if (m_model.search.active && std::fabs(mouse.wheelDelta) > 0.01f &&
+        PointInRect(mouse.x, mouse.y, m_model.search.listBounds)) {
+        m_model.search.scrollOffset = std::max(0.0f, m_model.search.scrollOffset - mouse.wheelDelta * 100.0f);
+    }
+    if (m_model.search.active && mouse.moved && PointInRect(mouse.x, mouse.y, m_model.search.listBounds)) {
+        for (std::size_t i = 0; i < m_model.search.results.size(); ++i) {
+            if (PointInRect(mouse.x, mouse.y, m_model.search.results[i].bounds)) {
+                m_model.search.selectedResult = i;
+                break;
+            }
+        }
     }
 
     const auto ev = OverlayInput::Instance().ConsumeTextEditEvents();
@@ -1175,14 +1273,17 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
     if (!ev.imeCommitted.empty()) {
         InsertTextAtCaret(ev.imeCommitted, maxLen);
     }
-    if (m_model.search.editing) {
-        // 搜索框实时同步查询词，边输入边过滤
-        // Sync search query live while typing for instant filtering
+    if (m_model.search.active) {
+        // 搜索弹窗实时同步查询词，并用上下方向键切换高亮结果
+        // Sync search modal query live and allow Up/Down arrows to navigate results
         m_model.search.query = m_model.editingBuffer;
         for (const auto& ke : ev.keyEvents) {
-            if (ke.action == TextKeyAction::MoveDown) {
-                CommitTextEdit();
-                return;
+            if (ke.action == TextKeyAction::MoveDown && !m_model.search.results.empty()) {
+                if (m_model.search.selectedResult + 1 < m_model.search.results.size()) {
+                    ++m_model.search.selectedResult;
+                }
+            } else if (ke.action == TextKeyAction::MoveUp && m_model.search.selectedResult > 0) {
+                --m_model.search.selectedResult;
             }
         }
     }
@@ -1691,6 +1792,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     const float listTop = vp.ListTop();
     const float listBottom = vp.ListBottom();
     const float listHeight = vp.ListHeight();
+    m_model.visibleListHeight = listHeight;
     const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listHeight);
     m_model.targetScrollOffset = std::clamp(m_model.targetScrollOffset, 0.0f, maxScroll);
     // 滚动平滑：当前偏移向目标偏移靠拢 35%，剩余差值小于 0.5px 时直接吸附
@@ -1818,15 +1920,39 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         }
     }
 
-    // 搜索栏布局（位于列表上方右侧，不与页签栏或列表重叠）
-    // Search bar layout (positioned above the right edge of the list, never overlapping tabs or list)
-    {
-        const float sbW = 320.0f;
-        const float sbH = 34.0f;
-        const float sbRight = Layout::kListLeft + Layout::kListWidth;
-        const float sbTop = Layout::kListTop - sbH - 12.0f;
-        m_model.search.barBounds = D2D1::RectF(sbRight - sbW, sbTop, sbRight, sbTop + sbH);
-        m_model.search.clearBtnBounds = D2D1::RectF(sbRight - 32.0f, sbTop, sbRight, sbTop + sbH);
+    // 居中弹窗式搜索面板布局（与主列表/页签完全解耦）
+    // Centered spotlight search modal layout (completely decoupled from list and tabbar)
+    if (m_model.search.active) {
+        auto& sb = m_model.search;
+        const float mw = 780.0f;
+        const float mh = m_model.virtualKeyboard.active ? 340.0f : 520.0f;
+        const float cx = std::floor(vp.viewW * 0.5f);
+        const float top = m_model.virtualKeyboard.active ? 96.0f : std::floor((vp.viewH - mh) * 0.38f);
+        const float left = std::floor(cx - mw * 0.5f);
+        sb.panelBounds = D2D1::RectF(left, top, left + mw, top + mh);
+        sb.barBounds = D2D1::RectF(left + 22.0f, top + 20.0f, left + mw - 22.0f, top + 66.0f);
+        sb.clearBtnBounds = D2D1::RectF(sb.barBounds.right - 38.0f, sb.barBounds.top, sb.barBounds.right, sb.barBounds.bottom);
+        sb.listBounds = D2D1::RectF(left + 22.0f, sb.barBounds.bottom + 22.0f, left + mw - 22.0f, top + mh - 20.0f);
+
+        const float rowH = 48.0f;
+        const float rowStride = rowH + 4.0f;
+        const float visH = std::max(40.0f, sb.listBounds.bottom - sb.listBounds.top);
+        const float maxS = std::max(0.0f, static_cast<float>(sb.results.size()) * rowStride - visH);
+        const float selTop = static_cast<float>(sb.selectedResult) * rowStride;
+        if (selTop < sb.scrollOffset) sb.scrollOffset = selTop;
+        else if (selTop + rowH > sb.scrollOffset + visH) sb.scrollOffset = selTop + rowH - visH;
+        sb.scrollOffset = std::clamp(sb.scrollOffset, 0.0f, maxS);
+
+        float ry = std::floor(sb.listBounds.top - sb.scrollOffset);
+        for (auto& r : sb.results) {
+            r.bounds = D2D1::RectF(sb.listBounds.left, ry, sb.listBounds.right, ry + rowH);
+            ry += rowStride;
+        }
+    } else {
+        m_model.search.panelBounds = {0, 0, 0, 0};
+        m_model.search.barBounds = {0, 0, 0, 0};
+        m_model.search.clearBtnBounds = {0, 0, 0, 0};
+        m_model.search.listBounds = {0, 0, 0, 0};
     }
 
     // 多行文本编辑模态框几何布局
@@ -1861,66 +1987,65 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         m_model.confirmModal.buttonBounds[1] = D2D1::RectF(cx + btnGap * 0.5f, by, cx + btnW + btnGap * 0.5f, by + btnH);
     }
 
-    // 游戏设置风格全屏文件浏览器布局（与模组设置页面保持一致的左右两栏布局与装饰线）
-    // Full-screen game-settings-styled file browser layout (matches the left/right two-column layout and deco lines of the mod settings page)
+    // 游戏设置风格全屏文件浏览器布局（去除无用页签栏，顶部驱器枚举 + 路径条，左栏与设置列表完全对齐含平滑滚动与原生可拖拽滚动条）
+    // Full-screen game-settings-styled file browser layout (no redundant tabbar; top drive enum + path bar, left list aligned to settings list with smooth scroll & draggable scrollbar)
     if (m_model.fileBrowser.active) {
         auto& fb = m_model.fileBrowser;
         fb.panelBounds = D2D1::RectF(0.0f, 0.0f, vp.viewW, vp.viewH);
 
-        // 左栏上方：上级目录 (..) 按钮与当前路径栏
-        // Above left list: parent directory (..) button and current path bar
-        const float barTop = Layout::kListTop - 46.0f;
-        fb.upBtnBounds = D2D1::RectF(Layout::kListLeft, barTop, Layout::kListLeft + 64.0f, barTop + 34.0f);
+        // 顶部路径导航条（y = 78..112，取代无用页签栏）：原生左右箭头盘符枚举器 + ↑ 上级目录按钮
+        // Top path navigation bar (y = 78..112, replacing redundant tabbar): native L/R drive enum + Up directory button
+        const float headerTop = 78.0f;
+        const float headerH = 34.0f;
+        fb.driveLeftBounds = D2D1::RectF(Layout::kListLeft, headerTop, Layout::kListLeft + 24.0f, headerTop + headerH);
+        fb.driveLabelBounds = D2D1::RectF(fb.driveLeftBounds.right + 4.0f, headerTop, fb.driveLeftBounds.right + 64.0f, headerTop + headerH);
+        fb.driveRightBounds = D2D1::RectF(fb.driveLabelBounds.right + 4.0f, headerTop, fb.driveLabelBounds.right + 28.0f, headerTop + headerH);
+        fb.upBtnBounds = D2D1::RectF(fb.driveRightBounds.right + 16.0f, headerTop, fb.driveRightBounds.right + 64.0f, headerTop + headerH);
 
-        // 左栏主体：与设置列表完全对齐的目录/文件滚动列表
-        // Left column: scrollable directory/file list aligned identically with the settings list
+        // 左栏主体：与主设置列表完全一致的 y = listTop..listBottom 区域 + 平滑滚动 + 原生可拖拽滚动条
+        // Left list body: identical y = listTop..listBottom bounds as settings list + smooth scroll + draggable native scrollbar
         fb.listBounds = D2D1::RectF(Layout::kListLeft, listTop, Layout::kListLeft + Layout::kListWidth, listBottom);
-
         const float itemH = Layout::kRowHeight;
         const float itemStride = itemH + Layout::kRowGap;
         const float totalH = static_cast<float>(fb.entries.size()) * itemStride;
         const float maxFbScroll = std::max(0.0f, totalH - listHeight);
-        fb.scrollOffset = std::clamp(fb.scrollOffset, 0.0f, maxFbScroll);
+        fb.targetScrollOffset = std::clamp(fb.targetScrollOffset, 0.0f, maxFbScroll);
+        fb.scrollOffset += (fb.targetScrollOffset - fb.scrollOffset) * 0.35f;
+        if (std::fabs(fb.targetScrollOffset - fb.scrollOffset) < 0.5f) {
+            fb.scrollOffset = fb.targetScrollOffset;
+        }
         float ey = std::floor(fb.listBounds.top - fb.scrollOffset);
         for (auto& e : fb.entries) {
             e.bounds = D2D1::RectF(fb.listBounds.left, ey, fb.listBounds.right, ey + itemH);
             ey += itemStride;
         }
 
-        // [GameCSS] settingsview.css:35 .setting-desc-wrap { right:120px; width:455px; } 右侧详情栏：盘符区、路径信息、文件名与操作按钮
-        // [GameCSS] settingsview.css:35 .setting-desc-wrap { right:120px; width:455px; } right details column: drives, path info, filename and action buttons
+        if (totalH > listHeight) {
+            const float thumbH = std::max(44.0f, std::floor(listHeight * (listHeight / totalH)));
+            const float thumbY = std::floor(listTop + (maxFbScroll > 0.0f ? (fb.scrollOffset / maxFbScroll) * (listHeight - thumbH) : 0.0f));
+            const float trackX = Layout::kListLeft + Layout::kListWidth + 8.0f;
+            fb.scrollbarTrackBounds = D2D1::RectF(trackX - 6.0f, listTop, trackX + 8.0f, listBottom);
+            fb.scrollbarThumbBounds = D2D1::RectF(trackX - 2.0f, thumbY, trackX + 3.0f, thumbY + thumbH);
+        } else {
+            fb.scrollbarTrackBounds = {0, 0, 0, 0};
+            fb.scrollbarThumbBounds = {0, 0, 0, 0};
+        }
+
+        // [GameCSS] settingsview.css:35 右侧详情检查器：信息区、统一文件名输入框、确认/取消按钮
+        // [GameCSS] settingsview.css:35 right details inspector: info block, unified filename input box, Confirm/Cancel buttons
         const float dLeft = vp.DescLeft();
         const float dRight = dLeft + 455.0f;
         const float dW = 455.0f;
-
-        // 盘符切换按钮排列在右栏顶部标题下方（最多 6 个一行，自动换行）
-        // Drive switcher buttons placed inside the right column below the title (up to 6 per row, auto-wrap)
-        fb.driveBounds.clear();
-        const float drvW = 66.0f;
-        const float drvH = 34.0f;
-        const float drvGap = 8.0f;
-        float dx = dLeft;
-        float dy = listTop + 68.0f;
-        for (std::size_t i = 0; i < fb.drives.size(); ++i) {
-            if (dx + drvW > dRight + 1.0f) {
-                dx = dLeft;
-                dy += drvH + 8.0f;
-            }
-            fb.driveBounds.push_back(D2D1::RectF(dx, dy, dx + drvW, dy + drvH));
-            dx += drvW + drvGap;
-        }
-        const float afterDrivesY = fb.driveBounds.empty() ? (listTop + 68.0f) : (dy + drvH + 22.0f);
-
         const bool showFileName = (fb.mode != CRIMSON_FILE_SELECT_FOLDER);
         if (showFileName) {
-            fb.fileNameBounds = D2D1::RectF(dLeft, afterDrivesY + 120.0f, dRight, afterDrivesY + 168.0f);
+            fb.fileNameBounds = D2D1::RectF(dLeft, listTop + 250.0f, dRight, listTop + 296.0f);
         } else {
             fb.fileNameBounds = {0, 0, 0, 0};
         }
-        const float btnW = std::floor((dW - 18.0f) * 0.5f);
-        const float btnY = showFileName ? (afterDrivesY + 194.0f) : (afterDrivesY + 128.0f);
-        fb.confirmBtnBounds = D2D1::RectF(dLeft, btnY, dLeft + btnW, btnY + 48.0f);
-        fb.cancelBtnBounds = D2D1::RectF(dLeft + btnW + 18.0f, btnY, dRight, btnY + 48.0f);
+        const float btnW = std::floor((dW - 16.0f) * 0.5f);
+        const float btnY = showFileName ? (listTop + 322.0f) : (listTop + 250.0f);
+        fb.confirmBtnBounds = D2D1::RectF(dLeft, btnY, dLeft + btnW, btnY + 46.0f);
+        fb.cancelBtnBounds = D2D1::RectF(dLeft + btnW + 16.0f, btnY, dRight, btnY + 46.0f);
     }
 
     // 保存提示弹窗几何布局：视口居中大面板，下方横向排列 3 个原生风格操作按钮
@@ -2027,37 +2152,108 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             m_model.keyguides.push_back({ kSel.first, kSel.second, lblConfirm, OverlayAction::Activate, {} });
             m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
         }
+    } else if (m_model.fileBrowser.active) {
+        // 全屏文件浏览器按键提示：上级目录、打开/选中、确认、返回
+        // Full-screen file browser keyguides: parent directory, open/select, confirm, back
+        const auto kUp  = makeKey('A', 2);
+        const auto kOpn = makeKey('F', 14);
+        const auto kSav = makeKey(VK_SPACE, 4);
+        const auto kBck = makeKey(VK_ESCAPE, 13);
+        const std::wstring lblParent = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_parent_dir", "Parent"));
+        m_model.keyguides.push_back({ kUp.first, kUp.second, lblParent, OverlayAction::NavLeft, {} });
+        m_model.keyguides.push_back({ kOpn.first, kOpn.second, lblSelect, OverlayAction::Activate, {} });
+        m_model.keyguides.push_back({ kSav.first, kSav.second, lblConfirm, OverlayAction::SaveSettings, {} });
+        m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
     } else if (ModRegistry::Instance().GetActiveCustomPage().active) {
         // 第三层页面始终常驻显示返回/ESC 按键提示与操作引导
         // Third-level page always displays the Back/ESC keyguide persistently
         const auto kBck = makeKey(VK_ESCAPE, 13);
         m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
     } else if (!m_model.inDetail) {
-        // 对齐游戏 inputmap_common.xml：选择 = F / 手柄 X，关闭 = Esc / 手柄 B
-        // Align with game inputmap_common.xml: Select = F / pad X, Close = Esc / pad B
+        // 一级模组列表：选择 = F / X，搜索 = V / RS，关闭 = Esc / B
+        // Level 1 mod list: Select = F / X, Search = V / RS, Close = Esc / B
         const auto kSel = makeKey('F', 14);
+        const auto kSch = makeKey('V', 7);
         const auto kCls = makeKey(VK_ESCAPE, 13);
+        const std::wstring lblSearch = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_search", "Search"));
         m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
+        m_model.keyguides.push_back({ kSch.first, kSch.second, lblSearch, OverlayAction::Search, {} });
         m_model.keyguides.push_back({ kCls.first, kCls.second, lblClose, OverlayAction::BackOrClose, {} });
     } else {
-        // [GameHTML] settingsview.html：恢复默认 = R / 手柄 Y，选择 = F / 手柄 X，保存 = Tab / 手柄 Start，返回 = Esc / 手柄 B
-        // [GameHTML] settingsview.html: Restore default = R / pad Y, Select = F / pad X, Save = Tab / pad Start, Back = Esc / pad B
-        const bool isReorderSelected = (m_model.selectedRowIndex < m_model.rows.size() &&
-                                        m_model.rows[m_model.selectedRowIndex].kind == RowKind::ReorderItem);
+        // [GameHTML] settingsview.html：动态显示当前焦点控件专属操作提示 + 搜索 (V / RS) + 恢复 (R / Y) + 保存 (Space / Start) + 返回 (Esc / B)
+        // [GameHTML] settingsview.html: dynamically show focused-control hint + Search (V / RS) + Restore (R / Y) + Save (Space / Start) + Back (Esc / B)
         const auto kRes = makeKey('R', 15);
         const auto kSel = makeKey('F', 14);
-        const auto kSav = makeKey(VK_TAB, 4);
+        const auto kSch = makeKey('V', 7);
+        const auto kSav = makeKey(VK_SPACE, 4);
         const auto kBck = makeKey(VK_ESCAPE, 13);
-        if (isReorderSelected) {
-            // 选中排序项时动态展示 调整顺序（A/D 或手柄左右）与 切换开关（F / 手柄 X），与其它控件按键提示风格统一
-            // When a reorder item is selected, dynamically display Reorder (A/D or pad L/R) and Toggle (F / pad X), consistent with other controls
-            const SpriteInfo sp = GetSpriteInfo(pad ? SpriteId::Pad_Dpad_LeftRight : SpriteId::Key_A_D);
-            m_model.keyguides.push_back({ sp.atlas, sp.rect, lblReorder, OverlayAction::None, {} });
-            m_model.keyguides.push_back({ kSel.first, kSel.second, lblToggle, OverlayAction::Activate, {} });
-        } else {
-            m_model.keyguides.push_back({ kRes.first, kRes.second, lblRestore, OverlayAction::ResetDefault, {} });
-            m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
+        const SpriteInfo lrSp = GetSpriteInfo(pad ? SpriteId::Pad_Dpad_LeftRight : SpriteId::Key_A_D);
+
+        const std::wstring lblSearch = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_search", "Search"));
+        const std::wstring lblAdjust = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_adjust", "Adjust"));
+        const std::wstring lblEdit   = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_edit", "Edit"));
+        const std::wstring lblBrowse = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_browse", "Browse"));
+        const std::wstring lblExpand = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_expand", "Expand"));
+        const std::wstring lblRecord = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_record", "Record"));
+        const std::wstring lblSwitch = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_switch_thumb", "Min/Max"));
+
+        if (m_model.selectedRowIndex < m_model.rows.size()) {
+            const auto& row = m_model.rows[m_model.selectedRowIndex];
+            switch (row.kind) {
+                case RowKind::ReorderItem:
+                    m_model.keyguides.push_back({ lrSp.atlas, lrSp.rect, lblReorder, OverlayAction::None, {} });
+                    m_model.keyguides.push_back({ kSel.first, kSel.second, lblToggle, OverlayAction::Activate, {} });
+                    break;
+                case RowKind::Toggle:
+                case RowKind::Dropdown:
+                    m_model.keyguides.push_back({ lrSp.atlas, lrSp.rect, lblAdjust, OverlayAction::None, {} });
+                    break;
+                case RowKind::Slider:
+                case RowKind::ColorChannel:
+                    m_model.keyguides.push_back({ lrSp.atlas, lrSp.rect, lblAdjust, OverlayAction::None, {} });
+                    break;
+                case RowKind::Number:
+                    m_model.keyguides.push_back({ lrSp.atlas, lrSp.rect, lblAdjust, OverlayAction::None, {} });
+                    m_model.keyguides.push_back({ kSel.first, kSel.second, lblEdit, OverlayAction::Activate, {} });
+                    break;
+                case RowKind::RangeSlider:
+                    m_model.keyguides.push_back({ lrSp.atlas, lrSp.rect, lblAdjust, OverlayAction::None, {} });
+                    m_model.keyguides.push_back({ kSel.first, kSel.second, lblSwitch, OverlayAction::Activate, {} });
+                    break;
+                case RowKind::Date:
+                case RowKind::Time:
+                    m_model.keyguides.push_back({ lrSp.atlas, lrSp.rect, lblAdjust, OverlayAction::None, {} });
+                    m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
+                    break;
+                case RowKind::Section:
+                case RowKind::ColorHeader:
+                case RowKind::MultiSelectHeader:
+                    m_model.keyguides.push_back({ kSel.first, kSel.second, lblExpand, OverlayAction::Activate, {} });
+                    break;
+                case RowKind::MultiSelectOption:
+                    m_model.keyguides.push_back({ kSel.first, kSel.second, lblToggle, OverlayAction::Activate, {} });
+                    break;
+                case RowKind::Text:
+                case RowKind::ColorHex:
+                    m_model.keyguides.push_back({ kSel.first, kSel.second, lblEdit, OverlayAction::Activate, {} });
+                    break;
+                case RowKind::Keybind:
+                case RowKind::GamepadBind:
+                    m_model.keyguides.push_back({ kSel.first, kSel.second, lblRecord, OverlayAction::Activate, {} });
+                    break;
+                case RowKind::FilePath:
+                    m_model.keyguides.push_back({ kSel.first, kSel.second, lblBrowse, OverlayAction::Activate, {} });
+                    break;
+                case RowKind::Button:
+                case RowKind::EmptyRow:
+                    m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
+                    break;
+                default:
+                    break;
+            }
         }
+        m_model.keyguides.push_back({ kSch.first, kSch.second, lblSearch, OverlayAction::Search, {} });
+        m_model.keyguides.push_back({ kRes.first, kRes.second, lblRestore, OverlayAction::ResetDefault, {} });
         m_model.keyguides.push_back({ kSav.first, kSav.second, lblSave, OverlayAction::SaveSettings, {} });
         m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
     }
@@ -2193,10 +2389,27 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
         return true;
     }
 
-    // 处理游戏设置风格文件浏览器模态框输入
-    // Handle game-settings-styled file browser modal inputs
+    // 处理游戏设置风格全屏文件浏览器输入（支持与主设置页一致的悬停跟随、平滑滚轮、拖拽滚动条与 Q/E/箭头切换盘符）
+    // Handle full-screen file browser inputs (matches main settings list: hover-follows-focus, smooth wheel, draggable scrollbar and drive switching)
     if (m_model.fileBrowser.active) {
         auto& fb = m_model.fileBrowser;
+        const float itemStride = Layout::kRowHeight + Layout::kRowGap;
+        const float listH = std::max(40.0f, fb.listBounds.bottom - fb.listBounds.top);
+        const float totalH = static_cast<float>(fb.entries.size()) * itemStride;
+        const float maxFbScroll = std::max(0.0f, totalH - listH);
+
+        auto scrollFbIntoView = [&]() {
+            const float top = static_cast<float>(fb.selectedEntry) * itemStride;
+            const float bot = top + Layout::kRowHeight;
+            if (top - itemStride < fb.targetScrollOffset) fb.targetScrollOffset = std::max(0.0f, top - itemStride);
+            else if (bot + itemStride > fb.targetScrollOffset + listH) fb.targetScrollOffset = std::min(maxFbScroll, bot + itemStride - listH);
+        };
+        auto switchDrive = [&](int delta) {
+            if (fb.drives.empty()) return;
+            fb.currentDriveIndex = (fb.currentDriveIndex + fb.drives.size() + static_cast<std::size_t>(delta)) % fb.drives.size();
+            fb.currentDir = fb.drives[fb.currentDriveIndex] + "\\";
+            RefreshFileBrowserEntries();
+        };
         auto goParentDir = [&]() {
             std::filesystem::path p(Utf8ToWide(fb.currentDir));
             if (p.has_parent_path() && p.parent_path() != p) {
@@ -2224,20 +2437,20 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     return true;
                 case OverlayAction::NavUp:
                     if (fb.selectedEntry > 0) --fb.selectedEntry;
-                    if (fb.selectedEntry * 38.0f < fb.scrollOffset) {
-                        fb.scrollOffset = static_cast<float>(fb.selectedEntry) * 38.0f;
-                    }
+                    scrollFbIntoView();
                     break;
                 case OverlayAction::NavDown:
                     if (fb.selectedEntry + 1 < fb.entries.size()) ++fb.selectedEntry;
-                    {
-                        const float listH = std::max(40.0f, fb.listBounds.bottom - fb.listBounds.top);
-                        const float bottomY = static_cast<float>(fb.selectedEntry + 1) * 38.0f;
-                        if (bottomY > fb.scrollOffset + listH) fb.scrollOffset = bottomY - listH;
-                    }
+                    scrollFbIntoView();
                     break;
                 case OverlayAction::NavLeft:
                     goParentDir();
+                    break;
+                case OverlayAction::PrevTab:
+                    switchDrive(-1);
+                    break;
+                case OverlayAction::NextTab:
+                    switchDrive(1);
                     break;
                 case OverlayAction::Activate:
                     if (fb.selectedEntry < fb.entries.size()) {
@@ -2254,32 +2467,56 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             }
         }
         if (mouse.valid) {
-            if (std::fabs(mouse.wheelDelta) > 0.01f && PointInRect(mouse.x, mouse.y, fb.listBounds)) {
-                fb.scrollOffset = std::max(0.0f, fb.scrollOffset - mouse.wheelDelta * 76.0f);
+            if (mouse.leftReleased || !mouse.leftDown) {
+                fb.isDraggingScrollbar = false;
+            }
+            if (fb.isDraggingScrollbar && mouse.leftDown) {
+                const float thumbH = fb.scrollbarThumbBounds.bottom - fb.scrollbarThumbBounds.top;
+                const float travel = std::max(1.0f, listH - thumbH);
+                const float dy = mouse.y - fb.scrollbarDragAnchorY;
+                fb.targetScrollOffset = std::clamp(fb.scrollbarDragStartOffset + (dy / travel) * maxFbScroll, 0.0f, maxFbScroll);
+                fb.scrollOffset = fb.targetScrollOffset;
+                return true;
+            }
+            if (std::fabs(mouse.wheelDelta) > 0.01f) {
+                fb.targetScrollOffset = std::clamp(fb.targetScrollOffset - mouse.wheelDelta * itemStride * 2.0f, 0.0f, maxFbScroll);
+            }
+            if (mouse.moved && !fb.isDraggingScrollbar && PointInRect(mouse.x, mouse.y, fb.listBounds)) {
+                for (std::size_t i = 0; i < fb.entries.size(); ++i) {
+                    if (PointInRect(mouse.x, mouse.y, fb.entries[i].bounds)) {
+                        fb.selectedEntry = i;
+                        break;
+                    }
+                }
             }
             if (mouse.rightClicked) {
                 fb.active = false;
                 return true;
             }
             if (mouse.leftClicked) {
-                if (PointInRect(mouse.x, mouse.y, fb.upBtnBounds)) {
-                    goParentDir();
-                    return true;
-                }
-                for (std::size_t d = 0; d < fb.drives.size() && d < fb.driveBounds.size(); ++d) {
-                    if (PointInRect(mouse.x, mouse.y, fb.driveBounds[d])) {
-                        fb.currentDir = fb.drives[d] + "\\";
-                        RefreshFileBrowserEntries();
-                        return true;
+                if (fb.scrollbarTrackBounds.right > fb.scrollbarTrackBounds.left && PointInRect(mouse.x, mouse.y, fb.scrollbarTrackBounds)) {
+                    fb.isDraggingScrollbar = true;
+                    fb.scrollbarDragAnchorY = mouse.y;
+                    fb.scrollbarDragStartOffset = fb.scrollOffset;
+                    if (!PointInRect(mouse.x, mouse.y, fb.scrollbarThumbBounds)) {
+                        const float ratio = std::clamp((mouse.y - fb.listBounds.top) / listH, 0.0f, 1.0f);
+                        fb.targetScrollOffset = ratio * maxFbScroll;
+                        fb.scrollbarDragStartOffset = fb.targetScrollOffset;
                     }
-                }
-                if (PointInRect(mouse.x, mouse.y, fb.confirmBtnBounds)) {
-                    CommitFileBrowserSelection();
                     return true;
                 }
-                if (PointInRect(mouse.x, mouse.y, fb.cancelBtnBounds)) {
-                    fb.active = false;
-                    return true;
+                if (PointInRect(mouse.x, mouse.y, fb.driveLeftBounds)) { switchDrive(-1); return true; }
+                if (PointInRect(mouse.x, mouse.y, fb.driveRightBounds)) { switchDrive(1); return true; }
+                if (PointInRect(mouse.x, mouse.y, fb.upBtnBounds)) { goParentDir(); return true; }
+                if (PointInRect(mouse.x, mouse.y, fb.confirmBtnBounds)) { CommitFileBrowserSelection(); return true; }
+                if (PointInRect(mouse.x, mouse.y, fb.cancelBtnBounds)) { fb.active = false; return true; }
+                for (const auto& kg : m_model.keyguides) {
+                    if (PointInRect(mouse.x, mouse.y, kg.bounds)) {
+                        if (kg.action == OverlayAction::BackOrClose) { fb.active = false; return true; }
+                        if (kg.action == OverlayAction::SaveSettings) { CommitFileBrowserSelection(); return true; }
+                        if (kg.action == OverlayAction::NavLeft) { goParentDir(); return true; }
+                        if (kg.action == OverlayAction::Activate) { activateEntry(fb.selectedEntry); return true; }
+                    }
                 }
                 if (fb.fileNameBounds.right > fb.fileNameBounds.left && PointInRect(mouse.x, mouse.y, fb.fileNameBounds)) {
                     fb.editingFileName = true;
@@ -2299,9 +2536,9 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 if (PointInRect(mouse.x, mouse.y, fb.listBounds)) {
                     for (std::size_t i = 0; i < fb.entries.size(); ++i) {
                         if (PointInRect(mouse.x, mouse.y, fb.entries[i].bounds)) {
-                            if (fb.selectedEntry == i && !fb.entries[i].is_dir) {
+                            if (fb.entries[i].is_dir) {
                                 activateEntry(i);
-                            } else if (fb.entries[i].is_dir) {
+                            } else if (fb.selectedEntry == i && fb.fileNameBuffer == fb.entries[i].name_utf8) {
                                 activateEntry(i);
                             } else {
                                 fb.selectedEntry = i;
@@ -2451,20 +2688,9 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 return false;
 
             case OverlayAction::Search:
-                // Ctrl+F 打开搜索栏编辑
-                // Ctrl+F enters search bar editing
-                m_model.search.editing = true;
-                m_model.isEditingText = true;
-                m_model.editingMultiline = false;
-                m_model.editingNumeric = false;
-                m_model.editingIsHexColor = false;
-                m_model.editingRowIndex = SIZE_MAX;
-                m_model.editingBuffer = m_model.search.query;
-                m_model.editingCaret = m_model.editingBuffer.size();
-                m_model.editingSelAnchor = 0;
-                m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
-                                                 HostConfigStore::Instance().GetSnapshot().force_gamepad_ui;
-                OverlayInput::Instance().SetTextEditing(true, false);
+                // 打开居中弹窗式设置搜索
+                // Open centered spotlight-style settings search modal
+                OpenSearchModal();
                 return true;
 
             case OverlayAction::NavUp:
@@ -2580,32 +2806,9 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
     }
 
     const float listHeight = vp.ListHeight();
-    // 鼠标滚轮：编辑或悬停多行文本框时垂直滚动其内容，悬停日期/时间项时调节当前分段，否则平滑滚动列表
-    // Mouse wheel: scrolls multiline edit content when editing or hovering, adjusts date/time segment on hover, otherwise smooth scrolls list
+    // 鼠标滚轮：普通浏览态始终平滑滚动主列表，未激活控件绝不拦截滚轮避免滚动滞涩
+    // Mouse wheel: always smoothly scrolls the main list while browsing; unactivated controls never hijack the wheel
     if (std::fabs(mouse.wheelDelta) > 0.01f) {
-        // 多行输入处于编辑态且鼠标悬停在输入框时，滚轮滚动多行输入框内容
-        // While editing multiline text and mouse hovers over editbox, mouse wheel scrolls multiline edit content
-        if (m_model.isEditingText && m_model.editingMultiline && m_model.editingRowIndex < m_model.rows.size()) {
-            if (PointInRect(mouse.x, mouse.y, m_model.rows[m_model.editingRowIndex].controlBounds)) {
-                m_model.multilineScrollY = std::max(0.0f, m_model.multilineScrollY - mouse.wheelDelta * 28.0f);
-                return true;
-            }
-        }
-        for (std::size_t i = 0; i < m_model.rows.size(); ++i) {
-            auto& row = m_model.rows[i];
-            if (PointInRect(mouse.x, mouse.y, row.bounds)) {
-                if (row.is_multiline_text && PointInRect(mouse.x, mouse.y, row.controlBounds)) {
-                    m_model.multilineScrollY = std::max(0.0f, m_model.multilineScrollY - mouse.wheelDelta * 28.0f);
-                    return true;
-                }
-                if (row.kind == RowKind::Date || row.kind == RowKind::Time) {
-                    m_model.selectedRowIndex = i;
-                    AdjustRowValue(row, mouse.wheelDelta > 0.0f ? 1 : -1);
-                    return true;
-                }
-                break;
-            }
-        }
         const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listHeight);
         m_model.targetScrollOffset = std::clamp(
             m_model.targetScrollOffset - mouse.wheelDelta * (Layout::kRowHeight + Layout::kRowGap) * 2.0f,
@@ -2694,6 +2897,10 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 }
                 if (kg.action == OverlayAction::ResetDefault) { ResetCurrentPageDefaults(langCode); return true; }
                 if (kg.action == OverlayAction::SaveSettings) { SaveCurrentMod(langCode); return true; }
+                if (kg.action == OverlayAction::Search) {
+                    OpenSearchModal();
+                    return true;
+                }
                 if (kg.action == OverlayAction::Activate && m_model.selectedRowIndex < m_model.rows.size()) {
                     ActivateRow(m_model.rows[m_model.selectedRowIndex]);
                     return true;
@@ -3019,11 +3226,16 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         Widgets::RenderCursor(ctx);
     } else {
         Widgets::RenderChromeAndTabbar(ctx);
-        Widgets::RenderSearchBar(ctx);
         Widgets::RenderSettingList(ctx);
         Widgets::RenderDetailsPanel(ctx);
         Widgets::RenderKeyguideBar(ctx);
         Widgets::RenderCursor(ctx);
+    }
+
+    // 若居中搜索弹窗激活，绘制在主内容之上（虚拟键盘与 IME 候选窗之下）
+    // If the centered search modal is active, draw it above main content (below virtual keyboard and IME popup)
+    if (m_model.search.active) {
+        Widgets::RenderSearchBar(ctx);
     }
 
     // 若多行文本编辑模态框激活，绘制在主内容之上（虚拟键盘与 IME 候选窗之下）
@@ -3063,7 +3275,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         Widgets::RenderVirtualGamepad(ctx);
     }
     if (m_model.savePrompt.active || m_model.confirmModal.active || m_model.fileBrowser.active ||
-        m_model.multilineModal.active || m_model.virtualGamepad.active ||
+        m_model.multilineModal.active || m_model.search.active || m_model.virtualGamepad.active ||
         (m_model.virtualKeyboard.active && m_model.isEditingText)) {
         Widgets::RenderCursor(ctx);
     }

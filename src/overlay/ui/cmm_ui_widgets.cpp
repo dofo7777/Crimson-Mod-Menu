@@ -232,6 +232,133 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
     }
 }
 
+// 统一输入框渲染框架：全局复用（单行设置框 / 多行弹窗 / 搜索弹窗 / 文件名框），一致提供选区高亮、IME 组合下划线、闪烁光标与候选窗锚点
+// Unified text-field renderer: shared globally (inline edit / multiline modal / search modal / filename box) with consistent selection highlight, IME underline, blinking caret and candidate anchor
+void DrawUnifiedTextField(const RenderContext& ctx,
+                          const D2D1_RECT_F& textRect,
+                          const std::string& buffer,
+                          std::size_t caretByteRaw,
+                          std::size_t selAnchorRaw,
+                          bool multiline,
+                          float* inOutScrollY,
+                          const std::wstring& placeholder = L"") {
+    IDWriteTextFormat* editFmt = multiline ? ctx.theme->FormatEditMultiline() : ctx.theme->FormatValueLeft();
+    if (!editFmt) return;
+
+    ctx.dc->PushAxisAlignedClip(textRect, D2D1_ANTIALIAS_MODE_ALIASED);
+
+    const std::size_t caretByte = std::min(caretByteRaw, buffer.size());
+    const std::size_t selAnchor = std::min(selAnchorRaw, buffer.size());
+    const std::wstring wBefore = Utf8ToWide(buffer.substr(0, caretByte));
+    const std::wstring wComp = Utf8ToWide(ctx.model->imeComposition);
+    const std::wstring wAfter = Utf8ToWide(buffer.substr(caretByte));
+    const std::wstring wAll = wBefore + wComp + wAfter;
+
+    const float layoutW = std::max(10.0f, textRect.right - textRect.left);
+    const float layoutH = multiline ? 20000.0f : std::max(16.0f, textRect.bottom - textRect.top);
+
+    IDWriteTextLayout* layout = nullptr;
+    if (ctx.theme->DWriteFactory()) {
+        ctx.theme->DWriteFactory()->CreateTextLayout(
+            wAll.c_str(), static_cast<UINT32>(wAll.size()), editFmt, layoutW, layoutH, &layout);
+    }
+
+    float caretX = textRect.left;
+    float caretTop = textRect.top + (multiline ? 2.0f : std::max(2.0f, ((textRect.bottom - textRect.top) - 22.0f) * 0.5f));
+    float caretH = 22.0f;
+    float scrollY = 0.0f;
+
+    if (layout) {
+        const auto compStartU = static_cast<UINT32>(wBefore.size());
+        const auto compLenU = static_cast<UINT32>(wComp.size());
+        const UINT32 visualCaretU = compStartU +
+            ((ctx.model->imeActive && ctx.model->imeCursorPos >= 0)
+                 ? std::min<UINT32>(static_cast<UINT32>(ctx.model->imeCursorPos), compLenU)
+                 : compLenU);
+        float px = 0.0f, py = 0.0f;
+        DWRITE_HIT_TEST_METRICS cm{};
+        if (SUCCEEDED(layout->HitTestTextPosition(visualCaretU, FALSE, &px, &py, &cm))) {
+            caretX = textRect.left + px;
+            caretTop = textRect.top + py;
+            if (cm.height > 4.0f) caretH = cm.height;
+        }
+
+        if (multiline && inOutScrollY) {
+            DWRITE_TEXT_METRICS tm{};
+            if (SUCCEEDED(layout->GetMetrics(&tm))) {
+                const float boxH = std::max(10.0f, textRect.bottom - textRect.top);
+                const float maxScroll = std::max(0.0f, tm.height - boxH);
+                if (caretTop - textRect.top < *inOutScrollY) {
+                    *inOutScrollY = std::max(0.0f, caretTop - textRect.top);
+                } else if (caretTop + caretH - textRect.top > *inOutScrollY + boxH) {
+                    *inOutScrollY = std::min(maxScroll, caretTop + caretH - textRect.top - boxH);
+                }
+                *inOutScrollY = std::clamp(*inOutScrollY, 0.0f, maxScroll);
+                scrollY = *inOutScrollY;
+            }
+        }
+
+        if (selAnchor != caretByte && wComp.empty() && ctx.theme->EditSelection()) {
+            const std::size_t s0 = std::min(selAnchor, caretByte);
+            const std::size_t s1 = std::max(selAnchor, caretByte);
+            const auto u0 = static_cast<UINT32>(Utf8ToWide(buffer.substr(0, s0)).size());
+            const auto u1 = static_cast<UINT32>(Utf8ToWide(buffer.substr(0, s1)).size());
+            UINT32 hitCount = 0;
+            layout->HitTestTextRange(u0, u1 - u0, textRect.left, textRect.top - scrollY, nullptr, 0, &hitCount);
+            if (hitCount > 0) {
+                std::vector<DWRITE_HIT_TEST_METRICS> hits(hitCount);
+                if (SUCCEEDED(layout->HitTestTextRange(u0, u1 - u0, textRect.left, textRect.top - scrollY, hits.data(), hitCount, &hitCount))) {
+                    for (UINT32 k = 0; k < hitCount; ++k) {
+                        ctx.dc->FillRectangle(D2D1::RectF(hits[k].left, hits[k].top, hits[k].left + hits[k].width, hits[k].top + hits[k].height),
+                                              ctx.theme->EditSelection());
+                    }
+                }
+            }
+        }
+
+        if (wAll.empty() && !placeholder.empty()) {
+            ctx.theme->DrawTextShadowed(ctx.dc, placeholder, editFmt, textRect, ctx.theme->TextDim());
+        } else {
+            if (ctx.theme->Shadow()) {
+                ctx.dc->DrawTextLayout(D2D1::Point2F(textRect.left + 2.0f, textRect.top + 2.0f - scrollY), layout, ctx.theme->Shadow());
+            }
+            ctx.dc->DrawTextLayout(D2D1::Point2F(textRect.left, textRect.top - scrollY), layout,
+                                   ctx.theme->PureWhite() ? ctx.theme->PureWhite() : ctx.theme->White());
+        }
+
+        if (ctx.model->imeActive && compLenU > 0 && ctx.theme->Gold()) {
+            UINT32 hitCount = 0;
+            layout->HitTestTextRange(compStartU, compLenU, textRect.left, textRect.top - scrollY, nullptr, 0, &hitCount);
+            if (hitCount > 0) {
+                std::vector<DWRITE_HIT_TEST_METRICS> hits(hitCount);
+                if (SUCCEEDED(layout->HitTestTextRange(compStartU, compLenU, textRect.left, textRect.top - scrollY, hits.data(), hitCount, &hitCount))) {
+                    for (UINT32 k = 0; k < hitCount; ++k) {
+                        const float uy = std::floor(hits[k].top + hits[k].height) - 0.5f;
+                        ctx.dc->DrawLine(D2D1::Point2F(hits[k].left, uy), D2D1::Point2F(hits[k].left + hits[k].width, uy), ctx.theme->Gold(), 1.2f);
+                    }
+                }
+            }
+        }
+        layout->Release();
+    }
+
+    const float visualCaretTop = caretTop - scrollY;
+    ctx.model->imeCaretDesignX = caretX;
+    ctx.model->imeCaretDesignY = visualCaretTop;
+    ctx.model->imeCaretDesignH = caretH;
+    OverlayInput::Instance().SetImeCaretClientPos(
+        ctx.viewport.VirtualToClientX(caretX),
+        ctx.viewport.VirtualToClientY(visualCaretTop),
+        static_cast<int>(std::lround(caretH * ctx.viewport.scale)));
+
+    if ((GetTickCount64() / 450) % 2 == 0 && ctx.theme->Orange()) {
+        const float cx = std::floor(std::clamp(caretX, textRect.left, textRect.right - 2.0f)) + 0.5f;
+        ctx.dc->DrawLine(D2D1::Point2F(cx, visualCaretTop), D2D1::Point2F(cx, visualCaretTop + caretH), ctx.theme->Orange(), 1.5f);
+    }
+
+    ctx.dc->PopAxisAlignedClip();
+}
+
 // 渲染文本/数值编辑框：非编辑态显示值文本；编辑态绘制选区高亮、IME 组合串下划线、精确光标与闪烁插入符
 // Renders a text/number edit box: shows the value text when not editing; while editing draws selection highlight, IME composition underline, exact caret and blinking insert cursor
 void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow& row, bool focused) {
@@ -1584,7 +1711,7 @@ void RenderSavePromptModal(const RenderContext& ctx) {
             else if (i == 1) kr = PadIconRectForBit(15); // Y
             else kr = PadIconRectForBit(13);             // B
         } else {
-            if (i == 0) kr = KeyIconRectForVK(VK_TAB);
+            if (i == 0) kr = KeyIconRectForVK(VK_SPACE);
             else if (i == 1) kr = KeyIconRectForVK('R');
             else kr = KeyIconRectForVK(VK_ESCAPE);
         }
@@ -1620,38 +1747,45 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
     const D2D1_RECT_F& pb = vk.panelBounds;
     const float panelW = pb.right - pb.left;
 
-    // [GameCSS] cdcommon.css:28 & settingsview.css:57 面板底板与游戏原生主任务卡片纹理
-    // [GameCSS] cdcommon.css:28 & settingsview.css:57 dark panel backplate with native main-quest card texture
-    ID2D1SolidColorBrush* panelBg = ctx.theme->BrushByColor(D2D1::ColorF(0x18 / 255.0f, 0x17 / 255.0f, 0x16 / 255.0f, 0.96f));
+    // 哑光深炭黑玻璃面板 + 顶/底平滑金色渐隐装饰线（去掉厚重卡片纹理与杂乱外框）
+    // Matte dark charcoal glass panel + smooth top/bottom gold fade accent rules (clean, uncluttered)
+    ID2D1SolidColorBrush* panelBg = ctx.theme->BrushByColor(D2D1::ColorF(0x13 / 255.0f, 0x12 / 255.0f, 0x11 / 255.0f, 0.96f));
     if (panelBg) {
-        ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(pb, 3.0f, 3.0f), panelBg);
+        ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(pb, 6.0f, 6.0f), panelBg);
     }
-    OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::ItemSlot_MainQuestListCard, pb, 0.78f);
-    if (ctx.theme->GoldDim()) {
-        ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(pb, 3.0f, 3.0f), ctx.theme->GoldDim(), 1.5f);
+    ID2D1SolidColorBrush* outerHairline = ctx.theme->BrushByColor(D2D1::ColorF(0x52 / 255.0f, 0x47 / 255.0f, 0x38 / 255.0f, 0.72f));
+    if (outerHairline) {
+        ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(pb, 6.0f, 6.0f), outerHairline, 1.0f);
     }
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, pb.left + 24.0f, pb.top + 1.0f, panelW - 48.0f, 1.5f,
+                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.55f));
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, pb.left + 24.0f, pb.bottom - 2.0f, panelW - 48.0f, 1.0f,
+                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.25f));
 
-    // 1. 顶部实时输入预览栏（显示当前缓冲文本 + 橙色闪烁光标）
-    // 1. Top live input preview bar (displays current edit buffer + blinking orange caret)
+    // 1. 顶部简洁内凹输入预览栏（含左侧模式徽章与闪烁橙色光标）
+    // 1. Sleek recessed live input preview bar (with mode tag and blinking orange caret)
     const D2D1_RECT_F& pr = vk.previewBounds;
-    ID2D1SolidColorBrush* previewBg = ctx.theme->BrushByColor(D2D1::ColorF(0x12 / 255.0f, 0x12 / 255.0f, 0x11 / 255.0f, 0.92f));
+    ID2D1SolidColorBrush* previewBg = ctx.theme->BrushByColor(D2D1::ColorF(0x0b / 255.0f, 0x0b / 255.0f, 0x0a / 255.0f, 0.92f));
     if (previewBg) {
-        ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(pr, 2.0f, 2.0f), previewBg);
+        ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(pr, 4.0f, 4.0f), previewBg);
     }
-    if (ctx.theme->EditBorder()) {
-        ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(pr, 2.0f, 2.0f), ctx.theme->EditBorder(), 1.0f);
-    }
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, pr.left + 6.0f, pr.bottom - 1.0f, (pr.right - pr.left) - 12.0f, 1.5f,
+                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.65f));
+
+    const std::wstring modeBadge = ctx.model->editingIsHexColor ? L"HEX" : (ctx.model->editingNumeric ? L"NUM" : (vk.shiftOn ? L"ABC" : L"abc"));
+    const D2D1_RECT_F badgeR = D2D1::RectF(pr.left + 8.0f, pr.top + 6.0f, pr.left + 62.0f, pr.bottom - 6.0f);
+    ID2D1SolidColorBrush* badgeBg = ctx.theme->BrushByColor(D2D1::ColorF(0x28 / 255.0f, 0x24 / 255.0f, 0x1d / 255.0f, 0.90f));
+    if (badgeBg) ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(badgeR, 3.0f, 3.0f), badgeBg);
+    ctx.theme->DrawTextShadowed(ctx.dc, modeBadge, ctx.theme->FormatVersion(), badgeR, ctx.theme->Gold());
 
     const std::size_t caretByte = std::min(ctx.model->editingCaret, ctx.model->editingBuffer.size());
     std::string previewUtf8 = ctx.model->editingBuffer;
-    // 将多行预览中的换行符替换为可见符号，避免单行预览框折行溢出
-    // Replace newlines in the single-line preview bar with a visible symbol to prevent overflow
     for (char& ch : previewUtf8) {
         if (ch == '\n' || ch == '\r') ch = ' ';
     }
     const std::wstring beforeW = Utf8ToWide(previewUtf8.substr(0, caretByte));
     const std::wstring fullW = Utf8ToWide(previewUtf8);
-    const D2D1_RECT_F textRect = D2D1::RectF(pr.left + 12.0f, pr.top, pr.right - 12.0f, pr.bottom);
+    const D2D1_RECT_F textRect = D2D1::RectF(badgeR.right + 12.0f, pr.top, pr.right - 14.0f, pr.bottom);
     ctx.dc->PushAxisAlignedClip(textRect, D2D1_ANTIALIAS_MODE_ALIASED);
     if (fullW.empty()) {
         const std::wstring ph = Utf8ToWide(I18nManager::Instance().GetText("cmm_val_empty", "(Empty)"));
@@ -1659,22 +1793,15 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
     } else {
         ctx.theme->DrawTextShadowed(ctx.dc, fullW, ctx.theme->FormatValueLeft(), textRect, ctx.theme->White());
     }
-    // [GameCSS] cdcommon.css:183 .builtin_text_caret: #f19408 闪烁插入光标
-    // [GameCSS] cdcommon.css:183 .builtin_text_caret: #f19408 blinking text caret
     if ((GetTickCount64() / 450) % 2 == 0 && ctx.theme->Orange()) {
         const float beforeWpx = ctx.theme->MeasureTextWidth(beforeW, ctx.theme->FormatValueLeft(), std::max(10.0f, textRect.right - textRect.left));
         const float cx = std::floor(std::min(textRect.left + beforeWpx, textRect.right - 2.0f)) + 0.5f;
-        ctx.dc->DrawLine(D2D1::Point2F(cx, pr.top + 9.0f), D2D1::Point2F(cx, pr.bottom - 9.0f), ctx.theme->Orange(), 1.5f);
+        ctx.dc->DrawLine(D2D1::Point2F(cx, pr.top + 8.0f), D2D1::Point2F(cx, pr.bottom - 8.0f), ctx.theme->Orange(), 1.5f);
     }
     ctx.dc->PopAxisAlignedClip();
 
-    // 预览栏下方平滑渐隐分割线
-    // Smooth horizontal fade divider below the preview bar
-    ctx.theme->DrawHorizontalFadeLine(ctx.dc, pb.left + 20.0f, pr.bottom + 8.0f, panelW - 40.0f, 1.0f,
-                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.35f));
-
-    // 2. 绘制按键网格（追踪每行逻辑列序号与 selectedRow/selectedCol 匹配）
-    // 2. Draw key grid (track per-row logical column index to match selectedRow/selectedCol)
+    // 2. 极简哑光键帽网格（无杂乱贴图叠印，功能键与字符键层次分明）
+    // 2. Crisp flat matte keycap grid (no noisy textures stamped on tiny keys; distinct visual hierarchy for action vs character keys)
     int curRow = -1;
     int colIdxInRow = 0;
     for (const auto& k : vk.keys) {
@@ -1687,43 +1814,38 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
         const bool hovered = PointInRect(ctx.mouseX, ctx.mouseY, k.bounds);
         const bool highlighted = selected || hovered;
         const bool isActiveShift = (k.kind == VirtualKeyKind::Shift && vk.shiftOn);
+        const bool isSpecial = (k.kind != VirtualKeyKind::Char);
+        const bool isConfirm = (k.kind == VirtualKeyKind::Confirm);
 
-        // [GameCSS] settingsview.css:63 & selection.css:1 按键深色底板与原版按钮材质
-        // [GameCSS] settingsview.css:63 & selection.css:1 dark key backplate with native button texture
-        ID2D1SolidColorBrush* kbg = ctx.theme->BrushByColor(
-            isActiveShift
-                ? D2D1::ColorF(0x3a / 255.0f, 0x33 / 255.0f, 0x26 / 255.0f, 0.94f)
-                : D2D1::ColorF(0x25 / 255.0f, 0x24 / 255.0f, 0x23 / 255.0f, 0.90f));
-        if (kbg) {
-            ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(k.bounds, 3.0f, 3.0f), kbg);
-        }
-        OverlayAssets::Instance().DrawSprite(ctx.dc, SpriteId::ItemSlot_InventoryButtonBg00, k.bounds, highlighted ? 0.92f : 0.65f);
-
-        // [GameCSS] itemlist.css:4,37,40 & settingsview.css:36-39 聚焦/悬停态斜纹 + 原生金框
-        // [GameCSS] itemlist.css:4,37,40 & settingsview.css:36-39 focused/hovered diagonal wash + native gold frame
+        D2D1_COLOR_F fillCol = D2D1::ColorF(0x1f / 255.0f, 0x1e / 255.0f, 0x1c / 255.0f, 0.94f);
         if (highlighted) {
-            OverlayAssets::Instance().DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, k.bounds, 0.16f);
-            ID2D1SolidColorBrush* gw = ctx.theme->BrushByColor(D2D1::ColorF(0xee / 255.0f, 0xd6 / 255.0f, 0xa6 / 255.0f, 0.16f));
-            if (gw) {
-                ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(k.bounds, 3.0f, 3.0f), gw);
-            }
-            if (ctx.theme->Gold()) {
-                const D2D1_RECT_F br = D2D1::RectF(std::floor(k.bounds.left) + 1.5f, std::floor(k.bounds.top) + 1.5f,
-                                                   std::floor(k.bounds.right) - 1.5f, std::floor(k.bounds.bottom) - 1.5f);
-                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(br, 3.0f, 3.0f), ctx.theme->Gold(), 3.0f);
-            }
-        } else if (isActiveShift && ctx.theme->GoldDim()) {
-            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(k.bounds, 3.0f, 3.0f), ctx.theme->GoldDim(), 1.5f);
-        } else {
-            ID2D1SolidColorBrush* nb = ctx.theme->BrushByColor(D2D1::ColorF(0x4a / 255.0f, 0x43 / 255.0f, 0x38 / 255.0f, 0.78f));
-            if (nb) {
-                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(k.bounds, 3.0f, 3.0f), nb, 1.0f);
-            }
+            fillCol = D2D1::ColorF(0x3a / 255.0f, 0x31 / 255.0f, 0x22 / 255.0f, 0.98f);
+        } else if (isActiveShift || isConfirm) {
+            fillCol = D2D1::ColorF(0x2d / 255.0f, 0x27 / 255.0f, 0x1d / 255.0f, 0.96f);
+        } else if (isSpecial) {
+            fillCol = D2D1::ColorF(0x26 / 255.0f, 0x24 / 255.0f, 0x22 / 255.0f, 0.94f);
         }
 
-        ID2D1Brush* fg = (highlighted || isActiveShift)
+        ID2D1SolidColorBrush* kbg = ctx.theme->BrushByColor(fillCol);
+        if (kbg) {
+            ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(k.bounds, 4.0f, 4.0f), kbg);
+        }
+
+        if (highlighted && ctx.theme->Gold()) {
+            const D2D1_RECT_F br = D2D1::RectF(std::floor(k.bounds.left) + 1.0f, std::floor(k.bounds.top) + 1.0f,
+                                               std::floor(k.bounds.right) - 1.0f, std::floor(k.bounds.bottom) - 1.0f);
+            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), ctx.theme->Gold(), 2.0f);
+        } else if ((isActiveShift || isConfirm) && ctx.theme->GoldDim()) {
+            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(k.bounds, 4.0f, 4.0f), ctx.theme->GoldDim(), 1.2f);
+        } else {
+            ID2D1SolidColorBrush* nb = ctx.theme->BrushByColor(D2D1::ColorF(0x3a / 255.0f, 0x35 / 255.0f, 0x2e / 255.0f, 0.85f));
+            if (nb) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(k.bounds, 4.0f, 4.0f), nb, 1.0f);
+        }
+
+        ID2D1Brush* fg = (highlighted || isActiveShift || isConfirm)
             ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
-            : static_cast<ID2D1Brush*>(ctx.theme->White());
+            : (isSpecial ? static_cast<ID2D1Brush*>(ctx.theme->TextDim())
+                         : static_cast<ID2D1Brush*>(ctx.theme->White()));
         ctx.theme->DrawTextShadowed(ctx.dc, k.label, ctx.theme->FormatValue(), k.bounds, fg);
     }
 }
@@ -1878,77 +2000,72 @@ void RenderVirtualGamepad(const RenderContext& ctx) {
     }
 }
 
-// 渲染设置搜索栏（位于设置列表上方右侧，支持 Ctrl+F 聚焦、实时过滤与清空按钮）
-// Renders the settings search bar (positioned above the right edge of the settings list; supports Ctrl+F focus, live filter and clear button)
+// 渲染居中弹窗式设置搜索面板（复用统一输入框框架，支持实时搜索结果列表与回车/点击直达跳转）
+// Renders the centered spotlight-style settings search modal (uses unified text field, live results list and jump-to-result)
 void RenderSearchBar(const RenderContext& ctx) {
     const auto& sb = ctx.model->search;
-    if (sb.barBounds.right <= sb.barBounds.left) return;
+    if (!sb.active) return;
 
-    const bool hovered = PointInRect(ctx.mouseX, ctx.mouseY, sb.barBounds);
-    const bool active = sb.editing || !sb.query.empty();
+    const auto& vp = ctx.viewport;
+    ID2D1SolidColorBrush* dim = ctx.theme->BrushByColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.68f));
+    if (dim) ctx.dc->FillRectangle(D2D1::RectF(0.0f, 0.0f, vp.viewW, vp.viewH), dim);
 
-    // [GameCSS] cdcommon.css:28 & settingsview.css:57 深炭黑输入框底板
-    // [GameCSS] cdcommon.css:28 & settingsview.css:57 dark charcoal input backplate
-    ID2D1SolidColorBrush* bg = ctx.theme->BrushByColor(
-        sb.editing
-            ? D2D1::ColorF(0x1f / 255.0f, 0x1e / 255.0f, 0x1b / 255.0f, 0.94f)
-            : D2D1::ColorF(0x18 / 255.0f, 0x17 / 255.0f, 0x16 / 255.0f, hovered ? 0.85f : 0.68f));
-    if (bg) {
-        ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(sb.barBounds, 3.0f, 3.0f), bg);
-    }
+    const D2D1_RECT_F& pb = sb.panelBounds;
+    const float panelW = pb.right - pb.left;
+    ID2D1SolidColorBrush* bg = ctx.theme->BrushByColor(D2D1::ColorF(0x14 / 255.0f, 0x13 / 255.0f, 0x12 / 255.0f, 0.97f));
+    if (bg) ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(pb, 6.0f, 6.0f), bg);
+    ID2D1SolidColorBrush* border = ctx.theme->BrushByColor(D2D1::ColorF(0x52 / 255.0f, 0x47 / 255.0f, 0x38 / 255.0f, 0.78f));
+    if (border) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(pb, 6.0f, 6.0f), border, 1.0f);
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, pb.left + 24.0f, pb.top + 1.0f, panelW - 48.0f, 1.5f,
+                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.60f));
 
-    ID2D1Brush* border = sb.editing
-        ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
-        : (hovered || active ? static_cast<ID2D1Brush*>(ctx.theme->GoldDim())
-                             : static_cast<ID2D1Brush*>(ctx.theme->BrushByColor(D2D1::ColorF(0x4a / 255.0f, 0x43 / 255.0f, 0x38 / 255.0f, 0.72f))));
-    if (border) {
-        ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(sb.barBounds, 3.0f, 3.0f), border, sb.editing ? 1.8f : 1.0f);
-    }
+    // 1. 顶部统一搜索输入框
+    // 1. Top unified search input box
+    const D2D1_RECT_F& ib = sb.barBounds;
+    ID2D1SolidColorBrush* ibg = ctx.theme->BrushByColor(D2D1::ColorF(0x0c / 255.0f, 0x0c / 255.0f, 0x0b / 255.0f, 0.94f));
+    if (ibg) ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(ib, 4.0f, 4.0f), ibg);
+    if (ctx.theme->Gold()) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(ib, 4.0f, 4.0f), ctx.theme->Gold(), 1.5f);
 
-    const float clearW = !sb.query.empty() ? 32.0f : 8.0f;
-    const D2D1_RECT_F tr = D2D1::RectF(sb.barBounds.left + 12.0f, sb.barBounds.top,
-                                       sb.barBounds.right - clearW, sb.barBounds.bottom);
-    ctx.dc->PushAxisAlignedClip(tr, D2D1_ANTIALIAS_MODE_ALIASED);
+    const float clearW = !ctx.model->editingBuffer.empty() ? 38.0f : 12.0f;
+    const D2D1_RECT_F tr = D2D1::RectF(ib.left + 14.0f, ib.top + 2.0f, ib.right - clearW, ib.bottom - 2.0f);
+    const std::wstring ph = Utf8ToWide(I18nManager::Instance().GetText("cmm_search_placeholder", "Search..."));
+    DrawUnifiedTextField(ctx, tr, ctx.model->editingBuffer, ctx.model->editingCaret, ctx.model->editingSelAnchor, false, nullptr, ph);
 
-    if (sb.editing) {
-        const std::size_t caretByte = std::min(ctx.model->editingCaret, ctx.model->editingBuffer.size());
-        const std::wstring wBefore = Utf8ToWide(ctx.model->editingBuffer.substr(0, caretByte));
-        const std::wstring wComp = Utf8ToWide(ctx.model->imeComposition);
-        const std::wstring wAfter = Utf8ToWide(ctx.model->editingBuffer.substr(caretByte));
-        const std::wstring wAll = wBefore + wComp + wAfter;
-        if (wAll.empty()) {
-            const std::wstring ph = Utf8ToWide(I18nManager::Instance().GetText("cmm_search_placeholder", "Search... (Ctrl+F)"));
-            ctx.theme->DrawTextShadowed(ctx.dc, ph, ctx.theme->FormatValueLeft(), tr, ctx.theme->TextDim());
-        } else {
-            ctx.theme->DrawTextShadowed(ctx.dc, wAll, ctx.theme->FormatValueLeft(), tr, ctx.theme->White());
-        }
-        const float beforeW = ctx.theme->MeasureTextWidth(wBefore + wComp, ctx.theme->FormatValueLeft(), std::max(10.0f, tr.right - tr.left));
-        const float cx = std::floor(std::clamp(tr.left + beforeW, tr.left, tr.right - 2.0f)) + 0.5f;
-        ctx.model->imeCaretDesignX = cx;
-        ctx.model->imeCaretDesignY = sb.barBounds.top + 6.0f;
-        ctx.model->imeCaretDesignH = 22.0f;
-        OverlayInput::Instance().SetImeCaretClientPos(
-            ctx.viewport.VirtualToClientX(cx),
-            ctx.viewport.VirtualToClientY(sb.barBounds.top + 6.0f),
-            static_cast<int>(std::lround(22.0f * ctx.viewport.scale)));
-        if ((GetTickCount64() / 450) % 2 == 0 && ctx.theme->Orange()) {
-            ctx.dc->DrawLine(D2D1::Point2F(cx, sb.barBounds.top + 7.0f),
-                             D2D1::Point2F(cx, sb.barBounds.bottom - 7.0f), ctx.theme->Orange(), 1.5f);
-        }
-    } else if (!sb.query.empty()) {
-        ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(sb.query), ctx.theme->FormatValueLeft(), tr, ctx.theme->Gold());
-    } else {
-        const std::wstring ph = Utf8ToWide(I18nManager::Instance().GetText("cmm_search_placeholder", "Search... (Ctrl+F)"));
-        ctx.theme->DrawTextShadowed(ctx.dc, ph, ctx.theme->FormatValueLeft(), tr, ctx.theme->TextDim());
-    }
-    ctx.dc->PopAxisAlignedClip();
-
-    if (!sb.query.empty()) {
+    if (!ctx.model->editingBuffer.empty()) {
         const bool clrHov = PointInRect(ctx.mouseX, ctx.mouseY, sb.clearBtnBounds);
         ctx.theme->DrawTextShadowed(ctx.dc, L"×", ctx.theme->FormatValue(), sb.clearBtnBounds,
                                     clrHov ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
                                            : static_cast<ID2D1Brush*>(ctx.theme->TextDim()));
     }
+
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, pb.left + 20.0f, ib.bottom + 12.0f, panelW - 40.0f, 1.0f,
+                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.30f));
+
+    // 2. 搜索结果列表（上下键或鼠标选择，回车/点击直达跳转）
+    // 2. Search results list (Up/Down or mouse select; Enter/click jumps straight to target)
+    const D2D1_RECT_F& lb = sb.listBounds;
+    ctx.dc->PushAxisAlignedClip(lb, D2D1_ANTIALIAS_MODE_ALIASED);
+    if (sb.results.empty()) {
+        const std::wstring emptyW = Utf8ToWide(I18nManager::Instance().GetText("cmm_val_empty", "(Empty)"));
+        ctx.theme->DrawTextShadowed(ctx.dc, emptyW, ctx.theme->FormatValue(), lb, ctx.theme->TextDim());
+    } else {
+        for (std::size_t i = 0; i < sb.results.size(); ++i) {
+            const auto& r = sb.results[i];
+            if (r.bounds.bottom <= lb.top || r.bounds.top >= lb.bottom) continue;
+            const bool sel = (i == sb.selectedResult);
+            const bool hov = PointInRect(ctx.mouseX, ctx.mouseY, r.bounds);
+            DisplayRow fakeRow{};
+            fakeRow.bounds = r.bounds;
+            RenderRowBackground(ctx, fakeRow, sel, hov);
+            const D2D1_RECT_F titleR = D2D1::RectF(r.bounds.left + 20.0f, r.bounds.top, r.bounds.right - 200.0f, r.bounds.bottom);
+            ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(r.title_utf8), ctx.theme->FormatItem(), titleR,
+                                        sel ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
+                                            : static_cast<ID2D1Brush*>(ctx.theme->White()));
+            const D2D1_RECT_F subR = D2D1::RectF(r.bounds.right - 190.0f, r.bounds.top, r.bounds.right - 18.0f, r.bounds.bottom);
+            ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(r.subtitle_utf8), ctx.theme->FormatVersion(), subR, ctx.theme->TextDim());
+        }
+    }
+    ctx.dc->PopAxisAlignedClip();
 }
 
 // 渲染游戏原生风格的多行文本编辑模态框（支持滚动、选区、IME 组合串与候选窗跟随）
@@ -2181,8 +2298,8 @@ void RenderConfirmModal(const RenderContext& ctx) {
     }
 }
 
-// 渲染全屏游戏设置风格文件浏览 / 文件夹选择 / 文件保存页面（与模组设置页面完全一致的两栏视觉与原生控件）
-// Renders the full-screen game-settings-styled file browser / folder picker / save page (matches the two-column native settings layout)
+// 渲染全屏游戏设置风格文件浏览器（去除无用页签栏，顶部紧凑驱动器枚举器 + 路径面包屑，左侧 53px 原生列表与可拖拽滚动条，右侧检查器与统一文件名输入框）
+// Renders the full-screen game-settings-styled file browser (no redundant tabbar; compact top drive enum + breadcrumb, left 53px native list + draggable scrollbar, right inspector + unified filename box)
 void RenderFileBrowserModal(const RenderContext& ctx) {
     const auto& fb = ctx.model->fileBrowser;
     if (!fb.active) return;
@@ -2201,39 +2318,38 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     ctx.theme->DrawHorizontalFadeLine(ctx.dc, vp.DecoHorRight() - Layout::kDecoHorWidth, vp.DecoHorY(),
                                       Layout::kDecoHorWidth, 1.0f, D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.08f));
 
-    // 2. 顶部单一原生页签显示当前文件浏览标题（与主设置页一级页签栏保持完全一致）
-    // 2. Top single native tab showing the file browser title (matches the main settings view tabbar)
-    {
-        const std::wstring tabTitle = Utf8ToWide(fb.title_utf8.empty() ? "File Browser" : fb.title_utf8);
-        const float measured = ctx.theme->MeasureTextWidth(tabTitle, ctx.theme->FormatTab(), 520.0f);
-        const float tw = std::clamp(measured + 44.0f, Layout::kTabMinWidth, 560.0f);
-        const D2D1_RECT_F tabR = D2D1::RectF(Layout::kTabbarLeft, Layout::kTabbarTop,
-                                             Layout::kTabbarLeft + tw, Layout::kTabbarTop + Layout::kTabbarHeight);
-        assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, tabR, 0.16f);
-        ctx.theme->DrawHorizontalFadeLine(ctx.dc, tabR.left + 8.0f, tabR.bottom - 3.0f, tw - 16.0f, 3.0f,
-                                          D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.95f));
-        ctx.theme->DrawTextShadowed(ctx.dc, tabTitle, ctx.theme->FormatTab(), tabR, ctx.theme->Gold());
+    // 2. 顶部路径导航栏（y = 78..118，位于列表上方，取代无用页签栏）：原生左右箭头盘符选择器 + ↑ 上级目录 + 当前路径面包屑
+    // 2. Top path navigation header (y = 78..118 above the list, replacing redundant tabbar): native L/R drive switcher + Up button + breadcrumb path
+    if (!fb.drives.empty()) {
+        const bool dlHov = PointInRect(ctx.mouseX, ctx.mouseY, fb.driveLeftBounds);
+        const bool drHov = PointInRect(ctx.mouseX, ctx.mouseY, fb.driveRightBounds);
+        DrawArrow(ctx, SpriteId::OptionButton_Left, fb.driveLeftBounds, false, dlHov, fb.drives.size() <= 1u);
+        DrawArrow(ctx, SpriteId::OptionButton_Right, fb.driveRightBounds, false, drHov, fb.drives.size() <= 1u);
+        const std::string curDrive = (fb.currentDriveIndex < fb.drives.size()) ? (fb.drives[fb.currentDriveIndex] + "\\") : "C:\\";
+        ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(curDrive), ctx.theme->FormatValue(), fb.driveLabelBounds, ctx.theme->Gold());
     }
 
-    // 3. 左栏上方：上级目录 (..) 按钮与当前目录路径
-    // 3. Above left list: parent directory (..) button and current directory path
     const bool upHov = PointInRect(ctx.mouseX, ctx.mouseY, fb.upBtnBounds);
-    ID2D1SolidColorBrush* ubg = ctx.theme->BrushByColor(D2D1::ColorF(0x25 / 255.0f, 0x24 / 255.0f, 0x23 / 255.0f, 0.88f));
+    ID2D1SolidColorBrush* ubg = ctx.theme->BrushByColor(
+        upHov ? D2D1::ColorF(0x36 / 255.0f, 0x2f / 255.0f, 0x22 / 255.0f, 0.94f)
+              : D2D1::ColorF(0x1e / 255.0f, 0x1d / 255.0f, 0x1b / 255.0f, 0.88f));
     if (ubg) ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(fb.upBtnBounds, 3.0f, 3.0f), ubg);
-    assets.DrawSprite(ctx.dc, SpriteId::ItemSlot_InventoryButtonBg00, fb.upBtnBounds, upHov ? 0.92f : 0.68f);
     if (upHov && ctx.theme->Gold()) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(fb.upBtnBounds, 3.0f, 3.0f), ctx.theme->Gold(), 1.5f);
-    else if (ctx.theme->GoldDim()) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(fb.upBtnBounds, 3.0f, 3.0f), ctx.theme->GoldDim(), 1.0f);
-    ctx.theme->DrawTextShadowed(ctx.dc, L"..", ctx.theme->FormatValue(), fb.upBtnBounds,
+    else if (ctx.theme->GoldDim()) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(fb.upBtnBounds, 3.0f, 3.0f), ctx.theme->GoldDim(), 0.9f);
+    ctx.theme->DrawTextShadowed(ctx.dc, L"↑", ctx.theme->FormatValue(), fb.upBtnBounds,
                                 upHov ? static_cast<ID2D1Brush*>(ctx.theme->Gold()) : static_cast<ID2D1Brush*>(ctx.theme->White()));
 
-    const D2D1_RECT_F pathR = D2D1::RectF(fb.upBtnBounds.right + 14.0f, fb.upBtnBounds.top,
+    const D2D1_RECT_F pathR = D2D1::RectF(fb.upBtnBounds.right + 16.0f, fb.upBtnBounds.top,
                                           fb.listBounds.right, fb.upBtnBounds.bottom);
-    ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.currentDir), ctx.theme->FormatValueLeft(), pathR, ctx.theme->GoldDim());
+    ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.currentDir), ctx.theme->FormatValueLeft(), pathR, ctx.theme->White());
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, Layout::kListLeft, fb.upBtnBounds.bottom + 10.0f, Layout::kListWidth, 1.0f,
+                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.35f));
 
-    // 4. 左栏主体：与设置项完全一致的 53px 原生行列表
-    // 4. Left list: 53px native setting-row list matching the settings view
+    // 3. 左栏主体：与主设置列表完全一致的 53px 原生行与可拖拽滚动条（y = 140..ListBottom）
+    // 3. Left list body: identical 53px native rows and draggable scrollbar as main settings list (y = 140..ListBottom)
     const D2D1_RECT_F& lb = fb.listBounds;
-    ctx.dc->PushAxisAlignedClip(lb, D2D1_ANTIALIAS_MODE_ALIASED);
+    ctx.dc->PushAxisAlignedClip(D2D1::RectF(lb.left - 8.0f, lb.top, lb.right + 20.0f, lb.bottom),
+                                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     for (std::size_t i = 0; i < fb.entries.size(); ++i) {
         const auto& e = fb.entries[i];
         if (e.bounds.bottom <= lb.top || e.bounds.top >= lb.bottom) continue;
@@ -2243,16 +2359,49 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
         fakeRow.bounds = e.bounds;
         RenderRowBackground(ctx, fakeRow, sel, hov);
 
-        const std::wstring prefix = e.is_dir ? L"[DIR]  " : L"";
-        const D2D1_RECT_F er = D2D1::RectF(e.bounds.left + 25.0f, e.bounds.top, e.bounds.right - 25.0f, e.bounds.bottom);
-        ctx.theme->DrawTextShadowed(ctx.dc, prefix + Utf8ToWide(e.name_utf8), ctx.theme->FormatItem(), er,
+        const D2D1_RECT_F er = D2D1::RectF(e.bounds.left + 26.0f, e.bounds.top, e.bounds.right - 160.0f, e.bounds.bottom);
+        ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(e.name_utf8), ctx.theme->FormatItem(), er,
                                     e.is_dir ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
                                              : static_cast<ID2D1Brush*>(ctx.theme->White()));
+
+        std::wstring metaTag;
+        if (e.is_dir) {
+            metaTag = L"Folder";
+        } else {
+            const auto dot = e.name_utf8.rfind('.');
+            if (dot != std::string::npos && dot + 1 < e.name_utf8.size()) {
+                std::string ext = e.name_utf8.substr(dot + 1);
+                for (char& c : ext) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                metaTag = Utf8ToWide(ext);
+            }
+        }
+        const D2D1_RECT_F tagR = D2D1::RectF(e.bounds.right - 150.0f, e.bounds.top, e.bounds.right - 48.0f, e.bounds.bottom);
+        ctx.theme->DrawTextShadowed(ctx.dc, metaTag, ctx.theme->FormatVersion(), tagR,
+                                    (sel && e.is_dir) ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
+                                                      : static_cast<ID2D1Brush*>(ctx.theme->TextDim()));
+        if (e.is_dir) {
+            const float cy = (e.bounds.top + e.bounds.bottom) * 0.5f;
+            const D2D1_RECT_F arrR = D2D1::RectF(e.bounds.right - 36.0f, cy - 14.0f, e.bounds.right - 16.0f, cy + 14.0f);
+            DrawArrow(ctx, SpriteId::OptionButton_Right, arrR, sel, hov, false);
+        }
+    }
+
+    // 原生可拖拽 1px 轨道 + 5px 滑块（与 RenderSettingList 完全一致）
+    // Native draggable 1px track + 5px thumb (identical to RenderSettingList)
+    if (fb.scrollbarThumbBounds.bottom > fb.scrollbarThumbBounds.top) {
+        const float tx = std::floor(lb.right + 8.0f);
+        if (ctx.theme->ScrollTrack()) {
+            ctx.dc->FillRectangle(D2D1::RectF(tx, lb.top, tx + 1.0f, lb.bottom), ctx.theme->ScrollTrack());
+        }
+        const bool thumbHov = fb.isDraggingScrollbar || PointInRect(ctx.mouseX, ctx.mouseY, fb.scrollbarThumbBounds);
+        if (ctx.theme->White() && ctx.theme->PureWhite()) {
+            ctx.dc->FillRectangle(fb.scrollbarThumbBounds, thumbHov ? ctx.theme->PureWhite() : ctx.theme->White());
+        }
     }
     ctx.dc->PopAxisAlignedClip();
 
-    // 5. 右侧详情栏：标题、渐隐分割线、盘符切换按钮、路径与过滤器说明、文件名输入框与原生确认/取消按钮
-    // 5. Right details panel: title, fade divider, drive switcher buttons, path/filter info, filename input and native Confirm/Cancel buttons
+    // 4. 右侧详情检查器（对齐 RenderDetailsPanel 风格）：标题、渐隐线、当前项与路径信息、统一文件名输入框、确认/取消按钮
+    // 4. Right details inspector (aligned with RenderDetailsPanel): title, fade line, selected item/path info, unified filename box, Confirm/Cancel buttons
     const float dLeft = vp.DescLeft();
     const float dRight = dLeft + 455.0f;
     const float dTop = vp.ListTop();
@@ -2261,54 +2410,32 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     ctx.theme->DrawHorizontalFadeLine(ctx.dc, dLeft, dTop + 52.0f, 455.0f, 1.0f,
                                       D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.42f));
 
-    // 右栏内盘符切换按钮（C: / D: / ...）
-    // Drive switcher buttons inside the right details panel (C: / D: / ...)
-    float infoTop = dTop + 68.0f;
-    for (std::size_t d = 0; d < fb.drives.size() && d < fb.driveBounds.size(); ++d) {
-        const D2D1_RECT_F& dr = fb.driveBounds[d];
-        const bool hov = PointInRect(ctx.mouseX, ctx.mouseY, dr);
-        const bool cur = !fb.currentDir.empty() && fb.currentDir.size() >= 2 &&
-                         std::toupper(static_cast<unsigned char>(fb.currentDir[0])) ==
-                             std::toupper(static_cast<unsigned char>(fb.drives[d][0]));
-        ID2D1SolidColorBrush* dbg = ctx.theme->BrushByColor(
-            (cur || hov) ? D2D1::ColorF(0x3a / 255.0f, 0x33 / 255.0f, 0x24 / 255.0f, 0.92f)
-                         : D2D1::ColorF(0x25 / 255.0f, 0x24 / 255.0f, 0x23 / 255.0f, 0.88f));
-        if (dbg) ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(dr, 3.0f, 3.0f), dbg);
-        assets.DrawSprite(ctx.dc, SpriteId::ItemSlot_InventoryButtonBg00, dr, (cur || hov) ? 0.92f : 0.68f);
-        if (cur && ctx.theme->Gold()) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(dr, 3.0f, 3.0f), ctx.theme->Gold(), 1.8f);
-        else if (ctx.theme->GoldDim()) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(dr, 3.0f, 3.0f), ctx.theme->GoldDim(), 1.0f);
-        ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.drives[d]), ctx.theme->FormatValue(), dr,
-                                    (cur || hov) ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
-                                                 : static_cast<ID2D1Brush*>(ctx.theme->White()));
-        infoTop = std::max(infoTop, dr.bottom + 18.0f);
-    }
-
     std::string detailInfo = fb.currentDir;
+    if (fb.selectedEntry < fb.entries.size()) {
+        detailInfo += "\n\n" + fb.entries[fb.selectedEntry].name_utf8;
+    }
     if (!fb.filter_utf8.empty() && fb.mode != CRIMSON_FILE_SELECT_FOLDER) {
         detailInfo += "\n\nFilter: " + fb.filter_utf8;
     }
-    const D2D1_RECT_F infoR = D2D1::RectF(dLeft, infoTop, dRight, infoTop + 110.0f);
+    const D2D1_RECT_F infoR = D2D1::RectF(dLeft, dTop + 68.0f, dRight, dTop + 210.0f);
     ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(detailInfo), ctx.theme->FormatDescBody(), infoR, ctx.theme->White());
 
     if (fb.fileNameBounds.right > fb.fileNameBounds.left) {
         const D2D1_RECT_F& fnR = fb.fileNameBounds;
-        ID2D1SolidColorBrush* fbg = ctx.theme->BrushByColor(D2D1::ColorF(0x16 / 255.0f, 0x16 / 255.0f, 0x15 / 255.0f, 0.92f));
-        if (fbg) ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(fnR, 3.0f, 3.0f), fbg);
-        ID2D1Brush* fbr = fb.editingFileName ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
-                                             : static_cast<ID2D1Brush*>(ctx.theme->GoldDim());
-        if (fbr) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(fnR, 3.0f, 3.0f), fbr, fb.editingFileName ? 2.0f : 1.0f);
+        const D2D1_RECT_F lblR = D2D1::RectF(fnR.left, fnR.top - 26.0f, fnR.right, fnR.top - 4.0f);
+        ctx.theme->DrawTextShadowed(ctx.dc, L"File Name", ctx.theme->FormatVersion(), lblR, ctx.theme->GoldDim());
 
-        const D2D1_RECT_F tr = D2D1::RectF(fnR.left + 12.0f, fnR.top, fnR.right - 12.0f, fnR.bottom);
-        const std::string& displayStr = fb.editingFileName ? ctx.model->editingBuffer : fb.fileNameBuffer;
-        ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(displayStr), ctx.theme->FormatValueLeft(), tr, ctx.theme->White());
-        if (fb.editingFileName && (GetTickCount64() / 450) % 2 == 0 && ctx.theme->Orange()) {
-            const std::wstring wBefore = Utf8ToWide(ctx.model->editingBuffer.substr(0, std::min(ctx.model->editingCaret, ctx.model->editingBuffer.size())));
-            const float bx = tr.left + ctx.theme->MeasureTextWidth(wBefore, ctx.theme->FormatValueLeft(), std::max(10.0f, tr.right - tr.left));
-            const float cx = std::floor(std::clamp(bx, tr.left, tr.right - 2.0f)) + 0.5f;
-            ctx.model->imeCaretDesignX = cx;
-            ctx.model->imeCaretDesignY = fnR.top + 8.0f;
-            ctx.model->imeCaretDesignH = 22.0f;
-            ctx.dc->DrawLine(D2D1::Point2F(cx, fnR.top + 9.0f), D2D1::Point2F(cx, fnR.bottom - 9.0f), ctx.theme->Orange(), 1.5f);
+        ID2D1SolidColorBrush* fbg = ctx.theme->BrushByColor(D2D1::ColorF(0x0f / 255.0f, 0x0f / 255.0f, 0x0e / 255.0f, 0.94f));
+        if (fbg) ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(fnR, 4.0f, 4.0f), fbg);
+        ID2D1Brush* fbr = fb.editingFileName ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
+                                             : static_cast<ID2D1Brush*>(ctx.theme->BrushByColor(D2D1::ColorF(0x4a / 255.0f, 0x43 / 255.0f, 0x38 / 255.0f, 0.85f)));
+        if (fbr) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(fnR, 4.0f, 4.0f), fbr, fb.editingFileName ? 1.8f : 1.0f);
+
+        const D2D1_RECT_F tr = D2D1::RectF(fnR.left + 14.0f, fnR.top + 2.0f, fnR.right - 14.0f, fnR.bottom - 2.0f);
+        if (fb.editingFileName) {
+            DrawUnifiedTextField(ctx, tr, ctx.model->editingBuffer, ctx.model->editingCaret, ctx.model->editingSelAnchor, false, nullptr);
+        } else {
+            ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.fileNameBuffer), ctx.theme->FormatValueLeft(), tr, ctx.theme->White());
         }
     }
 

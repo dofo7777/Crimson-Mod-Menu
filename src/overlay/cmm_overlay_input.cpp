@@ -1409,7 +1409,10 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             switch (vk) {
                 // Esc 键作为逐级返回键：取消弹窗 -> 退出第三层 -> 返回模组列表 -> 关闭菜单（开关热键 F5 负责直接切换开关）
                 // Esc acts as hierarchical Back: cancel modal -> exit custom page -> return to mod list -> close menu (toggle hotkey F5 directly toggles the menu)
-                case VK_ESCAPE: if (!isRepeat) PushAction(OverlayAction::BackOrClose); return true;
+                case VK_ESCAPE:
+                    m_lastWndProcEscTick.store(GetTickCount64(), std::memory_order_release);
+                    if (!isRepeat) PushAction(OverlayAction::BackOrClose);
+                    return true;
                 case VK_UP:
                 case 'W':       PushAction(OverlayAction::NavUp); return true;
                 case VK_DOWN:
@@ -1418,10 +1421,8 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 case 'A':       PushAction(OverlayAction::NavLeft); return true;
                 case VK_RIGHT:
                 case 'D':       PushAction(OverlayAction::NavRight); return true;
-                // 对齐游戏 inputmap_common.xml：SettingViewUiCommonX = F, SettingViewUiCommonA = Space（同时保留 Enter）
-                // Aligned with the game's inputmap_common.xml: SettingViewUiCommonX = F, SettingViewUiCommonA = Space (Enter kept as well)
-                // Ctrl+F 打开设置搜索框；单独 F 键保持激活当前项
-                // Ctrl+F opens settings search bar; plain F keeps activating the focused item
+                // 对齐游戏 inputmap_common.xml：SettingViewUiCommonX = F (选择/激活，保留 Enter)，SettingViewUiCommonA = Space (应用/保存，保留 Tab 兼容)
+                // Aligned with game inputmap_common.xml: SettingViewUiCommonX = F (Select/Activate, Enter kept), SettingViewUiCommonA = Space (Apply/Save, Tab kept)
                 case 'F':
                     if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) {
                         if (!isRepeat) PushAction(OverlayAction::Search);
@@ -1429,8 +1430,11 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     }
                     if (!isRepeat) PushAction(OverlayAction::Activate);
                     return true;
-                case VK_SPACE:
                 case VK_RETURN: if (!isRepeat) PushAction(OverlayAction::Activate); return true;
+                case VK_SPACE:  if (!isRepeat) PushAction(OverlayAction::SaveSettings); return true;
+                // 搜索快捷键：V 键或 Ctrl+F（单键无冲突，底部按键提示栏直接展示）
+                // Search hotkey: V or Ctrl+F (conflict-free single key shown directly in the bottom keyguide bar)
+                case 'V':       if (!isRepeat) PushAction(OverlayAction::Search); return true;
                 // 对齐游戏 SubMenuMoveLeft2/Right2 (Z/C) 与 SettingViewSubMenuMoveLeft/Right (Q/E)
                 // Aligned with the game's SubMenuMoveLeft2/Right2 (Z/C) and SettingViewSubMenuMoveLeft/Right (Q/E)
                 case 'Q':
@@ -1442,9 +1446,6 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 // 对齐游戏 SettingViewUiCommonY：键盘为 R（手柄为 Y）
                 // Aligned with the game's SettingViewUiCommonY: R on keyboard (Y on gamepad)
                 case 'R':       if (!isRepeat) PushAction(OverlayAction::ResetDefault); return true;
-                // Tab 保存设置
-                // Tab saves the settings
-                case VK_TAB:    if (!isRepeat) PushAction(OverlayAction::SaveSettings); return true;
                 default:        break;
             }
             return false;
@@ -1717,6 +1718,9 @@ void OverlayInput::UpdateGamepad() {
     if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X)) PushAction(OverlayAction::Activate);
     if (pressed & XINPUT_GAMEPAD_Y)              PushAction(OverlayAction::ResetDefault);
     if (pressed & XINPUT_GAMEPAD_START)          PushAction(OverlayAction::SaveSettings);
+    // 右摇杆按下（RS / R3）打开设置搜索
+    // Right stick click (RS / R3) opens settings search
+    if (pressed & XINPUT_GAMEPAD_RIGHT_THUMB)    PushAction(OverlayAction::Search);
     // 对齐游戏 SubMenuMoveLeft2/Right2 (LT/RT) 并兼容 LB/RB
     // Aligned with the game's SubMenuMoveLeft2/Right2 (LT/RT), with LB/RB as fallback
     // 扳机上升沿（阈值 120）
@@ -1829,6 +1833,29 @@ void OverlayInput::UpdateFrame() {
             }
         }
         m_prevF5Down = keyDown;
+    }
+
+    // ESC 兜底轮询：若其他后装 ASI 模组截获了游戏窗口 WndProc 中的 WM_KEYDOWN(VK_ESCAPE)，
+    // 在菜单打开且非编辑/非录制状态下通过上升沿安全补发 BackOrClose，防止无法退出菜单
+    // ESC fallback poll: if another later-loaded ASI intercepts WM_KEYDOWN(VK_ESCAPE) in WndProc,
+    // safely emit BackOrClose on rising edge while the menu is open (not editing/capturing) so the user can always exit
+    if (m_menuOpen.load(std::memory_order_acquire) &&
+        !m_capturingKeybind.load(std::memory_order_acquire) &&
+        !m_textEditing.load(std::memory_order_acquire)) {
+        const bool escDown = (::GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+        if (escDown && !m_prevEscDown) {
+            HWND attached = m_attachedHwnd.load(std::memory_order_acquire);
+            HWND fg = GetForegroundWindow();
+            const ULONGLONG now = GetTickCount64();
+            const ULONGLONG lastWndEsc = m_lastWndProcEscTick.load(std::memory_order_acquire);
+            if ((!attached || fg == attached) && (now - lastWndEsc > 120)) {
+                m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+                PushAction(OverlayAction::BackOrClose);
+            }
+        }
+        m_prevEscDown = escDown;
+    } else {
+        m_prevEscDown = (::GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
     }
 
     UpdateCursorFallback();

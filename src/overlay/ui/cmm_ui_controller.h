@@ -139,6 +139,12 @@ private:
     // 执行通用确认弹窗选择（0 = 是/确认，1 = 否/取消）
     // Execute the generic confirm modal choice (0 = Yes/Confirm, 1 = No/Cancel)
     void ExecuteConfirmModalChoice(int choice);
+    // 打开居中弹窗式设置搜索
+    // Open the centered spotlight-style settings search modal
+    void OpenSearchModal();
+    // 跳转到搜索弹窗中选中的结果（模组或指定页签的设置项）并关闭搜索弹窗
+    // Jump to the selected result in the search modal (mod or tab/item) and close the modal
+    void JumpToSearchResult(std::size_t resultIndex);
 
     IDWriteFactory* m_dwriteFactory = nullptr;
     HMODULE         m_selfModule = nullptr;

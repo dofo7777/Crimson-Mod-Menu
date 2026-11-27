@@ -304,6 +304,8 @@ private:
     // 上一帧的按键状态（用于边沿检测）
     // Previous-frame key states (used for edge detection)
     bool                         m_prevF5Down = false;
+    bool                         m_prevEscDown = false;
+    std::atomic<ULONGLONG>       m_lastWndProcEscTick{0};
     bool                         m_prevToggleComboDown = false;
     // 菜单开关绑定：键盘虚拟键码 + 修饰键
     // Menu toggle binding: keyboard VK code + modifiers

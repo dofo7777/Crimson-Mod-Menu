@@ -349,8 +349,8 @@ struct FileBrowserEntry {
     D2D1_RECT_F bounds{0, 0, 0, 0};
 };
 
-// 游戏设置风格文件浏览 / 文件夹选择 / 文件保存模态框状态
-// Game-settings-styled file browser / folder picker / save dialog modal state
+// 游戏设置风格全屏文件浏览 / 文件夹选择 / 文件保存状态（支持平滑滚动与原生可拖拽滚动条）
+// Full-screen game-settings-styled file browser / folder picker / save state (supports smooth scroll and native draggable scrollbar)
 struct FileBrowserModal {
     bool                          active = false;
     std::uint8_t                  mode = CRIMSON_FILE_OPEN;
@@ -365,25 +365,52 @@ struct FileBrowserModal {
     std::size_t                   targetSecIndex = 0;
     std::size_t                   targetItemIndex = 0;
     std::vector<std::string>      drives;
-    std::vector<D2D1_RECT_F>      driveBounds;
+    std::size_t                   currentDriveIndex = 0;
     std::vector<FileBrowserEntry> entries;
     std::size_t                   selectedEntry = 0;
     float                         scrollOffset = 0.0f;
+    float                         targetScrollOffset = 0.0f;
+    bool                          isDraggingScrollbar = false;
+    float                         scrollbarDragAnchorY = 0.0f;
+    float                         scrollbarDragStartOffset = 0.0f;
     D2D1_RECT_F                   panelBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   driveLeftBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   driveRightBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   driveLabelBounds{0, 0, 0, 0};
     D2D1_RECT_F                   upBtnBounds{0, 0, 0, 0};
     D2D1_RECT_F                   listBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   scrollbarTrackBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   scrollbarThumbBounds{0, 0, 0, 0};
     D2D1_RECT_F                   fileNameBounds{0, 0, 0, 0};
     D2D1_RECT_F                   confirmBtnBounds{0, 0, 0, 0};
     D2D1_RECT_F                   cancelBtnBounds{0, 0, 0, 0};
 };
 
-// 设置搜索栏状态（支持模组列表过滤与详情页跨页签搜索）
-// Settings search bar state (supports mod-list filtering and cross-tab search in detail view)
+// 搜索弹窗单条匹配结果（支持一键跳转到对应模组或对应页签的设置项）
+// Single match result inside the search modal (supports jumping directly to the matching mod or tab/item)
+struct SearchResultEntry {
+    std::string title_utf8;
+    std::string subtitle_utf8;
+    std::string mod_id;
+    std::size_t mod_index = 0;
+    std::size_t tab_index = 0;
+    std::string item_key;
+    D2D1_RECT_F bounds{0, 0, 0, 0};
+};
+
+// 居中弹窗式设置搜索状态（替代顶部嵌入栏，彻底避免与页签栏冲突）
+// Centered spotlight-style search modal state (replaces top bar, completely eliminating tabbar overlap)
 struct SearchBarState {
-    bool        editing = false;
-    std::string query;
-    D2D1_RECT_F barBounds{0, 0, 0, 0};
-    D2D1_RECT_F clearBtnBounds{0, 0, 0, 0};
+    bool                           active = false;
+    bool                           editing = false;
+    std::string                    query;
+    std::vector<SearchResultEntry> results;
+    std::size_t                    selectedResult = 0;
+    float                          scrollOffset = 0.0f;
+    D2D1_RECT_F                    panelBounds{0, 0, 0, 0};
+    D2D1_RECT_F                    barBounds{0, 0, 0, 0};
+    D2D1_RECT_F                    clearBtnBounds{0, 0, 0, 0};
+    D2D1_RECT_F                    listBounds{0, 0, 0, 0};
 };
 
 // UI 状态模型：维护两级导航、行/页签快照、焦点、滚动、展开状态、文本光标/选区与状态提示
