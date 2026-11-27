@@ -1969,33 +1969,33 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         m_model.search.listBounds = {0, 0, 0, 0};
     }
 
-    // 多行文本编辑模态框几何布局
-    // Multiline text editor modal geometry layout
+    // 多行文本编辑模态框几何布局（对齐游戏 ModalMessageView 宽幅横带布局）
+    // Multiline text editor modal geometry layout (aligned with game ModalMessageView wide ribbon layout)
     if (m_model.multilineModal.active) {
-        const float mw = 860.0f;
-        const float mh = m_model.virtualKeyboard.active ? 360.0f : 500.0f;
+        const float mw = 1100.0f;
+        const float mh = m_model.virtualKeyboard.active ? 350.0f : 480.0f;
         const float cx = std::floor(vp.viewW * 0.5f);
-        const float top = m_model.virtualKeyboard.active ? 110.0f : std::floor((vp.viewH - mh) * 0.45f);
+        const float top = m_model.virtualKeyboard.active ? 96.0f : std::floor((vp.viewH - mh) * 0.48f);
         const float left = std::floor(cx - mw * 0.5f);
         m_model.multilineModal.panelBounds = D2D1::RectF(left, top, left + mw, top + mh);
-        m_model.multilineModal.editorBounds = D2D1::RectF(left + 28.0f, top + 74.0f, left + mw - 28.0f, top + mh - 80.0f);
+        m_model.multilineModal.editorBounds = D2D1::RectF(cx - 410.0f, top + 66.0f, cx + 410.0f, top + mh - 74.0f);
         const float btnW = 190.0f;
         const float btnH = 44.0f;
-        const float btnGap = 24.0f;
-        const float by = top + mh - 62.0f;
+        const float btnGap = 36.0f;
+        const float by = top + mh - 54.0f;
         m_model.multilineModal.confirmBtnBounds = D2D1::RectF(cx - btnW - btnGap * 0.5f, by, cx - btnGap * 0.5f, by + btnH);
         m_model.multilineModal.cancelBtnBounds = D2D1::RectF(cx + btnGap * 0.5f, by, cx + btnW + btnGap * 0.5f, by + btnH);
     }
 
-    // 通用确认弹窗几何布局（按钮确认 / 文件覆盖确认）
-    // Generic confirm modal geometry layout (button confirm / file overwrite)
+    // 通用确认弹窗几何布局（对齐游戏 ModalMessageView：1100px 宽幅横带 + 底部 60px 键位提示动作栏）
+    // Generic confirm modal geometry layout (aligned with game ModalMessageView: 1100px wide ribbon + 60px bottom keyguide action strip)
     if (m_model.confirmModal.active) {
         const float cx = std::floor(vp.viewW * 0.5f);
         const float cy = std::floor(vp.viewH * 0.5f);
-        m_model.confirmModal.panelBounds = D2D1::RectF(cx - 340.0f, cy - 140.0f, cx + 340.0f, cy + 140.0f);
-        const float btnW = 220.0f;
-        const float btnH = 46.0f;
-        const float btnGap = 28.0f;
+        m_model.confirmModal.panelBounds = D2D1::RectF(cx - 550.0f, cy - 116.0f, cx + 550.0f, cy + 116.0f);
+        const float btnW = 190.0f;
+        const float btnH = 44.0f;
+        const float btnGap = 36.0f;
         const float by = std::floor(cy + 64.0f);
         m_model.confirmModal.buttonBounds[0] = D2D1::RectF(cx - btnW - btnGap * 0.5f, by, cx - btnGap * 0.5f, by + btnH);
         m_model.confirmModal.buttonBounds[1] = D2D1::RectF(cx + btnGap * 0.5f, by, cx + btnW + btnGap * 0.5f, by + btnH);
@@ -2062,15 +2062,15 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         fb.cancelBtnBounds = D2D1::RectF(dLeft + btnW + 16.0f, btnY, dRight, btnY + 46.0f);
     }
 
-    // 保存提示弹窗几何布局：视口居中大面板，下方横向排列 3 个原生风格操作按钮
-    // Save-prompt modal geometry layout: viewport-centered panel with 3 horizontally arranged native-styled action buttons
+    // 保存提示弹窗几何布局（对齐游戏 ModalMessageView：1100px 宽幅横带 + 底部 60px 键位提示动作栏）
+    // Save-prompt modal geometry layout (aligned with game ModalMessageView: 1100px wide ribbon + 60px bottom keyguide action strip)
     if (m_model.savePrompt.active) {
         const float cx = std::floor(vp.viewW * 0.5f);
         const float cy = std::floor(vp.viewH * 0.5f);
-        m_model.savePrompt.panelBounds = D2D1::RectF(cx - 380.0f, cy - 152.0f, cx + 380.0f, cy + 152.0f);
-        const float btnW = 212.0f;
-        const float btnH = 48.0f;
-        const float btnGap = 20.0f;
+        m_model.savePrompt.panelBounds = D2D1::RectF(cx - 550.0f, cy - 116.0f, cx + 550.0f, cy + 116.0f);
+        const float btnW = 190.0f;
+        const float btnH = 44.0f;
+        const float btnGap = 28.0f;
         const float totalW = 3.0f * btnW + 2.0f * btnGap;
         const float startX = std::floor(cx - totalW * 0.5f);
         const float by = std::floor(cy + 64.0f);
@@ -3057,8 +3057,14 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     // Open animation: 120ms ease-out fade-in alpha
     const float openT = std::clamp(static_cast<float>(nowTick - m_model.openAnimStartTick) / 120.0f, 0.0f, 1.0f);
     const float openAlpha = 1.0f - (1.0f - openT) * (1.0f - openT);
-    const float focusPulse = 0.0f;
-    const float tabLightPulse = 0.24f;
+    // [GameCSS] tabbar.css:131-143 @keyframes header-focus-light (1.5s: 0% 0.15 -> 50% 0.30 -> 100% 0.15) 页签光晕呼吸动画
+    // [GameCSS] tabbar.css:131-143 @keyframes header-focus-light (1.5s: 0% 0.15 -> 50% 0.30 -> 100% 0.15) tab focus-light breathing pulse
+    const float tabPhase = static_cast<float>(nowTick % 1500ull) / 1500.0f;
+    const float tabLightPulse = 0.15f + 0.15f * 0.5f * (1.0f - std::cos(tabPhase * 6.2831853f));
+    // 聚焦行内晕轻柔呼吸脉动（2.4s 周期，0.0 -> 1.0）
+    // Subtle focused-row inner halo breath (2.4s cycle, 0.0 -> 1.0)
+    const float focusPhase = static_cast<float>(nowTick % 2400ull) / 2400.0f;
+    const float focusPulse = 0.5f * (1.0f - std::cos(focusPhase * 6.2831853f));
 
     float clientW = screenWidth;
     float clientH = screenHeight;
@@ -3189,6 +3195,67 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         ? std::clamp(static_cast<float>(nowTick - m_model.keyguideHoverAnimTick) / 150.0f, 0.0f, 1.0f)
         : 1.0f;
 
+    // [GameSeq] cd_seq_ui_modalmessage_appear.paseq (_opacity 0 -> 1)：追踪顶层模态弹窗淡入动画
+    // [GameSeq] cd_seq_ui_modalmessage_appear.paseq (_opacity 0 -> 1): track active modal appear fade-in
+    int curModalId = 0;
+    int curModalBtn = -1;
+    if (m_model.savePrompt.active) {
+        curModalId = 1;
+        curModalBtn = m_model.savePrompt.selectedButton;
+        if (virtualMouse.valid) {
+            for (int i = 0; i < 3; ++i) {
+                if (PointInRect(virtualMouse.x, virtualMouse.y, m_model.savePrompt.buttonBounds[i])) {
+                    curModalBtn = i;
+                    break;
+                }
+            }
+        }
+    } else if (m_model.confirmModal.active) {
+        curModalId = 2;
+        curModalBtn = m_model.confirmModal.selectedButton;
+        if (virtualMouse.valid) {
+            for (int i = 0; i < 2; ++i) {
+                if (PointInRect(virtualMouse.x, virtualMouse.y, m_model.confirmModal.buttonBounds[i])) {
+                    curModalBtn = i;
+                    break;
+                }
+            }
+        }
+    } else if (m_model.multilineModal.active && m_model.isEditingText) {
+        curModalId = 4;
+        if (virtualMouse.valid) {
+            if (PointInRect(virtualMouse.x, virtualMouse.y, m_model.multilineModal.confirmBtnBounds)) curModalBtn = 0;
+            else if (PointInRect(virtualMouse.x, virtualMouse.y, m_model.multilineModal.cancelBtnBounds)) curModalBtn = 1;
+        }
+    } else if (m_model.search.active) {
+        curModalId = 3;
+    } else if (m_model.fileBrowser.active) {
+        curModalId = 5;
+        if (virtualMouse.valid) {
+            if (PointInRect(virtualMouse.x, virtualMouse.y, m_model.fileBrowser.confirmBtnBounds)) curModalBtn = 0;
+            else if (PointInRect(virtualMouse.x, virtualMouse.y, m_model.fileBrowser.cancelBtnBounds)) curModalBtn = 1;
+        }
+    }
+    if (m_model.animLastModalId != curModalId) {
+        m_model.animLastModalId = curModalId;
+        m_model.modalAnimStartTick = (curModalId != 0) ? nowTick : 0;
+        m_model.animLastModalBtn = -1;
+    }
+    const float modalT = (curModalId != 0 && m_model.modalAnimStartTick > 0)
+        ? std::clamp(static_cast<float>(nowTick - m_model.modalAnimStartTick) / 160.0f, 0.0f, 1.0f)
+        : 1.0f;
+    const float modalAlpha = 1.0f - (1.0f - modalT) * (1.0f - modalT) * (1.0f - modalT);
+
+    const int modalBtnKey = (curModalId << 4) | (curModalBtn + 1);
+    if (m_model.animLastModalBtn != modalBtnKey) {
+        m_model.animLastModalBtn = modalBtnKey;
+        m_model.modalBtnAnimTick = nowTick;
+    }
+    const float modalBtnT = (m_model.modalBtnAnimTick > 0)
+        ? std::clamp(static_cast<float>(nowTick - m_model.modalBtnAnimTick) / 140.0f, 0.0f, 1.0f)
+        : 1.0f;
+    const float modalBtnAlpha = 1.0f - (1.0f - modalBtnT) * (1.0f - modalBtnT);
+
     RenderContext ctx{};
     ctx.dc = dc;
     ctx.theme = &m_theme;
@@ -3208,9 +3275,10 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     ctx.tabHoverAlpha = tabHoverAlpha;
     ctx.tabLightPulse = tabLightPulse;
     ctx.keyguideHoverAlpha = keyguideHoverAlpha;
+    ctx.modalAlpha = modalAlpha;
+    ctx.modalBtnAlpha = modalBtnAlpha;
 
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
-    dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     Widgets::RenderBackdrop(ctx, screenWidth, screenHeight);
 
     // 纯透明度淡入淡出，不做上下平移动画
@@ -3226,49 +3294,65 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
 
     dc->SetTransform(D2D1::Matrix3x2F::Scale(vp.scale, vp.scale) *
                      D2D1::Matrix3x2F::Translation(vp.originX, vp.originY));
+    // 轻量级图层淡入辅助：仅在 alpha < 0.999 时压入 D2D 图层，静止帧零开销
+    // Lightweight opacity-layer helper: pushes a D2D layer only while alpha < 0.999 (zero cost once settled)
+    auto renderWithFade = [&](float alpha, auto&& drawFn) {
+        if (alpha < 0.999f) {
+            D2D1_LAYER_PARAMETERS mlp{};
+            mlp.contentBounds = D2D1::RectF(-vp.originX / vp.scale, -vp.originY / vp.scale,
+                                            vp.viewW + vp.originX / vp.scale, vp.viewH + vp.originY / vp.scale);
+            mlp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+            mlp.opacity = alpha;
+            dc->PushLayer(mlp, nullptr);
+            drawFn();
+            dc->PopLayer();
+        } else {
+            drawFn();
+        }
+    };
+
     if (ModRegistry::Instance().GetActiveCustomPage().active) {
         // 第三层页面处于激活状态：仅渲染自绘页面与底部按键提示
         // Third-level page is active: render custom page and bottom keyguide only
         Widgets::RenderCustomPage(ctx);
         Widgets::RenderKeyguideBar(ctx);
-        Widgets::RenderCursor(ctx);
     } else if (m_model.fileBrowser.active) {
         // 全屏原生风格文件浏览器页面：直接替换设置列表，保持与游戏设置页一致的全屏两栏视觉
         // Full-screen native file browser page: replaces the settings list with matching full-screen two-column layout
-        Widgets::RenderFileBrowserModal(ctx);
+        renderWithFade((curModalId == 5) ? modalAlpha : 1.0f, [&] { Widgets::RenderFileBrowserModal(ctx); });
         Widgets::RenderKeyguideBar(ctx);
-        Widgets::RenderCursor(ctx);
     } else {
         Widgets::RenderChromeAndTabbar(ctx);
-        Widgets::RenderSettingList(ctx);
-        Widgets::RenderDetailsPanel(ctx);
+        const float tabListAlpha = 0.35f + 0.65f * (1.0f - (1.0f - tabInProgress) * (1.0f - tabInProgress));
+        renderWithFade(tabListAlpha, [&] {
+            Widgets::RenderSettingList(ctx);
+            Widgets::RenderDetailsPanel(ctx);
+        });
         Widgets::RenderKeyguideBar(ctx);
-        Widgets::RenderCursor(ctx);
     }
 
     // 若居中搜索弹窗激活，绘制在主内容之上（虚拟键盘与 IME 候选窗之下）
     // If the centered search modal is active, draw it above main content (below virtual keyboard and IME popup)
     if (m_model.search.active) {
-        Widgets::RenderSearchBar(ctx);
+        renderWithFade((curModalId == 3) ? modalAlpha : 1.0f, [&] { Widgets::RenderSearchBar(ctx); });
     }
 
     // 若多行文本编辑模态框激活，绘制在主内容之上（虚拟键盘与 IME 候选窗之下）
     // If the multiline text editor modal is active, draw it above main content (below virtual keyboard and IME popup)
     if (m_model.multilineModal.active && m_model.isEditingText) {
-        Widgets::RenderMultilineEditModal(ctx);
+        renderWithFade((curModalId == 4) ? modalAlpha : 1.0f, [&] { Widgets::RenderMultilineEditModal(ctx); });
     }
 
     // 若通用确认弹窗激活，绘制在文件浏览器之上
     // If the generic confirm modal is active, draw it above the file browser
     if (m_model.confirmModal.active) {
-        Widgets::RenderConfirmModal(ctx);
+        renderWithFade((curModalId == 2) ? modalAlpha : 1.0f, [&] { Widgets::RenderConfirmModal(ctx); });
     }
 
     // 若手柄虚拟键盘激活，在底部按键提示栏之上绘制虚拟键盘面板
     // If the gamepad virtual keyboard is active, render it above the main content
     if (m_model.virtualKeyboard.active && m_model.isEditingText) {
         Widgets::RenderVirtualKeyboard(ctx);
-        Widgets::RenderCursor(ctx);
     }
 
     // 绘制游戏原生风格的 TSF/IMM32 输入法候选词弹窗
@@ -3280,7 +3364,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     // 若保存提示弹窗激活，在最顶层绘制模态框
     // If the save prompt modal is active, render it on the topmost layer
     if (m_model.savePrompt.active) {
-        Widgets::RenderSavePromptModal(ctx);
+        renderWithFade((curModalId == 1) ? modalAlpha : 1.0f, [&] { Widgets::RenderSavePromptModal(ctx); });
     }
 
     // 若虚拟手柄测试面板激活，始终绘制在最顶层（光标之下）以便随时测试弹窗与虚拟键盘
@@ -3288,11 +3372,10 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     if (m_model.virtualGamepad.active) {
         Widgets::RenderVirtualGamepad(ctx);
     }
-    if (m_model.savePrompt.active || m_model.confirmModal.active || m_model.fileBrowser.active ||
-        m_model.multilineModal.active || m_model.search.active || m_model.virtualGamepad.active ||
-        (m_model.virtualKeyboard.active && m_model.isEditingText)) {
-        Widgets::RenderCursor(ctx);
-    }
+
+    // 鼠标光标始终在全界面最顶层统一绘制一次（确保位于 IME 候选窗、所有弹窗与虚拟键盘之上）
+    // Always draw the mouse cursor once as the absolute topmost layer (above IME candidate popup, all modals, and virtual keyboard)
+    Widgets::RenderCursor(ctx);
 
     if (useFadeLayer) {
         dc->SetTransform(D2D1::Matrix3x2F::Identity());

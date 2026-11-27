@@ -132,9 +132,13 @@ bool Overlay::Start(HMODULE selfModule) {
         return IsOpen() || ModRegistry::Instance().HasEnabledOverlayLayers();
     };
 
-    // 渲染回调：先绘制游戏叠加层（底层），若菜单打开则在上层绘制菜单 UI
-    // Render callback: first render game overlays (bottom); if menu is open, draw menu UI on top
+    // 渲染回调：每帧先清屏为全透明（避免关闭菜单后叠加层仍激活时残留菜单旧帧），再绘制游戏叠加层与菜单 UI
+    // Render callback: clear to transparent every frame first (prevents frozen menu frame when overlay layers remain active after closing), then render overlays and menu UI
     auto renderCb = [this](ID2D1RenderTarget* dc, float width, float height) -> bool {
+        if (!dc) return true;
+        dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+
         // 渲染已启用的第三方模组游戏画面叠加层
         // Render enabled third-party mod game screen overlay layers
         CrimsonOverlayRenderContext oCtx{};

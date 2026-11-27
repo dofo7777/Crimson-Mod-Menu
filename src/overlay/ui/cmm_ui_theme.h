@@ -77,12 +77,14 @@ struct ViewportMetrics {
 // [GameCSS] gamecommon.css:74 .ui-view-max-size-21-9 (max-width:2520px) and settingsview.html:52-76 corner-anchored layers (ui-scale-left-top / ui-scale-right-bot)
 // [GameCSS] gamecommon.css:78 .reference-size（1920px × 1080px 设计基准）
 // [GameCSS] gamecommon.css:78 .reference-size (1920px x 1080px design baseline)
-// 视口度量计算：
-// Viewport metrics computation:
-// 1. 宽屏/超宽屏（宽高比 >= 16:9，如 16:9, 21:9, 32:9）：按 1080p 屏高缩放，宽度上限 2520px 并水平居中
-// 1. Widescreen/Ultrawide (aspect >= 16:9, e.g. 16:9, 21:9, 32:9): scale by 1080p height, width capped at 2520px and centered horizontally
-// 2. 16:10 / 4:3 等竖向更高屏幕（宽高比 < 16:9）：按 1920 设计宽度缩放，逻辑高度自然展开为 screenH / scale（如 16:10 为 1200px），顶部页签与底部提示栏贴紧真实屏幕边缘，不上下加黑边
-// 2. Taller aspects like 16:10 / 4:3 (aspect < 16:9): scale by 1920 design width and expand logical height to screenH / scale (e.g. 1200px on 16:10), keeping top tabbar and bottom keyguide anchored to real screen edges with no letterboxing
+// 视口度量计算（实机 1920x1200 / 1920x1080 / 21:9 像素实证）：
+// Viewport metrics computation (verified against live 1920x1200 / 1920x1080 / 21:9 captures):
+// 1. 常规及宽屏（16:10 如 1920x1200、16:9、21:9、32:9）：统一按 1080p 屏高缩放（scale = screenH / 1080），
+//    逻辑高度恒为 1080px，逻辑宽度为 min(screenW / scale, 2520px) 并水平居中（16:10 为 1728x1080，与游戏完全一致）
+// 1. Standard & widescreen (16:10 like 1920x1200, 16:9, 21:9, 32:9): always scale by 1080p height (scale = screenH / 1080),
+//    logical height is always 1080px, logical width is min(screenW / scale, 2520px) centered horizontally (1728x1080 on 16:10, exact match to game)
+// 2. 极窄屏（如 4:3 / 5:4，逻辑宽度小于 1680px 时）：按 1680 设计宽度缩放，防止左右两栏重叠
+// 2. Very narrow aspects (e.g. 4:3 / 5:4 where logical width < 1680px): scale by 1680 design width to prevent column overlap
 inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
                                               float clientW = 0.0f, float clientH = 0.0f) noexcept {
     ViewportMetrics m{};
@@ -91,22 +93,22 @@ inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
     m.clientW = (clientW > 1.0f) ? clientW : m.screenW;
     m.clientH = (clientH > 1.0f) ? clientH : m.screenH;
 
-    const float aspect = m.screenW / m.screenH;
-    // 16:9 基准宽高比
-    // 16:9 design aspect ratio baseline
-    constexpr float kDesignAspect = 1920.0f / 1080.0f;
+    // 优先按 1080p 屏高缩放（实测 1920x1200 游戏 scale = 1200/1080 = 1.1111, viewW = 1728, viewH = 1080）
+    // Prefer 1080p height scaling (measured on live 1920x1200 game: scale = 1200/1080 = 1.1111, viewW = 1728, viewH = 1080)
+    const float heightScale = std::max(0.25f, m.screenH / 1080.0f);
+    const float logicalWByH = static_cast<float>(static_cast<double>(m.screenW) * 1080.0 / static_cast<double>(m.screenH));
 
-    if (aspect >= kDesignAspect - 0.001f) {
-        m.scale = m.screenH / 1080.0f;
-        if (m.scale < 0.25f) m.scale = 0.25f;
-        m.viewW = std::min(m.screenW / m.scale, 2520.0f);
+    if (logicalWByH >= 1680.0f) {
+        m.scale = heightScale;
+        m.viewW = std::min(logicalWByH, 2520.0f);
         m.viewH = 1080.0f;
-        m.originX = std::floor((m.screenW - m.viewW * m.scale) * 0.5f);
+        m.originX = (logicalWByH > 2520.0f)
+            ? std::max(0.0f, std::floor((m.screenW - m.viewW * m.scale) * 0.5f))
+            : 0.0f;
         m.originY = 0.0f;
     } else {
-        m.scale = m.screenW / 1920.0f;
-        if (m.scale < 0.25f) m.scale = 0.25f;
-        m.viewW = 1920.0f;
+        m.scale = std::max(0.25f, m.screenW / 1680.0f);
+        m.viewW = 1680.0f;
         m.viewH = std::max(1080.0f, m.screenH / m.scale);
         m.originX = 0.0f;
         m.originY = 0.0f;
@@ -156,10 +158,10 @@ namespace Layout {
     constexpr float kDecoVerTop      = 127.0f;
     constexpr float kDecoHorWidth    = 500.0f;
 
-    // 底部按键提示栏（.keyguide-horizontal-section）
-    // Bottom keyguide bar (.keyguide-horizontal-section)
+    // 底部按键提示栏（.keyguide-horizontal-section；对齐实机截图 28px 键帽高度与 40px 栏高）
+    // Bottom keyguide bar (.keyguide-horizontal-section; aligned with live game 28px keycap height and 40px bar height)
     constexpr float kKeyguideBarH    = 40.0f;
-    constexpr float kKeyguideIconH   = 34.0f;
+    constexpr float kKeyguideIconH   = 28.0f;
 } // namespace Layout
 
 // 游戏原生配色与预创建 D2D/DWrite 主题资源（零逐帧分配）
@@ -204,6 +206,10 @@ public:
     // Draw a vertical fade line (top color fading downward to transparent)
     void DrawVerticalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
                               float height, const D2D1_COLOR_F& topColor) const;
+    // 绘制水平点状渐隐装饰线（对齐 cdcommon.css .common-decoline-dot-circle，复用预创建画刷零分配）
+    // Draw a horizontal dotted fade rule (aligned with cdcommon.css .common-decoline-dot-circle, reuses cached brush with zero allocation)
+    void DrawHorizontalDottedRule(ID2D1RenderTarget* dc, float centerX, float y,
+                                  float width, float baseAlpha) const;
 
     // 画刷访问器
     // Brush accessors
@@ -326,6 +332,9 @@ public:
     // 底部渐隐渐变画刷兼容重载（默认 145px 高渐变带）
     // Bottom-fade gradient brush compatibility overload (defaults to 145px height band)
     ID2D1LinearGradientBrush* BottomFadeBrush(float bottomY) const noexcept;
+    // 模态弹窗宽幅横带左右渐隐画刷（按起止 X 动态更新，零逐帧 COM 分配）
+    // Modal wide-ribbon horizontal edge-fade brush (re-aligned to left/right X, zero per-frame COM allocation)
+    ID2D1LinearGradientBrush* ModalRibbonBrush(float left, float right) const noexcept;
     ID2D1LinearGradientBrush* RowDiagMaskBrush() const noexcept { return m_rowDiagMaskBrush; }
     ID2D1LinearGradientBrush* FocusInkMaskBrush() const noexcept { return m_focusInkMaskBrush; }
 
@@ -404,6 +413,7 @@ private:
     ID2D1SolidColorBrush* m_pureBlackBrush = nullptr;
 
     ID2D1LinearGradientBrush* m_bottomFadeBrush = nullptr;
+    ID2D1LinearGradientBrush* m_modalRibbonBrush = nullptr;
     ID2D1LinearGradientBrush* m_rowDiagMaskBrush = nullptr;
     ID2D1LinearGradientBrush* m_focusInkMaskBrush = nullptr;
 

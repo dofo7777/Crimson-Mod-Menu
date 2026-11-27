@@ -48,6 +48,10 @@ struct RenderContext {
     // Tab highlight pulse (default 0.20)
     float              tabLightPulse = 0.20f;
     float              keyguideHoverAlpha = 1.0f;
+    // 模态弹窗淡入进度与弹窗按钮高亮展开进度
+    // Modal appear fade progress and modal button highlight expand progress
+    float              modalAlpha = 1.0f;
+    float              modalBtnAlpha = 1.0f;
 };
 
 namespace Widgets {

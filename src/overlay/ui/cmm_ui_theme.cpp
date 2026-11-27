@@ -61,6 +61,7 @@ void UiTheme::ReleaseBrushes() {
     SafeRelease(&m_pureBlackBrush);
     SafeRelease(&m_lineBrush);
     SafeRelease(&m_bottomFadeBrush);
+    SafeRelease(&m_modalRibbonBrush);
     SafeRelease(&m_rowDiagMaskBrush);
     SafeRelease(&m_focusInkMaskBrush);
 }
@@ -218,6 +219,24 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
         }
     }
 
+    // [GameCSS] templatecommon.css:2856 .modal-message-bg 模态宽幅横带左右渐隐渐变画刷（零逐帧分配）
+    // [GameCSS] templatecommon.css:2856 .modal-message-bg modal wide-ribbon horizontal edge-fade gradient brush (zero per-frame allocation)
+    {
+        const D2D1_GRADIENT_STOP stops[4] = {
+            { 0.00f, D2D1::ColorF(0x16 / 255.0f, 0x17 / 255.0f, 0x18 / 255.0f, 0.00f) },
+            { 0.14f, D2D1::ColorF(0x18 / 255.0f, 0x19 / 255.0f, 0x1b / 255.0f, 0.93f) },
+            { 0.86f, D2D1::ColorF(0x18 / 255.0f, 0x19 / 255.0f, 0x1b / 255.0f, 0.93f) },
+            { 1.00f, D2D1::ColorF(0x16 / 255.0f, 0x17 / 255.0f, 0x18 / 255.0f, 0.00f) }
+        };
+        ID2D1GradientStopCollection* col = nullptr;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 4, &col)) && col) {
+            dc->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(1100.0f, 0.0f)),
+                col, &m_modalRibbonBrush);
+            col->Release();
+        }
+    }
+
     // 对齐 SettingsView.css .setting-slider-list-back-color-wrap：start-point: 100px (1.0) -> width: 600px (0.30)
     // Match SettingsView.css .setting-slider-list-back-color-wrap: start-point 100px (alpha 1.0) -> width 600px (alpha 0.30)
     {
@@ -273,6 +292,16 @@ ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float startY, float bottomY) 
 // Re-align the bottom fade brush's start/end points to bottomY (a 145px-tall darkening band)
 ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float bottomY) const noexcept {
     return BottomFadeBrush(bottomY - 145.0f, bottomY);
+}
+
+// 按左右 X 动态调整模态横带左右渐隐渐变画刷（零逐帧 COM 分配）
+// Dynamically re-align the modal wide-ribbon horizontal edge-fade brush to left/right X (zero per-frame COM allocation)
+ID2D1LinearGradientBrush* UiTheme::ModalRibbonBrush(float left, float right) const noexcept {
+    if (m_modalRibbonBrush) {
+        m_modalRibbonBrush->SetStartPoint(D2D1::Point2F(left, 0.0f));
+        m_modalRibbonBrush->SetEndPoint(D2D1::Point2F(right, 0.0f));
+    }
+    return m_modalRibbonBrush;
 }
 
 // 按语言解析字体并创建全部 DWrite 文本格式
@@ -502,6 +531,28 @@ void UiTheme::DrawVerticalFadeLine(ID2D1RenderTarget* dc, float x, float y, floa
             dc->FillRectangle(D2D1::RectF(sx, y0, sx + width, y1), m_lineBrush);
         }
     }
+}
+
+// 绘制水平点状渐隐装饰线（对齐 cdcommon.css:54 .common-decoline-dot-circle，直接调节白刷透明度零分配）
+// Draw a horizontal dotted fade rule (aligned with cdcommon.css:54 .common-decoline-dot-circle, modulates cached white brush opacity with zero allocation)
+void UiTheme::DrawHorizontalDottedRule(ID2D1RenderTarget* dc, float centerX, float y,
+                                       float width, float baseAlpha) const {
+    if (!dc || !m_whiteBrush || width <= 4.0f || baseAlpha <= 0.0f) return;
+    const float halfW = width * 0.5f;
+    const float fadeSpan = std::min(halfW * 0.45f, 220.0f);
+    const float sy = std::floor(y);
+    const float prevOp = m_whiteBrush->GetOpacity();
+    constexpr float kStep = 6.0f;
+    for (float dx = -halfW; dx <= halfW; dx += kStep) {
+        const float distFromEdge = halfW - std::fabs(dx);
+        const float edgeT = (fadeSpan > 1.0f) ? std::clamp(distFromEdge / fadeSpan, 0.0f, 1.0f) : 1.0f;
+        const float a = baseAlpha * edgeT;
+        if (a < 0.01f) continue;
+        m_whiteBrush->SetOpacity(a);
+        const float px = std::floor(centerX + dx);
+        dc->FillRectangle(D2D1::RectF(px, sy, px + 2.0f, sy + 2.0f), m_whiteBrush);
+    }
+    m_whiteBrush->SetOpacity(prevOp);
 }
 
 } // namespace cmm::ui

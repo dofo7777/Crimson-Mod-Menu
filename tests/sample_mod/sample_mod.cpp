@@ -1526,6 +1526,9 @@ DWORD WINAPI RegisterWorker(void*) {
             crimson::RegisterButton("sample_nav_mod", "General.ResetAll", &SampleRegisteredButtonCb);
             crimson::RegisterItemActivated("sample_nav_mod", "General.Enabled", &SampleRegisteredActivatedCb);
             crimson::RegisterOverlayLayer("sample_nav_mod", "sample_route_overlay", "Route Overlay", 10, &SampleOverlayRender, nullptr);
+            // 初始与 g_route_enabled=false 保持一致，避免空闲时常驻合成叠加层
+            // Match initial g_route_enabled=false so the overlay layer does not composite while disabled
+            crimson::SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", g_route_enabled);
             registered = true;
             break;
         }

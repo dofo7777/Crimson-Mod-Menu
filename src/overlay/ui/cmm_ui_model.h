@@ -496,6 +496,12 @@ struct UiModel {
     ULONGLONG                       tabHoverAnimStartTick = 0;
     std::size_t                     animLastHoveredKeyguide = SIZE_MAX;
     ULONGLONG                       keyguideHoverAnimTick = 0;
+    // 模态弹窗与按钮高亮动画状态（对齐 cd_seq_ui_modalmessage_appear.paseq）
+    // Modal appear and button highlight animation state (aligned with cd_seq_ui_modalmessage_appear.paseq)
+    int                             animLastModalId = 0;
+    ULONGLONG                       modalAnimStartTick = 0;
+    int                             animLastModalBtn = -1;
+    ULONGLONG                       modalBtnAnimTick = 0;
     std::string                     statusBanner;
     ULONGLONG                       statusBannerExpireTick = 0;
 

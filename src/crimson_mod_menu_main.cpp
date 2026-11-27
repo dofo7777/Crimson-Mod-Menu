@@ -936,6 +936,16 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
     // 进程附加：保存模块句柄、禁用线程库调用，并创建停止/保存事件
     // Process attach: store the module handle, disable thread-library calls, and create the stop/save events
     if (reason == DLL_PROCESS_ATTACH) {
+        // 跳过崩溃上报子进程（如 crashpad_handler.exe），仅在游戏主进程初始化
+        // Skip crash-reporting helper processes (e.g. crashpad_handler.exe); only initialize in the host game process
+        wchar_t exePath[MAX_PATH]{};
+        if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0) {
+            const wchar_t* slash = wcsrchr(exePath, L'\\');
+            const wchar_t* exeName = slash ? (slash + 1) : exePath;
+            if (_wcsicmp(exeName, L"crashpad_handler.exe") == 0) {
+                return TRUE;
+            }
+        }
         g_self_module = module;
         DisableThreadLibraryCalls(module);
         g_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);

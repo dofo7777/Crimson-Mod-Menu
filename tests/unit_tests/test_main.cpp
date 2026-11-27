@@ -721,43 +721,43 @@ int TestTextEditMultilineAndViewportScaling() {
     const auto padLR = cmm::GetSpriteInfo(cmm::SpriteId::Pad_Dpad_LeftRight);
     CMM_EXPECT(padLR.atlas == cmm::AtlasId::Keyguide00 && padLR.rect.left == 329.0f && padLR.rect.top == 493.0f);
 
-    // 1. 验证游戏原生自适应视口缩放（16:10 展开逻辑高度至 1200px 贴合真实屏幕顶底，21:9 限宽 2520px 水平居中）
-    // 1. Verify native-aligned responsive viewport scaling (16:10 expands logical height to 1200px flush with screen edges; 21:9 clamps to 2520px horizontally centered)
+    // 1. 验证游戏原生自适应视口缩放（16:10 与游戏实机一致按 1080p 屏高缩放 -> viewW=1728, viewH=1080；21:9 限宽 2520px 水平居中）
+    // 1. Verify native-aligned responsive viewport scaling (16:10 matches live game 1080p height scaling -> viewW=1728, viewH=1080; 21:9 clamps to 2520px horizontally centered)
     const auto vp1610 = cmm::ui::ComputeViewportMetrics(1920.0f, 1200.0f);
-    CMM_EXPECT(std::fabs(vp1610.scale - 1.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.viewW - 1920.0f) < 0.1f);
-    CMM_EXPECT(std::fabs(vp1610.viewH - 1200.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.scale - (1200.0f / 1080.0f)) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.viewW - 1728.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vp1610.viewH - 1080.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.originX - 0.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.originY - 0.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.ListHeight() - 920.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.KeyguideY() - 1112.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.DescLeft() - 1345.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.DecoVerX() - 1820.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.ListHeight() - 800.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.KeyguideY() - 992.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.DescLeft() - 1153.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.DecoVerX() - 1628.0f) < 0.001f);
 
     // 验证 2560x1600 (2K 16:10)
     // Verify 2560x1600 (2K 16:10)
     const auto vp2560x1600 = cmm::ui::ComputeViewportMetrics(2560.0f, 1600.0f);
-    CMM_EXPECT(std::fabs(vp2560x1600.scale - (2560.0f / 1920.0f)) < 0.001f);
-    CMM_EXPECT(std::fabs(vp2560x1600.viewW - 1920.0f) < 0.1f);
-    CMM_EXPECT(std::fabs(vp2560x1600.viewH - 1200.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vp2560x1600.scale - (1600.0f / 1080.0f)) < 0.001f);
+    CMM_EXPECT(std::fabs(vp2560x1600.viewW - 1728.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vp2560x1600.viewH - 1080.0f) < 0.1f);
     CMM_EXPECT(std::fabs(vp2560x1600.originX - 0.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp2560x1600.originY - 0.0f) < 0.1f);
 
     // 验证 1280x800 (Steam Deck 16:10)
     // Verify 1280x800 (Steam Deck 16:10)
     const auto vpSteamDeck = cmm::ui::ComputeViewportMetrics(1280.0f, 800.0f);
-    CMM_EXPECT(std::fabs(vpSteamDeck.scale - (1280.0f / 1920.0f)) < 0.001f);
-    CMM_EXPECT(std::fabs(vpSteamDeck.viewW - 1920.0f) < 0.1f);
-    CMM_EXPECT(std::fabs(vpSteamDeck.viewH - 1200.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vpSteamDeck.scale - (800.0f / 1080.0f)) < 0.001f);
+    CMM_EXPECT(std::fabs(vpSteamDeck.viewW - 1728.0f) < 0.1f);
+    CMM_EXPECT(std::fabs(vpSteamDeck.viewH - 1080.0f) < 0.1f);
     CMM_EXPECT(std::fabs(vpSteamDeck.originX - 0.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vpSteamDeck.originY - 0.0f) < 0.1f);
 
-    // 验证 16:10 下鼠标屏幕坐标与虚拟坐标双向变换（顶部与底部直接贴合屏幕边缘，originY = 0）
-    // Verify two-way mouse coordinate mapping under 16:10 (top and bottom flush with screen edges, originY = 0)
-    CMM_EXPECT(std::fabs(vp1610.ScreenToVirtualX(100.0f) - 100.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.ScreenToVirtualY(140.0f) - 140.0f) < 0.001f);
-    CMM_EXPECT(vp1610.VirtualToClientX(100.0f) == 100);
-    CMM_EXPECT(vp1610.VirtualToClientY(140.0f) == 140);
+    // 验证 16:10 下鼠标屏幕坐标与虚拟坐标双向变换（scale = 1200/1080）
+    // Verify two-way mouse coordinate mapping under 16:10 (scale = 1200/1080)
+    CMM_EXPECT(std::fabs(vp1610.ScreenToVirtualX(100.0f * vp1610.scale) - 100.0f) < 0.01f);
+    CMM_EXPECT(std::fabs(vp1610.ScreenToVirtualY(140.0f * vp1610.scale) - 140.0f) < 0.01f);
+    CMM_EXPECT(vp1610.VirtualToClientX(100.0f) == static_cast<int>(std::lround(100.0f * vp1610.scale)));
+    CMM_EXPECT(vp1610.VirtualToClientY(140.0f) == static_cast<int>(std::lround(140.0f * vp1610.scale)));
 
     // 验证 1920x1080 严格保持原有 800px 列表高度与 992px 按键提示栏坐标
     // Verify 1920x1080 strictly preserves the original 800px list height and 992px keyguide Y
