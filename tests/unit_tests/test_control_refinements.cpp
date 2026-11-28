@@ -153,6 +153,90 @@ int TestControlRefinements() {
             for (int channel = 0; channel < 4; ++channel)
                 CONTROL_CHECK(low[(y * 1200 + x) * 4 + channel] == high[(y * 1200 + x) * 4 + channel]);
     CONTROL_CHECK(low != high);
+
+    // 通过公开接口验证空位显式开启、图标移除和内容刷新，再用真实排版及绘制比较文字区域。
+    auto& registry = ModRegistry::Instance();
+    registry.Clear();
+    CrimsonModRegistration registration{};
+    registration.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    registration.struct_size = sizeof(registration);
+    registration.mod_id = "test_icon_slot";
+    registration.fallback_name = "Icon slot";
+    registration.get_tabs = [](const char*, CrimsonModTabList* out, void*) -> int {
+        static CrimsonModTabDescriptor tab{"locations", "Locations"};
+        *out = {&tab, 1};
+        return 1;
+    };
+    registration.get_tab_content = [](const char*, const char*, CrimsonModTabContent* out, void*) -> int {
+        static CrimsonModSettingItem item{};
+        item.key = "place";
+        item.title = "Abandoned Wind Whisper Cabin";
+        item.description = "Surface";
+        item.control_type = CRIMSON_CONTROL_BUTTON;
+        static CrimsonModSection section{"places", "", &item, 1};
+        *out = {&section, 1};
+        return 1;
+    };
+    CONTROL_CHECK(registry.RegisterMod(&registration));
+    struct RegistryScope { ModRegistry& registry; ~RegistryScope() { registry.UnregisterMod("test_icon_slot"); } } registryScope{registry};
+    const uint32_t base = CRIMSON_PRESENTATION_ACTION_ROW | CRIMSON_PRESENTATION_DESCRIPTION_BELOW;
+    const uint32_t reserved = base | CRIMSON_PRESENTATION_RESERVE_ICON_SPACE;
+    CONTROL_CHECK(CrimsonModMenu_SetItemPresentation("test_icon_slot", "locations", "place", reserved));
+    CONTROL_CHECK(!CrimsonModMenu_SetItemPresentation("test_icon_slot", "locations", "place", 8u));
+    registry.EnsureModTabsLoaded(0, "eng");
+    registry.EnsureTabContentLoaded(0, 0, "eng");
+    const auto publishedItem = [&] { return registry.GetModsSnapshot()[0].tabs[0].sections[0].items[0]; };
+    CONTROL_CHECK(publishedItem().presentation == reserved && !publishedItem().icon);
+    const uint8_t iconPixels[]{220, 100, 40, 255};
+    const CrimsonItemIcon icon{sizeof(CrimsonItemIcon), 1, 1, 4, iconPixels, sizeof(iconPixels)};
+    CONTROL_CHECK(CrimsonModMenu_SetItemIcon("test_icon_slot", "locations", "place", &icon));
+    const auto withIcon = publishedItem();
+    CONTROL_CHECK(withIcon.icon);
+    CONTROL_CHECK(CrimsonModMenu_SetItemIcon("test_icon_slot", "locations", "place", nullptr));
+    CONTROL_CHECK(registry.RefreshTab("test_icon_slot", "locations"));
+    registry.EnsureTabContentLoaded(0, 0, "eng");
+    CONTROL_CHECK(publishedItem().presentation == reserved && !publishedItem().icon);
+
+    model.rows.clear();
+    model.selectedRowIndex = 0;
+    model.scrollOffset = model.targetScrollOffset = 0;
+    DisplayRow iconRow;
+    iconRow.kind = RowKind::Button;
+    iconRow.item = withIcon;
+    // 长标题与长说明同时覆盖整行按钮和右侧带控件的普通行。
+    iconRow.title_utf8 = std::string(120, 'W');
+    iconRow.desc_utf8 = "Surface | " + std::string(180, 'M');
+    for (const bool actionRow : {true, false}) {
+        iconRow.item.presentation = CRIMSON_PRESENTATION_DESCRIPTION_BELOW |
+            (actionRow ? CRIMSON_PRESENTATION_ACTION_ROW : 0u);
+        model.rows = {iconRow};
+        ControlRefinementTestAccess::Layout(controller, vp);
+        const float iconHeight = model.rows[0].row_height;
+        const float titleHeight = model.rows[0].presentation_title_height;
+        CONTROL_CHECK(titleHeight > controller.GetTheme().FormatTable()->GetFontSize() * 2);
+        CONTROL_CHECK(draw(0, low));
+        model.rows[0].item.icon.reset();
+        model.rows[0].item.presentation |= CRIMSON_PRESENTATION_RESERVE_ICON_SPACE;
+        model.rows[0].height_computed = false;
+        ControlRefinementTestAccess::Layout(controller, vp);
+        const auto& blank = model.rows[0];
+        CONTROL_CHECK(blank.HasLeadingIconSlot() && !blank.HasLeadingIcon());
+        CONTROL_CHECK(blank.row_height == iconHeight && blank.presentation_title_height == titleHeight);
+        CONTROL_CHECK(draw(0, high) && low != high);
+        for (int y = static_cast<int>(blank.bounds.top); y < std::min(400, static_cast<int>(blank.bounds.bottom)); ++y)
+            for (int x = static_cast<int>(blank.bounds.left + blank.TitleTextInset()); x < static_cast<int>(blank.bounds.right); ++x)
+                for (int channel = 0; channel < 4; ++channel)
+                    CONTROL_CHECK(low[(y * 1200 + x) * 4 + channel] == high[(y * 1200 + x) * 4 + channel]);
+        model.rows[0].item.presentation &= ~CRIMSON_PRESENTATION_RESERVE_ICON_SPACE;
+        model.rows[0].height_computed = false;
+        ControlRefinementTestAccess::Layout(controller, vp);
+        CONTROL_CHECK(!model.rows[0].HasLeadingIconSlot());
+        CONTROL_CHECK(model.rows[0].TitleTextInset() == RowIconLayout::kInset);
+        CONTROL_CHECK(draw(0, low) && low != high);
+    }
+    CONTROL_CHECK(CrimsonModMenu_SetItemPresentation("test_icon_slot", "locations", "place", base));
+    CONTROL_CHECK(publishedItem().presentation == base);
+    std::printf("[PASS] ExplicitIconSlotLayoutAndRendering\n");
     input.Reset();
     std::printf("[PASS] TestControlRefinements\n");
     return 0;

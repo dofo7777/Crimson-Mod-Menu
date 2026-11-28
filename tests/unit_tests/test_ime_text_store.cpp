@@ -276,6 +276,17 @@ int TestVirtualInputQueue() {
         std::printf("[IME] preedit=%s candidates=%zu committed_events=%zu\n", events.imeComposition.c_str(), events.imeCandidates.candidates.size(), events.keyEvents.size());
         IME_EXPECT(events.imeActive && events.imeComposition == "ni'hao" && !events.imeCandidates.candidates.empty() && events.keyEvents.empty());
         IME_EXPECT(input.GetActiveDevice() == cmm::InputDevice::Gamepad);
+        // 支持预读的实机输入法应允许越过原生短页继续浏览，且浏览本身不能提交文字。
+        // A live IME supporting prefetch must browse beyond its short native page without committing text.
+        if (events.imeCandidates.expanded && events.imeCandidates.candidates.size() > 20) {
+            const auto expected = events.imeCandidates.candidates[20];
+            const auto next = events.imeCandidates.pageStart + 20;
+            input.BrowseImeCandidate(next, false); pump();
+            events = input.ConsumeTextEditEvents();
+            IME_EXPECT(events.imeActive && events.keyEvents.empty() && events.imeCandidates.pageStart == next);
+            IME_EXPECT(events.imeCandidates.candidates.front() == expected);
+            std::printf("[IME] continuation_start=%u candidates=%zu\n", next, events.imeCandidates.candidates.size());
+        }
         const auto chosen = events.imeCandidates.candidates.front();
         input.SelectImeCandidate(events.imeCandidates.pageStart); pump();
         const auto commitDeadline = GetTickCount64() + 1000;

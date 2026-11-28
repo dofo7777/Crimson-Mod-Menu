@@ -982,7 +982,9 @@ bool ModRegistry::InvokeTabAction(const std::string& mod_id, const std::string& 
 }
 
 bool ModRegistry::SetItemPresentation(const std::string& mod_id, const std::string& tab, const std::string& key, std::uint32_t flags) {
-    if (!SafeModId(mod_id) || !SafeIniName(tab) || !SafeIniName(key) || (flags & ~3u)) return false;
+    constexpr std::uint32_t supported = CRIMSON_PRESENTATION_ACTION_ROW |
+        CRIMSON_PRESENTATION_DESCRIPTION_BELOW | CRIMSON_PRESENTATION_RESERVE_ICON_SPACE;
+    if (!SafeModId(mod_id) || !SafeIniName(tab) || !SafeIniName(key) || (flags & ~supported)) return false;
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
         const auto id = tab + "\n" + key;

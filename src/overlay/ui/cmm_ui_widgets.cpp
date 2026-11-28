@@ -706,7 +706,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     const bool hasIcon = row.HasLeadingIcon();
     if (hasIcon) DrawLeadingIcon(ctx, row.bounds, row.item.control_type == CRIMSON_CONTROL_FONT ? SpriteId::Function_Font : SpriteId::None,
         AcquireRowIconBitmap(ctx, row), row.item.icon.get());
-    const D2D1_RECT_F titleRect = D2D1::RectF(row.bounds.left + (hasIcon ? RowIconLayout::kTextInset : RowIconLayout::kInset), row.bounds.top + (below ? 10.0f : 0.0f),
+    const D2D1_RECT_F titleRect = D2D1::RectF(row.bounds.left + row.TitleTextInset(), row.bounds.top + (below ? 10.0f : 0.0f),
         titleRight, below ? row.bounds.top + 10.0f + row.presentation_title_height : row.bounds.bottom);
     // [GameCSS] cdcommon_font.css:26 .font-text-minor-white：进度条与状态标题使用正常白色，只读属性仍由输入逻辑处理。
     // [GameCSS] cdcommon_font.css:26 .font-text-minor-white: progress and status titles retain normal white; input handling still enforces read-only state.

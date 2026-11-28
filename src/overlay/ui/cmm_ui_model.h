@@ -178,12 +178,21 @@ struct DisplayRow {
     int            order_index = 0;
     int            order_total = 0;
 
-    // [GameCSS] settingsview.css:64、keyguide.css:96：普通行共用图标留白；字体行使用用户要求的默认字体图标。
-    // [GameCSS] settingsview.css:64, keyguide.css:96: ordinary rows share icon spacing; font rows use the requested default font icon.
-    bool HasLeadingIcon() const noexcept {
-        return (item.icon || item.control_type == CRIMSON_CONTROL_FONT) && kind != RowKind::Section && kind != RowKind::LongText &&
+    // [GameCSS] settingsview.css:64、keyguide.css:96：图标宽度与间距共用；无图标时仅显式开启的普通行保留空位。
+    bool HasLeadingIconSlot() const noexcept {
+        return (item.icon || item.control_type == CRIMSON_CONTROL_FONT ||
+            (item.presentation & CRIMSON_PRESENTATION_RESERVE_ICON_SPACE)) && kind != RowKind::Section && kind != RowKind::LongText &&
             kind != RowKind::CustomRow && kind != RowKind::Table && kind != RowKind::ColorChannel &&
             kind != RowKind::ColorHex && kind != RowKind::MultiSelectOption && kind != RowKind::ReorderItem;
+    }
+
+    bool HasLeadingIcon() const noexcept {
+        return HasLeadingIconSlot() && (item.icon || item.control_type == CRIMSON_CONTROL_FONT);
+    }
+
+    // 测量和绘制共用文字起点，避免空图标行的换行宽度与实际显示不一致。
+    float TitleTextInset() const noexcept {
+        return HasLeadingIconSlot() ? RowIconLayout::kTextInset : RowIconLayout::kInset;
     }
 
     // [GameHTML] settingsview.html:261 的列表焦点跳过普通分组；纯展示自绘行按模组声明同样跳过。

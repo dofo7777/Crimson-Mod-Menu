@@ -16,7 +16,9 @@ typedef struct CrimsonTabAction {
 enum CrimsonItemPresentation {
     CRIMSON_PRESENTATION_DEFAULT = 0,
     CRIMSON_PRESENTATION_ACTION_ROW = 1,
-    CRIMSON_PRESENTATION_DESCRIPTION_BELOW = 2
+    CRIMSON_PRESENTATION_DESCRIPTION_BELOW = 2,
+    // 显式为普通行保留图标位；无图标时留空，标题与下方说明仍按同一列排版。
+    CRIMSON_PRESENTATION_RESERVE_ICON_SPACE = 4
 };
 
 typedef int (*CrimsonModMenuSetTabActionsFn)(const char*, const char*, const CrimsonTabAction*, uint32_t);

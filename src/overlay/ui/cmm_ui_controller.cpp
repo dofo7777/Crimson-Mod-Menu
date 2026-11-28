@@ -2424,14 +2424,13 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                 }
             }
         }
-        if ((row.item.presentation || row.HasLeadingIcon()) && !row.height_computed) {
+        if ((row.item.presentation || row.HasLeadingIconSlot()) && !row.height_computed) {
             // [GameCSS] settingsview.css:60,64：保持53px最小高度与25px留白，说明采用实际字体度量自适应换行。
             // [GameCSS] settingsview.css:60,64: keep the 53px minimum and 25px inset, measuring wrapped descriptions with the actual font.
             const bool whole = row.kind == RowKind::Button && (row.item.presentation & CRIMSON_PRESENTATION_ACTION_ROW);
-            // [GameCSS] settingsview.css:64 与 keyguide.css:96：文件行与模组行都为图标及图文间隔预留相同宽度。
-            // [GameCSS] settingsview.css:64 and keyguide.css:96: file and mod rows reserve the same icon width and text gap.
-            const float width = Layout::kListWidth - (whole ? 40.0f : Layout::kControlColW + 41.0f) -
-                (row.HasLeadingIcon() ? RowIconLayout::kSize + RowIconLayout::kGap : 0.0f);
+            // [GameCSS] settingsview.css:64 与 keyguide.css:96：真实图标与显式空位共用文字缩进，并与绘制宽度一致。
+            const float width = Layout::kListWidth - (whole ? 15.0f : Layout::kControlColW + 16.0f) -
+                row.TitleTextInset();
             const auto measure = [&](const std::string& text, IDWriteTextFormat* format) {
                 const auto wide = Utf8ToWide(text);
                 float result = 0;
