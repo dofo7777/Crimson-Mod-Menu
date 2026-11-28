@@ -65,12 +65,14 @@ void UiController::NotifyOpened() {
     m_model.multilineModal.active = false;
 }
 
-// 菜单关闭时调用：记录关闭淡出动画起始节拍
-// Called when the menu begins closing: record the close fade-out animation start tick
+// 菜单关闭时调用：记录关闭淡出动画起始节拍（若已在淡出中则保持当前进度，避免重复触发导致闪烁）
+// Called when the menu begins closing: record the close fade-out start tick (idempotent if already closing so progress never resets)
 void UiController::NotifyClosing() {
-    m_model.isClosing = true;
-    m_model.closeAnimStartTick = GetTickCount64();
-    m_model.fadeLastTick = 0;
+    if (!m_model.isClosing) {
+        m_model.isClosing = true;
+        m_model.closeAnimStartTick = GetTickCount64();
+        m_model.fadeLastTick = m_model.closeAnimStartTick;
+    }
     m_model.isDraggingSlider = false;
     m_model.draggedRowIndex = SIZE_MAX;
     m_model.isDraggingScrollbar = false;
@@ -1757,24 +1759,22 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     m_model.nextTabGuideBounds = {0, 0, 0, 0};
 
     const bool showTabNavGuides = (dev == InputDevice::Gamepad) && m_model.inDetail && m_model.tabs.size() > 1u;
-    // 键鼠模式首枚页签与左侧设置列表左缘对齐（对齐实机截图 Video 对齐 Screen Mode）；手柄模式为 LT 留出 35px 间距
-    // Align first tab with the left edge of the settings list in KB/M mode (matches live screenshot); leave LT spacing in gamepad mode
-    float tabX = Layout::kListLeft - 10.0f;
+    // [GameCSS] tabbar.css:44,47 .sub-item-list-wrap left:50px + #TabbarItemListWrap left:15px + margin-left:20px = 85px，与实机页签左缘像素一致
+    // [GameCSS] tabbar.css:44,47 .sub-item-list-wrap left:50px + #TabbarItemListWrap left:15px + margin-left:20px = 85px, matching live tab left alignment
+    float tabX = 85.0f;
     if (showTabNavGuides) {
         const float guideY = Layout::kTabbarTop + (Layout::kTabbarHeight - Layout::kTabKeyguideSize) * 0.5f;
         m_model.prevTabGuideBounds = D2D1::RectF(Layout::kTabbarLeft, guideY,
                                                  Layout::kTabbarLeft + Layout::kTabKeyguideSize, guideY + Layout::kTabKeyguideSize);
-        // [GameCSS] tabbar.css:47 #TabbarItemListWrap left:15px + margin-left:20px 页签列表右移 35px
-        // [GameCSS] tabbar.css:47 #TabbarItemListWrap left:15px + margin-left:20px tab list shifted right by 35px
-        tabX = Layout::kTabbarLeft + Layout::kTabKeyguideSize + 35.0f;
+        tabX = Layout::kTabbarLeft + Layout::kTabKeyguideSize + 20.0f;
     }
 
     for (auto& tab : m_model.tabs) {
         const std::wstring wt = Utf8ToWide(tab.display_title);
         const float measured = m_theme.MeasureTextWidth(wt, m_theme.FormatTab(), Layout::kTabMaxWidth);
-        // 页签宽度 = 文本测量宽度 + 44px 内边距，并夹取到最小/最大页签宽度
-        // Tab width = measured text width + 44px padding, clamped to the min/max tab width
-        const float tw = std::clamp(measured + 44.0f, Layout::kTabMinWidth, Layout::kTabMaxWidth);
+        // [GameCSS] tabbar.css:76 .sub-tabbar-header-text width:160px；等宽 160px 分栏，超长本地化文本才适度撑宽
+        // [GameCSS] tabbar.css:76 .sub-tabbar-header-text width:160px; uniform 160px tab cells matching live game spacing, expanding only for long translations
+        const float tw = std::clamp(std::max(160.0f, measured + 28.0f), 160.0f, Layout::kTabMaxWidth);
         if (tabX + tw > vp.viewW - 180.0f) {
             // 超出右侧 180px 边界的页签直接隐藏（包围盒置空）
             // Tabs overflowing the right 180px margin are hidden (bounds zeroed)
@@ -1782,7 +1782,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             continue;
         }
         tab.bounds = D2D1::RectF(tabX, Layout::kTabbarTop, tabX + tw, Layout::kTabbarTop + Layout::kTabbarHeight);
-        tabX += tw + 6.0f;
+        tabX += tw + 2.0f;
     }
 
     if (showTabNavGuides) {
@@ -3148,13 +3148,13 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
             virtualMouse.leftClicked = false;
             virtualMouse.rightClicked = false;
         }
-        // ProcessInputs 返回 false 表示请求关闭菜单：仅在自动保存开启时静默保存全部模组，避免覆盖弹窗中的“不保存”选择
-        // A false return from ProcessInputs requests closing the menu: only auto-save all mods when auto-save is enabled so a modal Discard is never overwritten
+        // ProcessInputs 返回 false 表示请求关闭菜单：立即进入关闭淡出并继续绘制本帧，彻底消除 Clear 后跳帧导致的关闭闪烁
+        // A false return from ProcessInputs requests closing: switch to close fade-out and keep drawing this frame so Clear() never flashes a blank frame
         if (!ProcessInputs(vp, actions, virtualMouse, currentLanguage)) {
             if (HostConfigStore::Instance().GetSnapshot().auto_save) {
                 SaveAllModsSilent();
             }
-            return false;
+            NotifyClosing();
         }
 
         // 输入可能改变了模型（选中行、页签等），重新构建并再次计算布局

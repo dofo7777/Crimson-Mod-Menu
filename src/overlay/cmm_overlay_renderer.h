@@ -52,6 +52,9 @@ public:
     // 菜单关闭通知（用于播放关闭淡出动画）
     // Menu-closing notification (used to trigger the close fade-out animation)
     void NotifyClosing() { m_controller.NotifyClosing(); }
+    // 查询是否正在播放关闭淡出动画
+    // Query whether the close fade-out animation is active
+    bool IsClosing() const noexcept { return m_controller.IsClosing(); }
 
     // 获取 DWrite 工厂实例
     // Get DWrite factory instance

@@ -268,11 +268,11 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg + live screenshot pixel match:
     // Smooth warm-gold wash fading from RGB(115,103,83) on the left to RGB(65,59,50) on the right
     {
-        // 暖金聚焦遮罩断点：0.60 -> 0.22（对齐实机聚焦行内部暖金底色 RGB(89,82,66)）
-        // Warm-gold focus mask stops: alpha 0.60 -> 0.22 (matches live game focused-row wash RGB(89,82,66))
+        // 暖金聚焦遮罩断点：0.34 -> 0.08（实机截图左缘 RGB(117,106,84) -> 中部 RGB(89,82,66) -> 右缘 RGB(64,60,51)）
+        // Warm-gold focus mask stops: alpha 0.34 -> 0.08 (matches live left RGB(117,106,84) -> mid RGB(89,82,66) -> right RGB(64,60,51))
         D2D1_GRADIENT_STOP stops[2] = {
-            { 0.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.60f) },
-            { 1.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.22f) }
+            { 0.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.34f) },
+            { 1.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.08f) }
         };
         ID2D1GradientStopCollection* col = nullptr;
         if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &col)) && col) {
@@ -340,20 +340,18 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
     const DWRITE_FONT_WEIGHT titleW = useCol ? DWRITE_FONT_WEIGHT_NORMAL : DWRITE_FONT_WEIGHT_BOLD;
     const DWRITE_FONT_WEIGHT semiW  = useCol ? DWRITE_FONT_WEIGHT_NORMAL : DWRITE_FONT_WEIGHT_SEMI_BOLD;
 
-    // 严格对齐 CdCommon_Font.css 字号体系：24 / 21 / 19 / 18 / 17 / 15
-    // Strictly follow the CdCommon_Font.css size scale: 24 / 21 / 19 / 18 / 17 / 15
-    // Tabbar.thtml #QuickSlotHeaderText 使用 font-text-sub-white (18px)
-    // Tabbar.thtml #QuickSlotHeaderText uses font-text-sub-white (18px)
-    dwriteFactory->CreateTextFormat(fontName, useCol, semiW,  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatTab);
+    // 对齐实机截图光栅化字高（DirectWrite EM 框相对游戏 FreeType 略偏矮约 5-8%，微调补偿以对齐视觉字号）
+    // Match live game rasterized glyph height (DirectWrite EM box renders ~5-8% shorter than game FreeType at nominal CSS px)
+    dwriteFactory->CreateTextFormat(fontName, useCol, semiW,  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatTab);
     dwriteFactory->CreateTextFormat(fontName, useCol, titleW, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 24.0f, L"", &m_formatSection);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatItem);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatValue);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatValueLeft);
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.5f, L"", &m_formatItem);
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.5f, L"", &m_formatValue);
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.5f, L"", &m_formatValueLeft);
     dwriteFactory->CreateTextFormat(fontName, useCol, titleW, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 24.0f, L"", &m_formatDescTitle);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"", &m_formatDescBody);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatSmall);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatVersion);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatKeyguide); // keyguide.thtml:65 font-text-sub-white (18px) 快捷键栏字号
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatDescBody);
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.5f, L"", &m_formatSmall);
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.5f, L"", &m_formatVersion);
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.5f, L"", &m_formatKeyguide); // keyguide.thtml:65 font-text-sub-white 快捷键栏字号
     // keyguide.thtml:65 font-text-sub-white (18px) keyguide bar font size
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatEdit);
     // [GameCSS] cdcommon_font.css:34 .font-text-caption-white (17px #f6f0f0)，多行文本与详情正文采用统一的 17px 字号与 26px 行距规范

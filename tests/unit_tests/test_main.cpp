@@ -731,7 +731,7 @@ int TestTextEditMultilineAndViewportScaling() {
     CMM_EXPECT(std::fabs(vp1610.originX - 0.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.originY - 0.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.ListHeight() - 800.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1610.KeyguideY() - 992.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1610.KeyguideY() - 1008.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.DescLeft() - 1153.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1610.DecoVerX() - 1628.0f) < 0.001f);
 
@@ -760,13 +760,13 @@ int TestTextEditMultilineAndViewportScaling() {
     CMM_EXPECT(vp1610.VirtualToClientX(100.0f) == static_cast<int>(std::lround(100.0f * vp1610.scale)));
     CMM_EXPECT(vp1610.VirtualToClientY(140.0f) == static_cast<int>(std::lround(140.0f * vp1610.scale)));
 
-    // 验证 1920x1080 严格保持原有 800px 列表高度与 992px 按键提示栏坐标
-    // Verify 1920x1080 strictly preserves the original 800px list height and 992px keyguide Y
+    // 验证 1920x1080 严格保持原有 800px 列表高度与 1008px 按键提示栏坐标（对齐实机 y=603..618@640p）
+    // Verify 1920x1080 strictly preserves the 800px list height and 1008px keyguide Y (aligned with live y=603..618@640p)
     const auto vp1080 = cmm::ui::ComputeViewportMetrics(1920.0f, 1080.0f);
     CMM_EXPECT(std::fabs(vp1080.ListHeight() - 800.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1080.DecoVerH() - 780.0f) < 0.001f);
     CMM_EXPECT(std::fabs(vp1080.DecoHorY() - 950.0f) < 0.001f);
-    CMM_EXPECT(std::fabs(vp1080.KeyguideY() - 992.0f) < 0.001f);
+    CMM_EXPECT(std::fabs(vp1080.KeyguideY() - 1008.0f) < 0.001f);
 
     const auto vp219 = cmm::ui::ComputeViewportMetrics(3440.0f, 1440.0f);
     CMM_EXPECT(std::fabs(vp219.scale - (1440.0f / 1080.0f)) < 0.001f);

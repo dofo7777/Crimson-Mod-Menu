@@ -40,6 +40,9 @@ public:
     // 菜单关闭通知（记录关闭淡出动画起始节拍）
     // Menu-closing notification (records the close fade-out animation start tick)
     void NotifyClosing();
+    // 查询是否正在播放关闭淡出动画
+    // Query whether the close fade-out animation is active
+    bool IsClosing() const noexcept { return m_model.isClosing; }
     // 从详情页返回模组列表（若有未保存修改则触发保存提示弹窗）
     // Return from the detail page to the mod list (triggers save prompt if unsaved changes exist)
     void ReturnToModList();

@@ -1164,7 +1164,7 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
     // Top-right version label (#VersionWrap: top:50px, right:100px, #acacac, 15px)
     const std::wstring ver = L"Crimson Mod Menu v" + Utf8ToWide(CRIMSON_MOD_MENU_VERSION_STRING);
     ctx.theme->DrawTextShadowed(ctx.dc, ver, ctx.theme->FormatVersion(),
-                                D2D1::RectF(vp.viewW - 560.0f, 44.0f, vp.viewW - 100.0f, 68.0f),
+                                D2D1::RectF(vp.viewW - 560.0f, 48.0f, vp.viewW - 100.0f, 72.0f),
                                 ctx.theme->TextDim());
 
     // [GameHTML] settingsview.html:149,163 #SettingsView_SettingDecoLineVer (1px×780px) 与 #TitleLineHor02 (说明区顶部渐隐横线)
@@ -2034,7 +2034,7 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     // 1. Matching deco lines and top-right version label from the main settings view
     const std::wstring ver = L"Crimson Mod Menu v" + Utf8ToWide(CRIMSON_MOD_MENU_VERSION_STRING);
     ctx.theme->DrawTextShadowed(ctx.dc, ver, ctx.theme->FormatVersion(),
-                                D2D1::RectF(vp.viewW - 560.0f, 44.0f, vp.viewW - 100.0f, 68.0f),
+                                D2D1::RectF(vp.viewW - 560.0f, 48.0f, vp.viewW - 100.0f, 72.0f),
                                 ctx.theme->TextDim());
     ctx.theme->DrawVerticalFadeLine(ctx.dc, vp.DecoVerX(), Layout::kDecoVerTop, 1.0f,
                                     vp.DecoVerH(), D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.08f));

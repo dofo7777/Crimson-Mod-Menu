@@ -49,7 +49,7 @@ struct ViewportMetrics {
     float DecoVerH() const noexcept      { return std::max(200.0f, ListHeight() - 20.0f); }
     float DecoHorY() const noexcept      { return std::floor(ListBottom() + 10.0f); }
     float DecoHorRight() const noexcept  { return std::floor(viewW - 110.0f); }
-    float KeyguideY() const noexcept     { return std::floor(viewH - 48.0f - 40.0f); }
+    float KeyguideY() const noexcept     { return std::floor(viewH - 32.0f - 40.0f); } // 实机 640p 测量 y=603..618 -> 1080p y=1008..1048
     float KeyguideRight() const noexcept { return std::floor(viewW - 87.0f); }
     float BottomFadeTop() const noexcept { return std::floor(viewH - 260.0f); }
 
@@ -122,15 +122,15 @@ namespace Layout {
     constexpr float kDesignW         = 1920.0f;
     constexpr float kDesignH         = 1080.0f;
 
-    // 顶部二级页签栏（Tabbar.SubDepthMenuList: top:78px, left:50px）
-    // Top secondary tab bar (Tabbar.SubDepthMenuList: top:78px, left:50px)
+    // 顶部二级页签栏（Tabbar.SubDepthMenuList: 实机 y=58..75@640p -> 86..126@1080p）
+    // Top secondary tab bar (Tabbar.SubDepthMenuList: live y=58..75@640p -> 86..126@1080p)
     constexpr float kTabbarLeft      = 50.0f;
-    constexpr float kTabbarTop       = 78.0f;
+    constexpr float kTabbarTop       = 86.0f;
     constexpr float kTabbarHeight    = 40.0f;
     constexpr float kTabKeyguideSize = 34.0f;
-    constexpr float kTabMinWidth     = 112.0f;
-    constexpr float kTabMaxWidth     = 200.0f;
-    constexpr float kTabLineY        = 126.0f;
+    constexpr float kTabMinWidth     = 160.0f;
+    constexpr float kTabMaxWidth     = 220.0f;
+    constexpr float kTabLineY        = 132.0f;
 
     // 左侧设置列表（.setting-container left:100px width:1000px）
     // Left settings list (.setting-container left:100px width:1000px)
@@ -151,9 +151,9 @@ namespace Layout {
     constexpr float kGaugeHeight     = 5.0f;   // gauge.css: .common-gauge-bar-wrap height: 5px
                                                // gauge bar height 5px (gauge.css .common-gauge-bar-wrap)
 
-    // 右侧说明区（.setting-desc-wrap width:455px）
-    // Right description panel (.setting-desc-wrap width:455px)
-    constexpr float kDescTop         = 140.0f;
+    // 右侧说明区（.setting-desc-wrap width:455px；实机首行对齐第一行设置项中部 y~156）
+    // Right description panel (.setting-desc-wrap width:455px; live top line sits at y~156 aligned with row 0)
+    constexpr float kDescTop         = 156.0f;
     constexpr float kDescWidth       = 455.0f;
     constexpr float kDecoVerTop      = 127.0f;
     constexpr float kDecoHorWidth    = 500.0f;

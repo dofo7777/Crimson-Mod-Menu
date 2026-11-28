@@ -174,9 +174,9 @@ bool Overlay::Start(HMODULE selfModule) {
         // If the menu is open or fading out, render the Mod Menu UI on the topmost layer
         if (IsOpen() || IsClosing()) {
             const bool keep = OverlayRenderer::Instance().RenderFrame(dc, width, height, lang);
-            if (!keep && IsOpen()) {
+            if (IsOpen() && (!keep || OverlayRenderer::Instance().IsClosing())) {
                 Close();
-                return true;
+                return keep;
             }
             return keep;
         }
