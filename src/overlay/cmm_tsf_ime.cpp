@@ -1,6 +1,9 @@
 // cmm_tsf_ime.cpp — TSF UI-Less 输入法候选词采集实现（支持微软拼音、搜狗、微信/QQ、Rime/小狼毫，失败时安全放行系统候选窗）
 // cmm_tsf_ime.cpp — TSF UI-Less IME candidate collector implementation (supports Microsoft Pinyin, Sogou, WeChat/QQ, Rime/Weasel with fail-open native fallback)
 #include "cmm_tsf_ime.h"
+// 在此翻译单元实例化 SDK 的文本属性 GUID，其他文件只引用声明。
+// Instantiate SDK text-attribute GUIDs in this translation unit; other files only use declarations.
+#include <initguid.h>
 #include "cmm_ime_text_store.h"
 #include "../core/cmm_log.h"
 
@@ -543,8 +546,8 @@ bool TsfImeManager::ActivateInputMethodOnWindowThread(std::uint32_t id) {
         manager->Release(); profiles->Release(); return false;
     }
     const bool processor = profile.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR;
-    const HRESULT result = manager->ActivateProfile(profile.dwProfileType, profile.langid, processor ? profile.clsid : CLSID_NULL,
-        processor ? profile.guidProfile : GUID_NULL, processor ? nullptr : profile.hkl, 0);
+    const HRESULT result = manager->ActivateProfile(profile.dwProfileType, profile.langid, processor ? profile.clsid : CLSID{},
+        processor ? profile.guidProfile : GUID{}, processor ? nullptr : profile.hkl, 0);
     if (result != S_OK && previousLanguage != profile.langid) profiles->ChangeCurrentLanguage(previousLanguage);
     manager->Release(); profiles->Release();
     RefreshInputMethodsOnWindowThread();

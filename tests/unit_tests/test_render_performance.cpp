@@ -42,7 +42,7 @@ int TestScrollingTextRendering() {
     for (const float scale : {1.0f, 1200.0f / 1080.0f, 1.5f}) {
         double milliseconds = 0;
         std::uint64_t pixelHash = 1469598103934665603ull;
-        const int frames = benchmark ? 120 : 12;
+        const int frames = benchmark ? 120 : 24;
         for (int frame = 0; frame < frames; ++frame) {
             const auto start = std::chrono::steady_clock::now();
             target->BeginDraw();

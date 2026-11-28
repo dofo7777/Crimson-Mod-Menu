@@ -1921,6 +1921,7 @@ int TestNewControlsAndFileBrowser() {
         std::string filePath;
         std::string initialDirectory;
         int fileChanges = 0;
+        CrimsonFileDialogMode fileMode = CRIMSON_FILE_SAVE;
     };
     static AdvState s_st;
     s_st = {};
@@ -2016,7 +2017,7 @@ int TestNewControlsAndFileBrowser() {
         items[6].control_type = CRIMSON_CONTROL_FILE_PATH;
         items[6].default_value = crimson::Value("");
         items[6].current_value = crimson::Value(s_st.filePath.c_str());
-        items[6].constraints.file_dialog_mode = CRIMSON_FILE_SAVE;
+        items[6].constraints.file_dialog_mode = s_st.fileMode;
         items[6].constraints.confirm_overwrite = 1;
         items[6].constraints.initial_directory = s_st.initialDirectory.c_str();
 
@@ -2207,14 +2208,44 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(fileIndex<model.fileBrowser.entries.size());
     CMM_EXPECT(click(model.fileBrowser.entries[fileIndex].bounds));
     CMM_EXPECT(click(model.fileBrowser.entries[fileIndex].bounds));
+    {
+        const auto vp=cmm::ui::ComputeViewportMetrics(1920,1200);
+        const auto entry=model.fileBrowser.entries[fileIndex].bounds;
+        const auto point=MAKELPARAM(vp.VirtualToClientX((entry.left+entry.right)*.5f),vp.VirtualToClientY((entry.top+entry.bottom)*.5f));
+        input.HandleWin32Message(nullptr,WM_LBUTTONDBLCLK,MK_LBUTTON,point);
+        CMM_EXPECT(renderOnce());
+        input.HandleWin32Message(nullptr,WM_LBUTTONUP,0,point);
+        CMM_EXPECT(renderOnce());
+    }
     CMM_EXPECT(model.fileBrowser.active && !model.confirmModal.active && s_st.fileChanges==0);
+    CMM_EXPECT(!model.fileBrowser.confirmation.hold.running);
+    // 首次点击就建立拖选锚点，无需先按编辑键或再点第二次。
+    // The first click establishes a selection anchor without an edit shortcut or a second click.
+    {
+        const auto vp=cmm::ui::ComputeViewportMetrics(1920,1200);
+        const auto rect=model.fileBrowser.fileNameTextBounds;
+        const auto point=[&](float x){return MAKELPARAM(vp.VirtualToClientX(x),vp.VirtualToClientY((rect.top+rect.bottom)*.5f));};
+        input.HandleWin32Message(nullptr,WM_LBUTTONDOWN,MK_LBUTTON,point(rect.left+2));
+        CMM_EXPECT(renderOnce() && model.fileBrowser.editingFileName && model.isDraggingTextSel);
+        input.HandleWin32Message(nullptr,WM_MOUSEMOVE,MK_LBUTTON,point(rect.right-2));
+        CMM_EXPECT(renderOnce() && model.Editor().HasSelection());
+        input.HandleWin32Message(nullptr,WM_LBUTTONUP,0,point(rect.right-2));
+        CMM_EXPECT(renderOnce());
+        CMM_EXPECT(press(VK_ESCAPE) && !model.fileBrowser.editingFileName);
+    }
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_SPACE,0);
+    CMM_EXPECT(press(VK_SPACE) && model.fileBrowser.confirmation.hold.running);
+    CMM_EXPECT(press(VK_UP) && !model.fileBrowser.confirmation.hold.running);
+    ctrl.TestModel().fileBrowser.confirmation.hold.started=GetTickCount64()-cmm::ui::kSaveHoldMs;
+    CMM_EXPECT(renderOnce() && model.fileBrowser.active && !model.confirmModal.active);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_SPACE,0);
     ctrl.TestModel().fileBrowser.fileNameBuffer.clear();
     CMM_EXPECT(press('R'));
     CMM_EXPECT(input.IsTextEditing());
     for (wchar_t ch : std::wstring(L"已有文件.txt")) input.HandleWin32Message(nullptr, WM_CHAR, ch, 0);
     CMM_EXPECT(renderOnce());
-    // 文件名复用共用编辑器：Shift 选区、Ctrl+A 和鼠标首次聚焦拖选。
-    // Filename uses the shared editor: Shift selection, Ctrl+A and dragging on initial focus.
+    // 文件名复用共用编辑器：Shift 选区、Ctrl+A 和鼠标拖选。
+    // Filename uses the shared editor: Shift selection, Ctrl+A and mouse dragging.
     input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_SHIFT,0);
     input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_LEFT,0);
     input.HandleWin32Message(nullptr,WM_KEYUP,VK_SHIFT,0);
@@ -2223,6 +2254,13 @@ int TestNewControlsAndFileBrowser() {
     input.HandleWin32Message(nullptr,WM_KEYDOWN,'A',0);
     input.HandleWin32Message(nullptr,WM_KEYUP,VK_CONTROL,0);
     CMM_EXPECT(renderOnce() && model.Editor().SelectedText()==model.Editor().text);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_END,0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_LSHIFT,0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_RSHIFT,0);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_LSHIFT,0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_LEFT,0);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_RSHIFT,0);
+    CMM_EXPECT(renderOnce() && model.Editor().HasSelection());
     input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_END,0);
     CMM_EXPECT(renderOnce());
     const auto textRect=model.fileBrowser.fileNameTextBounds;
@@ -2301,6 +2339,34 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(s_st.fileChanges == 2 && model.fileBrowser.active);
     CMM_EXPECT(press(VK_ESCAPE));
 
+    // 打开文件与选择文件夹也必须独立长按确认，双击不能写入路径。
+    // Opening a file and selecting a folder also require a separate hold; double-clicks cannot write paths.
+    for (const auto mode : {CRIMSON_FILE_OPEN,CRIMSON_FILE_SELECT_FOLDER}) {
+        s_st.fileMode=mode;s_st.filePath.clear();
+        CMM_EXPECT(registry.RefreshTab(reg.mod_id,"tab_adv"));
+        CMM_EXPECT(renderOnce() && press('F') && model.fileBrowser.active);
+        const int changes=s_st.fileChanges;
+        if (mode==CRIMSON_FILE_OPEN) {
+            const auto found=std::find_if(model.fileBrowser.entries.begin(),model.fileBrowser.entries.end(),[](const auto& entry){return !entry.is_dir;});
+            CMM_EXPECT(found!=model.fileBrowser.entries.end());
+            CMM_EXPECT(click(found->bounds));
+            const auto bounds=model.fileBrowser.entries[model.fileBrowser.selectedEntry].bounds;
+            const auto vp=cmm::ui::ComputeViewportMetrics(1920,1200);
+            const auto point=MAKELPARAM(vp.VirtualToClientX((bounds.left+bounds.right)*.5f),vp.VirtualToClientY((bounds.top+bounds.bottom)*.5f));
+            input.HandleWin32Message(nullptr,WM_LBUTTONDBLCLK,MK_LBUTTON,point);
+            input.HandleWin32Message(nullptr,WM_LBUTTONUP,0,point);
+            CMM_EXPECT(renderOnce() && model.fileBrowser.active && s_st.fileChanges==changes);
+        } else {
+            CMM_EXPECT(click(model.fileBrowser.entries[0].bounds));
+            CMM_EXPECT(std::filesystem::path(cmm::ui::Utf8ToWide(model.fileBrowser.currentDir))==fixture.directory/L"folder");
+            CMM_EXPECT(model.fileBrowser.active && s_st.fileChanges==changes);
+        }
+        CMM_EXPECT(holdFileKey(VK_SPACE));
+        CMM_EXPECT(!model.fileBrowser.active && s_st.fileChanges==changes+1);
+        CMM_EXPECT(std::filesystem::equivalent(std::filesystem::path(cmm::ui::Utf8ToWide(s_st.filePath)),
+            mode==CRIMSON_FILE_OPEN ? existingFile : fixture.directory/L"folder"));
+    }
+
     // 5. 下移至默认折叠分组，按 F 展开，下移到多行文本行并激活打开多行弹窗
     // 5. Move to default-collapsed section, press F to expand, move to multiline text and activate to open multiline modal
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // Folded Section
@@ -2312,7 +2378,24 @@ int TestNewControlsAndFileBrowser() {
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0); // Open multiline modal
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(input.IsTextEditing() == true);
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    const auto oldNotes=s_st.notes;
+    input.HandleWin32Message(nullptr,WM_CHAR,'Z',0);
+    CMM_EXPECT(renderOnce());
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_RETURN,0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_CONTROL,0);
+    CMM_EXPECT(press(VK_RETURN) && model.multilineModal.confirmation.hold.running);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_RETURN,0);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_CONTROL,0);
+    CMM_EXPECT(renderOnce() && s_st.notes==oldNotes && !model.multilineModal.confirmation.hold.running);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_CONTROL,0);
+    CMM_EXPECT(press(VK_RETURN) && model.multilineModal.confirmation.hold.running);
+    ctrl.TestModel().multilineModal.confirmation.hold.started=GetTickCount64()-cmm::ui::kSaveHoldMs;
+    CMM_EXPECT(renderOnce() && !input.IsTextEditing() && s_st.notes==oldNotes+"Z");
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_RETURN,0);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_CONTROL,0);
+    CMM_EXPECT(press('F') && input.IsTextEditing());
+    const auto cancelGuide=std::find_if(model.keyguides.begin(),model.keyguides.end(),[](const auto& key){return key.action==cmm::OverlayAction::BackOrClose;});
+    CMM_EXPECT(cancelGuide!=model.keyguides.end() && click(cancelGuide->bounds));
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(input.IsTextEditing() == false);
 
@@ -2378,6 +2461,7 @@ int TestNativeMouseClickEffect();
 int TestScrollingTextRendering();
 int TestControlRefinements();
 int TestCloseEscapeIsolation();
+int TestBindingFiltersAndNumericSteps();
 
 int main() {
     if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
@@ -2400,6 +2484,7 @@ int main() {
     // 依次运行全部测试，任一失败立即返回 1；全部通过则打印总结并返回 0
     // Runs all tests in order and returns 1 on the first failure; prints a summary and returns 0 when all pass
     if (TestModSettingsAbiVersionAndRegistrationContract() != 0) return 1;
+    if (TestBindingFiltersAndNumericSteps() != 0) return 1;
     if (TestModDiscoveryUiAndCallbacks() != 0) return 1;
     if (TestHostConfigPersistence() != 0) return 1;
     if (TestHostSessionLog() != 0) return 1;

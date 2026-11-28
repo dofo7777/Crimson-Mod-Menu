@@ -535,6 +535,8 @@ inline std::string FormatRangeValue(float low, float high, bool is_integer = fal
     if (is_integer) {
         std::snprintf(buf, sizeof(buf), "%d,%d", static_cast<int>(std::lround(low)), static_cast<int>(std::lround(high)));
     } else {
+        // 保留 float 往返精度，避免小于 0.01 的范围步进在写回时被截掉。
+        // Preserve float round-trip precision so range steps below 0.01 survive serialization.
         std::snprintf(buf, sizeof(buf), "%.9g,%.9g", low, high);
     }
     return buf;

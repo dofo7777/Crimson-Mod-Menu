@@ -76,6 +76,7 @@ KeyguideInputState ReadKeyguideInput(const UiModel& model, const KeyguideButton&
     const std::vector<OverlayAction>& actions, const MouseState& mouse, bool selected=false, bool saveAlias=false);
 bool UpdateKeyguideHold(KeyguideButton& key, HoldGesture& hold, const KeyguideInputState& input, bool interrupted, ULONGLONG now);
 float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& keyguide);
+void LayoutKeyguideButton(const UiTheme& theme, KeyguideButton& key, const D2D1_RECT_F& area);
     void LayoutModalKeyguides(const UiTheme& theme, ModalActionBar& actions, const D2D1_RECT_F& panel);
     void RenderModalBackdrop(const RenderContext& ctx, float alpha);
     void RenderExternalTextEditor(const RenderContext& ctx, const ExternalTextEditor& editor);

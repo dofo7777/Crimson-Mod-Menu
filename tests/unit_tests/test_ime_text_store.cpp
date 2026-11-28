@@ -2,6 +2,7 @@
 #include "overlay/cmm_overlay_input.h"
 #include <cstdio>
 #include <vector>
+#include <imm.h>
 
 #define IME_EXPECT(x) do { if (!(x)) { std::printf("[FAIL] IME line %d: %s\n", __LINE__, #x); return 1; } } while (false)
 
@@ -189,7 +190,14 @@ int TestVirtualInputQueue() {
         IME_EXPECT(input.VirtualImeEnabled());
         const ULONGLONG ready = GetTickCount64() + 1000;
         while (GetTickCount64() < ready) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT); pump(); }
-        for (wchar_t ch : std::wstring(L"nihao")) { input.QueueVirtualCharacter(ch); pump(); }
+        for (wchar_t ch : std::wstring(L"NIHAO")) {
+            IME_EXPECT(GetForegroundWindow() == window);
+            INPUT keys[2]{}; keys[0].type = keys[1].type = INPUT_KEYBOARD;
+            keys[0].ki.wVk = keys[1].ki.wVk = ch; keys[1].ki.dwFlags = KEYEVENTF_KEYUP;
+            SendInput(2, keys, sizeof(INPUT));
+            const auto until = GetTickCount64() + 80;
+            while (GetTickCount64() < until) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT); pump(); }
+        }
         const ULONGLONG deadline = GetTickCount64() + 1500;
         while (!cmm::TsfImeManager::Instance().GetSnapshot().visible && GetTickCount64() < deadline) {
             MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT); pump();

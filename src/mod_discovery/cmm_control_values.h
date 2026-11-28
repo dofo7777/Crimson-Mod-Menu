@@ -61,6 +61,7 @@ inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
     switch (item.control_type) {
     case CRIMSON_CONTROL_TEXT:
     case CRIMSON_CONTROL_KEYBIND:
+    case CRIMSON_CONTROL_GAMEPAD_BIND:
     case CRIMSON_CONTROL_DATE:
     case CRIMSON_CONTROL_TIME:
         return text.find_first_of("\r\n")==text.npos; // 单行文本类控件禁止换行

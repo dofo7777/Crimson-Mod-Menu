@@ -1459,6 +1459,14 @@ float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& kg) {
         2*Layout::kKeyguideLabelMargin + Layout::kKeyguideGroupRightMargin;
 }
 
+// [GameCSS] templatecommon.css:2971-2977 .modal-message-keyguide-section：按内容宽度在操作区居中。
+// [GameCSS] templatecommon.css:2971-2977 .modal-message-keyguide-section: center the content-sized button in its action area.
+void LayoutKeyguideButton(const UiTheme& theme, KeyguideButton& key, const D2D1_RECT_F& area) {
+    const float width=MeasureKeyguideButton(theme,key);
+    const float left=(area.left+area.right-width)*.5f;
+    key.bounds={left,area.top,left+width,area.bottom};
+}
+
 void LayoutModalKeyguides(const UiTheme& theme, ModalActionBar& actions, const D2D1_RECT_F& panel) {
     // [GameCSS] templatecommon.css:2974,2977：60px 操作栏、40px 图标、相邻组 margin-left:25px。
     // [GameCSS] templatecommon.css:2974,2977: a 60px action strip, 40px icons and 25px between groups.
@@ -1579,9 +1587,7 @@ void DrawNativeModalKeyguideButton(const RenderContext& ctx, const D2D1_RECT_F& 
     key.iconAtlas=pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01;
     key.iconSrc={icon.x,icon.y,icon.x+icon.w,icon.y+icon.h};
     key.label=label;
-    const float width=MeasureKeyguideButton(*ctx.theme,key);
-    const float left=(bounds.left+bounds.right-width)*.5f;
-    key.bounds={left,bounds.top,left+width,bounds.bottom};
+    LayoutKeyguideButton(*ctx.theme,key,bounds);
     auto actionContext=ctx;
     actionContext.keyguideHoverAlpha=ctx.modalBtnAlpha;
     RenderKeyguideButton(actionContext,key,highlighted);
@@ -1942,7 +1948,9 @@ void RenderMultilineEditModal(const RenderContext& ctx) {
     };
     for (int i = 0; i < 2; ++i) {
         const bool hov = PointInRect(ctx.mouseX, ctx.mouseY, btnRects[i]);
-        if (i==0) RenderKeyguideButton(ctx,mm.confirmation.button,hov);
+        auto actionContext=ctx;
+        actionContext.keyguideHoverAlpha=ctx.modalBtnAlpha;
+        if (i==0) RenderKeyguideButton(actionContext,mm.confirmation.button,hov);
         else DrawNativeModalKeyguideButton(ctx,btnRects[i],btnLabels[i],pad,icons[i],hov);
     }
 }
@@ -2108,7 +2116,9 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     };
     for (int i = 0; i < 2; ++i) {
         const bool hov = PointInRect(ctx.mouseX, ctx.mouseY, btnRects[i]);
-        if (i==0) RenderKeyguideButton(ctx,fb.confirmation.button,hov);
+        auto actionContext=ctx;
+        actionContext.keyguideHoverAlpha=ctx.modalBtnAlpha;
+        if (i==0) RenderKeyguideButton(actionContext,fb.confirmation.button,hov);
         else DrawNativeModalKeyguideButton(ctx,btnRects[i],btnLabels[i],pad,btnIcons[i],hov);
     }
     if (!fb.error_utf8.empty()) {

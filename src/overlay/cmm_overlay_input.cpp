@@ -1390,8 +1390,10 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) {
         // 记录窗口消息顺序中的修饰键；渲染帧处理时不能依赖已经松开的异步状态。
         // Record modifiers in window-message order instead of depending on asynchronous state after release.
-        const unsigned modifier=(wParam==VK_CONTROL || wParam==VK_LCONTROL || wParam==VK_RCONTROL) ? 1u :
-            (wParam==VK_SHIFT || wParam==VK_LSHIFT || wParam==VK_RSHIFT) ? 2u : 0u;
+        const bool rightControl=wParam==VK_RCONTROL || (wParam==VK_CONTROL && (lParam&(1LL<<24)));
+        const bool rightShift=wParam==VK_RSHIFT || (wParam==VK_SHIFT && MapVirtualKeyW((lParam>>16)&0xff,MAPVK_VSC_TO_VK_EX)==VK_RSHIFT);
+        const unsigned modifier=(wParam==VK_CONTROL || wParam==VK_LCONTROL || wParam==VK_RCONTROL) ? (rightControl ? 2u : 1u) :
+            (wParam==VK_SHIFT || wParam==VK_LSHIFT || wParam==VK_RSHIFT) ? (rightShift ? 8u : 4u) : 0u;
         if (msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) m_editModifiers.fetch_or(modifier);
         else m_editModifiers.fetch_and(~modifier);
         const unsigned bit = wParam == VK_SPACE ? 1u : wParam == 'R' ? 2u : wParam == VK_RETURN ? 4u : wParam == 'F' ? 8u : wParam == VK_TAB ? 16u : 0u;
@@ -1577,8 +1579,8 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
             const UINT vk = static_cast<UINT>(wParam);
-            const bool ctrl = (m_editModifiers.load()&1u) || ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_CONTROL) : ::GetAsyncKeyState(VK_CONTROL))&0x8000);
-            const bool shift = (m_editModifiers.load()&2u) || ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_SHIFT) : ::GetAsyncKeyState(VK_SHIFT))&0x8000);
+            const bool ctrl = (m_editModifiers.load()&3u) || ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_CONTROL) : ::GetAsyncKeyState(VK_CONTROL))&0x8000);
+            const bool shift = (m_editModifiers.load()&12u) || ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_SHIFT) : ::GetAsyncKeyState(VK_SHIFT))&0x8000);
             const bool multiline = m_textMultiline.load(std::memory_order_acquire);
             // 确认只接收首次按下，取消后不能由系统按键重复重新起计时。
             // Confirmation accepts initial presses only; key repeat cannot restart a canceled hold.

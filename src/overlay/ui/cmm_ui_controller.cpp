@@ -1019,6 +1019,10 @@ void UiController::ActivateVirtualKey(const VirtualKeyCell& cell, std::size_t ma
             break;
         case VirtualKeyKind::Paste: InsertTextAtCaret(OverlayInput::ReadClipboardUtf8(OverlayInput::Instance().GetAttachedWindow()), maxLen); break;
         case VirtualKeyKind::Confirm:
+            if ((m_model.fileBrowser.editingFileName || m_model.multilineModal.active) && !composing) {
+                CommitTextEdit();
+                break;
+            }
             if (input.VirtualImeEnabled() && input.QueueVirtualKey(VK_TAB)) break;
             CommitTextEdit();
             break;
@@ -1143,6 +1147,10 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
     const auto previousCandidates=clickedCandidate!=UINT32_MAX ? m_model.imeCandidates : ImeCandidateSnapshot{};
     const auto ev = OverlayInput::Instance().ConsumeTextEditEvents();
     const std::string beforeEdit = m_model.Editor().text;
+    m_model.imeComposition = ev.imeComposition;
+    m_model.imeCursorPos = ev.imeCursorPos;
+    m_model.imeActive = ev.imeActive;
+    m_model.imeCandidates = ev.imeCandidates;
 
     for (const auto& ke : ev.keyEvents) {
         auto& editor = m_model.Editor();
@@ -1193,10 +1201,6 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
         }
     }
     if (m_model.externalEditor && beforeEdit != m_model.Editor().text) m_model.externalEditor->result |= CRIMSON_EDITOR_CHANGED;
-    m_model.imeComposition = ev.imeComposition;
-    m_model.imeCursorPos = ev.imeCursorPos;
-    m_model.imeActive = ev.imeActive;
-    m_model.imeCandidates = ev.imeCandidates;
 
     if (clickedCandidate!=UINT32_MAX) {
         if (m_model.imeCandidates.visible && previousCandidates.pageStart==m_model.imeCandidates.pageStart &&
@@ -1374,6 +1378,15 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
             }
         }
         if (m_model.imeActive) return;
+        // 弹窗与普通输入共享底栏路由，避免弹窗外部点击逻辑吞掉取消或换行动作。
+        // Modals and ordinary fields share footer routing so outside-click handling cannot swallow cancel or newline actions.
+        for (const auto& guide : m_model.keyguides) {
+            if (!PointInRect(mouse.x, mouse.y, guide.bounds)) continue;
+            if (guide.label == lblNewline) InsertTextAtCaret("\n", maxLen);
+            else if (guide.action == OverlayAction::BackOrClose) CancelTextEdit();
+            else if (guide.action == OverlayAction::Activate || guide.action == OverlayAction::SaveSettings) CommitTextEdit();
+            return;
+        }
         if (m_model.externalEditor) {
             if (PointInRect(mouse.x, mouse.y, m_model.externalEditor->bounds)) {
                 const auto pos = HitTestTextByteOffset(m_model.Editor().text, EditingTextRect(), mouse.x, mouse.y, m_model.EditScroll().y, m_model.editingMultiline);
@@ -1452,37 +1465,11 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
             }
             if (PointInRect(mouse.x, mouse.y, fb.confirmBtnBounds)) { CommitTextEdit(); return; }
             if (PointInRect(mouse.x, mouse.y, fb.cancelBtnBounds)) { CancelTextEdit(); fb.active = false; return; }
-            for (const auto& guide : m_model.keyguides) {
-                if (!PointInRect(mouse.x, mouse.y, guide.bounds)) continue;
-                if (guide.action == OverlayAction::BackOrClose) CancelTextEdit();
-                else if (guide.action == OverlayAction::Activate || guide.action == OverlayAction::SaveSettings) CommitTextEdit();
-                return;
-            }
             // 点击空白仅结束编辑；只有保存动作才提交路径与触发覆盖确认。
             // Clicking outside only ends editing; only a save action submits the path and triggers overwrite confirmation.
             fb.fileNameBuffer = m_model.Editor().text;
             CancelTextEdit();
             return;
-        }
-        // 优先响应底部按键提示栏按钮点击（换行/保存/取消/确认）
-        // Prioritize bottom keyguide button clicks (Newline/Save/Cancel/Confirm)
-        for (const auto& kg : m_model.keyguides) {
-            const bool hit = (mouse.x >= kg.bounds.left - 4.0f && mouse.x <= kg.bounds.right + 4.0f &&
-                              mouse.y >= kg.bounds.top - 8.0f && mouse.y <= kg.bounds.bottom + 12.0f);
-            if (hit) {
-                if (kg.label == lblNewline) {
-                    InsertTextAtCaret("\n", maxLen);
-                    return;
-                }
-                if (kg.action == OverlayAction::BackOrClose) {
-                    CancelTextEdit();
-                    return;
-                }
-                if (kg.action == OverlayAction::Activate || kg.action == OverlayAction::SaveSettings) {
-                    CommitTextEdit();
-                    return;
-                }
-            }
         }
         if (m_model.editingRowIndex >= m_model.rows.size() ||
             !PointInRect(mouse.x, mouse.y, m_model.rows[m_model.editingRowIndex].controlBounds)) {
@@ -2435,6 +2422,8 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             addGuide('F', 14, lblSelect, OverlayAction::Activate);
             if (m_model.fileBrowser.mode != CRIMSON_FILE_SELECT_FOLDER)
                 addGuide('R', 15, Utf8ToWide(I18nManager::Instance().GetText("cmm_file_name", "File Name")), OverlayAction::ResetDefault);
+            addGuide(VK_SPACE, 4, m_model.fileBrowser.mode == CRIMSON_FILE_SAVE ? lblSave : lblConfirm, OverlayAction::SaveSettings);
+            addGuide(VK_ESCAPE, 13, lblCancel, OverlayAction::BackOrClose);
         }
     } else if (ModRegistry::Instance().GetActiveCustomPage().active) {
         // 第三层页面始终常驻显示返回/ESC 按键提示与操作引导
@@ -2535,6 +2524,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     auto layoutConfirmation=[&](ProtectedConfirmation& state,const D2D1_RECT_F& area,const std::wstring& label,bool editing) {
         const auto icon=makeKey(editing ? VK_RETURN : VK_SPACE,4);
         state.button={icon.first,icon.second,label,OverlayAction::SaveSettings,area};
+        Widgets::LayoutKeyguideButton(m_theme,state.button,area);
         state.button.holdMs=kSaveHoldMs;
         state.button.holding=state.hold.running;state.button.holdProgress=state.hold.progress;
     };
@@ -2559,9 +2549,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             it->holdProgress = hold.progress;
             it->holding = hold.running;
         }
-        const ProtectedConfirmation* confirmation=m_model.fileBrowser.editingFileName ? &m_model.fileBrowser.confirmation :
+        const ProtectedConfirmation* confirmation=m_model.fileBrowser.active && !m_model.fileBrowser.driveMenuOpen ? &m_model.fileBrowser.confirmation :
             m_model.multilineModal.active ? &m_model.multilineModal.confirmation : nullptr;
-        if (confirmation && (it->action==OverlayAction::SaveSettings || (!m_model.editingMultiline && it->action==OverlayAction::Activate))) {
+        if (confirmation && (it->action==OverlayAction::SaveSettings || (m_model.fileBrowser.editingFileName && it->action==OverlayAction::Activate))) {
             it->holdMs=kSaveHoldMs;it->holding=confirmation->hold.running;it->holdProgress=confirmation->hold.progress;
         }
         const float itemW = Widgets::MeasureKeyguideButton(m_theme,*it);
@@ -2574,21 +2564,24 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
 // Process one frame of input: consume keybind capture and text editing first, then dispatch actions, wheel and mouse clicks/drags; returns false to request closing the menu
 // 输入已更新目标后再推进确认，文本或目录变化会清空旧进度，所有提交入口都需要批准位。
 // Advance confirmation after input updates the target; text/directory changes clear progress, and every commit entry requires approval.
-void UiController::ProcessProtectedConfirmation(const MouseState& mouse, ULONGLONG now) {
+void UiController::ProcessProtectedConfirmation(const std::vector<OverlayAction>& actions, const MouseState& mouse, ULONGLONG now) {
     auto& fb=m_model.fileBrowser;
     auto& mm=m_model.multilineModal;
     auto* state=fb.active ? &fb.confirmation : mm.active && m_model.isEditingText ? &mm.confirmation : nullptr;
     if (!state) return;
-    if (m_model.confirmModal.active || m_model.savePrompt.active || fb.driveMenuOpen || m_model.isClosing) { state->hold.Cancel();state->requested=false;return; }
+    if (m_model.confirmModal.active || m_model.savePrompt.active || fb.driveMenuOpen || m_model.isClosing ||
+        m_model.imeActive || m_model.imeCandidates.visible) { state->hold.Cancel();state->requested=false;return; }
     const bool editing=m_model.isEditingText;
-    const auto scope=fb.active ? fb.currentDir+"\n"+fb.fileNameBuffer+"\n"+std::to_string(fb.selectedEntry)+(editing ? "\n"+m_model.Editor().text : "") : m_model.Editor().text;
+    auto scope=fb.active ? fb.currentDir+"\n"+fb.fileNameBuffer+"\n"+std::to_string(fb.selectedEntry) : std::string();
+    if (editing) scope += "\n"+m_model.Editor().text+"\n"+std::to_string(m_model.Editor().caret)+":"+
+        std::to_string(m_model.Editor().anchor)+":"+std::to_string(m_model.virtualKeyboard.selectedRow)+":"+std::to_string(m_model.virtualKeyboard.selectedCol);
     const bool changed=state->scope!=scope;
     state->scope=scope;
     auto source=Widgets::ReadKeyguideInput(m_model,state->button,{},mouse);
     source.pressed=state->requested;
     state->requested=false;
     if (editing) source.down=(source.down & ~3u)|OverlayInput::Instance().HeldTextConfirmSources();
-    bool over=source.hovered;
+    bool over=mouse.valid && PointInRect(mouse.x,mouse.y,fb.active ? fb.confirmBtnBounds : mm.confirmBtnBounds);
     for (const auto& guide:m_model.keyguides) if (guide.holdMs && mouse.valid && PointInRect(mouse.x,mouse.y,guide.bounds)) over=true;
     // 虚拟键盘确认键同样在按下时起计时，抬起提交路径仍被批准位保护。
     // Virtual keyboard confirmation also starts on press, with release-time commits protected by the approval flag.
@@ -2596,7 +2589,6 @@ void UiController::ProcessProtectedConfirmation(const MouseState& mouse, ULONGLO
         int column=0;
         for (const auto& key:m_model.virtualKeyboard.keys) {
             const bool selected=key.row==m_model.virtualKeyboard.selectedRow && column++==m_model.virtualKeyboard.selectedCol;
-            if (key.row!=m_model.virtualKeyboard.selectedRow) column=0;
             if (key.kind!=VirtualKeyKind::Confirm) continue;
             if (mouse.valid && PointInRect(mouse.x,mouse.y,key.bounds)) { over=true;source.pressed=source.pressed||mouse.leftClicked; }
             if (selected && OverlayInput::Instance().GetActiveDevice()==InputDevice::Gamepad)
@@ -2604,7 +2596,11 @@ void UiController::ProcessProtectedConfirmation(const MouseState& mouse, ULONGLO
         }
     }
     if (over && mouse.leftDown) source.down|=4;
-    const bool interrupted=(changed && state->hold.running) || mouse.wheelDelta!=0 || (mouse.leftClicked && !over);
+    const bool navigated=std::any_of(actions.begin(),actions.end(),[](OverlayAction action) {
+        return action==OverlayAction::NavUp || action==OverlayAction::NavDown || action==OverlayAction::NavLeft || action==OverlayAction::NavRight ||
+            action==OverlayAction::PrevTab || action==OverlayAction::NextTab;
+    });
+    const bool interrupted=(changed && state->hold.running) || navigated || mouse.wheelDelta!=0 || (mouse.leftClicked && !over && !(source.down&8u));
     if (interrupted) source.pressed=false;
     if (Widgets::UpdateKeyguideHold(state->button,state->hold,source,interrupted,now)) {
         state->approved=true;
@@ -2643,6 +2639,10 @@ void UiController::ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseS
     }
     for (auto* bar:{static_cast<ModalActionBar*>(&m_model.savePrompt),static_cast<ModalActionBar*>(&m_model.confirmModal)}) {
         bar->pendingChoice=-1;for (auto& hold:bar->holds) hold={};
+    }
+    if (m_model.fileBrowser.active || m_model.multilineModal.active) {
+        m_model.saveHold.Cancel();m_model.resetHold.Cancel();
+        return;
     }
     const std::string scope = m_model.inDetail ? m_model.activeModId + ":" + std::to_string(m_model.activeTabIndex) : "";
     const bool changed = scope != m_model.holdScope;
@@ -3496,7 +3496,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
             closeRequested = true;
         }
 
-        ProcessProtectedConfirmation(virtualMouse,nowTick);
+        ProcessProtectedConfirmation(actions,virtualMouse,nowTick);
 
         // 输入可能改变了模型（选中行、页签等），重新构建并再次计算布局
         // Input may have changed the model (selection, tab, ...), so rebuild and recompute the layout again

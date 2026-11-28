@@ -758,10 +758,10 @@ void ModRegistry::RefreshModList() {
     ++m_revision;
 }
 
-// 运行时彻底更新条目完整数据（类型、约束、值、标题、说明、可见性等）
-// Update an item's complete data at runtime (type, constraints, value, title, description, visibility, etc.)
+// 策略归 Mod 所有，深拷贝列表并跨页签延迟加载和刷新保留。
+// Policies belong to the mod, deep-copy lists and survive lazy tab loading and refresh.
 bool ModRegistry::SetBindingFilter(const std::string& mod_id,const std::string& tab_key,const std::string& item_key,const CrimsonBindingFilter* filter) {
-    if (mod_id.empty() || item_key.empty()) return false;
+    if (!SafeModId(mod_id) || !SafeIniName(item_key) || (!tab_key.empty() && !SafeIniName(tab_key))) return false;
     BindingFilter owned;
     if (filter && !BindingFilter::Copy(*filter,owned)) return false;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -780,6 +780,8 @@ BindingFilter ModRegistry::GetBindingFilter(const std::string& mod_id,const std:
     return {};
 }
 
+// 运行时彻底更新条目完整数据（类型、约束、值、标题、说明、可见性等）。
+// Update an item's complete data at runtime (type, constraints, value, title, description, visibility, etc.).
 bool ModRegistry::UpdateItem(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonModSettingItem& new_item) {
     if (mod_id.empty() || item_key.empty()) return false;
 

@@ -436,10 +436,12 @@ public:
     // 立即刷新模组列表
     // Immediately refresh the mod list
     void RefreshModList();
-    // 实时彻底更新设置项的完整数据（类型、值、约束、标题、说明、可见性与只读态等）
-    // Thoroughly update a setting item's complete data at runtime (type, value, constraints, title, description, visibility, etc.)
+    // 配置并复制绑定过滤策略，空页签为通配、空指针移除对应策略。
+    // Configure and copy a binding filter; empty tabs are wildcards and null removes the corresponding policy.
     bool SetBindingFilter(const std::string& mod_id,const std::string& tab_key,const std::string& item_key,const CrimsonBindingFilter* filter);
     BindingFilter GetBindingFilter(const std::string& mod_id,const std::string& tab_key,const std::string& item_key) const;
+    // 实时彻底更新设置项的完整数据（类型、值、约束、标题、说明、可见性与只读态等）。
+    // Thoroughly update a setting item's complete data at runtime (type, value, constraints, title, description, visibility, etc.).
     bool UpdateItem(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonModSettingItem& new_item);
     // 为按钮项注册回调
     // Register a callback for a button item

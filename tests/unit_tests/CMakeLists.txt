@@ -2,6 +2,7 @@
 # File purpose: build configuration for the unit-test executable (cmm_unit_tests.exe)
 add_executable(cmm_unit_tests
     test_main.cpp
+    test_binding_step.cpp
     test_native_keyguide.cpp
     test_row_material.cpp
     test_mouse_click_effect.cpp

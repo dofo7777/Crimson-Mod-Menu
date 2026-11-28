@@ -57,6 +57,7 @@ public:
 
 #ifdef CMM_UNIT_TESTS
     friend struct NativeInputTestAccess;
+    friend struct BindingStepTestAccess;
     friend struct NativeClickEffectTestAccess;
     friend struct ControlRefinementTestAccess;
     // 测试只读视图，用于验证输入路由、模态状态与响应式布局。
@@ -102,7 +103,7 @@ private:
     bool HandleVirtualGamepadClick(const MouseState& mouse, std::vector<OverlayAction>& actions);
     // [GameHTML] keyguide.thtml:530、modalmessage.thtml:126：过滤长按动作，并让鼠标与手柄测试面板走同一计时器。
     // [GameHTML] keyguide.thtml:530, modalmessage.thtml:126: gate hold actions and share timers with mouse and virtual gamepad input.
-    void ProcessProtectedConfirmation(const MouseState& mouse, ULONGLONG now);
+    void ProcessProtectedConfirmation(const std::vector<OverlayAction>& actions, const MouseState& mouse, ULONGLONG now);
     void ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseState& mouse, ULONGLONG now);
 
     // 删除当前选区文本
