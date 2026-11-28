@@ -58,6 +58,19 @@ struct RenderContext {
 };
 
 namespace Widgets {
+    // [GameHTML] tabbar.thtml:224-234：可复用的完整页签组件。
+    // [GameHTML] tabbar.thtml:224-234: reusable complete tab component.
+    void RenderTabHeader(const RenderContext& ctx, const TabItem& tab, std::size_t index);
+    // [GameCSS] keyguide.css:316-329：底栏及弹窗共用按键高光。
+    // [GameCSS] keyguide.css:316-329: keyguide highlight shared by the footer and modals.
+    void DrawKeyguideHighlight(const RenderContext& ctx, const D2D1_RECT_F& bounds, float anim);
+    // [GameHTML] keyguide.thtml:40-63：共用按钮组件负责计时器显隐、图标、文字与高光。
+    // [GameHTML] keyguide.thtml:40-63: the shared button component owns timer visibility, icon, label and highlight.
+    void RenderKeyguideButton(const RenderContext& ctx, const KeyguideButton& keyguide, bool focused = false);
+    // [GameCSS] templatecommon.css:2974-2977：弹窗居中排列相同的按键组件，尺寸由图标与标签计算。
+    // [GameCSS] templatecommon.css:2974-2977: modals center the same keyguide components, sizing them from icons and labels.
+    float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& keyguide);
+    void LayoutModalKeyguides(const UiTheme& theme, ModalActionBar& actions, const D2D1_RECT_F& panel);
     void RenderModalBackdrop(const RenderContext& ctx, float alpha);
     void RenderExternalTextEditor(const RenderContext& ctx, const ExternalTextEditor& editor);
     // 绘制全屏半透明背景遮罩

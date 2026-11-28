@@ -611,6 +611,8 @@ private:
     // 当前激活的自定义页面
     // Currently active custom page
     ActiveCustomPage                    m_custom_page;
+    std::vector<ActiveCustomPage>        m_pending_page_exits;
+    std::uint32_t                       m_custom_page_thread = 0;
     // 可见项快照对应的模组 ID
     // Mod ID the visible-items snapshot belongs to
     std::string                         m_visible_mod_id;

@@ -85,6 +85,7 @@ public:
     bool ActivateInstalledImeOnWindowThread();
     bool ProcessVirtualKey(HWND window, UINT key, bool shift,
         const std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>& update);
+    bool ChangeCandidatePageOnWindowThread(int direction);
     bool SelectCandidateOnWindowThread(std::uint32_t absoluteIndex);
     void EndVirtualInputOnWindowThread();
     void SetVirtualCaretOnWindowThread(RECT caret);

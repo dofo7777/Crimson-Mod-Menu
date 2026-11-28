@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cmm_ui_native_opacity.h"
+
 #include <d2d1.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -64,8 +66,7 @@ inline float SampleFourWayRemoval(FourWayNoiseView noise, float screenU, float s
 inline float ComposeFourWayAlpha(float coverage, float instanceOpacity, float removal,
                                  float originalMaskRatio = 1.0f, float opacityWeight = 1.0f) {
     if (coverage < 1.0e-7f) return 0.0f;
-    const float o = std::clamp(instanceOpacity, 0.0f, 1.0f);
-    const float encoded = o <= 0.0031308f ? 12.92f * o : 1.055f * std::pow(o, 1.0f / 2.4f) - 0.055f;
+    const float encoded = EncodeNativeOpacity(instanceOpacity);
     const float original = std::clamp(coverage * encoded * originalMaskRatio, 0.0f, 1.0f);
     return opacityWeight * std::clamp(original - std::clamp(removal, 0.0f, 1.0f), 0.0f, 1.0f);
 }

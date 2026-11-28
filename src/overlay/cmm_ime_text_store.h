@@ -4,8 +4,6 @@
 #include <olectl.h>
 #include <msctf.h>
 #include <textstor.h>
-#include <olectl.h>
-#include <olectl.h>
 #include <algorithm>
 #include <functional>
 #include <string>
@@ -18,6 +16,12 @@ class ImeTextStore final : public ITextStoreACP, public ITfContextOwnerCompositi
 public:
     using Update = std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>;
     explicit ImeTextStore(HWND window, Update update) : window_(window), update_(std::move(update)) {}
+    void Discard() {
+        text_.clear(); composing_ = false; dirty_ = false;
+        selection_ = {0, 0, {TS_AE_END, FALSE}};
+        update_({}, 0, {}, false);
+        update_ = [](const auto&, LONG, const auto&, bool) {};
+    }
     void SetCaret(RECT caret) {
         caret_ = caret;
         if (sink_ && (sinkMask_ & TS_AS_LAYOUT_CHANGE)) sink_->OnLayoutChange(TS_LC_CHANGE, 0);
@@ -113,16 +117,17 @@ public:
     HRESULT STDMETHODCALLTYPE GetText(LONG start, LONG end, WCHAR* plain, ULONG capacity, ULONG* copied,
                                       TS_RUNINFO* runs, ULONG runCapacity, ULONG* runCount, LONG* next) override {
         if (!(lock_ & TS_LF_READ)) return TS_E_NOLOCK;
-        if (!copied || !runCount || !next || (capacity && !plain) || (runCapacity && !runs)) return E_POINTER;
+        if ((capacity && (!plain || !copied)) || (runCapacity && (!runs || !runCount))) return E_POINTER;
         if (end == -1) end = static_cast<LONG>(text_.size());
         if (!Range(start, end)) return TS_E_INVALIDPOS;
         const ULONG length = static_cast<ULONG>(end - start);
         const ULONG taken = capacity ? std::min(length, capacity) : (runCapacity ? length : 0);
         if (capacity) std::copy_n(text_.data() + start, taken, plain);
-        *copied = capacity ? taken : 0;
-        *runCount = runCapacity && taken ? 1 : 0;
-        if (*runCount) *runs = {taken, TS_RT_PLAIN};
-        *next = start + taken; return S_OK;
+        if (copied) *copied = capacity ? taken : 0;
+        if (runCount) *runCount = runCapacity && taken ? 1 : 0;
+        if (runCapacity && taken) *runs = {taken, TS_RT_PLAIN};
+        if (next) *next = start + taken;
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetText(DWORD, LONG start, LONG end, const WCHAR* text, ULONG count, TS_TEXTCHANGE* change) override {
         if (!Writable()) return TS_E_NOLOCK;

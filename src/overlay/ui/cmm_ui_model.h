@@ -272,6 +272,7 @@ struct VirtualKeyboardState {
     bool                        shiftOn = false;
     bool                        symbolsOn = false;
     bool                        controlOn = false;
+    bool                        candidatesVisible = false;
     int                         pressedKey = -1;
     ULONGLONG                   pressedTick = 0;
     int                         selectedRow = 0;
@@ -316,14 +317,22 @@ struct VirtualGamepadState {
 
 // 保存提示模态框状态
 // Save-prompt modal state
-struct SavePromptModal {
+// [GameHTML] modalmessage.thtml:34-60：所有确认弹窗共用按键组、焦点及长按状态。
+// [GameHTML] modalmessage.thtml:34-60: all confirmation modals share action buttons, focus and hold state.
+struct ModalActionBar {
+    int selectedButton = 0;
+    int pendingChoice = -1;
+    D2D1_RECT_F buttonBounds[3]{};
+    std::vector<KeyguideButton> keyguides;
+    HoldGesture holds[3]{};
+};
+
+struct SavePromptModal : ModalActionBar {
     bool                 active = false;
     SavePromptExitTarget exitTarget = SavePromptExitTarget::ReturnToModList;
     // 选中的按钮：0 = Save, 1 = Discard, 2 = Cancel
     // Selected button: 0 = Save, 1 = Discard, 2 = Cancel
-    int                  selectedButton = 0;
     D2D1_RECT_F          panelBounds{0, 0, 0, 0};
-    D2D1_RECT_F          buttonBounds[3]{};
 };
 
 // 多行文本编辑模态框状态（点击单行 "..." 预览行弹出）
@@ -346,7 +355,7 @@ enum class ConfirmModalPurpose : std::uint8_t {
 
 // 通用游戏原生风格确认弹窗状态（用于按钮确认属性与文件保存覆盖确认）
 // Reusable game-native confirmation modal state (used by button confirm property and file-save overwrite prompt)
-struct ConfirmModalState {
+struct ConfirmModalState : ModalActionBar {
     bool                active = false;
     ConfirmModalPurpose purpose = ConfirmModalPurpose::ButtonAction;
     std::string         title_utf8;
@@ -355,7 +364,6 @@ struct ConfirmModalState {
     std::string         no_text_utf8;
     // 选中的按钮：0 = Yes, 1 = No
     // Selected button: 0 = Yes, 1 = No
-    int                 selectedButton = 0;
     // 目标行坐标（用于按钮确认后执行对应回调）
     // Target row indices (used to fire button callbacks on confirmation)
     std::size_t         mod_index = 0;
@@ -366,7 +374,6 @@ struct ConfirmModalState {
     // Pending full file path to overwrite (used in FileOverwrite mode)
     std::string         pendingFilePath;
     D2D1_RECT_F         panelBounds{0, 0, 0, 0};
-    D2D1_RECT_F         buttonBounds[2]{};
 };
 
 // 文件浏览器单条目录/文件项
@@ -499,6 +506,7 @@ struct UiModel {
     // TSF / IMM32 候选词快照与光标设计坐标（用于游戏风格自绘候选框）
     // TSF / IMM32 candidate snapshot and caret design coordinates (for game-native self-drawn candidate popup)
     ImeCandidateSnapshot            imeCandidates{};
+    mutable std::vector<std::pair<D2D1_RECT_F, std::uint32_t>> imeCandidateHits;
     mutable float                   imeCaretDesignX = 0.0f;
     mutable float                   imeCaretDesignY = 0.0f;
     mutable float                   imeCaretDesignH = 24.0f;
@@ -526,8 +534,8 @@ struct UiModel {
     ULONGLONG                       openAnimStartTick = 0;
     bool                            isClosing = false;
     ULONGLONG                       closeAnimStartTick = 0;
-    // 淡入淡出进度 0..1：按帧间隔累计推进（单帧限幅），首帧资源加载卡顿不会跳过动画
-    // Fade progress 0..1 advanced by accumulated frame deltas (clamped per frame) so a first-frame resource-load hitch cannot skip the animation
+    // 淡入淡出进度按真实帧间隔推进，避免卡顿后动画持续追赶。
+    // Fade progress follows actual elapsed time so animations do not lag behind after a frame stall.
     float                           fadeProgress = 0.0f;
     ULONGLONG                       fadeLastTick = 0;
     std::size_t                     animLastSelectedRow = SIZE_MAX;

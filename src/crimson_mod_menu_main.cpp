@@ -9,6 +9,7 @@
 #include "bridge/cmm_i18n.h"
 #include "overlay/cmm_overlay.h"
 #include "overlay/cmm_overlay_input.h"
+#include "overlay/cmm_overlay_assets.h"
 
 #include <windows.h>
 
@@ -451,6 +452,32 @@ const AboutLabels kAboutLabels[] = {
     { "ara",    "الإصدار",    "المؤلف",    "اللغة النشطة",     "التعديلات",      "ملف الإعدادات",  "سجل الجلسة" }
 };
 
+// 按用户要求署名图标作者，所有菜单语言均保留 Ahplla 的原始拼写。
+// Credit the icon artist as requested, preserving Ahplla's original spelling in every menu language.
+const LangText kSelfIconCredit[] = {
+    { "eng", "Thanks to Ahplla for drawing the Crimson Mod Menu icon." },
+    { "zho-cn", "感谢 Ahplla 绘制 Crimson Mod Menu 图标。" },
+    { "zho-tw", "感謝 Ahplla 繪製 Crimson Mod Menu 圖示。" },
+    { "kor", "Crimson Mod Menu 아이콘을 그려 주신 Ahplla님께 감사드립니다." },
+    { "jpn", "Crimson Mod Menu のアイコンを描いてくださった Ahplla さんに感謝します。" },
+    { "ger", "Danke an Ahplla für die Gestaltung des Crimson Mod Menu-Symbols." },
+    { "fre", "Merci à Ahplla pour la création de l’icône de Crimson Mod Menu." },
+    { "spa-es", "Gracias a Ahplla por dibujar el icono de Crimson Mod Menu." },
+    { "spa-mx", "Gracias a Ahplla por dibujar el icono de Crimson Mod Menu." },
+    { "por-br", "Agradecimentos a Ahplla por desenhar o ícone do Crimson Mod Menu." },
+    { "rus", "Спасибо Ahplla за создание значка Crimson Mod Menu." },
+    { "ita", "Grazie ad Ahplla per aver disegnato l’icona di Crimson Mod Menu." },
+    { "pol", "Podziękowania dla Ahplla za narysowanie ikony Crimson Mod Menu." },
+    { "tur", "Crimson Mod Menu simgesini çizdiği için Ahplla’ya teşekkürler." },
+    { "ara", "شكرًا لـ Ahplla على رسم أيقونة Crimson Mod Menu." }
+};
+
+// [GameCSS] subsettingsview.css:59-60 #SettingHDRImagePeakLuminance：复用 256px 正方形；settingsview.css:91 内边距为 14px。
+// [GameCSS] subsettingsview.css:59-60 #SettingHDRImagePeakLuminance: reuse the 256px square; settingsview.css:91 supplies 14px padding.
+constexpr float kAboutIconSize = 256.0f;
+constexpr float kAboutIconPadding = 14.0f;
+constexpr float kAboutIconRowHeight = kAboutIconSize + 2.0f * kAboutIconPadding;
+
 // 按语言代码挑选关于页标签；缺省回退到首行（英语）
 // Pick About-page labels by language code, falling back to the first row (English) when empty
 const AboutLabels& PickAboutLabels(const char* lang_code) {
@@ -707,7 +734,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
     // "About" page: shows version, author, active language, loaded mod count, config file, log path, and open source licenses
     if (std::strcmp(tab_key, "About") == 0) {
         static thread_local std::string s_about_body;
-        static thread_local CrimsonModSettingItem s_about_items[2];
+        static thread_local CrimsonModSettingItem s_about_items[3];
         static thread_local CrimsonModSection s_about_sections[2];
 
         // 当前语言代码；为空时按英语处理
@@ -726,6 +753,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             "{}\n\n"
             "{}: v{}\n"
             "{}: dofo7777\n"
+            "{}\n"
             "{}: {}\n"
             "{}: {}\n"
             "{}: {}\n"
@@ -733,6 +761,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             modDesc,
             labels.version, CRIMSON_MOD_MENU_VERSION_STRING,
             labels.author,
+            PickByLang(lang_code, kSelfIconCredit, std::size(kSelfIconCredit), kSelfIconCredit[0].text),
             labels.language, langDesc.native_name,
             labels.mods_loaded, modCount,
             labels.config_file, cfgPath.empty() ? "CrimsonModMenu.ini" : cfgPath,
@@ -740,7 +769,11 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
 
         // 分区 1：模组信息（顶部页签已显示“关于”，分组标题留空避免重复，直接展示模组名称与信息正文）
         // Section 1: Mod information (the active tab already says "About", so omit the redundant section header)
-        s_about_items[0] = crimson::LongText(
+        // [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance：图标单独成行，随关于页内容滚动。
+        // [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance: keep the icon in a separate row that scrolls with the About content.
+        s_about_items[0] = crimson::CustomRow("About.Icon", "", kAboutIconRowHeight);
+        s_about_items[0].read_only = 1;
+        s_about_items[1] = crimson::LongText(
             "About.Info",
             PickByLang(lang_code, kSelfModName, std::size(kSelfModName), "Crimson Mod Menu"),
             s_about_body.c_str());
@@ -748,19 +781,19 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             "sec_self_about",
             "",
             &s_about_items[0],
-            1
+            2
         };
 
         // 分区 2：开源许可（保留分组标题，正文项标题留空避免连续显示两行“开源许可”）
         // Section 2: Open source licenses (keep section header; leave item title empty to avoid duplicate heading)
-        s_about_items[1] = crimson::LongText(
+        s_about_items[2] = crimson::LongText(
             "About.Licenses",
             "",
             reinterpret_cast<const char*>(cmm_generated::kLicenses));
         s_about_sections[1] = {
             "sec_self_license",
             PickByLang(lang_code, kSelfSecLicenses, std::size(kSelfSecLicenses), "Open Source Licenses"),
-            &s_about_items[1],
+            &s_about_items[2],
             1
         };
 
@@ -772,6 +805,20 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
     // 未知标签键：返回 0 表示该标签没有内容
     // Unknown tab key: return 0 to indicate there is no content for it
     return 0;
+}
+
+// [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance；[GameCSS] settingsview.css:64 左侧文字缩进为 25px。
+// [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance; [GameCSS] settingsview.css:64 supplies the 25px left text inset.
+void SelfRenderCustomRow(const char* tab_key, const char* item_key, const CrimsonCustomRenderContext* ctx, void*) {
+    if (!ctx || !ctx->d2d1_render_target || !tab_key || !item_key ||
+        std::strcmp(tab_key, "About") != 0 || std::strcmp(item_key, "About.Icon") != 0) return;
+    auto* dc = static_cast<ID2D1RenderTarget*>(ctx->d2d1_render_target);
+    const float left = ctx->left + 25.0f;
+    const float top = ctx->top + kAboutIconPadding;
+    // [GameCSS] subsettingsview.css:59-60：静态 256px 图标；SVG 遮罩在离线合成时应用，逐帧仅绘制缓存位图。
+    // [GameCSS] subsettingsview.css:59-60: static 256px icon; bake the SVG mask offline and draw only the cached bitmap each frame.
+    cmm::OverlayAssets::Instance().DrawSprite(dc, cmm::SpriteId::AboutIcon,
+        D2D1::RectF(left, top, left + kAboutIconSize, top + kAboutIconSize));
 }
 
 // 宿主回调：设置项变化时同步到配置存储与输入系统
@@ -881,6 +928,7 @@ void RegisterMenu() {
     reg.get_mod_info = &SelfGetModInfo;
     reg.get_tabs = &SelfGetTabs;
     reg.get_tab_content = &SelfGetTabContent;
+    reg.on_custom_row_render = &SelfRenderCustomRow;
     reg.on_setting_changed = &SelfOnSettingChanged;
     reg.reset_defaults = &SelfResetDefaults;
     reg.on_save_config = &SelfSaveConfig;

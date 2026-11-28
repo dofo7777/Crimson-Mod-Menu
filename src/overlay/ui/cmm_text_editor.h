@@ -43,7 +43,7 @@ public:
                 normalized.push_back(multiline ? '\n' : ' ');
             } else if (cp == '\t') {
                 normalized.push_back(' ');
-            } else if (cp >= 0x20 && cp != 0x7f && cp != 0xfffd) {
+            } else if (cp >= 0x20 && cp != 0x7f && (cp != 0xfffd || input.substr(start, i - start) == "\xef\xbf\xbd")) {
                 normalized.append(input.substr(start, i - start));
             }
         }

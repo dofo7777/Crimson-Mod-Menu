@@ -726,8 +726,8 @@ void OverlayInput::Reset() {
 // 压入一个菜单动作（队列上限 32，防止未消费时无限增长）
 // Push a menu action (queue capped at 32 to avoid unbounded growth when unconsumed)
 unsigned OverlayInput::HeldActionSources(OverlayAction action) const noexcept {
-    const unsigned key = action == OverlayAction::SaveSettings ? 1u : action == OverlayAction::ResetDefault ? 2u : 0u;
-    const unsigned pad = action == OverlayAction::SaveSettings ? XINPUT_GAMEPAD_START : action == OverlayAction::ResetDefault ? XINPUT_GAMEPAD_Y : 0u;
+    const unsigned key = action == OverlayAction::SaveSettings ? 1u : action == OverlayAction::ResetDefault ? 2u : action == OverlayAction::Activate ? 12u : 0u;
+    const unsigned pad = action == OverlayAction::SaveSettings ? XINPUT_GAMEPAD_START : action == OverlayAction::ResetDefault ? XINPUT_GAMEPAD_Y : action == OverlayAction::Activate ? XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X : 0u;
     return ((m_holdKeys.load() & key) ? 1u : 0u) | ((m_holdPad.load() & pad) ? 2u : 0u);
 }
 
@@ -776,7 +776,7 @@ MouseState OverlayInput::GetMouseStateAndClearEvents() {
 // 进入/退出文本编辑模式（单行或多行），并清空 IME 中间态
 // Enter/leave text-editing mode (single- or multi-line) and clear IME intermediate state
 void OverlayInput::SetTextEditing(bool editing, bool multiline) {
-    const bool prev = m_textEditing.exchange(editing, std::memory_order_acq_rel);
+    m_textEditing.store(editing, std::memory_order_release);
     m_editSession.fetch_add(1, std::memory_order_acq_rel);
     m_textMultiline.store(multiline, std::memory_order_release);
     TsfImeManager::Instance().SetEditingActive(editing);
@@ -793,7 +793,7 @@ void OverlayInput::SetTextEditing(bool editing, bool multiline) {
     // Critical crash fix: never call ImmGetContext / ImmAssociateContext cross-thread from the Present render thread!
     // 统一通过 PostMessageW 交由游戏窗口所属线程在 SubclassWndProc 内安全同步 IME 状态。
     // Always route via PostMessageW so the game window's own thread syncs IME state safely inside SubclassWndProc.
-    if (editing != prev) {
+    {
         HWND hwnd = m_attachedHwnd.load(std::memory_order_acquire);
         if (hwnd && IsWindow(hwnd)) {
             PostMessageW(hwnd, kMsgSyncImeState, editing ? 1 : 0, 0);
@@ -828,8 +828,9 @@ void OverlayInput::SetVirtualImeEnabled(bool enabled) {
 }
 
 void OverlayInput::ProcessVirtualKeyOnWindowThread(HWND window, UINT key, wchar_t fallback, bool shift) {
-    auto update = [this](const std::wstring& preedit, LONG caret, const std::wstring& committed, bool active) {
-        if (!IsTextEditing()) return;
+    const auto session = m_editSession.load();
+    auto update = [this, session](const std::wstring& preedit, LONG caret, const std::wstring& committed, bool active) {
+        if (!IsTextEditing() || session != m_editSession.load()) return;
         std::lock_guard<std::mutex> lock(m_mutex);
         m_imeComp = WideToUtf8Slice(preedit.data(), static_cast<int>(preedit.size()));
         m_imeCursorPos = caret;
@@ -837,7 +838,35 @@ void OverlayInput::ProcessVirtualKeyOnWindowThread(HWND window, UINT key, wchar_
         if (!committed.empty()) m_textEvents.keyEvents.push_back({TextKeyAction::InsertText, false, false,
             WideToUtf8Slice(committed.data(), static_cast<int>(committed.size()))});
     };
-    if (VirtualImeEnabled() && key && TsfImeManager::Instance().ProcessVirtualKey(window, key, shift, update)) return;
+    bool composing = false;
+    { std::lock_guard<std::mutex> lock(m_mutex); composing = m_imeActive; }
+    if (key == VK_PRIOR || key == VK_NEXT) {
+        if (TsfImeManager::Instance().ChangeCandidatePageOnWindowThread(key == VK_PRIOR ? -1 : 1)) return;
+        const auto candidates = TsfImeManager::Instance().GetSnapshot();
+        if (!candidates.fromTsf && candidates.visible) {
+            if (HIMC imc = ImmGetContext(window)) {
+                const auto size = static_cast<std::uint32_t>(candidates.candidates.size());
+                const auto start = key == VK_PRIOR ? (candidates.pageStart > size ? candidates.pageStart - size : 0)
+                    : std::min(candidates.pageStart + size, candidates.totalCount - 1);
+                ImmNotifyIME(imc, NI_SETCANDIDATE_PAGESTART, 0, start);
+                ImmReleaseContext(window, imc);
+            }
+            return;
+        }
+    }
+    if (composing && !VirtualImeEnabled()) {
+        if (key == VK_RETURN || key == VK_TAB || key == VK_SPACE || key == VK_ESCAPE) {
+            const auto candidates = TsfImeManager::Instance().GetSnapshot();
+            if (key != VK_ESCAPE && candidates.visible && TsfImeManager::Instance().SelectCandidateOnWindowThread(candidates.pageStart + candidates.selectedInPage)) return;
+            if (HIMC imc = ImmGetContext(window)) {
+                ImmNotifyIME(imc, NI_COMPOSITIONSTR, key == VK_ESCAPE ? CPS_CANCEL : CPS_COMPLETE, 0);
+                ImmReleaseContext(window, imc);
+            }
+            return;
+        }
+    }
+    const UINT imeKey = key == VK_TAB && composing ? VK_RETURN : key;
+    if (VirtualImeEnabled() && imeKey && TsfImeManager::Instance().ProcessVirtualKey(window, imeKey, shift, update)) return;
     if (fallback) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_textEvents.keyEvents.push_back({TextKeyAction::InsertText, false, false, WideCharToUtf8(fallback)});
@@ -913,12 +942,12 @@ void OverlayInput::SyncImeOnWindowThread(HWND hwnd) {
 // Move the composition and candidate windows to the caret on the window thread
 void OverlayInput::UpdateImeCandidatePositionOnWindowThread(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) return;
-    HIMC imc = ImmGetContext(hwnd);
-    if (!imc) return;
     const int x = m_imeCaretX.load(std::memory_order_relaxed);
     const int y = m_imeCaretY.load(std::memory_order_relaxed);
     const int h = m_imeLineH.load(std::memory_order_relaxed);
     TsfImeManager::Instance().SetVirtualCaretOnWindowThread({x, y, x + 2, y + h});
+    HIMC imc = ImmGetContext(hwnd);
+    if (!imc) return;
 
     COMPOSITIONFORM cf{};
     cf.dwStyle = CFS_POINT;
@@ -1150,10 +1179,14 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     if (msg == kMsgVirtualIme) {
         if (!self.IsTextEditing() || static_cast<unsigned>(lParam) != self.m_editSession.load()) return 0;
         if (!wParam) TsfImeManager::Instance().EndVirtualInputOnWindowThread();
-        else TsfImeManager::Instance().ActivateInstalledImeOnWindowThread();
+        else {
+            TsfImeManager::Instance().EnsureAttachedOnWindowThread(hwnd);
+            self.m_virtualImeEnabled.store(TsfImeManager::Instance().ActivateInstalledImeOnWindowThread());
+        }
         return 0;
     }
     if (msg == kMsgSyncImeState) {
+        TsfImeManager::Instance().EndVirtualInputOnWindowThread();
         self.SyncImeOnWindowThread(hwnd);
         return 0;
     }
@@ -1171,18 +1204,9 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     }
 
     if (msg == kMsgRestoreCursor) {
-        // 若菜单已被快速重新打开，则忽略延迟到达的恢复光标消息
-        // Ignore stale cursor-restore messages if the menu was already reopened
-        if (!self.IsMenuOpen() &&
-        (msg == WM_KEYUP || msg == WM_SYSKEYUP || msg == WM_CHAR) &&
-        static_cast<UINT>(wParam) == VK_ESCAPE &&
-        GetTickCount64() < g_postCloseKeyGraceUntilTick.load(std::memory_order_acquire)) {
-        return 0;
-    }
-
-    if (self.IsMenuOpen()) {
-            return 0;
-        }
+        // 若菜单已重新打开，则忽略尚未处理的恢复光标消息。
+        // Ignore a queued cursor restoration if the menu has already reopened.
+        if (self.IsMenuOpen()) return 0;
         // 恢复菜单打开前保存的光标，并通知原 WndProc 刷新光标
         // Restore the cursor saved before the menu opened, and notify the original WndProc to refresh it
         HCURSOR restore = self.m_savedCursor ? self.m_savedCursor : LoadCursorW(nullptr, IDC_ARROW);
@@ -1238,6 +1262,8 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         // 文本编辑态下的 IME 消息与 VK_PROCESSKEY（0xE5）必须交由 DefWindowProcW 驱动系统输入法
         // In text-editing mode, IME messages and VK_PROCESSKEY (0xE5) must go to DefWindowProcW to drive the system IME
         if (self.IsTextEditing()) {
+            if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_CHAR)
+                self.SetActiveDevice(InputDevice::KeyboardMouse);
             LRESULT imeRes = 0;
             if (self.HandleImeMessage(hwnd, msg, wParam, lParam, &imeRes)) {
                 return imeRes;
@@ -1299,7 +1325,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         m_pendingActions.clear();
     }
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) {
-        const unsigned bit = wParam == VK_SPACE ? 1u : wParam == 'R' ? 2u : 0u;
+        const unsigned bit = wParam == VK_SPACE ? 1u : wParam == 'R' ? 2u : wParam == VK_RETURN ? 4u : wParam == 'F' ? 8u : 0u;
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) m_holdKeys.fetch_or(bit);
         else m_holdKeys.fetch_and(~bit);
     }
@@ -1503,6 +1529,11 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             if (shift && vk == VK_INSERT) { m_textEvents.keyEvents.push_back({TextKeyAction::Paste}); return true; }
             if (shift && vk == VK_DELETE) { m_textEvents.keyEvents.push_back({TextKeyAction::Cut}); return true; }
+            if (vk == VK_PRIOR || vk == VK_NEXT) {
+                lock.unlock();
+                QueueVirtualKey(vk);
+                return true;
+            }
             // 普通编辑键
             // Regular editing keys
             switch (vk) {

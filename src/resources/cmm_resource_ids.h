@@ -42,3 +42,7 @@
 // [GameCSS] tabbar.css:80；[GameXML] cd_hud_itemquickslot_03.xml:11：独立聚焦光晕。
 // [GameCSS] tabbar.css:80; [GameXML] cd_hud_itemquickslot_03.xml:11: separate focus-light texture.
 #define IDR_TEX_ITEMQUICKSLOT_03 116
+
+// [GameXML] cd_image_playguideimage.xml:283；[GameCSS] cdcommon_font.css:12、cdcommon.css:122：游戏徽记与双色黄，Ahplla 拼图遮罩。
+// [GameXML] cd_image_playguideimage.xml:283; [GameCSS] cdcommon_font.css:12, cdcommon.css:122: game emblem in two yellows with Ahplla's puzzle mask.
+#define IDR_TEX_ABOUT_ICON 117

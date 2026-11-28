@@ -1,0 +1,175 @@
+#include "overlay/cmm_ime_text_store.h"
+#include "overlay/cmm_overlay_input.h"
+#include <cstdio>
+#include <vector>
+
+#define IME_EXPECT(x) do { if (!(x)) { std::printf("[FAIL] IME line %d: %s\n", __LINE__, #x); return 1; } } while (false)
+
+namespace {
+// 模拟输入法协议验证真实文本存储的锁、组合、确认与取消边界。
+// Exercise the real text store with the IME protocol to verify locks, composition, commit and cancellation boundaries.
+struct StoreSink final : ITextStoreACPSink {
+    ULONG refs = 1;
+    std::function<HRESULT(DWORD)> grant;
+    std::vector<TS_TEXTCHANGE> changes;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != __uuidof(ITextStoreACPSink)) return E_NOINTERFACE;
+        *out = static_cast<ITextStoreACPSink*>(this); AddRef(); return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+    HRESULT STDMETHODCALLTYPE OnTextChange(DWORD, const TS_TEXTCHANGE* change) override { changes.push_back(*change); return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnSelectionChange() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnLayoutChange(TsLayoutCode, TsViewCookie) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnStatusChange(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnAttrsChange(LONG, LONG, ULONG, const TS_ATTRID*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnLockGranted(DWORD flags) override { return grant(flags); }
+    HRESULT STDMETHODCALLTYPE OnStartEditTransaction() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnEndEditTransaction() override { return S_OK; }
+};
+// 匿名命名空间结束。
+// End anonymous namespace.
+}
+
+int TestImeTextStore() {
+    std::wstring preedit, committed;
+    LONG caret = -1;
+    bool active = false;
+    StoreSink sink;
+    auto* store = new cmm::ImeTextStore(nullptr, [&](const auto& text, LONG position, const auto& result, bool composing) {
+        preedit = text; caret = position; committed += result; active = composing;
+    });
+    IME_EXPECT(store->AdviseSink(__uuidof(ITextStoreACPSink), &sink, TS_AS_ALL_SINKS) == S_OK);
+    TS_TEXTCHANGE change{};
+    IME_EXPECT(store->SetText(0, 0, 0, L"x", 1, &change) == TS_E_NOLOCK);
+    HRESULT session = E_FAIL;
+    bool accepted = false;
+    sink.grant = [&](DWORD) {
+        BOOL allow = FALSE;
+        store->OnStartComposition(nullptr, &allow); accepted = allow != FALSE;
+        return store->SetText(0, 0, 0, L"nihao", 5, &change);
+    };
+    IME_EXPECT(store->RequestLock(TS_LF_READWRITE | TS_LF_SYNC, &session) == S_OK && session == S_OK);
+    IME_EXPECT(accepted && active && preedit == L"nihao" && caret == 5 && committed.empty());
+    sink.grant = [&](DWORD) {
+        WCHAR plain[8]{}; ULONG copied = 0; LONG next = -1;
+        HRESULT result = store->GetText(0, -1, plain, 8, &copied, nullptr, 0, nullptr, &next);
+        if (FAILED(result) || std::wstring(plain, copied) != L"nihao" || next != 5) return E_FAIL;
+        TS_RUNINFO run{}; ULONG count = 0;
+        result = store->GetText(0, -1, nullptr, 0, nullptr, &run, 1, &count, nullptr);
+        return SUCCEEDED(result) && count == 1 && run.uCount == 5 ? S_OK : E_FAIL;
+    };
+    IME_EXPECT(store->RequestLock(TS_LF_READ, &session) == S_OK && session == S_OK);
+    int grants = 0;
+    HRESULT nestedSync = S_OK, nestedAsync = S_OK;
+    sink.grant = [&](DWORD flags) {
+        ++grants;
+        if (grants == 1) {
+            store->RequestLock(TS_LF_SYNC | TS_LF_READWRITE, &nestedSync);
+            store->RequestLock(TS_LF_READWRITE, &nestedAsync);
+            return S_OK;
+        }
+        if ((flags & TS_LF_READWRITE) != TS_LF_READWRITE) return E_FAIL;
+        const HRESULT result = store->SetText(0, 0, 5, L"你好", 2, &change);
+        store->OnEndComposition(nullptr);
+        return result;
+    };
+    IME_EXPECT(store->RequestLock(TS_LF_READ, &session) == S_OK);
+    IME_EXPECT(grants == 2 && nestedSync == TS_E_SYNCHRONOUS && nestedAsync == TS_S_ASYNC);
+    IME_EXPECT(!active && preedit.empty() && committed == L"你好");
+    IME_EXPECT(sink.changes.size() == 1 && sink.changes.back().acpOldEnd == 2 && sink.changes.back().acpNewEnd == 0);
+    sink.grant = [&](DWORD) {
+        LONG length = -1;
+        store->GetEndACP(&length);
+        if (length != 0) return E_FAIL;
+        BOOL allow = FALSE;
+        store->OnStartComposition(nullptr, &allow);
+        return store->SetText(0, 0, 0, L"cancel", 6, &change);
+    };
+    IME_EXPECT(store->RequestLock(TS_LF_READWRITE, &session) == S_OK && session == S_OK);
+    IME_EXPECT(preedit == L"cancel" && active);
+    sink.grant = [&](DWORD) {
+        store->SetText(0, 0, 6, nullptr, 0, &change);
+        return store->OnEndComposition(nullptr);
+    };
+    IME_EXPECT(store->RequestLock(TS_LF_READWRITE, &session) == S_OK);
+    IME_EXPECT(!active && preedit.empty() && committed == L"你好");
+    IME_EXPECT(store->UnadviseSink(&sink) == S_OK && sink.refs == 1);
+    store->Release();
+    std::printf("[PASS] TestImeTextStore\n");
+    return 0;
+}
+
+int TestVirtualInputQueue() {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    WNDCLASSW windowClass{};
+    windowClass.lpfnWndProc = DefWindowProcW;
+    windowClass.hInstance = GetModuleHandleW(nullptr);
+    windowClass.lpszClassName = L"CmmImeTestWindow";
+    RegisterClassW(&windowClass);
+    HWND window = CreateWindowExW(0, windowClass.lpszClassName, L"CMM input test", WS_OVERLAPPEDWINDOW, 0, 0, 320, 160, nullptr, nullptr, windowClass.hInstance, nullptr);
+    IME_EXPECT(window != nullptr);
+    SetFocus(window);
+    auto& input = cmm::OverlayInput::Instance();
+    input.AttachToWindow(window);
+    input.SetMenuOpen(true);
+    input.SetTextEditing(true);
+    auto pump = [&] {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message); DispatchMessageW(&message);
+        }
+    };
+    pump();
+    input.SetVirtualImeEnabled(false); pump();
+    IME_EXPECT(input.QueueVirtualCharacter(L'a'));
+    IME_EXPECT(input.QueueVirtualCharacter(L'b'));
+    IME_EXPECT(input.QueueVirtualKey(VK_BACK));
+    IME_EXPECT(input.QueueVirtualCharacter(L'中'));
+    IME_EXPECT(input.QueueVirtualKey(VK_TAB));
+    pump();
+    auto events = input.ConsumeTextEditEvents();
+    IME_EXPECT(events.keyEvents.size() == 5);
+    IME_EXPECT(events.keyEvents[0].text == "a" && events.keyEvents[1].text == "b");
+    IME_EXPECT(events.keyEvents[2].action == cmm::TextKeyAction::Backspace && events.keyEvents[3].text == "中");
+    IME_EXPECT(events.keyEvents[4].action == cmm::TextKeyAction::Confirm);
+    input.QueueVirtualCharacter(L'x');
+    input.SetTextEditing(false); input.SetTextEditing(true); pump();
+    IME_EXPECT(input.ConsumeTextEditEvents().keyEvents.empty());
+
+    // 可选实机验证使用本机已安装输入法，不依赖测试词库；普通构建保留确定性协议测试。
+    // Optional live verification uses the installed IME, with no test dictionary; regular builds keep deterministic protocol tests.
+    if (GetEnvironmentVariableW(L"CMM_TEST_REAL_IME", nullptr, 0)) {
+        const HWND previousWindow = GetForegroundWindow();
+        ShowWindow(window, SW_SHOW);
+        const DWORD previousThread = GetWindowThreadProcessId(previousWindow, nullptr);
+        AttachThreadInput(GetCurrentThreadId(), previousThread, TRUE);
+        SetForegroundWindow(window); SetFocus(nullptr); SetFocus(window);
+        AttachThreadInput(GetCurrentThreadId(), previousThread, FALSE);
+        pump();
+        IME_EXPECT(GetForegroundWindow() == window);
+        input.SetVirtualImeEnabled(true); pump();
+        IME_EXPECT(input.VirtualImeEnabled());
+        for (wchar_t ch : std::wstring(L"nihao")) { input.QueueVirtualCharacter(ch); pump(); }
+        const ULONGLONG deadline = GetTickCount64() + 1500;
+        while (!cmm::TsfImeManager::Instance().GetSnapshot().visible && GetTickCount64() < deadline) {
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT); pump();
+        }
+        events = input.ConsumeTextEditEvents();
+        std::printf("[IME] preedit=%s candidates=%zu committed_events=%zu\n", events.imeComposition.c_str(), events.imeCandidates.candidates.size(), events.keyEvents.size());
+        IME_EXPECT(events.imeActive && !events.imeComposition.empty() && !events.imeCandidates.candidates.empty());
+        input.SelectImeCandidate(events.imeCandidates.pageStart); pump();
+        events = input.ConsumeTextEditEvents();
+        IME_EXPECT(!events.imeActive && !events.keyEvents.empty() && !events.keyEvents.back().text.empty());
+        ShowWindow(window, SW_HIDE);
+        if (previousWindow) SetForegroundWindow(previousWindow);
+    }
+    input.SetVirtualImeEnabled(false); pump();
+    input.SetTextEditing(false); pump();
+    input.DetachFromWindow(); DestroyWindow(window);
+    CoUninitialize();
+    std::printf("[PASS] TestVirtualInputQueue\n");
+    return 0;
+}

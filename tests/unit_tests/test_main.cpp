@@ -415,6 +415,7 @@ int TestHostConfigPersistence() {
     store.UpdateToggleKey("Key:1+117");
     store.UpdateGamepadToggle("Pad:768");
     store.UpdateAutoSave(false);
+    store.UpdateForceVirtualKeyboard(true);
     CMM_EXPECT(store.SaveNow());
 
     // 重新加载验证全部字段落盘生效
@@ -425,6 +426,7 @@ int TestHostConfigPersistence() {
     CMM_EXPECT(reloaded.toggle_key == "Key:1+117");
     CMM_EXPECT(reloaded.gamepad_toggle == "Pad:768");
     CMM_EXPECT(reloaded.auto_save == false);
+    CMM_EXPECT(reloaded.force_virtual_keyboard && !reloaded.force_gamepad_ui);
 
     // 验证写盘保留用户自定义注释与第三方节
     // Verify that saving preserves user custom comments and third-party sections
@@ -451,6 +453,7 @@ int TestHostConfigPersistence() {
     }
 
     std::filesystem::remove(ini_path, ec);
+    store.UpdateForceVirtualKeyboard(false);
     std::printf("[PASS] TestHostConfigPersistence\n");
     return 0;
 }
@@ -1114,8 +1117,8 @@ int TestOverlayAtlasResourceLoading() {
     const bool ok = cmm::OverlayAssets::Instance().LoadResources(dcRt, self);
     CMM_EXPECT(ok == true);
 
-    // [GameCSS] cdcommon.css:75,78 与 cd_common_decoline_pattern_00.xml:37：滚动条必须加载原生 100×100 noise_00。
-    // [GameCSS] cdcommon.css:75,78 and cd_common_decoline_pattern_00.xml:37: the scrollbar must load the native 100x100 noise_00 tile.
+    // [GameCSS] cdcommon.css:75,78 与 cd_common_pattern_00.xml:37：滚动条必须加载原生 100×100 noise_00。
+    // [GameCSS] cdcommon.css:75,78 and cd_common_pattern_00.xml:37: the scrollbar must load the native 100x100 noise_00 tile.
     auto* thumbBrush = cmm::OverlayAssets::Instance().GetScrollThumbBrush();
     CMM_EXPECT(thumbBrush != nullptr);
     Microsoft::WRL::ComPtr<ID2D1Bitmap> thumbBitmap;
@@ -1428,6 +1431,43 @@ int TestReproGameFontRenderFrame() {
                         static_cast<const std::uint8_t*>(bits) + y * 1920 * 4, 1024 * 4);
         const auto comparisonPath = dumpDir / L"cmm_frame_visuals_1024x640.png";
         DumpDibAsPng(comparisonPath.string().c_str(), comparisonPixels.data(), 1024, 640);
+
+        // [GameHTML] settingsview.html:261；[GameCSS] widgets/builtincontroller.css:6、cdcommon.css:75：渲染模型与拾取盒必须使用自动轨道。
+        // [GameHTML] settingsview.html:261; [GameCSS] widgets/builtincontroller.css:6,cdcommon.css:75: rendered and interactive bounds must use the automatic track.
+        const auto& scrollModel = renderer.Controller().GetModelForTests();
+        CMM_EXPECT(scrollModel.totalContentHeight > scrollModel.visibleListHeight);
+        CMM_EXPECT(scrollModel.scrollbarThumbBounds.left == 1097.0f);
+        CMM_EXPECT(scrollModel.scrollbarThumbBounds.right == 1102.0f);
+        CMM_EXPECT(scrollModel.scrollbarTrackBounds.left == 1087.0f);
+        CMM_EXPECT(scrollModel.scrollbarTrackBounds.right == 1102.0f);
+
+        // 只在诊断图使用相同版本字符串，分别保留和关闭阴影；生产菜单文字和字号均不改变。
+        // Use the matching version string only in diagnostic frames, with and without shadow; production text and font size stay unchanged.
+        const auto& theme = renderer.Controller().GetTheme();
+        const std::wstring diagnosticVersion = L"GameVersion : 2.06.00";
+        auto* versionLayout = theme.AcquireTextLayout(diagnosticVersion, theme.FormatVersion(), 500, 1080);
+        CMM_EXPECT(versionLayout != nullptr);
+        DWRITE_TEXT_METRICS versionMetrics{};
+        CMM_EXPECT(SUCCEEDED(versionLayout->GetMetrics(&versionMetrics)));
+        versionLayout->Release();
+        D2D1_MATRIX_3X2_F priorTransform{};
+        dcRt->GetTransform(&priorTransform);
+        dcRt->SetTransform(D2D1::Matrix3x2F::Scale(640.0f / 1080.0f, 640.0f / 1080.0f));
+        const auto versionBounds = D2D1::RectF(1128, 50, 1628, 50 + versionMetrics.height);
+        for (const bool shadow : {false, true}) {
+            dcRt->BeginDraw();
+            dcRt->Clear(D2D1::ColorF(0, 0, 0, 0));
+            if (shadow) theme.DrawTextShadowed(dcRt, diagnosticVersion, theme.FormatVersion(), versionBounds, theme.TextDim());
+            else dcRt->DrawText(diagnosticVersion.c_str(), static_cast<UINT32>(diagnosticVersion.size()),
+                                theme.FormatVersion(), versionBounds, theme.TextDim());
+            CMM_EXPECT(SUCCEEDED(dcRt->EndDraw()));
+            for (std::size_t y = 0; y < 640; ++y)
+                std::memcpy(comparisonPixels.data() + y * 1024 * 4,
+                            static_cast<const std::uint8_t*>(bits) + y * 1920 * 4, 1024 * 4);
+            const auto versionPath = dumpDir / (shadow ? L"version_matched_shadow.png" : L"version_matched_plain.png");
+            DumpDibAsPng(versionPath.string().c_str(), comparisonPixels.data(), 1024, 640);
+        }
+        dcRt->SetTransform(priorTransform);
         CMM_EXPECT(SUCCEEDED(dcRt->BindDC(memDc, &rc)));
     }
 
@@ -1601,6 +1641,10 @@ int TestSavePromptModalHotkeysAndEscBack() {
     CMM_EXPECT(renderOnce() == true);
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'R', 0);
     CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(ctrl.IsInDetail() == true);
+    ctrl.TestModel().savePrompt.holds[1].started = GetTickCount64() - ctrl.TestModel().savePrompt.keyguides[1].holdMs;
+    CMM_EXPECT(renderOnce() == true);
+    input.HandleWin32Message(nullptr, WM_KEYUP, 'R', 0);
     CMM_EXPECT(ctrl.IsInDetail() == false);
     CMM_EXPECT(cmm::ModRegistry::Instance().HasUnsavedChanges(0) == false);
 
@@ -2197,6 +2241,8 @@ int TestGameLanguageDetection() {
 } // namespace 匿名命名空间结束
 // end of anonymous namespace
 
+int TestImeTextStore();
+int TestVirtualInputQueue();
 int TestUnifiedTextEditor();
 int TestExternalTextEditorRendering();
 
@@ -2204,6 +2250,8 @@ int TestNativeKeyguideAndTabs();
 
 int main() {
     if (TestNativeKeyguideAndTabs() != 0) return 1;
+    if (TestImeTextStore() != 0) return 1;
+    if (TestVirtualInputQueue() != 0) return 1;
     if (TestUnifiedTextEditor() != 0) return 1;
     if (TestExternalTextEditorRendering() != 0) return 1;
     // 依次运行全部测试，任一失败立即返回 1；全部通过则打印总结并返回 0

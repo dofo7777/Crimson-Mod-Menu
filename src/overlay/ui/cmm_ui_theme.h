@@ -128,6 +128,22 @@ inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
 // 游戏原生 SettingsView / Tabbar / Selection / CdCommon / Gauge 固定尺寸常量
 // Fixed layout constants of the game's native SettingsView / Tabbar / Selection / CdCommon / Gauge
 namespace Layout {
+    // [GameHTML] settingsview.html:35,261 使用 overflow-y:scroll；widgets/builtincontroller.thtml:9-10 将滑块放在自动轨道内。
+    // [GameHTML] settingsview.html:35,261 uses overflow-y:scroll; widgets/builtincontroller.thtml:9-10 nests the thumb inside the automatic track.
+    // [GameCSS] widgets/builtincontroller.css:6 的轨道 right:0、width:13；cdcommon.css:75 的滑块 right:-2、width:5。
+    // [GameCSS] widgets/builtincontroller.css:6 sets track right:0,width:13; cdcommon.css:75 sets thumb right:-2,width:5.
+    inline D2D1_RECT_F SettingsScrollTrack(const D2D1_RECT_F& list) noexcept {
+        return D2D1::RectF(list.right - 13.0f, list.top, list.right, list.bottom);
+    }
+    inline D2D1_RECT_F SettingsScrollThumb(const D2D1_RECT_F& track, float top, float height) noexcept {
+        return D2D1::RectF(track.right + 2.0f - 5.0f, top, track.right + 2.0f, top + height);
+    }
+    // 拾取范围包含轨道及伸出父框的滑块，视觉盒与输入共同使用上述原生几何。
+    // The hit area includes the track and protruding thumb; rendering and input share the native geometry above.
+    inline D2D1_RECT_F SettingsScrollHitBounds(const D2D1_RECT_F& track) noexcept {
+        return D2D1::RectF(track.left, track.top, track.right + 2.0f, track.bottom);
+    }
+
     constexpr float kDesignW         = 1920.0f;
     constexpr float kDesignH         = 1080.0f;
 
@@ -139,7 +155,6 @@ namespace Layout {
     constexpr float kTabKeyguideSize = 40.0f;
     constexpr float kTabMinWidth     = 160.0f;
     constexpr float kTabMaxWidth     = 220.0f;
-    constexpr float kTabLineY        = 132.0f;
 
     // 左侧设置列表（.setting-container left:100px width:1000px）
     // Left settings list (.setting-container left:100px width:1000px)
@@ -416,6 +431,8 @@ public:
     IDWriteTextFormat* FormatSmall() const noexcept        { return m_formatSmall; }
     IDWriteTextFormat* FormatVersion() const noexcept      { return m_formatVersion; }
     IDWriteTextFormat* FormatKeyguide() const noexcept     { return m_formatKeyguide; }
+    IDWriteTextFormat* FormatModalTitle() const noexcept   { return m_formatModalTitle; }
+    IDWriteTextFormat* FormatModalBody() const noexcept    { return m_formatModalBody; }
     IDWriteTextFormat* FormatEdit() const noexcept         { return m_formatEdit; }
     IDWriteTextFormat* FormatEditMultiline() const noexcept{ return m_formatEditMultiline; }
 
@@ -501,6 +518,8 @@ private:
     IDWriteTextFormat*    m_formatSmall = nullptr;
     IDWriteTextFormat*    m_formatVersion = nullptr;
     IDWriteTextFormat*    m_formatKeyguide = nullptr;
+    IDWriteTextFormat*    m_formatModalTitle = nullptr;
+    IDWriteTextFormat*    m_formatModalBody = nullptr;
     IDWriteTextFormat*    m_formatEdit = nullptr;
     IDWriteTextFormat*    m_formatEditMultiline = nullptr;
 

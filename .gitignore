@@ -1,4 +1,5 @@
 build
 AGENTS.md
-docs
+/docs/*
 generated
+src/resources/icons/README.md

@@ -4,6 +4,7 @@
 #include "../resources/cmm_resource_ids.h"
 #include "../core/cmm_log.h"
 #include "ui/cmm_ui_texture.h"
+#include "ui/cmm_ui_mask_gradient.h"
 
 #include <wincodec.h>
 #include <algorithm>
@@ -219,7 +220,8 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
         IDR_TEX_DIAG_BAND,
         IDR_TEX_INK_ROW,
         IDR_TEX_FUNCTION_ICONS,
-        IDR_TEX_ITEMQUICKSLOT_03
+        IDR_TEX_ITEMQUICKSLOT_03,
+        IDR_TEX_ABOUT_ICON
     };
 
     // 编译期校验：资源数组数量与 AtlasId::Count 一致
@@ -598,6 +600,9 @@ void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const
             return out;
         };
         m_nativeGlowScratch.resize(std::size_t(width)*height*4);
+        const float fadeWidth = kind == NativeGlow::TabLine ? 20.0f : kind == NativeGlow::TabFocusLine ? 30.0f : 60.0f;
+        const auto gradient = ui::shader::QuantizeMaskGradient(ui::shader::MaskGradientDirection::Vertical,
+            float(width), float(height), 1.0f, fadeWidth);
         for (UINT y=0; y<height; ++y) for (UINT x=0; x<width; ++x) {
             const float px=x+.5f, py=y+.5f;
             std::array<float,4> color{};
@@ -617,10 +622,10 @@ void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const
             } else {
                 // [GameCSS] tabbar.css:66,73：装饰线沿两端分别以 60px、20px 渐隐。
                 // [GameCSS] tabbar.css:66,73: fade decoration-line ends over 60px and 20px respectively.
-                color = sample(m_nativeGlowPixels[6],px/128,py/128,true);
+                color = kind == NativeGlow::TabFocusLine ? std::array<float,4>{1,1,1,1} : sample(m_nativeGlowPixels[6],px/128,py/128,true);
                 const bool gold = kind == NativeGlow::TabLine;
                 if (gold) { color[0] *= 113.0f/255; color[1] *= 216.0f/255; }
-                mask = std::clamp(std::min(px,float(width)-px)/(gold ? 20.0f : 60.0f),0.0f,1.0f);
+                mask = gradient ? ui::shader::SampleMaskGradient(*gradient,px/width,py/height) : 0;
             }
             for (int c=0; c<4; ++c) m_nativeGlowScratch[(std::size_t(y)*width+x)*4+c] =
                 std::uint8_t(std::lround(std::clamp(color[c]*mask,0.0f,1.0f)*255));

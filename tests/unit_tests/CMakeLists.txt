@@ -4,6 +4,7 @@ add_executable(cmm_unit_tests
     test_main.cpp
     test_native_keyguide.cpp
     test_text_editor.cpp
+    test_ime_text_store.cpp
     ${CMAKE_SOURCE_DIR}/minhook/src/buffer.c
     ${CMAKE_SOURCE_DIR}/minhook/src/hook.c
     ${CMAKE_SOURCE_DIR}/minhook/src/trampoline.c
@@ -71,4 +72,5 @@ add_dependencies(cmm_unit_tests sample_mod)
 # 测试与宿主必须加载同一版原创图集，防止图像更新却沿用旧资源对象。
 # Tests and host must load the same original atlas revision rather than a stale resource object after image edits.
 set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/resources/cmm_resources.rc" APPEND PROPERTY OBJECT_DEPENDS
-    "${CMAKE_SOURCE_DIR}/src/resources/textures/cmm_function_icons.png")
+    "${CMAKE_SOURCE_DIR}/src/resources/textures/cmm_function_icons.png"
+    "${CMAKE_SOURCE_DIR}/src/resources/textures/cmm_mod_menu.png")

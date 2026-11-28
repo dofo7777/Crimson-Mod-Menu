@@ -298,6 +298,8 @@ void UiTheme::ReleaseTextFormats() {
     SafeRelease(&m_formatSmall);
     SafeRelease(&m_formatVersion);
     SafeRelease(&m_formatKeyguide);
+    SafeRelease(&m_formatModalTitle);
+    SafeRelease(&m_formatModalBody);
     SafeRelease(&m_formatEdit);
     SafeRelease(&m_formatEditMultiline);
 }
@@ -580,6 +582,15 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
     // [GameHTML] keyguide.thtml:63 #KeyGuideButtonText 使用 font-text-sub-white；[GameCSS] cdcommon_font.css:19 字号 18px。
     // [GameHTML] keyguide.thtml:63 #KeyGuideButtonText uses font-text-sub-white; [GameCSS] cdcommon_font.css:19 sets font-size:18px.
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatKeyguide);
+    // [GameHTML] modalmessage.thtml:28,31；[GameCSS] cdcommon_font.css:12,26：24px 黄色标题，19px 白色正文。
+    // [GameHTML] modalmessage.thtml:28,31; [GameCSS] cdcommon_font.css:12,26: 24px yellow title and 19px white message.
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 24.0f, L"", &m_formatModalTitle);
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatModalBody);
+    for (auto* format : {m_formatModalTitle,m_formatModalBody}) if (format) {
+        format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    }
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatEdit);
     // [GameCSS] cdcommon_font.css:34 .font-text-caption-white 为 17px；项目多行输入沿用该字号，行距另行设置。
     // [GameCSS] cdcommon_font.css:34 .font-text-caption-white is 17px; project multiline inputs reuse this size with separately configured line spacing.

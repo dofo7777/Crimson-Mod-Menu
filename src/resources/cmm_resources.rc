@@ -66,3 +66,7 @@ IDR_TEX_FUNCTION_ICONS RCDATA "textures/cmm_function_icons.png"
 ; [GameCSS] tabbar.css:80：原生聚焦光晕图集。
 ; [GameCSS] tabbar.css:80: native focus-light atlas.
 IDR_TEX_ITEMQUICKSLOT_03 RCDATA "textures/cd_hud_itemquickslot_03.png"
+
+; [GameXML] cd_image_playguideimage.xml:283；[GameCSS] cdcommon_font.css:12、cdcommon.css:122：SVG 重绘的 Ahplla 图标，离线烘焙透明遮罩。
+; [GameXML] cd_image_playguideimage.xml:283; [GameCSS] cdcommon_font.css:12, cdcommon.css:122: SVG redraw of Ahplla's icon with an offline-baked transparent mask.
+IDR_TEX_ABOUT_ICON RCDATA "textures/cmm_mod_menu.png"

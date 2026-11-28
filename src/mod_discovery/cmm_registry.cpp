@@ -434,6 +434,9 @@ ModRegistry& ModRegistry::Instance() {
 void ModRegistry::Clear() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_mods.clear();
+    m_custom_page = {};
+    m_pending_page_exits.clear();
+    m_custom_page_thread = 0;
     ++m_revision;
 }
 
@@ -504,6 +507,7 @@ bool ModRegistry::UnregisterMod(const std::string& mod_id) {
     const auto prev = m_mods.size();
     std::erase_if(m_mods, [&](const RegisteredMod& m) { return m.mod_id == mod_id; });
     std::erase_if(m_overlay_layers, [&](const RegisteredOverlayLayer& l) { return l.mod_id == mod_id; });
+    std::erase_if(m_pending_page_exits, [&](const ActiveCustomPage& page) { return page.mod_id == mod_id; });
     if (m_custom_page.active && m_custom_page.mod_id == mod_id) {
         m_custom_page = {};
     }
@@ -1412,6 +1416,10 @@ bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& p
         }
         if (!mod_exists) return false;
         prev = m_custom_page;
+        if (prev.entered && m_custom_page_thread != GetCurrentThreadId()) {
+            m_pending_page_exits.push_back(prev);
+            prev = {};
+        }
         m_custom_page.active = true;
         m_custom_page.mod_id = mod_id;
         m_custom_page.page_id = page_id;
@@ -1438,6 +1446,10 @@ bool ModRegistry::CloseCustomPage(const std::string& mod_id) {
         if (!m_custom_page.active) return false;
         if (!mod_id.empty() && m_custom_page.mod_id != mod_id) return false;
         prev = m_custom_page;
+        if (prev.entered && m_custom_page_thread != GetCurrentThreadId()) {
+            m_pending_page_exits.push_back(prev);
+            prev = {};
+        }
         m_custom_page = {};
         ++m_revision;
     }
@@ -1457,6 +1469,17 @@ ActiveCustomPage ModRegistry::GetActiveCustomPage() const {
 // 保证自定义页面的 on_enter 只触发一次
 // Ensure the custom page's on_enter fires exactly once
 void ModRegistry::EnsureCustomPageEntered() {
+    // 后台请求只改变页面状态；退出与进入回调在渲染线程依次执行。
+    // Background requests only change page state; exit and enter callbacks run sequentially on the render thread.
+    std::vector<ActiveCustomPage> exits;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_custom_page_thread = GetCurrentThreadId();
+        exits.swap(m_pending_page_exits);
+    }
+    for (const auto& page : exits) {
+        if (page.callbacks.on_exit) SafeInvokeCustomPageExit(page.callbacks.on_exit, page.page_id.c_str(), page.user_data);
+    }
     ActiveCustomPage cp;
     bool need_enter = false;
     {

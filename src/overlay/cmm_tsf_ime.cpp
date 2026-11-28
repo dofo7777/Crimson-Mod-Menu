@@ -133,6 +133,8 @@ struct TsfImeManager::Impl final : public ITfUIElementSink {
     ITfDocumentMgr*       previousFocus = nullptr;
     ITfContext*           virtualContext = nullptr;
     ImeTextStore*         virtualStore = nullptr;
+    ITfDocumentMgr*       previousAssociation = nullptr;
+    HWND                 virtualWindow = nullptr;
 
     explicit Impl(TsfImeManager* o) : owner(o) {}
 
@@ -417,6 +419,18 @@ bool TsfImeManager::ActivateInstalledImeOnWindowThread() {
     if (bestScore >= 0 && SUCCEEDED(profiles->ChangeCurrentLanguage(choice.langid)))
         activated = SUCCEEDED(profiles->ActivateLanguageProfile(choice.clsid, choice.langid, choice.guidProfile));
     profiles->Release();
+    if (activated && m_impl) {
+        ITfCompartmentMgr* compartments = nullptr;
+        if (SUCCEEDED(m_impl->threadMgrEx->QueryInterface(__uuidof(ITfCompartmentMgr), reinterpret_cast<void**>(&compartments)))) {
+            ITfCompartment* open = nullptr;
+            if (SUCCEEDED(compartments->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &open))) {
+                VARIANT value{}; value.vt = VT_I4; value.lVal = 1;
+                open->SetValue(m_impl->clientId, &value);
+                open->Release();
+            }
+            compartments->Release();
+        }
+    }
     return activated;
 }
 
@@ -436,7 +450,24 @@ bool TsfImeManager::ProcessVirtualKey(HWND window, UINT key, bool shift,
             return false;
         }
         impl.threadMgrEx->GetFocus(&impl.previousFocus);
-        impl.threadMgrEx->SetFocus(impl.virtualDocument);
+        impl.virtualWindow = window;
+        impl.threadMgrEx->AssociateFocus(window, impl.virtualDocument, &impl.previousAssociation);
+        if (FAILED(impl.threadMgrEx->SetFocus(impl.virtualDocument))) {
+            EndVirtualInputOnWindowThread();
+            return false;
+        }
+        ITfCompartmentMgr* modes = nullptr;
+        if (SUCCEEDED(impl.threadMgrEx->QueryInterface(__uuidof(ITfCompartmentMgr), reinterpret_cast<void**>(&modes)))) {
+            for (const GUID& id : {GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION}) {
+                ITfCompartment* mode = nullptr;
+                if (SUCCEEDED(modes->GetCompartment(id, &mode))) {
+                    VARIANT value{}; value.vt = VT_I4; value.lVal = 1;
+                    mode->SetValue(impl.clientId, &value);
+                    mode->Release();
+                }
+            }
+            modes->Release();
+        }
     }
     ITfKeystrokeMgr* keys = nullptr;
     if (FAILED(impl.threadMgrEx->QueryInterface(__uuidof(ITfKeystrokeMgr), reinterpret_cast<void**>(&keys)))) return false;
@@ -451,8 +482,16 @@ bool TsfImeManager::ProcessVirtualKey(HWND window, UINT key, bool shift,
     const LPARAM scan = static_cast<LPARAM>(MapVirtualKeyW(key, MAPVK_VK_TO_VSC)) << 16;
     BOOL consumed = FALSE;
     BOOL tested = FALSE;
-    if (SUCCEEDED(keys->TestKeyDown(key, scan | 1, &tested)) && tested)
-        keys->KeyDown(key, scan | 1, &consumed);
+    const HRESULT testResult = keys->TestKeyDown(key, scan | 1, &tested);
+    HRESULT keyResult = S_FALSE;
+    if (SUCCEEDED(testResult) && tested) keyResult = keys->KeyDown(key, scan | 1, &consumed);
+#ifdef CMM_UNIT_TESTS
+    if (GetEnvironmentVariableW(L"CMM_TEST_REAL_IME", nullptr, 0))
+    {
+        BOOL threadFocus = FALSE; impl.threadMgrEx->IsThreadFocus(&threadFocus);
+        LogInfo("TSF virtual key=%u test=%08X eaten=%d key=%08X consumed=%d focus=%d", key, static_cast<unsigned>(testResult), tested, static_cast<unsigned>(keyResult), consumed, threadFocus);
+    }
+#endif
     state[key] = 0;
     SetKeyboardState(state);
     if (SUCCEEDED(keys->TestKeyUp(key, scan | 0xC0000001LL, &tested)) && tested) {
@@ -462,6 +501,29 @@ bool TsfImeManager::ProcessVirtualKey(HWND window, UINT key, bool shift,
     SetKeyboardState(previous);
     keys->Release();
     return consumed != FALSE;
+}
+
+bool TsfImeManager::ChangeCandidatePageOnWindowThread(int direction) {
+    if (!m_impl || m_impl->activeCandidateId == TF_INVALID_UIELEMENTID) return false;
+    ITfUIElement* element = nullptr;
+    if (FAILED(m_impl->uiElemMgr->GetUIElement(m_impl->activeCandidateId, &element))) return false;
+    ITfCandidateListUIElementBehavior* behavior = nullptr;
+    HRESULT hr = element->QueryInterface(__uuidof(ITfCandidateListUIElementBehavior), reinterpret_cast<void**>(&behavior));
+    element->Release();
+    if (FAILED(hr)) return false;
+    UINT count = 0, page = 0;
+    hr = behavior->GetPageIndex(nullptr, 0, &count);
+    if (SUCCEEDED(hr) && count && SUCCEEDED(behavior->GetCurrentPage(&page))) {
+        std::vector<UINT> starts(count);
+        UINT fetched = count;
+        hr = behavior->GetPageIndex(starts.data(), count, &fetched);
+        if (SUCCEEDED(hr) && fetched) {
+            const int next = std::clamp(static_cast<int>(page) + direction, 0, static_cast<int>(fetched) - 1);
+            hr = behavior->SetSelection(starts[next]);
+        }
+    }
+    behavior->Release();
+    return SUCCEEDED(hr);
 }
 
 bool TsfImeManager::SelectCandidateOnWindowThread(std::uint32_t absoluteIndex) {
@@ -485,12 +547,21 @@ void TsfImeManager::SetVirtualCaretOnWindowThread(RECT caret) {
 void TsfImeManager::EndVirtualInputOnWindowThread() {
     if (!m_impl) return;
     auto& impl = *m_impl;
+    if (impl.virtualStore) impl.virtualStore->Discard();
+    ClearSnapshot();
     if (impl.virtualDocument) {
+        if (impl.virtualWindow) {
+            ITfDocumentMgr* replaced = nullptr;
+            impl.threadMgrEx->AssociateFocus(impl.virtualWindow, impl.previousAssociation, &replaced);
+            if (replaced) replaced->Release();
+            impl.virtualWindow = nullptr;
+        }
         impl.threadMgrEx->SetFocus(impl.previousFocus);
         impl.virtualDocument->Pop(TF_POPF_ALL);
     }
     if (impl.virtualContext) { impl.virtualContext->Release(); impl.virtualContext = nullptr; }
     if (impl.virtualDocument) { impl.virtualDocument->Release(); impl.virtualDocument = nullptr; }
+    if (impl.previousAssociation) { impl.previousAssociation->Release(); impl.previousAssociation = nullptr; }
     if (impl.previousFocus) { impl.previousFocus->Release(); impl.previousFocus = nullptr; }
     if (impl.virtualStore) { impl.virtualStore->Release(); impl.virtualStore = nullptr; }
 }

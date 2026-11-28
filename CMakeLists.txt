@@ -117,6 +117,7 @@ set_target_properties(CrimsonModMenu PROPERTIES
 # 资源编译器不总能追踪 RCDATA 内的 PNG；显式依赖原创图集，确保重新绘制后 ASI 与测试都嵌入最新版。
 # The resource compiler may miss PNG files referenced by RCDATA; explicitly track the original atlas so ASI and tests embed every redraw.
 set_property(SOURCE src/resources/cmm_resources.rc APPEND PROPERTY OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/textures/cmm_function_icons.png")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/textures/cmm_function_icons.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/textures/cmm_mod_menu.png")
 add_subdirectory(tests/sample_mod)
 add_subdirectory(tests/unit_tests)

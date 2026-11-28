@@ -38,6 +38,9 @@ enum class AtlasId : std::uint8_t {
     // [GameXML] cd_hud_itemquickslot_03.xml:11：原生页签聚焦光晕图集。
     // [GameXML] cd_hud_itemquickslot_03.xml:11: native tab focus-light atlas.
     ItemQuickslot03,
+    // [GameXML] cd_image_playguideimage.xml:283；[GameCSS] cdcommon_font.css:12、cdcommon.css:122：Ahplla 拼图设计与游戏纹章的 SVG 烘焙图。
+    // [GameXML] cd_image_playguideimage.xml:283; [GameCSS] cdcommon_font.css:12, cdcommon.css:122: SVG bake of Ahplla's puzzle design and the game emblem.
+    AboutIcon,
     // 图集数量哨兵（不加载为真实图集）
     // Atlas count sentinel (not loaded as a real atlas)
     Count
@@ -49,6 +52,9 @@ enum class SpriteId : std::uint16_t {
     // 无精灵
     // No sprite
     None = 0,
+    // [GameCSS] subsettingsview.css:59-60 #SettingHDRImagePeakLuminance：关于页徽记使用原生 256px 图标框。
+    // [GameCSS] subsettingsview.css:59-60 #SettingHDRImagePeakLuminance: the About emblem uses the native 256px icon box.
+    AboutIcon,
     // [GameCSS] keyguide.css:366-376；[GameXML] cd_icon_keyguide_00.xml:3-4、cd_icon_keyguide_01.xml:98-99：按键计时器原图。
     // [GameCSS] keyguide.css:366-376; [GameXML] cd_icon_keyguide_00.xml:3-4, cd_icon_keyguide_01.xml:98-99: original hold-timer sprites.
     KeyProgressBg,
@@ -208,6 +214,9 @@ struct SpriteInfo {
 // 查询精灵的图集与 UV 矩形；未知 id 落到 default 返回空矩形
 // Look up a sprite's atlas and UV rect; unknown ids hit default and return an empty rect
 inline SpriteInfo GetSpriteInfo(SpriteId id) {
+    // [GameXML] cd_image_playguideimage.xml:283；用户要求的 SVG 拼图遮罩合成为独立 1024px 图像，使用完整 UV。
+    // [GameXML] cd_image_playguideimage.xml:283; the requested SVG puzzle mask composes a standalone 1024px image using full UVs.
+    if (id == SpriteId::AboutIcon) return {AtlasId::AboutIcon, {0, 0, 1024, 1024}};
     // [GameXML] cd_icon_keyguide_01.xml:98-99、cd_icon_keyguide_00.xml:3-4：保留 80×80 原始裁片。
     // [GameXML] cd_icon_keyguide_01.xml:98-99, cd_icon_keyguide_00.xml:3-4: retain the original 80×80 crops.
     if (id == SpriteId::KeyProgressBar) return {AtlasId::Keyguide01, {411, 723, 491, 803}};

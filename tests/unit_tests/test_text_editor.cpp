@@ -4,9 +4,11 @@
 #include "overlay/cmm_font_loader.h"
 #include "overlay/ui/cmm_external_text_editor.h"
 #include "mod_discovery/cmm_registry.h"
+#include "core/cmm_config.h"
 #include <wrl/client.h>
 #include <cstdio>
 #include <fstream>
+#include <thread>
 
 #define EDIT_EXPECT(condition) do { if (!(condition)) { std::printf("[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #condition); return 1; } } while (false)
 
@@ -146,8 +148,12 @@ int TestExternalTextEditorRendering() {
     std::string lines;
     for (int i = 0; i < 40; ++i) lines += "文本编辑器 scrolling line\n";
     EDIT_EXPECT(CrimsonModMenu_SetTextEditorText(page.handle, lines.c_str()));
+    cmm::HostConfigStore::Instance().UpdateForceVirtualKeyboard(true);
     EDIT_EXPECT(CrimsonModMenu_FocusTextEditor(page.handle));
     EDIT_EXPECT(render());
+    EDIT_EXPECT(input.GetActiveDevice() == cmm::InputDevice::KeyboardMouse);
+    EDIT_EXPECT(renderer.Controller().TestModel().virtualKeyboard.active);
+    cmm::HostConfigStore::Instance().UpdateForceVirtualKeyboard(false);
     EDIT_EXPECT(field->resolvedFamily == L"Segoe UI" && field->format->GetFontSize() == 30);
     EDIT_EXPECT(field->scroll.maxY > 0 && field->scroll.y > 0);
     input.HandleWin32Message(nullptr, WM_MOUSEMOVE, 0, MAKELPARAM(300, 220));
@@ -174,6 +180,62 @@ int TestExternalTextEditorRendering() {
         EDIT_EXPECT(key.bounds.left >= model.virtualKeyboard.panelBounds.left && key.bounds.right <= model.virtualKeyboard.panelBounds.right);
         EDIT_EXPECT(key.bounds.top >= model.virtualKeyboard.panelBounds.top && key.bounds.bottom <= model.virtualKeyboard.panelBounds.bottom);
     }
+    EDIT_EXPECT(model.virtualKeyboard.rowCount == 4);
+    for (const auto& key : model.virtualKeyboard.keys) {
+        EDIT_EXPECT(key.kind != cmm::ui::VirtualKeyKind::SelectAll && key.kind != cmm::ui::VirtualKeyKind::Copy);
+    }
+    auto clickKey = [&](cmm::ui::VirtualKeyKind kind, const std::string& text = std::string()) {
+        for (const auto& key : model.virtualKeyboard.keys) if (key.kind == kind && (text.empty() || key.insertText == text)) {
+            const auto position = MAKELPARAM(static_cast<int>((key.bounds.left + key.bounds.right) / 2), static_cast<int>((key.bounds.top + key.bounds.bottom) / 2));
+            input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, position);
+            if (!render()) return false;
+            input.HandleWin32Message(nullptr, WM_LBUTTONUP, 0, position);
+            return render();
+        }
+        return false;
+    };
+    EDIT_EXPECT(clickKey(cmm::ui::VirtualKeyKind::Control));
+    EDIT_EXPECT(model.virtualKeyboard.controlOn);
+    EDIT_EXPECT(clickKey(cmm::ui::VirtualKeyKind::Char, "a"));
+    EDIT_EXPECT(field->editor.SelectedText() == field->editor.text && !model.virtualKeyboard.controlOn);
+    EDIT_EXPECT(clickKey(cmm::ui::VirtualKeyKind::Char, "q"));
+    EDIT_EXPECT(field->editor.text == "q");
+    EDIT_EXPECT(clickKey(cmm::ui::VirtualKeyKind::Control));
+    EDIT_EXPECT(clickKey(cmm::ui::VirtualKeyKind::Char, "z"));
+    EDIT_EXPECT(field->editor.text == lines);
+    cmm::ImeCandidateSnapshot candidates{};
+    candidates.visible = true; candidates.pageStart = 9; candidates.selectedInPage = 1;
+    candidates.totalCount = 27; candidates.pageIndex = 1; candidates.pageCount = 3;
+    candidates.candidates = {"你好", "拟好", "你号", "你", "呢", "年", "内", "泥", "倪"};
+    cmm::TsfImeManager::Instance().SetImmFallbackSnapshot(candidates);
+    EDIT_EXPECT(render());
+    EDIT_EXPECT(model.virtualKeyboard.candidatesVisible && model.virtualKeyboard.rowCount == 5);
+    unsigned candidateKeys = 0;
+    for (const auto& key : model.virtualKeyboard.keys) {
+        if (key.kind == cmm::ui::VirtualKeyKind::Candidate) {
+            ++candidateKeys;
+            EDIT_EXPECT(key.candidateIndex >= 9 && key.candidateIndex < 18);
+        }
+        if (key.kind == cmm::ui::VirtualKeyKind::Space) EDIT_EXPECT(key.label != L"拟好");
+        if (key.kind == cmm::ui::VirtualKeyKind::PreviousCandidatePage || key.kind == cmm::ui::VirtualKeyKind::NextCandidatePage) EDIT_EXPECT(key.label.empty());
+    }
+    EDIT_EXPECT(candidateKeys == 9);
+    D2D1_RECT_F pageKeyBounds{};
+    for (const auto& key : model.virtualKeyboard.keys)
+        if (key.kind == cmm::ui::VirtualKeyKind::PreviousCandidatePage) pageKeyBounds = key.bounds;
+    auto pagePixels = [&] {
+        std::vector<std::uint32_t> result;
+        const int centerX = static_cast<int>((pageKeyBounds.left + pageKeyBounds.right) / 2);
+        const int centerY = static_cast<int>((pageKeyBounds.top + pageKeyBounds.bottom) / 2);
+        for (int y = centerY - 14; y < centerY + 14; ++y)
+            for (int x = centerX - 24; x < centerX + 24; ++x)
+                result.push_back(static_cast<const std::uint32_t*>(pixels)[y * 1920 + x]);
+        return result;
+    };
+    const auto keyboardPagingPixels = pagePixels();
+    input.SetActiveDevice(cmm::InputDevice::Gamepad);
+    EDIT_EXPECT(render());
+    EDIT_EXPECT(keyboardPagingPixels != pagePixels());
     {
         BITMAPFILEHEADER file{};
         file.bfType = 0x4d42; file.bfOffBits = sizeof(file) + sizeof(BITMAPINFOHEADER);
@@ -183,12 +245,37 @@ int TestExternalTextEditorRendering() {
         image.write(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(BITMAPINFOHEADER));
         image.write(static_cast<const char*>(pixels), 1920 * 1080 * 4);
     }
+    cmm::TsfImeManager::Instance().ClearSnapshot();
     model.virtualKeyboard.active = false;
     page.show = false;
     EDIT_EXPECT(render()); EDIT_EXPECT(!input.IsTextEditing());
     page.show = true;
+    CrimsonModMenu_DestroyTextEditor(page.handle);
+    page.handle = CrimsonModMenu_CreateTextEditor(std::string(400, 'W').c_str(), 4096, 0);
+    field = cmm::ui::FindTextEditor(page.handle);
+    EDIT_EXPECT(CrimsonModMenu_FocusTextEditor(page.handle));
+    EDIT_EXPECT(render()); EDIT_EXPECT(field->scroll.maxX > 0 && field->scroll.x > 0);
+    input.HandleWin32Message(nullptr, WM_MOUSEMOVE, 0, MAKELPARAM(300, 220));
+    input.HandleWin32Message(nullptr, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+    EDIT_EXPECT(render());
+    const float horizontalScroll = field->scroll.x;
+    EDIT_EXPECT(horizontalScroll < field->scroll.maxX);
+    EDIT_EXPECT(render()); EDIT_EXPECT(field->scroll.x == horizontalScroll);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_HOME, 0);
+    EDIT_EXPECT(render()); EDIT_EXPECT(field->scroll.x == 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_TAB, 0);
+    EDIT_EXPECT(render()); EDIT_EXPECT(!input.IsTextEditing());
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
     EDIT_EXPECT(render()); EDIT_EXPECT(!registry.GetActiveCustomPage().active && page.exits == 1);
+    CrimsonModMenu_DestroyTextEditor(page.handle);
+    std::thread openPage([&] { CrimsonModMenu_OpenCustomPage(mod.mod_id, "worker-page", &callbacks, &page); });
+    openPage.join();
+    EDIT_EXPECT(page.enters == 1);
+    EDIT_EXPECT(render()); EDIT_EXPECT(page.enters == 2);
+    std::thread closePage([&] { CrimsonModMenu_CloseCustomPage(mod.mod_id); });
+    closePage.join();
+    EDIT_EXPECT(page.exits == 1);
+    EDIT_EXPECT(render()); EDIT_EXPECT(page.exits == 2);
     // 叠加确认窗不能重启底层弹窗动画或重复加深全屏遮罩。
     // A stacked confirmation must neither restart the lower modal nor compound full-screen dimming.
     model.search.active = true;

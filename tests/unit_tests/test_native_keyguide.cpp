@@ -1,6 +1,9 @@
 #include "overlay/ui/cmm_ui_controller.h"
 #include "overlay/ui/cmm_ui_native_motion.h"
+#include "overlay/ui/cmm_ui_native_opacity.h"
 #include "overlay/cmm_overlay_assets.h"
+#include "overlay/cmm_font_loader.h"
+#include "overlay/ui/cmm_ui_widgets.h"
 
 #include <wrl/client.h>
 #include <cstdio>
@@ -35,6 +38,9 @@ int TestNativeKeyguideAndTabs() {
     NATIVE_CHECK(std::abs(NativeTabLift(1)+3) < .001f);
     NATIVE_CHECK(std::abs(NativeTabLight(.42f)-.3f) < .001f);
     NATIVE_CHECK(std::abs(NativeTabLight(.16f)-.2f) < .001f);
+    NATIVE_CHECK(std::abs(shader::NativeTextureOpacity(.1f,.5f)-.1745951f) < .00001f);
+    NATIVE_CHECK(std::abs(shader::NativeTextureOpacity(.2f,.2f)-.0969058f) < .00001f);
+    NATIVE_CHECK(shader::NativeTextureOpacity(0,.8f)==0);
 
     auto& input = OverlayInput::Instance();
     input.Reset();
@@ -119,6 +125,89 @@ int TestNativeKeyguideAndTabs() {
         if(partial[p+3]>50) {++bright; NATIVE_CHECK(std::abs(int(partial[p])-partial[p+2])<3);}
     }
     NATIVE_CHECK(bright>20);
+    {
+        // [GameHTML] keyguide.thtml:40-46：验证真实按钮在空闲、悬停、松开时均不留计时底圈，按下零进度即显示。
+        // [GameHTML] keyguide.thtml:40-46: verify the actual button has no idle, hover or released timer ring, and shows it immediately at zero progress on press.
+        ComPtr<IDWriteFactory> dwrite;
+        NATIVE_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+        UiTheme theme;
+        theme.EnsureResources(target.Get(),dwrite.Get(),GetModuleHandleW(nullptr),"eng");
+        RenderContext ctx;
+        ctx.dc=target.Get();ctx.dwrite=dwrite.Get();ctx.theme=&theme;
+        for (bool pad : {false,true}) {
+            const auto icon=GetSpriteInfo(pad ? SpriteId::Pad_Y : SpriteId::Key_R);
+            KeyguideButton button;
+            button.iconAtlas=icon.atlas;button.iconSrc=icon.rect;button.bounds={40,40,200,80};
+            const auto render=[&](std::vector<BYTE>& pixels) {
+                target->BeginDraw();target->Clear(D2D1::ColorF(0,0,0,0));
+                Widgets::RenderKeyguideButton(ctx,button);
+                return SUCCEEDED(target->EndDraw()) && SUCCEEDED(bitmap->CopyPixels(nullptr,320*4,UINT(pixels.size()),pixels.data()));
+            };
+            ctx.mouseValid=false;
+            NATIVE_CHECK(render(empty));
+            button.holdMs=kResetHoldMs;
+            NATIVE_CHECK(render(partial) && partial==empty);
+            button.holding=true;
+            NATIVE_CHECK(render(partial) && partial!=empty);
+            button.holding=false;button.holdProgress=.8f;
+            NATIVE_CHECK(render(partial) && partial==empty);
+            ctx.mouseValid=true;ctx.mouseX=50;ctx.mouseY=50;
+            NATIVE_CHECK(render(partial));
+            button.holdMs=0;
+            NATIVE_CHECK(render(full) && partial==full);
+        }
+        theme.Release();
+    }
+    if (std::getenv("CMM_DUMP_FRAMES")) {
+        // 导出实际共用组件的离线预览；不将该图当作游戏实机截图。
+        // Export an offline preview of the actual shared components, not a live game capture.
+        target.Reset(); bitmap.Reset();
+        NATIVE_CHECK(SUCCEEDED(wic->CreateBitmap(960,360,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bitmap)));
+        NATIVE_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(),props,&target)));
+        ComPtr<IDWriteFactory> dwrite;
+        NATIVE_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+        FontLoader::Instance().Initialize(nullptr,dwrite.Get(),L"C:/Program Files (x86)/Steam/steamapps/common/Crimson Desert");
+        UiTheme theme;
+        theme.EnsureResources(target.Get(),dwrite.Get(),GetModuleHandleW(nullptr),"zho-cn");
+        RenderContext ctx;
+        UiModel preview;
+        preview.activeTabIndex=0;
+        ctx.dc=target.Get();ctx.dwrite=dwrite.Get();ctx.theme=&theme;ctx.model=&preview;
+        ctx.tabInProgress=1;ctx.tabLightPulse=.2f;ctx.tabHoverAlpha=1;
+        target->BeginDraw(); target->Clear(D2D1::ColorF(.10f,.11f,.12f,1));
+        TabItem tab;tab.display_title="常规";tab.bounds={85,97,245,118};
+        Widgets::RenderTabHeader(ctx,tab,0);
+        tab.display_title="画面";tab.bounds={245,97,405,118};
+        ctx.mouseValid=true;ctx.mouseX=300;ctx.mouseY=105;
+        Widgets::RenderTabHeader(ctx,tab,1);
+        tab.display_title="控制";tab.bounds={405,97,565,118};
+        Widgets::RenderTabHeader(ctx,tab,2);
+        for (int device=0;device<2;++device) for (int frame=0;frame<4;++frame) {
+            const float x=70.0f+frame*210, y=190.0f+device*85;
+            const auto id=device ? SpriteId::Pad_Y : SpriteId::Key_R;
+            const auto icon=GetSpriteInfo(id);
+            KeyguideButton button;
+            button.iconAtlas=icon.atlas;button.iconSrc=icon.rect;button.bounds={x,y,x+165,y+40};
+            button.label=L"恢复默认";button.holdMs=kResetHoldMs;
+            button.holding=frame!=0;button.holdProgress=frame/3.0f;
+            ctx.mouseValid=false;
+            Widgets::RenderKeyguideButton(ctx,button);
+        }
+        NATIVE_CHECK(SUCCEEDED(target->EndDraw()));
+        const auto directory=std::filesystem::current_path()/L"build";
+        std::filesystem::create_directories(directory);
+        const auto filename=directory/L"native-keyguide-tabs-preview.png";
+        ComPtr<IWICStream> stream;ComPtr<IWICBitmapEncoder> encoder;ComPtr<IWICBitmapFrameEncode> frame;
+        NATIVE_CHECK(SUCCEEDED(wic->CreateStream(&stream)));
+        NATIVE_CHECK(SUCCEEDED(stream->InitializeFromFilename(filename.c_str(),GENERIC_WRITE)));
+        NATIVE_CHECK(SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng,nullptr,&encoder)));
+        NATIVE_CHECK(SUCCEEDED(encoder->Initialize(stream.Get(),WICBitmapEncoderNoCache)));
+        NATIVE_CHECK(SUCCEEDED(encoder->CreateNewFrame(&frame,nullptr)));
+        NATIVE_CHECK(SUCCEEDED(frame->Initialize(nullptr)));
+        NATIVE_CHECK(SUCCEEDED(frame->WriteSource(bitmap.Get(),nullptr)));
+        NATIVE_CHECK(SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit()));
+        frame.Reset();encoder.Reset();stream.Reset();theme.Release();FontLoader::Instance().Shutdown();
+    }
     assets.ReleaseResources(); target.Reset(); bitmap.Reset(); factory.Reset(); wic.Reset();
     CoUninitialize();
     std::printf("[PASS] TestNativeKeyguideAndTabs\n");
