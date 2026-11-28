@@ -109,10 +109,33 @@ std::atomic<bool>         g_suppressGameInput{false};
 // 所有关闭后键盘入口共享释放守卫；原始状态读取绕过本模块的游戏 IAT 屏蔽。
 // All post-close keyboard paths share a release guard; physical reads bypass this module's game IAT suppression.
 CloseEscapeGuard g_closeEscapeGuard;
+// 菜单开关键（如 F5）关闭菜单后同样隔离到松开；手柄关闭键另有守卫。
+// The menu toggle key (e.g. F5) is likewise isolated until release after closing; gamepad closing buttons have their own guard.
+CloseEscapeGuard g_closeToggleGuard;
+ClosePadGuard g_closePadGuard;
+// 菜单打开前游戏已收到按下的键鼠，打开期间只放行它们的释放。
+// Keys and buttons the game saw pressed before the menu opened; only their releases pass while it is open.
+HeldGameInput g_heldGameInput;
+
+bool ReadPhysicalKeyDown(UINT vk) {
+    if (vk == 0 || vk > 0xFF) return false;
+    const auto read = g_origGetAsyncKeyState ? g_origGetAsyncKeyState : &::GetAsyncKeyState;
+    return (read(static_cast<int>(vk)) & 0x8000) != 0;
+}
 
 bool ReadPhysicalEscapeDown() {
-    const auto read = g_origGetAsyncKeyState ? g_origGetAsyncKeyState : &::GetAsyncKeyState;
-    return (read(VK_ESCAPE) & 0x8000) != 0;
+    return ReadPhysicalKeyDown(VK_ESCAPE);
+}
+
+// 菜单打开时判断消息是否为需交给游戏的释放；WM_INPUT 先只读预览，游戏读取时再由 IAT Hook 清零其余内容。
+// While the menu is open, decide whether a message is a release the game must get; WM_INPUT is only peeked here,
+// and the IAT hook zeroes everything else when the game reads it.
+bool ForwardsHeldRelease(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg != WM_INPUT) return g_heldGameInput.IsHeldRelease(msg, wParam, lParam);
+    alignas(RAWINPUT) std::uint8_t buffer[sizeof(RAWINPUT)]{};
+    UINT size = sizeof(buffer);
+    const UINT read = ::GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, buffer, &size, sizeof(RAWINPUTHEADER));
+    return read != static_cast<UINT>(-1) && g_heldGameInput.HasHeldRawRelease(buffer, read);
 }
 
 // 内联 XInput 钩子（拦截所有 xinput1_4 / xinput1_3 / xinput9_1_0 动态调用与 XInputGetStateEx）
@@ -148,6 +171,8 @@ DWORD WINAPI HookXInputGetStateInline(DWORD dwUserIndex, XINPUT_STATE* pState) {
     // Zero Gamepad after a successful read so the game receives no gamepad input
     if (res == ERROR_SUCCESS && pState && g_suppressGameInput.load(std::memory_order_acquire)) {
         std::memset(&pState->Gamepad, 0, sizeof(pState->Gamepad));
+    } else if (res == ERROR_SUCCESS && pState) {
+        g_closePadGuard.Filter(dwUserIndex, pState->Gamepad);
     }
     return res;
 }
@@ -165,6 +190,8 @@ DWORD WINAPI HookXInputGetStateExInline(DWORD dwUserIndex, XINPUT_STATE* pState)
     const DWORD res = orig(dwUserIndex, pState);
     if (res == ERROR_SUCCESS && pState && g_suppressGameInput.load(std::memory_order_acquire)) {
         std::memset(&pState->Gamepad, 0, sizeof(pState->Gamepad));
+    } else if (res == ERROR_SUCCESS && pState) {
+        g_closePadGuard.Filter(dwUserIndex, pState->Gamepad);
     }
     return res;
 }
@@ -258,9 +285,19 @@ UINT WINAPI HookGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pDat
     cmm::hook::ScopedRuntimeHookCall hookCall;
     if (!g_origGetRawInputData) return static_cast<UINT>(-1);
     const UINT res = g_origGetRawInputData(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
-    if (res != static_cast<UINT>(-1) && uiCommand == RID_INPUT && pData)
-        g_closeEscapeGuard.FilterRawPacket(pData, res, g_suppressGameInput.load(std::memory_order_acquire),
-                                           GetTickCount64(), ReadPhysicalEscapeDown());
+    if (res != static_cast<UINT>(-1) && uiCommand == RID_INPUT && pData) {
+        // 菜单打开时只放行游戏已见按下的释放；关闭后先过关闭键守卫，再记录游戏实际收到的按下。
+        // While open, only releases of presses the game saw pass; after closing, the closing-key guards run first,
+        // then the presses the game actually received are recorded.
+        if (g_suppressGameInput.load(std::memory_order_acquire)) {
+            g_heldGameInput.FilterSuppressedRaw(pData, res);
+        } else {
+            const ULONGLONG now = GetTickCount64();
+            g_closeEscapeGuard.FilterRawPacket(pData, res, false, now, ReadPhysicalEscapeDown());
+            g_closeToggleGuard.FilterRawPacket(pData, res, false, now, ReadPhysicalKeyDown(g_closeToggleGuard.Key()));
+            g_heldGameInput.ObserveRaw(pData, res);
+        }
+    }
     return res;
 }
 
@@ -271,8 +308,13 @@ UINT WINAPI HookGetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHea
     if (!g_origGetRawInputBuffer) return static_cast<UINT>(-1);
     const UINT capacity = pcbSize ? *pcbSize : 0;
     const UINT res = g_origGetRawInputBuffer(pData, pcbSize, cbSizeHeader);
-    return g_closeEscapeGuard.FilterRawBuffer(pData, capacity, res, g_suppressGameInput.load(std::memory_order_acquire),
-                                              GetTickCount64(), ReadPhysicalEscapeDown());
+    if (g_suppressGameInput.load(std::memory_order_acquire))
+        return g_heldGameInput.FilterSuppressedRawBuffer(pData, capacity, res);
+    const ULONGLONG now = GetTickCount64();
+    UINT count = g_closeEscapeGuard.FilterRawBuffer(pData, capacity, res, false, now, ReadPhysicalEscapeDown());
+    count = g_closeToggleGuard.FilterRawBuffer(pData, capacity, count, false, now, ReadPhysicalKeyDown(g_closeToggleGuard.Key()));
+    g_heldGameInput.ObserveRawBuffer(pData, capacity, count);
+    return count;
 }
 
 // 读取真实状态以消耗旧按下位，再应用菜单屏蔽和关闭键释放守卫。
@@ -284,8 +326,10 @@ SHORT WINAPI HookGetAsyncKeyState(int vKey) {
     const bool suppressAll = g_suppressGameInput.load(std::memory_order_acquire);
     const SHORT state = g_origGetAsyncKeyState ? g_origGetAsyncKeyState(vKey) : ::GetAsyncKeyState(vKey);
     const bool escape = vKey == VK_ESCAPE && g_closeEscapeGuard.SuppressState(GetTickCount64(), (state & 0x8000) != 0);
+    const bool toggle = vKey != VK_ESCAPE && static_cast<UINT>(vKey) == g_closeToggleGuard.Key() &&
+        g_closeToggleGuard.SuppressState(GetTickCount64(), (state & 0x8000) != 0);
     if (suppressAll) return 0;
-    return escape ? 0 : state;
+    return escape || toggle ? 0 : state;
 }
 
 // GetKeyState 的队列状态不能用于判定物理释放，必须另外读取绕过 Hook 的异步状态。
@@ -294,6 +338,8 @@ SHORT WINAPI HookGetKeyState(int nVirtKey) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     if (g_suppressGameInput.load(std::memory_order_acquire)) return 0;
     if (nVirtKey == VK_ESCAPE && g_closeEscapeGuard.SuppressQueuedState(GetTickCount64(), ReadPhysicalEscapeDown())) return 0;
+    if (nVirtKey != VK_ESCAPE && static_cast<UINT>(nVirtKey) == g_closeToggleGuard.Key() &&
+        g_closeToggleGuard.SuppressQueuedState(GetTickCount64(), ReadPhysicalKeyDown(static_cast<UINT>(nVirtKey)))) return 0;
     return g_origGetKeyState ? g_origGetKeyState(nVirtKey) : ::GetKeyState(nVirtKey);
 }
 
@@ -302,8 +348,12 @@ SHORT WINAPI HookGetKeyState(int nVirtKey) {
 BOOL WINAPI HookGetKeyboardState(PBYTE keys) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     const BOOL result = g_origGetKeyboardState ? g_origGetKeyboardState(keys) : ::GetKeyboardState(keys);
-    if (result) g_closeEscapeGuard.FilterKeyboardState(keys, g_suppressGameInput.load(std::memory_order_acquire),
-                                                       GetTickCount64(), ReadPhysicalEscapeDown());
+    if (result) {
+        const ULONGLONG now = GetTickCount64();
+        g_closeEscapeGuard.FilterKeyboardState(keys, g_suppressGameInput.load(std::memory_order_acquire),
+                                               now, ReadPhysicalEscapeDown());
+        g_closeToggleGuard.FilterKeyboardState(keys, false, now, ReadPhysicalKeyDown(g_closeToggleGuard.Key()));
+    }
     return result;
 }
 
@@ -331,6 +381,8 @@ DWORD WINAPI HookXInputGetState(DWORD dwUserIndex, XINPUT_STATE* pState) {
     const DWORD res = g_origXInputGetState(dwUserIndex, pState);
     if (res == ERROR_SUCCESS && pState && g_suppressGameInput.load(std::memory_order_acquire)) {
         std::memset(&pState->Gamepad, 0, sizeof(pState->Gamepad));
+    } else if (res == ERROR_SUCCESS && pState) {
+        g_closePadGuard.Filter(dwUserIndex, pState->Gamepad);
     }
     return res;
 }
@@ -582,6 +634,9 @@ void OverlayInput::UninstallGameInputSuppression() {
     // Stop swallowing input first
     g_suppressGameInput.store(false, std::memory_order_release);
     g_closeEscapeGuard.Reset();
+    g_closeToggleGuard.Reset();
+    g_closePadGuard.Reset();
+    g_heldGameInput.Reset();
     UninstallXInputInlineHooks();
     std::lock_guard<std::mutex> lock(g_iatMutex);
     std::vector<IatPatchSlot> remaining;
@@ -674,8 +729,23 @@ void OverlayInput::DetachFromWindow() {
 void OverlayInput::SetMenuOpen(bool open) {
     // 先建立关闭守卫，再发布菜单关闭和游戏输入放行，消除转换期间的泄漏窗口。
     // Arm the closing guard before publishing menu closure and releasing game input, eliminating the transition leak window.
-    if (!open && m_menuOpen.load(std::memory_order_acquire))
-        g_closeEscapeGuard.Arm(GetTickCount64(), ReadPhysicalEscapeDown());
+    if (!open && m_menuOpen.load(std::memory_order_acquire)) {
+        const ULONGLONG now = GetTickCount64();
+        g_closeEscapeGuard.Arm(now, ReadPhysicalEscapeDown());
+        // 开关键与手柄键可能同样在关闭后仍按住；它们的按下游戏从未见过，松开前继续隔离。
+        // The toggle key and gamepad buttons may also still be held after closing; the game never saw those presses,
+        // so they stay isolated until released.
+        const UINT toggleKey = m_toggleKeyCode.load(std::memory_order_acquire);
+        if (toggleKey != 0u && toggleKey != VK_ESCAPE && toggleKey <= 0xFFu)
+            g_closeToggleGuard.Arm(now, ReadPhysicalKeyDown(toggleKey), toggleKey);
+        else
+            g_closeToggleGuard.Reset();
+        for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user) {
+            XINPUT_STATE state{};
+            if (ReadXInputStateBypass(user, &state) != ERROR_SUCCESS) state = {};
+            g_closePadGuard.Arm(user, state.Gamepad);
+        }
+    }
     if (open) g_suppressGameInput.store(true, std::memory_order_release);
     const bool prev = m_menuOpen.exchange(open, std::memory_order_acq_rel);
     // 菜单打开期间游戏收不到输入
@@ -1324,6 +1394,12 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         g_closeEscapeGuard.SuppressMessage(msg, wParam, lParam, GetTickCount64(), ReadPhysicalEscapeDown())) {
         return 0;
     }
+    // 关闭用的开关键自动重复与释放同样吞掉，直到松开后的新按下。
+    // Auto-repeats and the release of a closing toggle key are swallowed too, until a fresh press after release.
+    if (!self.IsMenuOpen() && wParam != VK_ESCAPE && wParam == g_closeToggleGuard.Key() &&
+        g_closeToggleGuard.SuppressMessage(msg, wParam, lParam, GetTickCount64(), ReadPhysicalKeyDown(static_cast<UINT>(wParam)))) {
+        return 0;
+    }
 
     // 可配置开关热键随时可开关模组菜单（默认 F5）
     // The configurable toggle hotkey can open/close the mod menu at any time (default F5)
@@ -1343,7 +1419,10 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         }
     }
 
-    if (self.IsMenuOpen()) {
+    // 菜单打开前游戏已收到按下的键鼠，其释放（窗口消息或原始输入）照常交给游戏，避免关闭后卡键。
+    // Releases of keys and buttons the game saw pressed before the menu opened (window message or raw input) still reach
+    // the game, so nothing stays stuck after closing.
+    if (self.IsMenuOpen() && !(!virtualTextKey && ForwardsHeldRelease(msg, wParam, lParam))) {
         if (msg == WM_SETCURSOR) {
             // 菜单内隐藏系统光标：先保存当前光标供恢复，渲染层绘制自定义光标
             // Hide the system cursor while the menu is open: save it for later restore; the renderer draws its own cursor
@@ -1402,6 +1481,7 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         }
     }
 
+    g_heldGameInput.ObserveMessage(msg, wParam, lParam);
     if (self.m_origWndProc) {
         // 未被消费的消息转发给原 WndProc
         // Forward unconsumed messages to the original WndProc
@@ -2224,6 +2304,16 @@ bool OverlayInput::MatchesToggleKey(UINT vk) const noexcept {
 void OverlayInput::UpdateFrame() {
     const ULONGLONG now = GetTickCount64();
     g_closeEscapeGuard.ObservePhysical(now, ReadPhysicalEscapeDown());
+    g_closeToggleGuard.ObservePhysical(now, ReadPhysicalKeyDown(g_closeToggleGuard.Key()));
+    // 游戏不轮询手柄时也要发现松开，否则之后的新按下会被误当成旧按住。
+    // Notice releases even while the game is not polling, or a later fresh press would be mistaken for the old hold.
+    if (g_closePadGuard.Active()) {
+        for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user) {
+            XINPUT_STATE state{};
+            if (ReadXInputStateBypass(user, &state) != ERROR_SUCCESS) state = {};
+            g_closePadGuard.Observe(user, state.Gamepad);
+        }
+    }
     HWND attached = m_attachedHwnd.load(std::memory_order_acquire);
     HWND fg = GetForegroundWindow();
     const bool fgMatches = (!attached && fg != nullptr) || (attached && fg == attached);

@@ -173,3 +173,186 @@ int TestCloseEscapeIsolation() {
     std::printf("[PASS] TestCloseEscapeIsolation\n");
     return 0;
 }
+
+namespace {
+
+RAWINPUT Mouse(USHORT buttons, LONG dx = 0) {
+    RAWINPUT packet{};
+    packet.header.dwType = RIM_TYPEMOUSE;
+    packet.header.dwSize = sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE);
+    packet.data.mouse.usButtonFlags = buttons;
+    packet.data.mouse.lLastX = dx;
+    return packet;
+}
+
+}
+
+int TestHeldReleaseAndCloseGuards() {
+    using cmm::CloseEscapeGuard;
+    using cmm::ClosePadGuard;
+    using cmm::HeldGameInput;
+    constexpr LPARAM repeat = static_cast<LPARAM>(std::uintptr_t{1} << 30);
+    constexpr LPARAM extended = static_cast<LPARAM>(std::uintptr_t{1} << 24);
+
+    // 打开菜单前按住 W 与鼠标键：打开期间它们的释放消息仍交给游戏，菜单内新按的键不放行释放。
+    // W and mouse buttons held before the menu opened: their release messages still reach the game while it is open;
+    // keys pressed inside the menu get no release.
+    HeldGameInput held;
+    held.ObserveMessage(WM_KEYDOWN, 'W', 0);
+    held.ObserveMessage(WM_KEYDOWN, VK_CONTROL, extended);
+    held.ObserveMessage(WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    held.ObserveMessage(WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON2), 0);
+    ESC_EXPECT(held.IsHeldRelease(WM_KEYUP, 'W', 0));
+    ESC_EXPECT(held.IsHeldRelease(WM_SYSKEYUP, 'W', 0));
+    ESC_EXPECT(!held.IsHeldRelease(WM_KEYDOWN, 'W', repeat));
+    ESC_EXPECT(!held.IsHeldRelease(WM_KEYUP, 'A', 0));
+    ESC_EXPECT(held.IsHeldRelease(WM_KEYUP, VK_CONTROL, extended));
+    ESC_EXPECT(!held.IsHeldRelease(WM_KEYUP, VK_CONTROL, 0));
+    ESC_EXPECT(held.IsHeldRelease(WM_LBUTTONUP, 0, 0));
+    ESC_EXPECT(!held.IsHeldRelease(WM_RBUTTONUP, 0, 0));
+    ESC_EXPECT(held.IsHeldRelease(WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON2), 0));
+    ESC_EXPECT(!held.IsHeldRelease(WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON1), 0));
+    ESC_EXPECT(!held.IsHeldRelease(WM_MOUSEMOVE, 0, 0));
+    // 转发给游戏后即解除；之后菜单内的同一键再次释放不再放行。
+    // Once forwarded it is cleared; a later release of the same key inside the menu no longer passes.
+    held.ObserveMessage(WM_KEYUP, 'W', 0);
+    held.ObserveMessage(WM_LBUTTONUP, 0, 0);
+    ESC_EXPECT(!held.IsHeldRelease(WM_KEYUP, 'W', 0));
+    ESC_EXPECT(!held.IsHeldRelease(WM_LBUTTONUP, 0, 0));
+
+    // 原始输入：只保留游戏见过按下的 break 与鼠标键释放标志，其余清零。
+    // Raw input: only breaks and mouse button-up flags of presses the game saw survive; everything else is zeroed.
+    auto down = Keyboard('W');
+    held.ObserveRaw(&down, down.header.dwSize);
+    auto leftDown = Mouse(RI_MOUSE_LEFT_BUTTON_DOWN, 3);
+    held.ObserveRaw(&leftDown, leftDown.header.dwSize);
+    auto rawRepeat = Keyboard('W');
+    ESC_EXPECT(!held.FilterSuppressedRaw(&rawRepeat, rawRepeat.header.dwSize));
+    ESC_EXPECT(rawRepeat.data.keyboard.VKey == 0);
+    auto menuKeyUp = Keyboard('A', true);
+    ESC_EXPECT(!held.HasHeldRawRelease(&menuKeyUp, menuKeyUp.header.dwSize));
+    ESC_EXPECT(!held.FilterSuppressedRaw(&menuKeyUp, menuKeyUp.header.dwSize));
+    ESC_EXPECT(menuKeyUp.data.keyboard.VKey == 0);
+    auto rawUp = Keyboard('W', true);
+    ESC_EXPECT(held.HasHeldRawRelease(&rawUp, rawUp.header.dwSize));
+    ESC_EXPECT(rawUp.data.keyboard.VKey == 'W');
+    ESC_EXPECT(held.FilterSuppressedRaw(&rawUp, rawUp.header.dwSize));
+    ESC_EXPECT(rawUp.data.keyboard.VKey == 'W' && (rawUp.data.keyboard.Flags & RI_KEY_BREAK) != 0);
+    auto secondUp = Keyboard('W', true);
+    ESC_EXPECT(!held.FilterSuppressedRaw(&secondUp, secondUp.header.dwSize));
+    ESC_EXPECT(secondUp.data.keyboard.VKey == 0);
+    auto mouseUp = Mouse(RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_UP | RI_MOUSE_WHEEL, 9);
+    ESC_EXPECT(held.FilterSuppressedRaw(&mouseUp, mouseUp.header.dwSize));
+    ESC_EXPECT(mouseUp.data.mouse.usButtonFlags == RI_MOUSE_LEFT_BUTTON_UP && mouseUp.data.mouse.lLastX == 0);
+    auto moveOnly = Mouse(0, 12);
+    ESC_EXPECT(!held.FilterSuppressedRaw(&moveOnly, moveOnly.header.dwSize));
+    ESC_EXPECT(moveOnly.data.mouse.lLastX == 0);
+
+    // 缓冲读取：有待放行的释放时保持数量与布局，其余记录清零；没有时仍整批返回 0。
+    // Buffered reads: with a pending release, count and layout are kept and other records zeroed; otherwise 0 as before.
+    alignas(RAWINPUT) std::array<std::uint8_t, 512> buffer{};
+    std::size_t used = 0;
+    auto append = [&](const RAWINPUT& packet) {
+        const std::size_t offset = used;
+        std::memcpy(buffer.data() + used, &packet, packet.header.dwSize);
+        used += (packet.header.dwSize + sizeof(void*) - 1) & ~(sizeof(void*) - 1);
+        return offset;
+    };
+    auto sDown = Keyboard('S');
+    held.ObserveRaw(&sDown, sDown.header.dwSize);
+    const auto moveOffset = append(Mouse(0, 7));
+    const auto otherOffset = append(Keyboard('A'));
+    const auto releaseOffset = append(Keyboard('S', true));
+    ESC_EXPECT(held.FilterSuppressedRawBuffer(buffer.data(), used, 3) == 3);
+    ESC_EXPECT(reinterpret_cast<RAWINPUT*>(buffer.data() + moveOffset)->data.mouse.lLastX == 0);
+    ESC_EXPECT(reinterpret_cast<RAWINPUT*>(buffer.data() + otherOffset)->data.keyboard.VKey == 0);
+    ESC_EXPECT(reinterpret_cast<RAWINPUT*>(buffer.data() + releaseOffset)->data.keyboard.VKey == 'S');
+    used = 0;
+    append(Keyboard('S', true));
+    append(Mouse(0, 4));
+    ESC_EXPECT(held.FilterSuppressedRawBuffer(buffer.data(), used, 2) == 0);
+    // 关闭后的缓冲读取记录按下与释放。
+    // Buffered reads after closing record presses and releases.
+    used = 0;
+    append(Keyboard('D'));
+    append(Mouse(RI_MOUSE_RIGHT_BUTTON_DOWN));
+    held.ObserveRawBuffer(buffer.data(), used, 2);
+    auto dUp = Keyboard('D', true);
+    ESC_EXPECT(held.HasHeldRawRelease(&dUp, dUp.header.dwSize));
+    auto rightUp = Mouse(RI_MOUSE_RIGHT_BUTTON_UP);
+    ESC_EXPECT(held.HasHeldRawRelease(&rightUp, rightUp.header.dwSize));
+    held.Reset();
+    ESC_EXPECT(!held.HasHeldRawRelease(&dUp, dUp.header.dwSize));
+
+    // 用开关键（F5）关闭后持续按住：重复与释放都被隔离，其他键、Esc 和同码字符不受影响；松开后的新按下放行。
+    // Holding the toggle key (F5) after closing: repeats and the release are isolated while other keys, Esc and a character
+    // with the same code are untouched; a fresh press after release passes.
+    CloseEscapeGuard toggle;
+    toggle.Arm(1000, true, VK_F5);
+    ESC_EXPECT(toggle.Key() == VK_F5);
+    for (const auto now : {1001ull, 1500ull, 9000ull}) {
+        ESC_EXPECT(toggle.SuppressState(now, true));
+        ESC_EXPECT(toggle.SuppressMessage(WM_KEYDOWN, VK_F5, repeat, now, true));
+        ESC_EXPECT(!toggle.SuppressMessage(WM_KEYDOWN, VK_ESCAPE, 0, now, true));
+        ESC_EXPECT(!toggle.SuppressMessage(WM_CHAR, VK_F5, 0, now, true));
+        auto f5 = Keyboard(VK_F5);
+        toggle.FilterRawPacket(&f5, f5.header.dwSize, false, now, true);
+        ESC_EXPECT(f5.data.keyboard.VKey == 0);
+        auto esc = Keyboard(VK_ESCAPE);
+        toggle.FilterRawPacket(&esc, esc.header.dwSize, false, now, true);
+        ESC_EXPECT(esc.data.keyboard.VKey == VK_ESCAPE);
+        std::array<BYTE, 256> keys{};
+        keys[VK_F5] = 0x80;
+        keys[VK_ESCAPE] = 0x80;
+        toggle.FilterKeyboardState(keys.data(), false, now, true);
+        ESC_EXPECT(keys[VK_F5] == 0 && keys[VK_ESCAPE] == 0x80);
+    }
+    ESC_EXPECT(toggle.SuppressMessage(WM_KEYUP, VK_F5, repeat, 9001, false));
+    auto f5Up = Keyboard(VK_F5, true);
+    toggle.FilterRawPacket(&f5Up, f5Up.header.dwSize, false, 9002, false);
+    ESC_EXPECT(f5Up.data.keyboard.VKey == 0);
+    ESC_EXPECT(!toggle.SuppressState(9003, true));
+    ESC_EXPECT(!toggle.SuppressMessage(WM_KEYDOWN, VK_F5, 0, 9003, true));
+    toggle.Reset();
+    ESC_EXPECT(!toggle.SuppressMessage(WM_KEYDOWN, VK_F5, repeat, 9004, true));
+
+    // 手柄 B 或 LB+Back 关闭后仍按住：游戏看不到这些键直到各自松开，其他键与其他手柄照常。
+    // Gamepad B or LB+Back still held after closing: the game sees none of them until each is released; other buttons
+    // and other controllers are unaffected.
+    ClosePadGuard pad;
+    XINPUT_GAMEPAD closing{};
+    closing.wButtons = XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_BACK;
+    closing.bLeftTrigger = 255;
+    pad.Arm(0, closing);
+    pad.Arm(1, XINPUT_GAMEPAD{});
+    ESC_EXPECT(pad.Active());
+    XINPUT_GAMEPAD frame = closing;
+    frame.wButtons |= XINPUT_GAMEPAD_A;
+    frame.sThumbLX = 1234;
+    pad.Filter(0, frame);
+    ESC_EXPECT(frame.wButtons == XINPUT_GAMEPAD_A && frame.bLeftTrigger == 0 && frame.sThumbLX == 1234);
+    XINPUT_GAMEPAD other = closing;
+    pad.Filter(1, other);
+    ESC_EXPECT(other.wButtons == closing.wButtons && other.bLeftTrigger == 255);
+    // 先松开 B：B 再次按下即放行，仍按住的 LB+Back 继续隔离。
+    // Release B first: pressing B again passes while LB+Back, still held, stay isolated.
+    XINPUT_GAMEPAD releasedB = closing;
+    releasedB.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_BACK;
+    pad.Observe(0, releasedB);
+    frame = closing;
+    pad.Filter(0, frame);
+    ESC_EXPECT(frame.wButtons == XINPUT_GAMEPAD_B && frame.bLeftTrigger == 0);
+    XINPUT_GAMEPAD idle{};
+    pad.Filter(0, idle);
+    ESC_EXPECT(!pad.Active());
+    frame = closing;
+    pad.Filter(0, frame);
+    ESC_EXPECT(frame.wButtons == closing.wButtons && frame.bLeftTrigger == 255);
+    pad.Arm(2, closing);
+    pad.Reset();
+    ESC_EXPECT(!pad.Active());
+    pad.Filter(4, frame);
+
+    std::printf("[PASS] TestHeldReleaseAndCloseGuards\n");
+    return 0;
+}
