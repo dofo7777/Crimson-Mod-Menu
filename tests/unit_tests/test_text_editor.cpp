@@ -320,6 +320,22 @@ int TestExternalTextEditorRendering() {
     for (const auto& key : model.virtualKeyboard.keys)
         if (key.kind==cmm::ui::VirtualKeyKind::Candidate) widths.push_back(key.bounds.right-key.bounds.left);
     EDIT_EXPECT(widths.size()==3 && widths[0]<widths[1] && widths[2]<widths[1]);
+    // 短原生页的后续候选应填满可用空间，下一页从最后可见项之后开始，不能跳过被裁掉的词。
+    // Continuation candidates from short native pages fill available space, and paging resumes after the last visible entry without skipping clipped words.
+    candidates.expanded = true; candidates.pageStart = 23; candidates.totalCount = 120;
+    candidates.candidates.assign(64, "候选");
+    cmm::TsfImeManager::Instance().SetImmFallbackSnapshot(candidates);
+    EDIT_EXPECT(render());
+    candidateKeys = 0;
+    std::uint32_t lastCandidate = 0, nextCandidate = 0;
+    for (const auto& key : model.virtualKeyboard.keys) {
+        if (key.kind == cmm::ui::VirtualKeyKind::Candidate) {
+            EDIT_EXPECT(key.candidateIndex == candidates.pageStart + candidateKeys++);
+            lastCandidate = key.candidateIndex;
+        }
+        if (key.kind == cmm::ui::VirtualKeyKind::NextCandidatePage) nextCandidate = key.candidateIndex;
+    }
+    EDIT_EXPECT(candidateKeys > 9 && candidateKeys < 64 && nextCandidate == lastCandidate + 1);
     cmm::TsfImeManager::Instance().ClearSnapshot();
     model.virtualKeyboard.active = false;
     page.show = false;

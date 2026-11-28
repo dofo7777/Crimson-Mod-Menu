@@ -236,6 +236,7 @@ public:
     bool QueueVirtualKey(UINT key, wchar_t fallback = 0, bool shift = false);
     bool QueueVirtualCharacter(wchar_t character);
     void SelectImeCandidate(std::uint32_t absoluteIndex);
+    void BrowseImeCandidate(std::uint32_t absoluteIndex, bool previous);
     void SetVirtualImeEnabled(bool enabled);
     void SelectInputMethod(std::uint32_t id);
     void RefreshInputMethods();

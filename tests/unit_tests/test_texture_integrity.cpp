@@ -28,9 +28,9 @@ int TestEmbeddedTextureIntegrity() {
         {IDR_TEX_DIAG_BAND, 60, 60, 0xa0735130787cc18dull, 0xa71c5630295c7e55ull},
         {IDR_TEX_INK_ROW, 1000, 158, 0x21056091129bea89ull, 0x00509bbbb8939561ull},
         {IDR_TEX_MATERIAL_NOISE_COMMON, 1024, 1024, 0xfa170275c3449f9dull, 0x46b058c041865e30ull},
-        // [GameCSS] settingsview.css:40-44：返回图标恢复与磁盘一致的白色常态和黄色悬停，alpha 轮廓不变。
-        // [GameCSS] settingsview.css:40-44: back restores the drive icon's white normal and yellow hover colors with unchanged alpha contours.
-        {IDR_TEX_FUNCTION_ICONS, 2048, 512, 0x6944d176923c772dull, 0x07c1386f90e2b1ddull},
+        // [GameCSS] settingsview.css:40-44：加入用户要求的原创 Tt 字体图标，已核验原有 15 个图标的四种状态像素完全不变。
+        // [GameCSS] settingsview.css:40-44: add the requested original Tt font icon; all four variants of the existing 15 icons retain identical pixels.
+        {IDR_TEX_FUNCTION_ICONS, 2048, 512, 0x6adaf83744c5ef04ull, 0x69f1024df237841dull},
         {IDR_TEX_ITEMQUICKSLOT_03, 1024, 1024, 0xce8924cb043ab379ull, 0xc6bffed089ce07cfull},
         {IDR_TEX_ABOUT_ICON, 1024, 1024, 0xffac91b7a441df1eull, 0x96250839336221d8ull},
     };

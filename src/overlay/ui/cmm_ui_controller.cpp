@@ -1175,6 +1175,8 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
         const auto items = Widgets::LayoutImeCandidates(m_theme, candidates, candidateRight - candidateLeft, false, gap);
         addActionKey(rows, 0, 1, VirtualKeyKind::PreviousCandidatePage, L"");
         vk.keys.back().bounds = {left, gridTop, left + pageKeyW, gridTop + toolbarH};
+        if (!items.empty()) vk.keys.back().candidateIndex = items.front().index > items.size()
+            ? items.front().index - static_cast<std::uint32_t>(items.size()) : 0u;
         float x = candidateLeft;
         int column = 1;
         for (const auto& item : items) {
@@ -1185,6 +1187,7 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
         }
         addActionKey(rows, static_cast<float>(column), 1, VirtualKeyKind::NextCandidatePage, L"");
         vk.keys.back().bounds = {right - pageKeyW, gridTop, right, gridTop + toolbarH};
+        if (!items.empty()) vk.keys.back().candidateIndex = items.back().index + 1u;
     }
     // 可见候选数随内容变化，布局完成后再夹紧手柄焦点。
     // Visible candidate counts depend on content, so clamp gamepad focus after layout.
@@ -1255,8 +1258,12 @@ void UiController::ActivateVirtualKey(const VirtualKeyCell& cell, std::size_t ma
         case VirtualKeyKind::Candidate:
             input.SelectImeCandidate(cell.candidateIndex);
             break;
-        case VirtualKeyKind::PreviousCandidatePage: input.QueueVirtualKey(VK_PRIOR); break;
-        case VirtualKeyKind::NextCandidatePage: input.QueueVirtualKey(VK_NEXT); break;
+        case VirtualKeyKind::PreviousCandidatePage:
+        case VirtualKeyKind::NextCandidatePage:
+            // 预读候选按实际可见词数继续翻页；不支持索引选择的输入法保留原生翻页路径。
+            // Continue prefetched candidates after the visible entries; IMEs without indexed selection retain native paging.
+            input.BrowseImeCandidate(cell.candidateIndex, cell.kind == VirtualKeyKind::PreviousCandidatePage);
+            break;
         case VirtualKeyKind::Shift:
             m_model.virtualKeyboard.shiftOn = !m_model.virtualKeyboard.shiftOn;
             break;
@@ -2015,8 +2022,8 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
     }
 }
 
-// 激活（确认）当前行：模组头进入详情页，其余按行类型触发对应的交互/编辑模式
-// Activate the current row: a mod header enters its detail page, other row kinds trigger their own interaction or edit mode
+// 交互自绘行先处理归一化动作；未识别或未消费的动作继续由宿主解释。
+// Interactive custom rows handle normalized actions first; unrecognized or unconsumed actions continue through the host.
 bool UiController::DispatchFocusedCustomRowAction(OverlayAction action) {
     if (m_model.isClosing || m_model.selectedRowIndex >= m_model.rows.size()) return false;
     const auto& row = m_model.rows[m_model.selectedRowIndex];
@@ -2037,6 +2044,8 @@ bool UiController::DispatchFocusedCustomRowAction(OverlayAction action) {
     return ModRegistry::Instance().DispatchCustomRowInput(row.mod_id, tabKey, row.item.key, event);
 }
 
+// 激活（确认）当前行：模组头进入详情页，其余按行类型触发对应的交互与编辑模式。
+// Activate the current row: a mod header enters its detail page and other rows trigger their interaction or editing mode.
 void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
     // [GameHTML] settingsview.html:217,286,376：激活有效设置控件；只读项、文字和自绘行不补播。
     // [GameHTML] settingsview.html:217,286,376: activate valid settings controls; read-only, text and custom rows stay silent.
@@ -2932,7 +2941,11 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                 case RowKind::CustomRow:
                     // [GameHTML] settingsview.html:217 确认提示：仅交互自绘行复用原生选择按钮。
                     // [GameHTML] settingsview.html:217 activation guide: only interactive custom rows reuse the native Select button.
-                    if (row.IsFocusable()) m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
+                    // 关于页 Logo 按用户要求作为无提示彩蛋，不显示额外选择引导。
+                    // The About logo is a hidden interaction by user request and has no extra Select guide.
+                    if (row.IsFocusable() && !(row.mod_id == "CDModMenu" && row.tab_index < m_model.tabs.size() &&
+                        about_puzzle::Matches(m_model.tabs[row.tab_index].tab_key.c_str(), row.item.key.c_str())))
+                        m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
                     break;
                 default:
                     break;

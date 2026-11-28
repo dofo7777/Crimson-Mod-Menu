@@ -32,6 +32,7 @@ constexpr UINT kMsgVirtualKey    = WM_APP + 0x435;
 constexpr UINT kMsgImeCandidate  = WM_APP + 0x436;
 constexpr UINT kMsgVirtualIme    = WM_APP + 0x437;
 constexpr UINT kMsgInputMethod = WM_APP + 0x438;
+constexpr UINT kMsgBrowseImeCandidate = WM_APP + 0x43A;
 
 // 把定长宽字符串切片转成 UTF-8（自动去掉结尾 NUL）
 // Convert a fixed-length wide-char slice to UTF-8 (trailing NULs stripped)
@@ -855,6 +856,13 @@ void OverlayInput::SelectImeCandidate(std::uint32_t absoluteIndex) {
     PostMessageW(GetAttachedWindow(), kMsgImeCandidate, absoluteIndex, m_editSession.load());
 }
 
+void OverlayInput::BrowseImeCandidate(std::uint32_t absoluteIndex, bool previous) {
+    // 索引与翻页方向随编辑会话投递到窗口线程，避免跨线程访问 TSF COM 对象。
+    // Post the index and paging direction with the edit session to avoid accessing TSF COM objects across threads.
+    const WPARAM packed = absoluteIndex | (static_cast<WPARAM>(previous) << 32);
+    PostMessageW(GetAttachedWindow(), kMsgBrowseImeCandidate, packed, m_editSession.load());
+}
+
 void OverlayInput::SelectInputMethod(std::uint32_t id) {
     PostMessageW(GetAttachedWindow(), kMsgInputMethod, id, m_editSession.load());
 }
@@ -1219,6 +1227,13 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         if (self.IsTextEditing() && static_cast<unsigned>(wParam >> 32) == self.m_editSession.load())
             self.ProcessVirtualKeyOnWindowThread(hwnd, static_cast<UINT>(wParam & 0xFF),
                 static_cast<wchar_t>((wParam >> 16) & 0xFFFF), (wParam & 0x100) != 0);
+        return 0;
+    }
+    if (msg == kMsgBrowseImeCandidate) {
+        if (self.IsTextEditing() && static_cast<unsigned>(lParam) == self.m_editSession.load() &&
+            !TsfImeManager::Instance().BrowseCandidateOnWindowThread(static_cast<std::uint32_t>(wParam))) {
+            self.ProcessVirtualKeyOnWindowThread(hwnd, (wParam >> 32) ? VK_PRIOR : VK_NEXT, 0, false);
+        }
         return 0;
     }
     if (msg == kMsgImeCandidate) {

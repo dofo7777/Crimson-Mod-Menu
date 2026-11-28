@@ -2,17 +2,13 @@
 
 #include "cmm_overlay_assets.h"
 #include "ui/cmm_ui_native_opacity.h"
-#include "../bridge/cmm_i18n.h"
-#include "../mod_discovery/cmm_registry.h"
-#include "crimson_mod_menu_helpers.hpp"
+#include "crimson_mod_menu_api_v1.h"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <string>
 #include <wrl/client.h>
 
 namespace cmm::about_puzzle {
@@ -23,13 +19,12 @@ inline constexpr float kSize = 256.0f;
 inline constexpr float kPadding = 14.0f;
 inline constexpr float kRowHeight = kSize + kPadding * 2.0f;
 
-// 棋盘仅由菜单渲染与输入线程访问；内容查询只发布说明刷新请求。
-// Only menu rendering and input access the board; content queries only publish description refresh requests.
+// 棋盘仅由菜单渲染与输入线程访问，不修改模组设置。
+// Only menu rendering and input access the board; gameplay never changes mod settings.
 struct Board {
     std::array<unsigned, 9> tiles{0, 1, 2, 3, 4, 5, 6, 7, 8};
     unsigned cursor = 4;
     int picked = -1;
-    std::uint32_t moves = 0;
     std::uint64_t random = 0;
     bool initialized = false;
     bool playing = false;
@@ -48,7 +43,6 @@ struct Board {
         if (IsSolved()) std::swap(tiles[0], tiles[1]);
         cursor = 4;
         picked = -1;
-        moves = 0;
         playing = false;
         solved = false;
         initialized = true;
@@ -68,7 +62,6 @@ struct Board {
         else {
             std::swap(tiles[static_cast<unsigned>(picked)], tiles[index]);
             picked = -1;
-            ++moves;
             solved = IsSolved();
             if (solved) playing = false;
         }
@@ -76,9 +69,6 @@ struct Board {
 };
 
 inline Board board;
-inline std::atomic<bool> descriptionDirty{true};
-inline std::string displayedLanguage;
-inline int displayedDevice = -1;
 inline D2D1_RECT_F bounds{};
 inline Microsoft::WRL::ComPtr<ID2D1RenderTarget> brushTarget;
 inline Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
@@ -93,19 +83,16 @@ inline void ReleaseRenderResources() {
     bounds = {};
     board.playing = false;
     board.picked = -1;
-    descriptionDirty.store(true, std::memory_order_release);
 }
 
 inline void StopPlaying() {
     if (!board.playing && board.picked < 0) return;
     board.playing = false;
     board.picked = -1;
-    descriptionDirty.store(true, std::memory_order_release);
 }
 
 inline void Shuffle() {
     board.Shuffle();
-    descriptionDirty.store(true, std::memory_order_release);
 }
 
 inline int HitTile(float x, float y) {
@@ -116,7 +103,6 @@ inline int HitTile(float x, float y) {
 }
 
 inline int Input(const CrimsonCustomInputEvent& event) {
-    if (!board.initialized) Shuffle();
     if (event.kind == CRIMSON_INPUT_MOUSE_MOVE) {
         const int hit = HitTile(event.mouse_x, event.mouse_y);
         if (hit >= 0) { board.cursor = static_cast<unsigned>(hit); board.mouseNavigation = true; }
@@ -124,14 +110,22 @@ inline int Input(const CrimsonCustomInputEvent& event) {
     }
     if (event.kind == CRIMSON_INPUT_MOUSE_DOWN && event.mouse_button == 1) {
         const int hit = HitTile(event.mouse_x, event.mouse_y);
-        if (hit < 0) return 0;
+        // 点击行内留白不启动游戏，也不回退为整行确认。
+        // Clicking row whitespace neither starts the game nor falls back to row activation.
+        if (hit < 0) return 1;
         board.mouseNavigation = true;
-        board.Select(static_cast<unsigned>(hit));
-        descriptionDirty.store(true, std::memory_order_release);
+        if (!board.initialized || board.solved) {
+            Shuffle();
+            board.playing = true;
+            board.cursor = static_cast<unsigned>(hit);
+        } else board.Select(static_cast<unsigned>(hit));
         return 1;
     }
     if (event.kind != CRIMSON_INPUT_ACTION) return 0;
-    if (event.action == CRIMSON_NAV_RESET) { Shuffle(); return 1; }
+    if (event.action == CRIMSON_NAV_RESET) {
+        if (board.initialized) Shuffle();
+        return 1;
+    }
     if (event.action == CRIMSON_NAV_BACK) {
         if (!board.playing) return 0;
         StopPlaying();
@@ -139,11 +133,13 @@ inline int Input(const CrimsonCustomInputEvent& event) {
     }
     if (event.action == CRIMSON_NAV_ACTIVATE) {
         board.mouseNavigation = false;
-        if (!board.solved) {
+        if (!board.initialized || board.solved) {
+            Shuffle();
+            board.playing = true;
+        } else {
             if (board.playing) board.Select(board.cursor);
             else board.playing = true;
         }
-        descriptionDirty.store(true, std::memory_order_release);
         return 1;
     }
     if (!board.playing) return 0;
@@ -160,44 +156,19 @@ inline int Input(const CrimsonCustomInputEvent& event) {
     return 1;
 }
 
-inline void PublishDescription(const char* language, int device) {
-    const std::string lang = language ? language : "eng";
-    const bool dirty = descriptionDirty.exchange(false, std::memory_order_acq_rel);
-    if (!dirty && displayedLanguage == lang && displayedDevice == device) return;
-    displayedLanguage = lang;
-    displayedDevice = device;
-    const auto text = [&](const char* key) { return I18nManager::Instance().GetTextForLanguage(lang, key); };
-    const auto title = text("cmm_puzzle_title");
-    auto moves = text("cmm_puzzle_moves");
-    if (const auto position = moves.find("{}"); position != std::string::npos)
-        moves.replace(position, 2, std::to_string(board.moves));
-    std::string description = title + "\n\n" + moves + "\n\n";
-    if (board.solved) description += text("cmm_puzzle_solved");
-    else {
-        if (!board.playing) description += text("cmm_puzzle_ready") + "\n\n";
-        description += text("cmm_puzzle_mouse") + "\n\n" +
-            text(device == 1 ? "cmm_puzzle_gamepad" : "cmm_puzzle_keyboard");
-    }
-    const auto item = crimson::CustomRow("About.Icon", title.c_str(), kRowHeight, description.c_str(), true);
-    // 沿用原生说明区的字体、换行和阴影，只在状态变化时更新文案；小游戏不写入配置。
-    // Reuse the native details panel's fonts, wrapping and shadows, updating only on state changes; the game never writes configuration.
-    if (!ModRegistry::Instance().UpdateItem("CDModMenu", "About", "About.Icon", item))
-        descriptionDirty.store(true, std::memory_order_release);
-}
-
 inline void Render(const CrimsonCustomRenderContext& context) {
     auto* dc = static_cast<ID2D1RenderTarget*>(context.d2d1_render_target);
     if (!dc) return;
-    if (!board.initialized) Shuffle();
     if (!context.focused) StopPlaying();
-    PublishDescription(context.lang_code, context.input_device);
     // [GameCSS] settingsview.css:64 的 25px 左缩进及 15px 右留白；三等分仅用于用户要求的拼图玩法。
     // [GameCSS] settingsview.css:64 supplies 25px left and 15px right insets; thirds implement the requested puzzle gameplay.
     const float size = std::min(kSize, std::max(1.0f, context.right - context.left - 40.0f));
     bounds = {context.left + 25.0f, context.top + kPadding,
         context.left + 25.0f + size, context.top + kPadding + size};
     auto& assets = OverlayAssets::Instance();
-    if (board.solved) {
+    // [GameCSS] subsettingsview.css:59-60：默认及还原后只绘制原徽记的透明纹理，点击或确认后才进入拼图。
+    // [GameCSS] subsettingsview.css:59-60: draw only the original transparent emblem before play and after completion; clicking or confirming starts the puzzle.
+    if (!board.initialized || board.solved) {
         assets.DrawSprite(dc, SpriteId::AboutIcon, bounds);
         return;
     }

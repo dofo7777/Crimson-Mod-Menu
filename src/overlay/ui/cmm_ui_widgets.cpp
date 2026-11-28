@@ -743,8 +743,10 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
 
             const std::wstring val = Utf8ToWide(FormatItemValueText(row.item));
             const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
-            const D2D1_RECT_F vr = D2D1::RectF(row.leftArrowBounds.right + 8.0f, cy - 19.0f,
-                                               row.rightArrowBounds.left - 8.0f, cy + 9.0f);
+            // [GameCSS] settingsview.css:47,68,82 align-items:center：开关与枚举值共用整行中心，圆点不改变文字基线。
+            // [GameCSS] settingsview.css:47,68,82 align-items:center: toggles and enums share the row center; dots do not shift the text baseline.
+            const D2D1_RECT_F vr = D2D1::RectF(row.leftArrowBounds.right + 8.0f, row.bounds.top,
+                                               row.rightArrowBounds.left - 8.0f, row.bounds.bottom);
             ctx.theme->DrawTextShadowed(ctx.dc, val, ctx.theme->FormatValue(), vr, pickValueBrush(row.item.read_only));
             const float cx = (row.leftArrowBounds.right + row.rightArrowBounds.left) * 0.5f;
             DrawPaginationDots(ctx, cx, cy + 15.0f, 2u, row.item.current_value.bool_val ? 1 : 0);
@@ -783,8 +785,10 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             const std::wstring statusText = isEnabled
                 ? Utf8ToWide(I18nManager::Instance().GetText("cmm_val_on", "ON"))
                 : Utf8ToWide(I18nManager::Instance().GetText("cmm_val_off", "OFF"));
-            const D2D1_RECT_F statusRect = D2D1::RectF(row.toggleBounds.left, cy - 19.0f,
-                                                       row.toggleBounds.right, cy + 9.0f);
+            // [GameCSS] settingsview.css:47,68 align-items:center：分组排序开关与普通开关保持同一基线。
+            // [GameCSS] settingsview.css:47,68 align-items:center: grouped ordering toggles share the ordinary toggle baseline.
+            const D2D1_RECT_F statusRect = D2D1::RectF(row.toggleBounds.left, row.bounds.top,
+                                                       row.toggleBounds.right, row.bounds.bottom);
             ID2D1Brush* statusBrush = row.item.read_only
                 ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
                 : (toggleHovered ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
@@ -951,9 +955,10 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             const std::wstring opt = Utf8ToWide(FormatItemValueText(row.item));
             const bool showDots = row.item.options.size() >= 2u && row.item.options.size() <= 12u;
             const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
-            const D2D1_RECT_F vr = showDots
-                ? D2D1::RectF(row.leftArrowBounds.right + 8.0f, cy - 19.0f, row.rightArrowBounds.left - 8.0f, cy + 9.0f)
-                : D2D1::RectF(row.leftArrowBounds.right + 8.0f, row.bounds.top, row.rightArrowBounds.left - 8.0f, row.bounds.bottom);
+            // [GameCSS] settingsview.css:47,82 align-items:center：枚举滑块与分组中的同类控件均按整行居中文字。
+            // [GameCSS] settingsview.css:47,82 align-items:center: enum sliders, including grouped rows, center text within the full row.
+            const D2D1_RECT_F vr = D2D1::RectF(row.leftArrowBounds.right + 8.0f, row.bounds.top,
+                                               row.rightArrowBounds.left - 8.0f, row.bounds.bottom);
             ctx.theme->DrawTextShadowed(ctx.dc, opt, ctx.theme->FormatValue(), vr, pickValueBrush(row.item.read_only));
             if (showDots) {
                 const float cx = (row.leftArrowBounds.right + row.rightArrowBounds.left) * 0.5f;
@@ -1180,7 +1185,9 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             const std::wstring ws = p.empty()
                 ? Utf8ToWide(I18nManager::Instance().GetText("cmm_val_empty", "(Empty)"))
                 : Utf8ToWide(p);
-            const D2D1_RECT_F vr = D2D1::RectF(row.controlBounds.left + 16.0f, row.bounds.top,
+            // [GameCSS] settingsview.css:47 #SettingControlNameWrap text-align:center：两侧对称预留确认键空间，字体和路径值保持控件栏中心。
+            // [GameCSS] settingsview.css:47 #SettingControlNameWrap text-align:center: reserve symmetric action-key insets to keep font and path values centered in the control column.
+            const D2D1_RECT_F vr = D2D1::RectF(row.controlBounds.left + 56.0f, row.bounds.top,
                                                row.controlBounds.right - 56.0f, row.bounds.bottom);
             ctx.theme->DrawTextShadowed(ctx.dc, ws, ctx.theme->FormatValue(), vr,
                                         p.empty() ? static_cast<ID2D1Brush*>(ctx.theme->TextDim())

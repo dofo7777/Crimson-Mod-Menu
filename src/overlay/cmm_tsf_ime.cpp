@@ -1,6 +1,7 @@
 // cmm_tsf_ime.cpp — TSF UI-Less 输入法候选词采集实现（支持微软拼音、搜狗、微信/QQ、Rime/小狼毫，失败时安全放行系统候选窗）
 // cmm_tsf_ime.cpp — TSF UI-Less IME candidate collector implementation (supports Microsoft Pinyin, Sogou, WeChat/QQ, Rime/Weasel with fail-open native fallback)
 #include "cmm_tsf_ime.h"
+#include "cmm_ime_candidates.h"
 // 在此翻译单元实例化 SDK 的文本属性 GUID，其他文件只引用声明。
 // Instantiate SDK text-attribute GUIDs in this translation unit; other files only use declarations.
 #include <initguid.h>
@@ -98,9 +99,11 @@ std::string BstrToUtf8(BSTR bstr) {
     return out;
 }
 
-// 从 ITfCandidateListUIElement 提取有界候选词快照；失败时返回 false 以便回退放行原生候选窗
-// Extract a bounded candidate snapshot from ITfCandidateListUIElement; returns false on failure so native UI can fall back open
-bool ExtractCandidateSnapshot(ITfCandidateListUIElement* candElem, ImeCandidateSnapshot& outSnap) {
+// 匿名命名空间结束。
+// End anonymous namespace.
+}
+
+bool ime::ExtractCandidateSnapshot(ITfCandidateListUIElement* candElem, ImeCandidateSnapshot& outSnap, bool expand) {
     if (!candElem) return false;
     UINT count = 0;
     if (FAILED(candElem->GetCount(&count)) || count == 0) {
@@ -126,20 +129,27 @@ bool ExtractCandidateSnapshot(ITfCandidateListUIElement* candElem, ImeCandidateS
     // 读取分页表（微软拼音完整支持；部分第三方输入法可能返回失败或 0 页，此时按固定每页 9 项兜底）
     // Read page index table (fully supported by Microsoft Pinyin; fallback to 9-per-page for third-party IMEs that omit it)
     UINT pageCount = 0;
-    if (SUCCEEDED(candElem->GetPageIndex(nullptr, 0, &pageCount)) && pageCount > 0 && pageCount <= 256u) {
+    const HRESULT pageResult = candElem->GetPageIndex(nullptr, 0, &pageCount);
+    bool validPages = false;
+    if ((SUCCEEDED(pageResult) || pageResult == E_NOT_SUFFICIENT_BUFFER) && pageCount > 0 && pageCount <= 256u) {
         std::vector<UINT> pageIndices(pageCount, 0u);
         UINT fetched = pageCount;
-        if (SUCCEEDED(candElem->GetPageIndex(pageIndices.data(), pageCount, &fetched)) && fetched > 0) {
+        if (SUCCEEDED(candElem->GetPageIndex(pageIndices.data(), pageCount, &fetched)) && fetched > 0 && fetched <= pageCount &&
+            pageIndices.front() == 0 && pageIndices[fetched - 1] < count &&
+            std::adjacent_find(pageIndices.begin(), pageIndices.begin() + fetched, std::greater_equal<UINT>()) == pageIndices.begin() + fetched) {
+            validPages = true;
             totalPages = fetched;
             if (currentPage >= fetched) currentPage = fetched - 1;
             pageStart = pageIndices[currentPage];
             pageEnd = (currentPage + 1 < fetched) ? pageIndices[currentPage + 1] : count;
         }
-    } else if (count > 0) {
-        totalPages = (count + kDefaultPageSize - 1u) / kDefaultPageSize;
+    }
+    if (!validPages) {
+        selection = std::min(selection, count - 1);
+        totalPages = 1u + (count - 1u) / kDefaultPageSize;
         currentPage = selection / kDefaultPageSize;
         pageStart = currentPage * kDefaultPageSize;
-        pageEnd = std::min(count, pageStart + kDefaultPageSize);
+        pageEnd = pageStart + std::min(count - pageStart, kDefaultPageSize);
     }
 
     if (pageStart > count) pageStart = 0;
@@ -149,15 +159,27 @@ bool ExtractCandidateSnapshot(ITfCandidateListUIElement* candElem, ImeCandidateS
         pageEnd = pageStart + kMaxCandidatesPerPage;
     }
 
+    // 只读接口只能使用原生页内数字键；只有支持索引选择的输入法才预读更多，避免展示无法提交的词。
+    // Read-only interfaces rely on native page digits; prefetch only with indexed selection so every displayed candidate can be committed.
+    ITfCandidateListUIElementBehavior* behavior = nullptr;
+    const bool expanded = expand && SUCCEEDED(candElem->QueryInterface(__uuidof(ITfCandidateListUIElementBehavior),
+        reinterpret_cast<void**>(&behavior))) && behavior;
+    if (behavior) behavior->Release();
+    if (expanded && selection >= pageStart && selection < count) pageStart = selection;
+    const UINT requiredEnd = std::max(pageStart + 1u, pageEnd);
+    const UINT readEnd = expanded ? pageStart + std::min(count - pageStart, 64u) : pageEnd;
     outSnap.candidates.clear();
-    outSnap.candidates.reserve(pageEnd - pageStart);
-    for (UINT i = pageStart; i < pageEnd; ++i) {
+    outSnap.candidates.reserve(readEnd - pageStart);
+    for (UINT i = pageStart; i < readEnd; ++i) {
         BSTR bstr = nullptr;
         if (SUCCEEDED(candElem->GetString(i, &bstr)) && bstr != nullptr) {
             outSnap.candidates.push_back(BstrToUtf8(bstr));
             SysFreeString(bstr);
         } else {
             if (bstr) SysFreeString(bstr);
+            // 某些输入法延迟生成下一页；预读失败保留已读原生候选，继续使用正常翻页。
+            // Some IMEs generate later pages lazily; a failed lookahead preserves the native candidates and normal paging.
+            if (expanded && i >= requiredEnd) break;
             // 逐条读取失败时放弃隐藏原生候选窗（防止某些搜狗/Rime 特殊状态下出现空壳候选框）
             // Abort hiding the native UI if item reading fails (prevents blank boxes on buggy third-party IME states)
             return false;
@@ -166,15 +188,14 @@ bool ExtractCandidateSnapshot(ITfCandidateListUIElement* candElem, ImeCandidateS
 
     outSnap.totalCount = count;
     outSnap.pageStart = pageStart;
+    outSnap.expanded = expanded;
     outSnap.pageIndex = currentPage;
     outSnap.pageCount = std::max(1u, totalPages);
-    outSnap.selectedInPage = (selection >= pageStart && selection < pageEnd) ? (selection - pageStart) : 0u;
+    outSnap.selectedInPage = (selection >= pageStart && selection - pageStart < outSnap.candidates.size()) ? (selection - pageStart) : 0u;
     outSnap.visible = !outSnap.candidates.empty();
     outSnap.fromTsf = true;
     return true;
 }
-
-} // namespace
 
 // TSF 内部 COM 状态与 ITfUIElementSink 接收器
 // Internal COM state and ITfUIElementSink receiver for TSF
@@ -251,7 +272,7 @@ struct TsfImeManager::Impl final : public ITfUIElementSink, public ITfInputProce
         ITfCandidateListUIElement* candElem = nullptr;
         if (SUCCEEDED(elem->QueryInterface(IID_ITfCandidateListUIElement, reinterpret_cast<void**>(&candElem))) && candElem) {
             ImeCandidateSnapshot snap{};
-            if (ExtractCandidateSnapshot(candElem, snap)) {
+            if (ime::ExtractCandidateSnapshot(candElem, snap, virtualStore != nullptr)) {
                 activeCandidateId = dwUIElementId;
                 std::lock_guard<std::mutex> lock(owner->m_snapshotMutex);
                 snap.readingUtf8 = owner->m_snapshot.readingUtf8;
@@ -626,7 +647,7 @@ bool TsfImeManager::ProcessVirtualKey(HWND window, UINT key, bool shift,
 }
 
 bool TsfImeManager::ChangeCandidatePageOnWindowThread(int direction) {
-    if (!m_impl || m_impl->activeCandidateId == TF_INVALID_UIELEMENTID) return false;
+    if (!m_impl || !m_impl->uiElemMgr || m_impl->activeCandidateId == TF_INVALID_UIELEMENTID) return false;
     ITfUIElement* element = nullptr;
     if (FAILED(m_impl->uiElemMgr->GetUIElement(m_impl->activeCandidateId, &element))) return false;
     ITfCandidateListUIElementBehavior* behavior = nullptr;
@@ -636,15 +657,38 @@ bool TsfImeManager::ChangeCandidatePageOnWindowThread(int direction) {
     UINT count = 0, page = 0;
     const HRESULT pagesResult = behavior->GetPageIndex(nullptr, 0, &count);
     hr = E_NOTIMPL;
-    if (SUCCEEDED(pagesResult) && count && SUCCEEDED(behavior->GetCurrentPage(&page))) {
+    if ((SUCCEEDED(pagesResult) || pagesResult == E_NOT_SUFFICIENT_BUFFER) && count && count <= 256u &&
+        SUCCEEDED(behavior->GetCurrentPage(&page)) && page < count) {
         std::vector<UINT> starts(count);
         UINT fetched = count;
-        if (SUCCEEDED(behavior->GetPageIndex(starts.data(), count, &fetched)) && fetched) {
-            const int next = std::clamp(static_cast<int>(page) + direction, 0, static_cast<int>(fetched) - 1);
-            hr = behavior->SetSelection(starts[next]);
+        if (SUCCEEDED(behavior->GetPageIndex(starts.data(), count, &fetched)) && fetched && fetched <= count) {
+            const int next = static_cast<int>(page) + direction;
+            // 到达已知分页边界时让按键继续交给输入法，以便输入法按需生成更多词。
+            // At a known page boundary, pass the key to the IME so it can generate more candidates on demand.
+            if (next >= 0 && next < static_cast<int>(fetched)) hr = behavior->SetSelection(starts[next]);
         }
     }
     behavior->Release();
+    if (SUCCEEDED(hr)) m_impl->RefreshElement(m_impl->activeCandidateId, false);
+    return SUCCEEDED(hr);
+}
+
+bool TsfImeManager::BrowseCandidateOnWindowThread(std::uint32_t absoluteIndex) {
+    if (!m_impl || !m_impl->uiElemMgr || m_impl->activeCandidateId == TF_INVALID_UIELEMENTID) return false;
+    const auto snapshot = GetSnapshot();
+    if (!snapshot.visible || !snapshot.expanded || absoluteIndex >= snapshot.totalCount) return false;
+    const DWORD elementId = m_impl->activeCandidateId;
+    ITfUIElement* element = nullptr;
+    if (FAILED(m_impl->uiElemMgr->GetUIElement(elementId, &element)) || !element) return false;
+    ITfCandidateListUIElementBehavior* behavior = nullptr;
+    HRESULT hr = element->QueryInterface(__uuidof(ITfCandidateListUIElementBehavior), reinterpret_cast<void**>(&behavior));
+    element->Release();
+    if (FAILED(hr) || !behavior) return false;
+    // 翻页只改变输入法选择，不确认或插入文字；随后同步读取，兼容不主动发送更新通知的输入法。
+    // Browsing changes only the IME selection without committing text; refresh explicitly for IMEs that omit update notifications.
+    hr = behavior->SetSelection(absoluteIndex);
+    behavior->Release();
+    if (SUCCEEDED(hr) && m_impl->activeCandidateId == elementId) m_impl->RefreshElement(elementId, false);
     return SUCCEEDED(hr);
 }
 

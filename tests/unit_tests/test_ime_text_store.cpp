@@ -1,5 +1,6 @@
 #include "overlay/cmm_ime_text_store.h"
 #include "overlay/cmm_overlay_input.h"
+#include "overlay/cmm_ime_candidates.h"
 #include <cstdio>
 #include <vector>
 #include <imm.h>
@@ -7,6 +8,50 @@
 #define IME_EXPECT(x) do { if (!(x)) { std::printf("[FAIL] IME line %d: %s\n", __LINE__, #x); return 1; } } while (false)
 
 namespace {
+// 模拟短原生页、可索引长词库及延迟生成的候选，验证预读不会丢失原生页或错配绝对索引。
+// Simulate short native pages, indexed dictionaries and lazy candidates to verify prefetch preserves native entries and absolute indices.
+struct CandidateList final : ITfCandidateListUIElementBehavior {
+    bool indexed = true;
+    bool failPageTable = false;
+    UINT count = 120, selection = 0, readable = 120;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != __uuidof(ITfCandidateListUIElement) &&
+            !(indexed && iid == __uuidof(ITfCandidateListUIElementBehavior))) return E_NOINTERFACE;
+        *out = static_cast<ITfCandidateListUIElementBehavior*>(this);
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE GetDescription(BSTR*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetGUID(GUID*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Show(BOOL) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE IsShown(BOOL* shown) override { *shown = FALSE; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetUpdatedFlags(DWORD* flags) override { *flags = TF_CLUIE_COUNT; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetDocumentMgr(ITfDocumentMgr**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetCount(UINT* result) override { *result = count; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetSelection(UINT* result) override { *result = selection; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetString(UINT index, BSTR* text) override {
+        *text = nullptr;
+        if (index >= count || index >= readable) return E_INVALIDARG;
+        *text = SysAllocString(std::to_wstring(index).c_str());
+        return *text ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE GetPageIndex(UINT* indices, UINT capacity, UINT* fetched) override {
+        *fetched = (count + 4u) / 5u;
+        if (!indices || capacity < *fetched) return E_NOT_SUFFICIENT_BUFFER;
+        if (failPageTable) return E_FAIL;
+        for (UINT i = 0; i < *fetched; ++i) indices[i] = i * 5u;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetPageIndex(UINT*, UINT) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetCurrentPage(UINT* page) override { *page = selection / 5u; return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetSelection(UINT index) override { selection = index; return S_OK; }
+    HRESULT STDMETHODCALLTYPE Finalize() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Abort() override { return S_OK; }
+};
+
 // 模拟输入法协议验证真实文本存储的锁、组合、确认与取消边界。
 // Exercise the real text store with the IME protocol to verify locks, composition, commit and cancellation boundaries.
 struct StoreSink final : ITextStoreACPSink {
@@ -35,6 +80,30 @@ struct StoreSink final : ITextStoreACPSink {
 }
 
 int TestImeTextStore() {
+    CandidateList candidates;
+    cmm::ImeCandidateSnapshot snapshot;
+    IME_EXPECT(cmm::ime::ExtractCandidateSnapshot(&candidates, snapshot, false));
+    IME_EXPECT(!snapshot.expanded && snapshot.candidates.size() == 5 && snapshot.pageCount == 24);
+    IME_EXPECT(cmm::ime::ExtractCandidateSnapshot(&candidates, snapshot, true));
+    IME_EXPECT(snapshot.expanded && snapshot.candidates.size() == 64 && snapshot.candidates.back() == "63");
+    candidates.selection = 23;
+    IME_EXPECT(cmm::ime::ExtractCandidateSnapshot(&candidates, snapshot, true));
+    IME_EXPECT(snapshot.pageStart == 23 && snapshot.selectedInPage == 0 && snapshot.candidates.front() == "23");
+    candidates.selection = 119;
+    IME_EXPECT(cmm::ime::ExtractCandidateSnapshot(&candidates, snapshot, true));
+    IME_EXPECT(snapshot.candidates.size() == 1 && snapshot.candidates.front() == "119");
+    candidates.selection = 0; candidates.readable = 5;
+    IME_EXPECT(cmm::ime::ExtractCandidateSnapshot(&candidates, snapshot, true));
+    IME_EXPECT(snapshot.candidates.size() == 5 && snapshot.visible);
+    candidates.readable = 3;
+    IME_EXPECT(!cmm::ime::ExtractCandidateSnapshot(&candidates, snapshot, true));
+    candidates.readable = candidates.count; candidates.indexed = false;
+    IME_EXPECT(cmm::ime::ExtractCandidateSnapshot(&candidates, snapshot, true));
+    IME_EXPECT(!snapshot.expanded && snapshot.candidates.size() == 5);
+    candidates.failPageTable = true;
+    IME_EXPECT(cmm::ime::ExtractCandidateSnapshot(&candidates, snapshot, false));
+    IME_EXPECT(snapshot.candidates.size() == 9 && snapshot.pageCount == 14);
+
     std::wstring preedit, committed;
     LONG caret = -1;
     bool active = false;

@@ -824,10 +824,6 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         // [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance：图标单独成行，随关于页内容滚动。
         // [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance: keep the icon in a separate row that scrolls with the About content.
         s_about_items[0] = crimson::CustomRow("About.Icon", "", cmm::about_puzzle::kRowHeight, nullptr, true);
-        cmm::about_puzzle::descriptionDirty.store(true, std::memory_order_release);
-        const auto shuffleLabel = cmm::I18nManager::Instance().GetTextForLanguage(activeCode, "cmm_puzzle_shuffle");
-        const CrimsonTabAction shuffleAction{"About.Shuffle", shuffleLabel.c_str(), 'R', XINPUT_GAMEPAD_Y, 1};
-        cmm::ModRegistry::Instance().SetTabActions("CDModMenu", "About", &shuffleAction, 1);
         s_about_sections[0] = {
             "sec_self_icon",
             "",
@@ -883,11 +879,6 @@ int SelfCustomRowInput(const char* tab_key, const char* item_key, const CrimsonC
 
 void SelfCustomRowExit(const char* tab_key, const char* item_key, void*) {
     if (cmm::about_puzzle::Matches(tab_key, item_key)) cmm::about_puzzle::StopPlaying();
-}
-
-void SelfButtonClicked(const char* tab_key, const char* item_key, void*) {
-    if (tab_key && item_key && std::strcmp(tab_key, "About") == 0 && std::strcmp(item_key, "About.Shuffle") == 0)
-        cmm::about_puzzle::Shuffle();
 }
 
 // 宿主回调：设置项变化时同步到配置存储与输入系统
@@ -1010,7 +1001,6 @@ void RegisterMenu() {
     reg.on_custom_row_render = &SelfRenderCustomRow;
     reg.on_custom_row_input = &SelfCustomRowInput;
     reg.on_custom_row_exit = &SelfCustomRowExit;
-    reg.on_button_clicked = &SelfButtonClicked;
     reg.on_setting_changed = &SelfOnSettingChanged;
     reg.reset_defaults = &SelfResetDefaults;
     reg.on_save_config = &SelfSaveConfig;

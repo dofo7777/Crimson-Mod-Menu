@@ -63,9 +63,3 @@ A font control offers Auto, system font families, and Game when the mod enables 
 ## Manage overlays
 
 The menu's overlay settings list registered layers. Change their enabled state and order there. A layer can remain visible during gameplay, and the menu appears above mod layers when opened.
-
-## Play the logo puzzle
-
-Crimson Mod Menu's About page turns its logo into a shuffled 3 by 3 puzzle. Click two tiles to exchange them. With a keyboard or controller, select the logo, press F, Enter or X to start, then use the direction keys or direction pad to choose a tile and the same selection button to pick it. Select a second tile to swap the pair. Selecting the same tile again cancels the first selection.
-
-The description shows the move count and instructions in the current menu language. Restoring all nine pieces reveals the complete logo. Use Shuffle in the bottom prompts, R on a keyboard or Y on an Xbox style controller, to begin again. Esc or B stops playing so normal page navigation can resume. F5 still closes the menu. The puzzle keeps its progress while browsing other pages during the current session and does not change mod settings.

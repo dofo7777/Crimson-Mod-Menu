@@ -5,6 +5,7 @@
 # [GameCSS] cdcommon_font.css:6-45 阴影为 #181818；轮廓参考 cd_icon_option_button_l/r 的收尖笔触。
 # [GameCSS] cdcommon_font.css:6-45 shadows use #181818; silhouettes reference the tapered cd_icon_option_button_l/r strokes.
 from pathlib import Path
+import io
 import math
 import random
 import sys
@@ -12,6 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'build/python-tools'))
 from PIL import Image, ImageDraw, ImageFont
+import oxipng
 
 CELL = 128
 SCALE = 4
@@ -135,7 +137,13 @@ for variant, color in enumerate(COLORS):
         if (back_only and i != 0) or (font_only and i != 15):
             continue
         atlas.paste(textured_icon(i, color, variant == 3), (variant * 512 + (i % 4) * CELL, (i // 4) * CELL))
-atlas.save(atlas_path, optimize=True)
+# 无损压缩维持资源体积预算，编码后核对全部像素，透明区 RGB 也保持一致。
+# Lossless compression keeps the resource size budget; verify every pixel after encoding, including RGB under transparency.
+encoded = io.BytesIO()
+atlas.save(encoded, format='PNG', optimize=True)
+packed = oxipng.optimize_from_memory(encoded.getvalue(), level=4, optimize_alpha=False)
+assert Image.open(io.BytesIO(packed)).convert('RGBA').tobytes() == atlas.tobytes()
+atlas_path.write_bytes(packed)
 
 # 预览展示实际 16px 折叠、27px 功能图标及放大轮廓，全部取自最终图集。
 # Preview shows actual 16px folds, 27px function icons and magnified contours, all sampled from the final atlas.

@@ -26,9 +26,12 @@ struct ImeCandidateSnapshot {
     // 候选窗是否处于激活可见状态
     // Whether the candidate popup is currently active and visible
     bool                     visible = false;
-    // 当前页的候选词列表（UTF-8）
-    // Candidate strings on the current page (UTF-8)
+    // 当前页的候选词列表，虚拟键盘可附加预读词条（UTF-8）。
+    // Current candidate page with optional prefetched entries for the virtual keyboard (UTF-8).
     std::vector<std::string> candidates;
+    // 虚拟键盘可显示原生页之后的候选，并通过绝对索引继续翻页。
+    // The virtual keyboard may show candidates beyond the native page and continue paging by absolute index.
+    bool                     expanded = false;
     // 当前页内高亮选中的索引（0-based）
     // Highlighted selection index within the current page (0-based)
     std::uint32_t            selectedInPage = 0;
@@ -105,6 +108,7 @@ public:
         const std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>& update, std::uint32_t session);
     bool ChangeCandidatePageOnWindowThread(int direction);
     bool SelectCandidateOnWindowThread(std::uint32_t absoluteIndex);
+    bool BrowseCandidateOnWindowThread(std::uint32_t absoluteIndex);
     void EndVirtualInputOnWindowThread();
     void SetVirtualCaretOnWindowThread(RECT caret);
 

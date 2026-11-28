@@ -2880,6 +2880,12 @@ int TestUiAudio();
 int TestUiAudioDevice();
 
 int main() {
+    if (std::getenv("CMM_TEST_IME_ONLY")) {
+        cmm::InstallCrashHandler();
+        const int result = TestImeTextStore() != 0 ? 1 : TestVirtualInputQueue();
+        cmm::UninstallCrashHandler();
+        return result;
+    }
     if (TestUiAudio() != 0) return 1;
     if (std::getenv("CMM_TEST_AUDIO_DEVICE")) return TestUiAudioDevice();
     if (std::getenv("CMM_TEST_HOTKEYS_ONLY")) {
