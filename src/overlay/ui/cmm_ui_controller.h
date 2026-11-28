@@ -194,6 +194,10 @@ private:
     // Edit a filename through the shared text engine for both mouse and gamepad activation.
     void BeginFileNameEdit();
     void BeginFileBrowserTextEdit(bool path);
+    // 开始内置文本编辑的共用入口（数值、文本、颜色行、文件浏览器与搜索栏）
+    // Shared entry point for starting a built-in text edit (number, text and color rows, file browser, search bar)
+    void BeginTextEdit(std::string text, std::size_t rowIndex, bool multiline, bool numeric, bool hexColor,
+                       bool resetKeyboardCursor);
     void CommitFileBrowserDirectory();
     // 最终提交选中的文件路径到对应设置项并关闭文件浏览器
     // Commit the final selected file path to the target setting item and close the file browser

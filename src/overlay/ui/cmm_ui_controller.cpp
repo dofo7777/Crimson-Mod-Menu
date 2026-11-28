@@ -582,24 +582,36 @@ void UiController::BeginFileBrowserTextEdit(bool path) {
     fb.editingFileName = !path;
     fb.editingPath = path;
     fb.confirmation = {};
-    m_model.isEditingText = true;
-    m_model.editingMultiline = false;
-    m_model.editingNumeric = false;
-    m_model.editingIsHexColor = false;
-    m_model.editingRowIndex = SIZE_MAX;
-    m_model.Editor().text = path ? fb.currentDir : fb.fileNameBuffer;
-    m_model.Editor().caret = m_model.Editor().text.size();
-    m_model.Editor().anchor = m_model.Editor().caret;
-    m_model.virtualKeyboard.active = OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad ||
-                                     (HostConfigStore::Instance().GetSnapshot().force_gamepad_ui || HostConfigStore::Instance().GetSnapshot().force_virtual_keyboard);
-    m_model.virtualKeyboard.shiftOn = false;
     m_model.virtualKeyboard.symbolsOn = m_model.virtualKeyboard.controlOn = false;
     m_model.virtualKeyboard.pressedKey = -1;
-    m_model.virtualKeyboard.selectedRow = 0;
-    m_model.virtualKeyboard.selectedCol = m_model.editingNumeric || m_model.editingIsHexColor ? 0 : 1;
+    BeginTextEdit(path ? fb.currentDir : fb.fileNameBuffer, SIZE_MAX, false, false, false, true);
+}
+
+// 开始内置文本编辑：设置编辑模式与目标行、载入文本并把光标放到末尾、按设备打开虚拟键盘，清空撤销历史与滚动后通知输入层。
+// resetKeyboardCursor 为真时同时复位虚拟键盘的 Shift 与选中键。
+// Begin a built-in text edit: set the edit mode and target row, load the text with the caret at its end, open the virtual
+// keyboard per device, reset undo history and scroll, then notify the input layer.
+// When resetKeyboardCursor is true, also reset the virtual keyboard's Shift state and selected key.
+void UiController::BeginTextEdit(std::string text, std::size_t rowIndex, bool multiline, bool numeric, bool hexColor,
+                                 bool resetKeyboardCursor) {
+    m_model.isEditingText = true;
+    m_model.editingMultiline = multiline;
+    m_model.editingNumeric = numeric;
+    m_model.editingIsHexColor = hexColor;
+    m_model.editingRowIndex = rowIndex;
+    m_model.Editor().text = std::move(text);
+    m_model.Editor().caret = m_model.Editor().text.size();
+    m_model.Editor().anchor = m_model.Editor().caret;
+    m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
+                                     (HostConfigStore::Instance().GetSnapshot().force_gamepad_ui || HostConfigStore::Instance().GetSnapshot().force_virtual_keyboard);
+    if (resetKeyboardCursor) {
+        m_model.virtualKeyboard.shiftOn = false;
+        m_model.virtualKeyboard.selectedRow = 0;
+        m_model.virtualKeyboard.selectedCol = m_model.editingNumeric || m_model.editingIsHexColor ? 0 : 1;
+    }
     m_model.Editor().ResetHistory();
     m_model.EditScroll() = {};
-    OverlayInput::Instance().SetTextEditing(true, false);
+    OverlayInput::Instance().SetTextEditing(true, m_model.editingMultiline);
 }
 
 void UiController::CommitFileBrowserDirectory() {
@@ -731,19 +743,7 @@ void UiController::OpenSearchModal() {
     m_model.search.query.clear();
     m_model.search.selectedResult = 0;
     m_model.search.scrollOffset = 0.0f;
-    m_model.isEditingText = true;
-    m_model.editingMultiline = false;
-    m_model.editingNumeric = false;
-    m_model.editingIsHexColor = false;
-    m_model.editingRowIndex = SIZE_MAX;
-    m_model.Editor().text.clear();
-    m_model.Editor().caret = 0;
-    m_model.Editor().anchor = 0;
-    m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
-                                     (HostConfigStore::Instance().GetSnapshot().force_gamepad_ui || HostConfigStore::Instance().GetSnapshot().force_virtual_keyboard);
-    m_model.Editor().ResetHistory();
-    m_model.EditScroll() = {};
-    OverlayInput::Instance().SetTextEditing(true, false);
+    BeginTextEdit({}, SIZE_MAX, false, false, false, false);
 }
 
 // 跳转到搜索弹窗中选中的结果（模组或指定页签的设置项）并关闭搜索弹窗
@@ -2190,22 +2190,7 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
 
         case RowKind::Number:
             ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
-            m_model.isEditingText = true;
-            m_model.editingMultiline = false;
-            m_model.editingNumeric = true;
-            m_model.editingIsHexColor = false;
-            m_model.editingRowIndex = m_model.selectedRowIndex;
-            m_model.Editor().text = FormatItemValueText(row.item);
-            m_model.Editor().caret = m_model.Editor().text.size();
-            m_model.Editor().anchor = m_model.Editor().caret;
-            m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
-                                             (HostConfigStore::Instance().GetSnapshot().force_gamepad_ui || HostConfigStore::Instance().GetSnapshot().force_virtual_keyboard);
-            m_model.virtualKeyboard.shiftOn = false;
-            m_model.virtualKeyboard.selectedRow = 0;
-            m_model.virtualKeyboard.selectedCol = m_model.editingNumeric || m_model.editingIsHexColor ? 0 : 1;
-            m_model.Editor().ResetHistory();
-            m_model.EditScroll() = {};
-            OverlayInput::Instance().SetTextEditing(true, false);
+            BeginTextEdit(FormatItemValueText(row.item), m_model.selectedRowIndex, false, true, false, true);
             break;
 
         case RowKind::Date:
@@ -2218,44 +2203,13 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
 
         case RowKind::Text:
             ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
-            m_model.isEditingText = true;
-            m_model.editingMultiline = row.is_multiline_text;
-            m_model.editingNumeric = false;
-            m_model.editingIsHexColor = false;
-            m_model.editingRowIndex = m_model.selectedRowIndex;
-            m_model.Editor().text = row.item.current_value.str_val;
-            m_model.Editor().caret = m_model.Editor().text.size();
-            m_model.Editor().anchor = m_model.Editor().caret;
-            m_model.EditScroll().y = 0.0f;
             m_model.multilineModal.active = row.is_multiline_text;
             m_model.multilineModal.title_utf8 = row.title_utf8;
-            m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
-                                             (HostConfigStore::Instance().GetSnapshot().force_gamepad_ui || HostConfigStore::Instance().GetSnapshot().force_virtual_keyboard);
-            m_model.virtualKeyboard.shiftOn = false;
-            m_model.virtualKeyboard.selectedRow = 0;
-            m_model.virtualKeyboard.selectedCol = m_model.editingNumeric || m_model.editingIsHexColor ? 0 : 1;
-            m_model.Editor().ResetHistory();
-            m_model.EditScroll() = {};
-            OverlayInput::Instance().SetTextEditing(true, m_model.editingMultiline);
+            BeginTextEdit(row.item.current_value.str_val, m_model.selectedRowIndex, row.is_multiline_text, false, false, true);
             break;
 
         case RowKind::ColorHex:
-            m_model.isEditingText = true;
-            m_model.editingMultiline = false;
-            m_model.editingNumeric = false;
-            m_model.editingIsHexColor = true;
-            m_model.editingRowIndex = m_model.selectedRowIndex;
-            m_model.Editor().text = FormatItemValueText(row.item);
-            m_model.Editor().caret = m_model.Editor().text.size();
-            m_model.Editor().anchor = m_model.Editor().caret;
-            m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
-                                             (HostConfigStore::Instance().GetSnapshot().force_gamepad_ui || HostConfigStore::Instance().GetSnapshot().force_virtual_keyboard);
-            m_model.virtualKeyboard.shiftOn = false;
-            m_model.virtualKeyboard.selectedRow = 0;
-            m_model.virtualKeyboard.selectedCol = m_model.editingNumeric || m_model.editingIsHexColor ? 0 : 1;
-            m_model.Editor().ResetHistory();
-            m_model.EditScroll() = {};
-            OverlayInput::Instance().SetTextEditing(true, false);
+            BeginTextEdit(FormatItemValueText(row.item), m_model.selectedRowIndex, false, false, true, true);
             break;
 
         default:
@@ -3749,19 +3703,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
         // Clicking the search bar restores text focus.
         if (PointInRect(mouse.x, mouse.y, m_model.search.barBounds)) {
             m_model.search.editing = true;
-            m_model.isEditingText = true;
-            m_model.editingMultiline = false;
-            m_model.editingNumeric = false;
-            m_model.editingIsHexColor = false;
-            m_model.editingRowIndex = SIZE_MAX;
-            m_model.Editor().text = m_model.search.query;
-            m_model.Editor().caret = m_model.Editor().text.size();
-            m_model.Editor().anchor = m_model.Editor().caret;
-            m_model.virtualKeyboard.active = (OverlayInput::Instance().GetActiveDevice() == InputDevice::Gamepad) ||
-                                             (HostConfigStore::Instance().GetSnapshot().force_gamepad_ui || HostConfigStore::Instance().GetSnapshot().force_virtual_keyboard);
-            m_model.Editor().ResetHistory();
-            m_model.EditScroll() = {};
-            OverlayInput::Instance().SetTextEditing(true, false);
+            BeginTextEdit(m_model.search.query, SIZE_MAX, false, false, false, false);
             return true;
         }
 
