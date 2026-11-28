@@ -522,19 +522,69 @@ void FormatModuleAddr(std::uintptr_t addr, char* out, std::size_t out_sz) {
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(addr), &mod) &&
         mod && GetModuleFileNameW(mod, mod_path, MAX_PATH) > 0) {
-        const std::string name = std::filesystem::path(mod_path).filename().string();
+        // 异常处理器内不能抛异常：手工取文件名并用 WideCharToMultiByte 转 UTF-8（不用 filesystem::string()）
+        // Nothing may throw inside the exception handler: take the file name by hand and convert it with WideCharToMultiByte (no filesystem::string())
+        const wchar_t* base = mod_path;
+        for (const wchar_t* p = mod_path; *p; ++p) {
+            if (*p == L'\\' || *p == L'/') base = p + 1;
+        }
+        char name[MAX_PATH * 3]{};
+        if (WideCharToMultiByte(CP_UTF8, 0, base, -1, name, static_cast<int>(sizeof(name)), nullptr, nullptr) <= 0) {
+            name[0] = '?';
+            name[1] = '\0';
+        }
         const auto rva = addr - reinterpret_cast<std::uintptr_t>(mod);
-        std::snprintf(out, out_sz, "%s+0x%llX (0x%llX)", name.c_str(),
+        std::snprintf(out, out_sz, "%s+0x%llX (0x%llX)", name,
                       static_cast<unsigned long long>(rva), static_cast<unsigned long long>(addr));
     } else {
         std::snprintf(out, out_sz, "0x%llX", static_cast<unsigned long long>(addr));
     }
 }
 
-// 把崩溃详情追加写入 <日志基础名>-crash.log
-// Append crash details to <log-base-name>-crash.log
-void WriteCrashReport(const char* kind, const EXCEPTION_POINTERS* ep) {
+// 把一段文本追加写入 <日志基础名>-crash.log
+// Append a block of text to <log-base-name>-crash.log
+void AppendCrashFile(const char* text, DWORD len) {
+    const std::wstring crashPath = g_log_base_path.empty()
+        ? L"CrimsonModMenu-crash.log"
+        : (g_log_base_path + L"-crash.log");
+    HANDLE f = CreateFileW(crashPath.c_str(), FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(f, text, len, &written, nullptr);
+        CloseHandle(f);
+    }
+}
+
+// 栈溢出时栈几乎耗尽：只用很小的缓冲手工拼一行，不调用 vsnprintf 或时间格式化
+// On a stack overflow the stack is nearly exhausted: build one line by hand in a tiny buffer, without vsnprintf or timestamp formatting
+void WriteStackOverflowNote(const char* tag, const char* kind, const EXCEPTION_POINTERS* ep) {
+    char line[128];
+    std::size_t n = 0;
+    auto put = [&](const char* s) { while (*s && n < sizeof(line) - 3) line[n++] = *s++; };
+    put("[");
+    put(tag);
+    put("] [");
+    put(kind);
+    put("] code=0xC00000FD (stack overflow) addr=0x");
+    const auto addr = (ep && ep->ExceptionRecord)
+        ? reinterpret_cast<std::uintptr_t>(ep->ExceptionRecord->ExceptionAddress) : 0;
+    for (int shift = 60; shift >= 0; shift -= 4) {
+        if (n < sizeof(line) - 3) line[n++] = "0123456789ABCDEF"[(addr >> shift) & 0xF];
+    }
+    line[n++] = '\r';
+    line[n++] = '\n';
+    AppendCrashFile(line, static_cast<DWORD>(n));
+}
+
+// 把崩溃详情追加写入 <日志基础名>-crash.log；tag 区分真正崩溃（Crash）与首次机会异常（FirstChance）
+// Append crash details to <log-base-name>-crash.log; tag separates real crashes (Crash) from first-chance exceptions (FirstChance)
+void WriteCrashReport(const char* tag, const char* kind, const EXCEPTION_POINTERS* ep) {
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return;
+    if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
+        WriteStackOverflowNote(tag, kind, ep);
+        return;
+    }
     const auto* er = ep->ExceptionRecord;
     const auto* ctx = ep->ContextRecord;
 
@@ -555,8 +605,8 @@ void WriteCrashReport(const char* kind, const EXCEPTION_POINTERS* ep) {
     // Buffer for the formatted crash address
     char addrBuf[256]{};
     FormatModuleAddr(reinterpret_cast<std::uintptr_t>(er->ExceptionAddress), addrBuf, sizeof(addrBuf));
-    append("[%s] [Crash] [%s] code=0x%08X addr=%s\r\n",
-           UtcTimestamp().c_str(), kind, er->ExceptionCode, addrBuf);
+    append("[%s] [%s] [%s] code=0x%08X addr=%s\r\n",
+           UtcTimestamp().c_str(), tag, kind, er->ExceptionCode, addrBuf);
     // 访问违例时附加操作类型（0=读 / 1=写 / 8=执行）与目标地址
     // For access violations, append the access type (0=read / 1=write / 8=exec) and the target address
     if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2) {
@@ -571,20 +621,13 @@ void WriteCrashReport(const char* kind, const EXCEPTION_POINTERS* ep) {
            static_cast<unsigned long long>(ctx->Rsp),
            static_cast<unsigned long long>(ctx->Rbp));
 
-    const std::wstring crashPath = g_log_base_path.empty()
-        ? L"CrimsonModMenu-crash.log"
-        : (g_log_base_path + L"-crash.log");
-    HANDLE f = CreateFileW(crashPath.c_str(), FILE_APPEND_DATA,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f != INVALID_HANDLE_VALUE) {
-        DWORD written = 0;
-        WriteFile(f, report, static_cast<DWORD>(std::strlen(report)), &written, nullptr);
-        CloseHandle(f);
-    }
+    AppendCrashFile(report, static_cast<DWORD>(std::strlen(report)));
 }
 
-// VEH：对严重异常（访问违例/非法指令/特权指令/栈溢出）写崩溃报告
-// VEH: write a crash report for severe exceptions (access violation / illegal or privileged instruction / stack overflow)
+// VEH：对严重异常（访问违例/非法指令/特权指令/栈溢出）写记录。VEH 在任何 __except 之前运行，
+// 游戏与 DRM 自己处理掉的异常也会到这里，所以标为 FirstChance 而不是 Crash
+// VEH: record severe exceptions (access violation / illegal or privileged instruction / stack overflow). A VEH runs before
+// any __except, so exceptions the game or DRM handles themselves arrive here too; they are tagged FirstChance, not Crash
 LONG WINAPI VectoredCrashHandler(EXCEPTION_POINTERS* ep) {
     if (!ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -594,7 +637,7 @@ LONG WINAPI VectoredCrashHandler(EXCEPTION_POINTERS* ep) {
         // 最多记录 10 次，防止异常风暴刷爆日志文件
         // Record at most 10 times so an exception storm cannot flood the log file
         if (InterlockedIncrement(&s_count) <= 10) {
-            WriteCrashReport("VEH", ep);
+            WriteCrashReport("FirstChance", "VEH", ep);
         }
     }
     return EXCEPTION_CONTINUE_SEARCH;
@@ -603,7 +646,7 @@ LONG WINAPI VectoredCrashHandler(EXCEPTION_POINTERS* ep) {
 // 未处理异常过滤器：写完报告后链式调用先前的过滤器
 // Unhandled-exception filter: write the report, then chain to the previous filter
 LONG WINAPI UnhandledCrashFilter(EXCEPTION_POINTERS* ep) {
-    WriteCrashReport("UNHANDLED", ep);
+    WriteCrashReport("Crash", "UNHANDLED", ep);
     return g_prev_filter ? g_prev_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
 }
 
