@@ -2,6 +2,8 @@
 # File purpose: build configuration for the unit-test executable (cmm_unit_tests.exe)
 add_executable(cmm_unit_tests
     test_main.cpp
+    test_native_keyguide.cpp
+    test_text_editor.cpp
     ${CMAKE_SOURCE_DIR}/minhook/src/buffer.c
     ${CMAKE_SOURCE_DIR}/minhook/src/hook.c
     ${CMAKE_SOURCE_DIR}/minhook/src/trampoline.c
@@ -18,9 +20,11 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_function_hooks.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_dxgi_present_hook.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_fourway.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_model.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_widgets.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_text_editor_api.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_renderer.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay.cpp
     ${CMAKE_SOURCE_DIR}/src/resources/cmm_resources.rc
@@ -63,3 +67,8 @@ target_link_libraries(cmm_unit_tests PRIVATE
 # 测试依赖示例模组先构建（用于模组发现相关测试）
 # Unit tests depend on sample_mod being built first (for mod-discovery tests)
 add_dependencies(cmm_unit_tests sample_mod)
+
+# 测试与宿主必须加载同一版原创图集，防止图像更新却沿用旧资源对象。
+# Tests and host must load the same original atlas revision rather than a stale resource object after image edits.
+set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/resources/cmm_resources.rc" APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_SOURCE_DIR}/src/resources/textures/cmm_function_icons.png")

@@ -31,3 +31,14 @@
                                      // diagonal band texture
 #define IDR_TEX_INK_ROW          113 // 行内墨迹纹理
                                      // ink row texture
+
+// [GameCSS] gamecommon.css:949-960；[GameMaterial] uimaterialparameters.xml:2：原生四向材质完整噪声纹理。
+// [GameCSS] gamecommon.css:949-960; [GameMaterial] uimaterialparameters.xml:2: complete native four-way material noise texture.
+#define IDR_TEX_MATERIAL_NOISE_COMMON 114
+
+// 原创功能图集；[GameCSS] settingsview.css:40-45 仅作为箭头与颜色风格参考。
+// Original function atlas; [GameCSS] settingsview.css:40-45 only references arrow and color styling.
+#define IDR_TEX_FUNCTION_ICONS 115
+// [GameCSS] tabbar.css:80；[GameXML] cd_hud_itemquickslot_03.xml:11：独立聚焦光晕。
+// [GameCSS] tabbar.css:80; [GameXML] cd_hud_itemquickslot_03.xml:11: separate focus-light texture.
+#define IDR_TEX_ITEMQUICKSLOT_03 116

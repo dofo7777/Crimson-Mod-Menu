@@ -356,7 +356,10 @@ void PresentBackend::ReleaseGpuD2dTarget() {
         OverlayRenderer::Instance().Release();
         SafeRelease(&m_gpuD2dTarget);
     }
-    SafeRelease(&m_gpuD3d11Query);
+    SafeRelease(&m_gpuContext4);
+    SafeRelease(&m_gpuFence11);
+    SafeRelease(&m_gpuFence12);
+    m_gpuFenceValue = m_gpuWriteDone = m_gpuReadDone = 0;
     SafeRelease(&m_gpuD3d11Tex);
     SafeRelease(&m_gpuD3d11Ctx);
     SafeRelease(&m_gpuD3d11Device);
@@ -503,10 +506,24 @@ bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
         return false;
     }
 
-    // EVENT 查询用于每帧结束后确认 D3D11 侧绘制已落地（见 RenderAndSubmit 中的轮询）
-    // EVENT query used to confirm the D3D11 draw has landed after each frame (polled in RenderAndSubmit)
-    D3D11_QUERY_DESC qd{ D3D11_QUERY_EVENT, 0 };
-    m_gpuD3d11Device->CreateQuery(&qd, &m_gpuD3d11Query);
+    // D3D11/12 共享 fence：绘制完成后允许合成，合成完成后才允许下一帧覆盖纹理。
+    // Shared D3D11/12 fence: allow composition after drawing and the next texture write only after composition completes.
+    ID3D11Device5* device5 = nullptr;
+    HANDLE fenceHandle = nullptr;
+    hr = m_gpuD3d11Device->QueryInterface(IID_PPV_ARGS(&device5));
+    if (SUCCEEDED(hr)) hr = m_gpuD3d11Ctx->QueryInterface(IID_PPV_ARGS(&m_gpuContext4));
+    if (SUCCEEDED(hr)) hr = m_d3d12Device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&m_gpuFence12));
+    if (SUCCEEDED(hr)) hr = m_d3d12Device->CreateSharedHandle(m_gpuFence12, nullptr, GENERIC_ALL, nullptr, &fenceHandle);
+    if (SUCCEEDED(hr)) hr = device5->OpenSharedFence(fenceHandle, IID_PPV_ARGS(&m_gpuFence11));
+    if (fenceHandle) CloseHandle(fenceHandle);
+    SafeRelease(&device5);
+    if (FAILED(hr)) {
+        LogWarn("GPU D2D shared fence initialization failed (hr=0x%08X)", static_cast<unsigned>(hr));
+        sharedD3d12Tex->Release();
+        ReleaseGpuD2dTarget();
+        m_gpuOverlayAttempted = true;
+        return false;
+    }
 
     // 接管共享纹理作为 D3D12 overlay 纹理，并在 SRV 堆首槽创建着色器资源视图
     // Take ownership of the shared texture as the D3D12 overlay texture and create its SRV in slot 0 of the SRV heap
@@ -1054,11 +1071,21 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     // Fullscreen triangle without a vertex buffer (the 3 vertices are generated from SV_VertexID in the VS)
     list->DrawInstanced(3, 1, 0, 0);
 
+    if (m_gpuOverlayActive) {
+        barrier(m_overlayTex, m_overlayTexState, D3D12_RESOURCE_STATE_COMMON);
+        m_overlayTexState = D3D12_RESOURCE_STATE_COMMON;
+    }
     barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     bool executed = false;
     if (SUCCEEDED(list->Close())) {
         ID3D12CommandList* lists[] = { list };
+        if (m_gpuOverlayActive && FAILED(activeQueue->Wait(m_gpuFence12, m_gpuWriteDone))) return false;
         activeQueue->ExecuteCommandLists(1, lists);
+        if (m_gpuOverlayActive) {
+            const auto readDone = ++m_gpuFenceValue;
+            if (FAILED(activeQueue->Signal(m_gpuFence12, readDone))) { m_gpuSubmitFailed.store(true); return false; }
+            m_gpuReadDone = readDone;
+        }
         executed = true;
         const UINT64 val = ++m_nextFenceValue;
         const HRESULT signalHr = activeQueue->Signal(m_fence, val);
@@ -1161,6 +1188,7 @@ PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
         activeTarget = m_d2dTarget;
     }
 
+    if (m_gpuOverlayActive && FAILED(m_gpuContext4->Wait(m_gpuFence11, m_gpuReadDone))) return res;
     activeTarget->BeginDraw();
     res.keepOpen = renderCb(activeTarget, static_cast<float>(m_width), static_cast<float>(m_height));
     const HRESULT hr = activeTarget->EndDraw();
@@ -1180,18 +1208,10 @@ PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
         return res;
     }
 
-    // GPU 路径下用 EVENT 查询等待 D3D11 绘制落地（最多轮询 2000 次并让出时间片），保证共享纹理已就绪再合成
-    // In the GPU path, wait for the D3D11 draw to land via an EVENT query (poll up to 2000 times, yielding the thread), so the shared texture is ready before compositing
-    if (m_gpuOverlayActive && m_gpuD3d11Ctx) {
-        if (m_gpuD3d11Query) m_gpuD3d11Ctx->End(m_gpuD3d11Query);
+    if (m_gpuOverlayActive) {
+        m_gpuWriteDone = ++m_gpuFenceValue;
+        if (FAILED(m_gpuContext4->Signal(m_gpuFence11, m_gpuWriteDone))) return res;
         m_gpuD3d11Ctx->Flush();
-        if (m_gpuD3d11Query) {
-            for (int i = 0; i < 2000; ++i) {
-                const HRESULT qhr = m_gpuD3d11Ctx->GetData(m_gpuD3d11Query, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
-                if (qhr == S_OK) break;
-                SwitchToThread();
-            }
-        }
     }
 
     // 按绑定路径分发提交：D3D12 走命令列表合成，D3D11 走立即上下文合成

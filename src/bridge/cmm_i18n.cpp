@@ -457,6 +457,26 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
+        "cmm_file_drives",
+        { "Drives", "盘符", "磁碟機", "드라이브", "ドライブ", "Laufwerke", "Lecteurs", "Unidades", "Unidades", "Unidades", "Диски", "Unità", "Dyski", "Sürücüler", "محركات الأقراص" }
+    },
+    {
+        "cmm_file_filter",
+        { "File types", "文件类型", "檔案類型", "파일 형식", "ファイル形式", "Dateitypen", "Types de fichiers", "Tipos de archivo", "Tipos de archivo", "Tipos de arquivo", "Типы файлов", "Tipi di file", "Typy plików", "Dosya türleri", "أنواع الملفات" }
+    },
+    {
+        "cmm_file_enter_name",
+        { "Enter a file name.", "请输入文件名。", "請輸入檔案名稱。", "파일 이름을 입력하세요.", "ファイル名を入力してください。", "Dateinamen eingeben.", "Saisissez un nom de fichier.", "Introduce un nombre de archivo.", "Introduce un nombre de archivo.", "Insira um nome de arquivo.", "Введите имя файла.", "Inserisci un nome file.", "Wpisz nazwę pliku.", "Dosya adı girin.", "أدخل اسم الملف." }
+    },
+    {
+        "cmm_file_invalid_name",
+        { "Enter a valid file name.", "请输入有效的文件名。", "請輸入有效的檔案名稱。", "유효한 파일 이름을 입력하세요.", "有効なファイル名を入力してください。", "Gültigen Dateinamen eingeben.", "Saisissez un nom de fichier valide.", "Introduce un nombre válido.", "Introduce un nombre válido.", "Insira um nome de arquivo válido.", "Введите допустимое имя файла.", "Inserisci un nome valido.", "Wpisz prawidłową nazwę pliku.", "Geçerli bir dosya adı girin.", "أدخل اسم ملف صالحًا." }
+    },
+    {
+        "cmm_file_unavailable",
+        { "The file or folder is unavailable.", "无法访问此文件或文件夹。", "無法存取此檔案或資料夾。", "파일 또는 폴더에 접근할 수 없습니다.", "ファイルまたはフォルダーにアクセスできません。", "Datei oder Ordner nicht verfügbar.", "Fichier ou dossier inaccessible.", "El archivo o carpeta no está disponible.", "El archivo o carpeta no está disponible.", "Arquivo ou pasta indisponível.", "Файл или папка недоступны.", "File o cartella non disponibile.", "Plik lub folder jest niedostępny.", "Dosya veya klasöre erişilemiyor.", "الملف أو المجلد غير متاح." }
+    },
+    {
         "cmm_file_overwrite_title",
         {
             "Overwrite File", "覆盖文件", "覆寫檔案", "파일 덮어쓰기", "ファイルの上書き",

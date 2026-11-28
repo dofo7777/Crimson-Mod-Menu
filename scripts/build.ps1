@@ -80,13 +80,14 @@ function Initialize-MsvcEnvironment {
     # 将编译器、SDK、Ninja 所在目录插入 PATH 前部
     # Prepend compiler, SDK and Ninja directories to PATH
     $env:Path = "$compilerBin;$sdkBin;$(Split-Path -Parent $NinjaPath);$env:Path"
-    # 头文件搜索路径：编译器头文件 + UCRT + 共享 + Windows API
-    # Include search path: compiler headers + UCRT + shared + WinAPI
+    # 头文件搜索路径：编译器头文件、UCRT、共享、Windows API 和用于 COM 资源缓存的 WRL
+    # Include search path: compiler headers, UCRT, shared, WinAPI and WRL for COM resource caches
     $env:INCLUDE = @(
         $compilerInclude,
         (Join-Path $sdkInclude 'ucrt'),
         (Join-Path $sdkInclude 'shared'),
-        (Join-Path $sdkInclude 'um')
+        (Join-Path $sdkInclude 'um'),
+        (Join-Path $sdkInclude 'winrt')
     ) -join ';'
     # 库搜索路径：编译器库 + UCRT x64 + Windows 用户态库 x64
     # Library search path: compiler libs + UCRT x64 + Windows user-mode libs x64

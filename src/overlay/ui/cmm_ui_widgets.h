@@ -33,6 +33,9 @@ struct RenderContext {
     // 打开动画透明度
     // Open-animation alpha
     float              openAlpha = 1.0f;
+    ULONGLONG          frameTick = 0;
+    const CrimsonTextEditorStyle* editStyle = nullptr;
+    IDWriteTextFormat* editFormat = nullptr;
     // 焦点脉冲与焦点线透明度
     // Focus pulse and focus-line alpha
     float              focusPulse = 0.0f;
@@ -55,6 +58,8 @@ struct RenderContext {
 };
 
 namespace Widgets {
+    void RenderModalBackdrop(const RenderContext& ctx, float alpha);
+    void RenderExternalTextEditor(const RenderContext& ctx, const ExternalTextEditor& editor);
     // 绘制全屏半透明背景遮罩
     // Draw the full-screen translucent backdrop
     void RenderBackdrop(const RenderContext& ctx, float screenW, float screenH);

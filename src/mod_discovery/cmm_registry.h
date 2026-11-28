@@ -606,7 +606,7 @@ private:
     // Registered mod list
     std::vector<RegisteredMod>          m_mods;
     // 修订版本号，从 1 开始，每次结构性变更后递增
-    // Revision counter, starts at 1 and increments on every structural change
+    // Revision counter, starts at 1 and increments on structure or value changes
     std::uint64_t                       m_revision = 1;
     // 当前激活的自定义页面
     // Currently active custom page

@@ -30,6 +30,9 @@ public:
     // 打开菜单
     // Open the menu
     void Open();
+    // 模组从任意线程请求显示页面，实际打开在下一次 Present 上完成。
+    // Mods may request a page from any thread; opening occurs on the next Present.
+    void RequestOpen() noexcept { m_openRequested.store(true, std::memory_order_release); }
     // 开始关闭菜单（播放淡出动画，同时立即释放游戏输入）
     // Begin closing the menu (plays fade-out animation while releasing game input immediately)
     void Close();
@@ -45,6 +48,7 @@ public:
     HWND GetGameWindow() const noexcept { return m_gameWindow.load(std::memory_order_acquire); }
 
 private:
+    std::atomic<bool> m_openRequested{false};
     Overlay() = default;
     ~Overlay() { Stop(); }
 

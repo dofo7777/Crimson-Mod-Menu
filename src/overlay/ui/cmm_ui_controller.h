@@ -54,9 +54,25 @@ public:
     std::size_t GetCurrentTabIndex() const noexcept { return m_model.activeTabIndex; }
     std::size_t GetSelectedRowIndex() const noexcept { return m_model.selectedRowIndex; }
 
+#ifdef CMM_UNIT_TESTS
+    friend struct NativeInputTestAccess;
+    // 测试只读视图，用于验证输入路由、模态状态与响应式布局。
+    // Read-only test view for input routing, modal state and responsive-layout assertions.
+    const UiModel& GetModelForTests() const noexcept { return m_model; }
+#endif
+
     // 主题访问器
     // Theme accessor
     const UiTheme& GetTheme() const noexcept { return m_theme; }
+
+    // 自绘文本框复用当前帧上下文与全局输入焦点。
+    // Custom text fields reuse the current frame context and global input focus.
+    std::uint32_t DrawExternalTextEditor(const std::shared_ptr<ExternalTextEditor>& editor, ID2D1RenderTarget* dc,
+                                         const D2D1_RECT_F& bounds, const CrimsonTextEditorStyle* style);
+
+#ifdef CMM_UNIT_TESTS
+    UiModel& TestModel() noexcept { return m_model; }
+#endif
 
 private:
     // 按视口度量与设备计算本帧布局（1920x1080 设计坐标）
@@ -81,6 +97,9 @@ private:
     // 处理虚拟手柄测试面板的鼠标点击，将模拟手柄事件注入当前帧动作队列或文本编辑态；返回 true 表示点击已被面板消费
     // Handle mouse clicks on the virtual gamepad test panel, injecting simulated gamepad actions or text-edit ops; returns true when consumed
     bool HandleVirtualGamepadClick(const MouseState& mouse, std::vector<OverlayAction>& actions);
+    // [GameHTML] keyguide.thtml:530、modalmessage.thtml:126：过滤长按动作，并让鼠标与手柄测试面板走同一计时器。
+    // [GameHTML] keyguide.thtml:530, modalmessage.thtml:126: gate hold actions and share timers with mouse and virtual gamepad input.
+    void ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseState& mouse, ULONGLONG now);
 
     // 删除当前选区文本
     // Delete the current selection
@@ -91,6 +110,7 @@ private:
     // 垂直移动光标（可扩展选区）
     // Move the caret vertically (optionally extending the selection)
     void MoveCaretVertical(int lineDelta, bool extendSelection);
+    D2D1_RECT_F EditingTextRect() const;
     // 用 DirectWrite 命中测试把虚拟鼠标坐标映射为 UTF-8 字节偏移（支持单行与多行鼠标点击定位与拖拽选区）
     // Map virtual mouse coordinates to a UTF-8 byte offset via DirectWrite HitTestPoint (for single- and multi-line click/drag selection)
     std::size_t HitTestTextByteOffset(const std::string& utf8, const D2D1_RECT_F& textRect,
@@ -139,6 +159,9 @@ private:
     // 执行文件浏览器确认选择（保存模式下检测覆盖并按需弹出覆盖确认框）
     // Execute file browser confirmation (in save mode, checks overwrite and opens confirm modal when needed)
     void CommitFileBrowserSelection();
+    // 使用共享文本引擎编辑文件名，键鼠与手柄共用入口。
+    // Edit a filename through the shared text engine for both mouse and gamepad activation.
+    void BeginFileNameEdit();
     // 最终提交选中的文件路径到对应设置项并关闭文件浏览器
     // Commit the final selected file path to the target setting item and close the file browser
     void CommitFileBrowserPath(const std::string& fullPath);
@@ -160,6 +183,11 @@ private:
     // 视图状态模型
     // View state model
     UiModel         m_model;
+    const struct RenderContext* m_currentContext = nullptr;
+    MouseState m_frameMouse{};
+    std::uint64_t m_frameNumber = 0;
+    std::string m_customPageKey;
+    float m_frameSeconds = 0;
 };
 
 } // namespace cmm::ui

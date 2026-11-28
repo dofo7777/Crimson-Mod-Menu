@@ -12,6 +12,12 @@
 #include "overlay/cmm_overlay_assets.h"
 #include "overlay/cmm_overlay.h"
 #include "overlay/cmm_overlay_renderer.h"
+#include "overlay/ui/cmm_ui_widgets.h"
+#include "overlay/ui/cmm_ui_fourway.h"
+#include "overlay/ui/cmm_ui_text_shadow.h"
+#include "overlay/ui/cmm_ui_text_stroke.h"
+#include "overlay/ui/cmm_ui_texture.h"
+#include "overlay/ui/cmm_ui_mask_gradient.h"
 
 #include <windows.h>
 #include <d2d1.h>
@@ -22,6 +28,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -810,8 +817,271 @@ int TestTextEditMultilineAndViewportScaling() {
     return 0;
 }
 
-// 测试覆盖层图集资源加载：通过 Direct2D 无 GPU 纯内存 DC 渲染目标加载全部 5 张图集并校验位图有效
-// Tests overlay atlas resource loading: loads all 5 atlases via a GPU-less in-memory Direct2D DC render target and validates the bitmaps
+// 验证游戏着色器公式的独立边界条件和阴影脉冲响应。
+// Validate independent boundary conditions and shadow impulse response of the game shader formulas.
+int TestNativeUiMaterialKernels() {
+    // [GameCSS] cdcommon_font.css:6；[DXIL] font.dxil.txt:1570-1632：单位脉冲必须扩散为九点权重，而非一次硬偏移。
+    // [GameCSS] cdcommon_font.css:6; [DXIL] font.dxil.txt:1570-1632: an impulse must spread to nine weights rather than a single hard offset.
+    std::vector<std::uint8_t> impulse(49, 0), filtered;
+    impulse[24] = 255;
+    CMM_EXPECT(cmm::ui::FilterGameTextShadowCoverage(impulse, 7, 7, 1.0f, 1.0f, filtered));
+    CMM_EXPECT(filtered[24] == 64 && filtered[23] == 32 && filtered[17] == 32 && filtered[16] == 16);
+    CMM_EXPECT(filtered[22] == 0 && filtered[0] == 0);
+    CMM_EXPECT(cmm::ui::FilterGameTextShadowCoverage(impulse, 7, 7, 0.0f, 0.0f, filtered));
+    CMM_EXPECT(filtered == impulse);
+    CMM_EXPECT(cmm::ui::FilterGameTextShadowCoverage(impulse, 7, 7, 1.5f, 1.5f, filtered));
+    CMM_EXPECT(filtered[22] > 0 && filtered[26] == filtered[22]);
+    std::vector<std::uint8_t> constant(49, 255);
+    CMM_EXPECT(cmm::ui::FilterGameTextShadowCoverage(constant, 7, 7, 1.0f, 1.0f, filtered));
+    CMM_EXPECT(filtered[24] == 255 && filtered[0] == 143);
+    CMM_EXPECT(!cmm::ui::FilterGameTextShadowCoverage({}, 7, 7, 1.0f, 1.0f, filtered));
+
+    // [GameCSS] gamecommon.css:949-960；[DXIL] fourway.dxil.txt:3063-3070：半透明边缘要先扣减，不能改成乘法。
+    // [GameCSS] gamecommon.css:949-960; [DXIL] fourway.dxil.txt:3063-3070: subtract at translucent edges before weighting, never replace with multiplication.
+    using namespace cmm::ui::shader;
+    CMM_EXPECT(std::fabs(ComposeFourWayAlpha(1.0f, 1.0f, 0.5f) - 0.5f) < 0.00001f);
+    CMM_EXPECT(ComposeFourWayAlpha(0.4f, 1.0f, 0.5f) == 0.0f);
+    CMM_EXPECT(std::fabs(ComposeFourWayAlpha(0.75f, 1.0f, 0.5f, 1.0f, 0.5f) - 0.125f) < 0.00001f);
+    CMM_EXPECT(std::fabs(ComposeFourWayAlpha(1.0f, 0.5f, 0.5f) - 0.23535698f) < 0.00001f);
+    CMM_EXPECT(ComposeFourWayAlpha(0.0f, 1.0f, 0.0f) == 0.0f);
+    std::printf("[PASS] TestNativeUiMaterialKernels\n");
+    return 0;
+}
+
+// [GameCSS] gamecommon.css:949-960：使用内嵌真实素材验证颗粒统计、屏幕相位及半透明边框像素。
+// [GameCSS] gamecommon.css:949-960: validate grain statistics, screen phase and translucent border pixels with the embedded native asset.
+int TestFourWayBorderPixels() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
+    Microsoft::WRL::ComPtr<IWICBitmap> bitmap;
+    Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+    Microsoft::WRL::ComPtr<ID2D1RenderTarget> target;
+    CMM_EXPECT(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
+    CMM_EXPECT(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())));
+    CMM_EXPECT(SUCCEEDED(wic->CreateBitmap(256, 256, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
+    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+    CMM_EXPECT(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
+    auto& assets = cmm::OverlayAssets::Instance();
+    CMM_EXPECT(assets.LoadResources(target.Get(), GetModuleHandleW(nullptr)));
+    const auto noise = assets.FourWayNoise();
+    CMM_EXPECT(noise.width == 1024 && noise.height == 1024 && noise.green.size() == 1024u * 1024u);
+    cmm::ui::shader::FourWayMaskParams params;
+    double sum = 0, square = 0;
+    for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) {
+        const double a = 1.0 - cmm::ui::shader::SampleFourWayRemoval(noise, (x + 0.5f) / 256, (y + 0.5f) / 256, params);
+        sum += a; square += a * a;
+    }
+    const double mean = sum / 65536.0, deviation = std::sqrt(square / 65536.0 - mean * mean);
+    CMM_EXPECT(std::fabs(mean - 0.780268) < 0.0001);
+    CMM_EXPECT(std::fabs(deviation - 0.155567) < 0.0001);
+
+    std::vector<std::uint8_t> pixels(256 * 256 * 4);
+    const auto checkPixel = [&](int x, int y, float opacity) {
+        const float removal = cmm::ui::shader::SampleFourWayRemoval(noise, (x + 0.5f) / 256, (y + 0.5f) / 256, params);
+        const float alpha = cmm::ui::shader::ComposeFourWayAlpha(1.0f, opacity, removal);
+        const auto p = (y * 256 + x) * 4;
+        return std::abs(static_cast<int>(pixels[p + 3]) - static_cast<int>(std::lround(alpha * 255))) <= 1 &&
+            std::abs(static_cast<int>(pixels[p + 2]) - static_cast<int>(std::lround(alpha * 249))) <= 1;
+    };
+    for (const float opacity : {1.0f, 0.5f, 1.0f}) {
+        target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+        CMM_EXPECT(assets.DrawFourWayBorder(target.Get(), D2D1::RectF(24, 24, 232, 72), opacity, params));
+        CMM_EXPECT(SUCCEEDED(target->EndDraw()));
+        CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(pixels.size()), pixels.data())));
+        CMM_EXPECT(checkPixel(80, 25, opacity) && checkPixel(200, 25, opacity));
+        CMM_EXPECT(pixels[(40 * 256 + 80) * 4 + 3] == 0);
+    }
+    // [GameCSS] gamecommon.css:960：移动行左边界不改变同一屏幕像素的噪声相位；缩放也不得重置 screenUV。
+    // [GameCSS] gamecommon.css:960: moving a row's left edge preserves the noise phase of shared screen pixels; scaling must not reset screenUV.
+    const auto transform = D2D1::Matrix3x2F::Scale(2, 2) * D2D1::Matrix3x2F::Translation(8, 4);
+    target->SetTransform(transform);
+    target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+    CMM_EXPECT(assets.DrawFourWayBorder(target.Get(), D2D1::RectF(20, 10, 108, 34), 1.0f, params));
+    CMM_EXPECT(SUCCEEDED(target->EndDraw()));
+    D2D1_MATRIX_3X2_F restored{}; target->GetTransform(&restored);
+    CMM_EXPECT(std::memcmp(&restored, &transform, sizeof(restored)) == 0);
+    CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(pixels.size()), pixels.data())));
+    CMM_EXPECT(checkPixel(80, 25, 1.0f));
+    // 同屏主列表与搜索弹窗交替绘制时，预热之后不能继续创建暂存或 GPU 表面。
+    // Alternating the main list and search popup in one frame must not create scratch or GPU surfaces after warm-up.
+    target->SetTransform(D2D1::Matrix3x2F::Identity());
+    std::uint64_t surfaceBuilds = 0;
+    for (int frame = 0; frame < 3; ++frame) {
+        target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+        CMM_EXPECT(assets.DrawFourWayBorder(target.Get(), D2D1::RectF(24, 24, 232, 72), 1.0f, params));
+        CMM_EXPECT(assets.DrawFourWayBorder(target.Get(), D2D1::RectF(48, 100, 208, 142), 1.0f, params));
+        CMM_EXPECT(SUCCEEDED(target->EndDraw()));
+        if (frame == 0) surfaceBuilds = assets.FourWaySurfaceBuildCount();
+        else CMM_EXPECT(assets.FourWaySurfaceBuildCount() == surfaceBuilds);
+    }
+    assets.ReleaseResources(); target.Reset(); bitmap.Reset(); factory.Reset(); wic.Reset();
+    CoUninitialize();
+    std::printf("[PASS] TestFourWayBorderPixels mean=%.6f stddev=%.6f\n", mean, deviation);
+    return 0;
+}
+
+// [GameCSS] cdcommon_font.css:6：生产 DrawTextShadowed 必须产生扩散像素，缓存命中也必须保留模糊。
+// [GameCSS] cdcommon_font.css:6: production DrawTextShadowed must spread coverage and retain the blur on cache hits.
+int TestTextShadowPixels() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
+    Microsoft::WRL::ComPtr<IWICBitmap> bitmap;
+    Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+    Microsoft::WRL::ComPtr<IDWriteFactory> dwrite;
+    Microsoft::WRL::ComPtr<ID2D1RenderTarget> target;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> invisible;
+    CMM_EXPECT(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
+    CMM_EXPECT(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())));
+    CMM_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+        reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+    CMM_EXPECT(SUCCEEDED(wic->CreateBitmap(256, 128, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
+    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+    CMM_EXPECT(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
+    CMM_EXPECT(SUCCEEDED(target->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0), &invisible)));
+    cmm::ui::UiTheme theme;
+    theme.EnsureResources(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr), "eng");
+    const std::wstring text = L"Blur H";
+    const auto rect = D2D1::RectF(12, 12, 240, 60);
+    std::vector<std::uint8_t> hard(256 * 128 * 4), blurred(hard.size()), cached(hard.size());
+    target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+    target->DrawText(text.c_str(), static_cast<UINT32>(text.size()), theme.FormatItem(),
+        D2D1::RectF(14, 14, 242, 62), theme.Shadow());
+    CMM_EXPECT(SUCCEEDED(target->EndDraw()));
+    CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(hard.size()), hard.data())));
+    for (auto* pixels : {&blurred, &cached}) {
+        target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+        theme.DrawTextShadowed(target.Get(), text, theme.FormatItem(), rect, invisible.Get());
+        CMM_EXPECT(SUCCEEDED(target->EndDraw()));
+        CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(pixels->size()), pixels->data())));
+    }
+    CMM_EXPECT(blurred == cached);
+    unsigned spread = 0, changed = 0;
+    double hardMass = 0, blurredMass = 0;
+    for (std::size_t p = 3; p < hard.size(); p += 4) {
+        if (hard[p] == 0 && blurred[p] != 0) ++spread;
+        if (hard[p] != blurred[p]) ++changed;
+        hardMass += hard[p]; blurredMass += blurred[p];
+    }
+    CMM_EXPECT(spread > 30 && changed > 100 && hardMass > 1000);
+    CMM_EXPECT(std::fabs(blurredMass - hardMass) / hardMass < 0.03);
+    if (std::getenv("CMM_DUMP_FRAMES")) {
+        wchar_t executable[MAX_PATH]{}; GetModuleFileNameW(nullptr, executable, MAX_PATH);
+        const auto dir = std::filesystem::path(executable).parent_path() / L"frames";
+        std::filesystem::create_directories(dir);
+        DumpDibAsPng((dir / L"text_shadow_hard.png").string().c_str(), hard.data(), 256, 128);
+        DumpDibAsPng((dir / L"text_shadow_blurred.png").string().c_str(), blurred.data(), 256, 128);
+    }
+    // [GameHTML] modalmessage.thtml:1745：短文本的高布局也应生成模糊，不能因 20000px 布局高度退回硬阴影。
+    // [GameHTML] modalmessage.thtml:1745: short text in a tall layout must remain blurred instead of falling back due to a 20000px layout height.
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> editorLayout;
+    CMM_EXPECT(SUCCEEDED(dwrite->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+        theme.FormatEditMultiline(), 140, 20000, &editorLayout)));
+    const auto scaled = D2D1::Matrix3x2F::Scale(1.5f, 1.5f) * D2D1::Matrix3x2F::Translation(0.25f, 0.75f);
+    target->SetTransform(scaled);
+    target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+    target->DrawTextLayout(D2D1::Point2F(14, 14), editorLayout.Get(), theme.Shadow());
+    CMM_EXPECT(SUCCEEDED(target->EndDraw()));
+    CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(hard.size()), hard.data())));
+    target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+    theme.DrawTextShadowOnly(target.Get(), text, theme.FormatEditMultiline(), D2D1::RectF(12, 12, 152, 20012), editorLayout.Get());
+    CMM_EXPECT(SUCCEEDED(target->EndDraw()));
+    CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(blurred.size()), blurred.data())));
+    unsigned editorSpread = 0;
+    for (std::size_t p = 3; p < hard.size(); p += 4) if (hard[p] == 0 && blurred[p] != 0) ++editorSpread;
+    CMM_EXPECT(editorSpread > 30);
+    D2D1_MATRIX_3X2_F restored{}; target->GetTransform(&restored);
+    CMM_EXPECT(std::memcmp(&restored, &scaled, sizeof(restored)) == 0);
+
+    // [GameDXIL] font.dxil.txt:747-825：生产描边必须包含对角邻居，且重叠笔画不得重复累积 alpha。
+    // [GameDXIL] font.dxil.txt:747-825: production strokes must include diagonal neighbors without accumulating alpha across overlapping strokes.
+    theme.Shadow()->SetOpacity(0.0f);
+    invisible->SetColor(D2D1::ColorF(1, 1, 1, 1));
+    for (const float scale : {1.0f, 1.5f}) {
+        target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
+        invisible->SetOpacity(1.0f);
+        target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+        target->DrawText(text.c_str(), static_cast<UINT32>(text.size()), theme.FormatItem(), rect, invisible.Get());
+        CMM_EXPECT(SUCCEEDED(target->EndDraw()));
+        CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(hard.size()), hard.data())));
+        invisible->SetOpacity(0.0f);
+        for (auto* pixels : {&blurred, &cached}) {
+            target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+            theme.DrawTextStroked(target.Get(), text, theme.FormatItem(), rect, invisible.Get(), false);
+            CMM_EXPECT(SUCCEEDED(target->EndDraw()));
+            CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(pixels->size()), pixels->data())));
+        }
+        CMM_EXPECT(blurred == cached);
+        unsigned strokeSpread = 0;
+        for (int y = 1; y < 127; ++y) for (int x = 1; x < 255; ++x) {
+            unsigned maximum = 0;
+            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx)
+                maximum = std::max(maximum, static_cast<unsigned>(hard[((y + dy) * 256 + x + dx) * 4 + 3]));
+            const auto p = (y * 256 + x) * 4 + 3;
+            CMM_EXPECT(std::abs(int(blurred[p]) - int(std::lround(maximum * 0.4))) <= 1);
+            if (!hard[p] && blurred[p]) ++strokeSpread;
+        }
+        CMM_EXPECT(strokeSpread > 30);
+    }
+    editorLayout.Reset();
+    theme.Release(); cmm::OverlayAssets::Instance().ReleaseResources(); invisible.Reset();
+    target.Reset(); bitmap.Reset(); dwrite.Reset(); factory.Reset(); wic.Reset();
+    CoUninitialize();
+    std::printf("[PASS] TestTextShadowPixels spread=%u changed=%u editorSpread=%u\n", spread, changed, editorSpread);
+    return 0;
+}
+
+// [GameCSS] templatecommon.css:1538 的 multiply 要保留源 RGB；部分透明纹理不能再次预乘。
+// [GameCSS] templatecommon.css:1538 multiply must preserve source RGB without double-premultiplying partially transparent textures.
+int TestNativeTextureMultiply() {
+    cmm::ui::UiTexturePixels source{2, 1, {64, 128, 255, 128, 25, 100, 200, 255}};
+    std::vector<std::uint8_t> output;
+    cmm::ui::MultiplyUiTexture(source, D2D1::ColorF(0.5f, 0.25f, 1.0f, 0.5f), output);
+    const std::vector<std::uint8_t> expected{16, 8, 32, 64, 13, 13, 50, 128};
+    CMM_EXPECT(output == expected);
+    std::vector<std::uint8_t> impulse(25, 0), dilated;
+    impulse[12] = 255;
+    CMM_EXPECT(cmm::ui::DilateGameTextStrokeCoverage(impulse, 5, 5, dilated));
+    for (int y = 0; y < 5; ++y) for (int x = 0; x < 5; ++x)
+        CMM_EXPECT(dilated[y * 5 + x] == ((x >= 1 && x <= 3 && y >= 1 && y <= 3) ? 255 : 0));
+    impulse.assign(25, 0); impulse[0] = 128;
+    CMM_EXPECT(cmm::ui::DilateGameTextStrokeCoverage(impulse, 5, 5, dilated));
+    CMM_EXPECT(dilated[0] == 128 && dilated[1] == 128 && dilated[5] == 128 && dilated[6] == 128 && dilated[2] == 0);
+    std::printf("[PASS] TestNativeTextureMultiply\n");
+    return 0;
+}
+
+// [GameCSS] templatecommon.css:1535、settingsview.html:19,20,66,68；验证 EXE 打包后的已知渐变采样点。
+// [GameCSS] templatecommon.css:1535 and settingsview.html:19,20,66,68; verify known gradient samples after native EXE packing.
+int TestNativeMaskGradient() {
+    using namespace cmm::ui::shader;
+    const auto focus = QuantizeMaskGradient(MaskGradientDirection::Right, 1000, 53, 1, 635.625366f, 1.0f, .5f, .1f);
+    CMM_EXPECT(focus && focus->widthPercent == 63 && focus->startPercent == 0);
+    CMM_EXPECT(std::fabs(SampleMaskGradient(*focus, 0, .5f) - .5f) < .0001f);
+    CMM_EXPECT(std::fabs(SampleMaskGradient(*focus, .315f, .5f) - .3f) < .0001f);
+    CMM_EXPECT(std::fabs(SampleMaskGradient(*focus, 1, .5f) - .1f) < .0001f);
+    const auto band = QuantizeMaskGradient(MaskGradientDirection::Right, 1000, 53, 1, 600.0f, 100.0f, 1, .3f);
+    CMM_EXPECT(band && band->widthPercent == 60 && band->startPercent == 10);
+    CMM_EXPECT(std::fabs(SampleMaskGradient(*band, .4f, .5f) - .65f) < .0001f);
+    const auto base = QuantizeMaskGradient(MaskGradientDirection::Left, 1000, 53, 1, {}, {}, 1, .6f);
+    CMM_EXPECT(base && base->widthPercent == 100 && base->startPercent == 0);
+    CMM_EXPECT(std::fabs(SampleMaskGradient(*base, 0, .5f) - .6f) < .0001f);
+    CMM_EXPECT(std::fabs(SampleMaskGradient(*base, 1, .5f) - 1) < .0001f);
+    const auto vertical = QuantizeMaskGradient(MaskGradientDirection::Vertical, 570, 1, 1, 100.0f);
+    CMM_EXPECT(vertical && vertical->widthPercent == 17 && vertical->startPercent == 83);
+    CMM_EXPECT(std::fabs(SampleMaskGradient(*vertical, .085f, .5f) - .5f) < .0001f);
+    CMM_EXPECT(std::fabs(SampleMaskGradient(*vertical, .5f, .5f) - 1) < .0001f);
+    const auto bottom = QuantizeMaskGradient(MaskGradientDirection::Bottom, 1, 780, 1);
+    CMM_EXPECT(bottom && std::fabs(SampleMaskGradient(*bottom, .5f, .6f) - .4f) < .0001f);
+    CMM_EXPECT(!QuantizeMaskGradient(MaskGradientDirection::Right, 0, 53, 1, 600.0f));
+    CMM_EXPECT(!QuantizeMaskGradient(MaskGradientDirection::Right, 1000, 53, 1, 1.0f));
+    std::printf("[PASS] TestNativeMaskGradient\n");
+    return 0;
+}
+
+// 测试覆盖层图集资源加载和共享悬停画刷变换恢复。
+// Test overlay atlas loading and restoration of the shared hover-brush transform.
 int TestOverlayAtlasResourceLoading() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
@@ -844,11 +1114,57 @@ int TestOverlayAtlasResourceLoading() {
     const bool ok = cmm::OverlayAssets::Instance().LoadResources(dcRt, self);
     CMM_EXPECT(ok == true);
 
+    // [GameCSS] cdcommon.css:75,78 与 cd_common_decoline_pattern_00.xml:37：滚动条必须加载原生 100×100 noise_00。
+    // [GameCSS] cdcommon.css:75,78 and cd_common_decoline_pattern_00.xml:37: the scrollbar must load the native 100x100 noise_00 tile.
+    auto* thumbBrush = cmm::OverlayAssets::Instance().GetScrollThumbBrush();
+    CMM_EXPECT(thumbBrush != nullptr);
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> thumbBitmap;
+    thumbBrush->GetBitmap(&thumbBitmap);
+    CMM_EXPECT(thumbBitmap && thumbBitmap->GetPixelSize().width == 100 && thumbBitmap->GetPixelSize().height == 100);
+    thumbBitmap.Reset();
+
     for (int i = 0; i < static_cast<int>(cmm::AtlasId::Count); ++i) {
         ID2D1Bitmap* bmp = cmm::OverlayAssets::Instance().GetAtlas(static_cast<cmm::AtlasId>(i));
         CMM_EXPECT(bmp != nullptr);
         const auto sz = bmp->GetPixelSize();
         CMM_EXPECT(sz.width > 0 && sz.height > 0);
+    }
+
+    // [GameCSS] templatecommon.css:1538 + gamecommon.css:913-918：悬停绘制不能破坏供后续控件复用的 30px 平铺变换。
+    // [GameCSS] templatecommon.css:1538 + gamecommon.css:913-918: hovering must preserve the shared 30px tile transform for subsequent widgets.
+    auto* hoverBrush = cmm::OverlayAssets::Instance().GetTileBrush(cmm::SpriteId::Pattern_Diagonal01Alpha);
+    CMM_EXPECT(hoverBrush != nullptr);
+    D2D1_MATRIX_3X2_F savedTransform{};
+    hoverBrush->GetTransform(&savedTransform);
+    CMM_EXPECT(std::fabs(savedTransform._11 - 0.5f) < 0.001f);
+    CMM_EXPECT(std::fabs(savedTransform._22 - 0.5f) < 0.001f);
+    const float savedOpacity = hoverBrush->GetOpacity();
+    {
+        cmm::ui::UiTheme theme;
+        cmm::ui::UiModel model;
+        model.selectedRowIndex = SIZE_MAX;
+        cmm::ui::DisplayRow row;
+        row.kind = cmm::ui::RowKind::Section;
+        row.collapsible = true;
+        row.bounds = D2D1::RectF(100.0f, 200.0f, 1100.0f, 253.0f);
+        model.rows.push_back(row);
+        cmm::ui::RenderContext ctx;
+        ctx.dc = dcRt;
+        ctx.theme = &theme;
+        ctx.model = &model;
+        ctx.viewport = cmm::ui::ComputeViewportMetrics(1920.0f, 1080.0f);
+        ctx.mouseX = 200.0f;
+        ctx.mouseY = 220.0f;
+        for (float progress : {0.25f, 0.75f, 1.0f}) {
+            ctx.hoverAlpha = progress;
+            dcRt->BeginDraw();
+            cmm::ui::Widgets::RenderSettingList(ctx);
+            CMM_EXPECT(SUCCEEDED(dcRt->EndDraw()));
+            D2D1_MATRIX_3X2_F after{};
+            hoverBrush->GetTransform(&after);
+            CMM_EXPECT(std::memcmp(&after, &savedTransform, sizeof(after)) == 0);
+            CMM_EXPECT(hoverBrush->GetOpacity() == savedOpacity);
+        }
     }
 
     cmm::OverlayAssets::Instance().ReleaseResources();
@@ -1094,6 +1410,25 @@ int TestReproGameFontRenderFrame() {
     if (dumpFrames) {
         std::snprintf(dumpPath, sizeof(dumpPath), "%s\\cmm_frame_visuals.png", dumpDir.string().c_str());
         DumpDibAsPng(dumpPath, bits, 1920, 1200);
+    }
+
+    if (dumpFrames) {
+        // 与用户提供的 1024×640 图同尺寸直接渲染，避免缩小帧改变字形与细线覆盖率。
+        // Render directly at the supplied image's 1024x640 size so frame resizing cannot alter glyph and thin-line coverage.
+        RECT comparisonRect{0, 0, 1024, 640};
+        CMM_EXPECT(SUCCEEDED(dcRt->BindDC(memDc, &comparisonRect)));
+        for (int frame = 0; frame < 3; ++frame) {
+            dcRt->BeginDraw();
+            CMM_EXPECT(renderer.RenderFrame(dcRt, 1024.0f, 640.0f, "zho-cn"));
+            CMM_EXPECT(SUCCEEDED(dcRt->EndDraw()));
+        }
+        std::vector<std::uint8_t> comparisonPixels(1024 * 640 * 4);
+        for (std::size_t y = 0; y < 640; ++y)
+            std::memcpy(comparisonPixels.data() + y * 1024 * 4,
+                        static_cast<const std::uint8_t*>(bits) + y * 1920 * 4, 1024 * 4);
+        const auto comparisonPath = dumpDir / L"cmm_frame_visuals_1024x640.png";
+        DumpDibAsPng(comparisonPath.string().c_str(), comparisonPixels.data(), 1024, 640);
+        CMM_EXPECT(SUCCEEDED(dcRt->BindDC(memDc, &rc)));
     }
 
     // 验证叠加层与宿主原生文字绘制接口在真实 D2D 渲染目标上的渲染
@@ -1387,18 +1722,18 @@ int TestGamepadVirtualKeyboard() {
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(input.IsTextEditing() == true);
 
-    // 虚拟键盘默认选中 (0,0)='1'；先输入 '1'，再按 Shift(Y) + 向下移到 (1,0)='Q' 输入 'Q'，再按 Tab/Start 提交
-    // Virtual keyboard defaults to (0,0)='1'; type '1', press Shift(Y) + Down to (1,0)='Q', type 'Q', then commit via Start/Tab
+    // 触摸键盘默认选中 q；输入 q，切换大小写后下移至错位字母行输入 A，再按 Start 提交。
+    // The touch keyboard starts on q; type q, toggle Shift, move down to type A in the staggered row, then commit with Start.
     input.SetTextEditing(false, false); // 临时走常规键码向动作队列注入 Nav/Activate/Save（模拟手柄动作）
     // Temporarily push Nav/Activate/Save actions (simulating gamepad actions while editing)
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0); // Activate -> '1'
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'R', 0);       // ResetDefault(Y) -> Shift ON
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_DOWN, 0);   // NavDown -> row 1 ('Q')
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0); // Activate -> 'Q'
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_SPACE, 0);  // SaveSettings(Start) -> Commit
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'R', 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_DOWN, 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, 0);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_SPACE, 0);
     input.SetActiveDevice(cmm::InputDevice::Gamepad);
     CMM_EXPECT(renderOnce() == true);
-    CMM_EXPECT(s_vkState.textVal == "ab1Q");
+    CMM_EXPECT(s_vkState.textVal == "abqA");
 
     ctrl.Release();
     registry.Clear();
@@ -1479,9 +1814,22 @@ int TestNewControlsAndFileBrowser() {
         std::string rangeVal = "15,65";
         std::string notes = "Line1\nLine2";
         std::string filePath;
+        std::string initialDirectory;
+        int fileChanges = 0;
     };
     static AdvState s_st;
     s_st = {};
+    // 独立临时目录验证覆盖流程，不允许测试触及用户文件。
+    // An isolated temporary directory verifies overwrite flows without touching user files.
+    struct FileFixture {
+        std::filesystem::path directory;
+        ~FileFixture() { std::error_code ec; std::filesystem::remove_all(directory, ec); }
+    } fixture{std::filesystem::temp_directory_path() / (L"cmm-browser-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()))};
+    std::filesystem::create_directories(fixture.directory / L"folder");
+    const auto existingFile = fixture.directory / L"已有文件.txt";
+    std::ofstream(existingFile) << "preserve until confirmed";
+    s_st.initialDirectory = cmm::ui::WideToUtf8(fixture.directory.c_str());
+
 
     CrimsonModRegistration reg{};
     reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
@@ -1565,6 +1913,8 @@ int TestNewControlsAndFileBrowser() {
         items[6].current_value = crimson::Value(s_st.filePath.c_str());
         items[6].constraints.file_dialog_mode = CRIMSON_FILE_SAVE;
         items[6].constraints.confirm_overwrite = 1;
+        items[6].constraints.initial_directory = s_st.initialDirectory.c_str();
+
 
         items[7] = crimson::MultilineText("Adv.Notes", "Multiline Notes", "Line1\nLine2", 512, "Multiline");
         items[7].current_value = crimson::Value(s_st.notes.c_str());
@@ -1582,7 +1932,7 @@ int TestNewControlsAndFileBrowser() {
         if (std::strcmp(key, "Adv.Multi") == 0 && val->type == CRIMSON_VALUE_INT) s_st.multiMask = val->int_val;
         else if (std::strcmp(key, "Adv.Range") == 0 && val->type == CRIMSON_VALUE_STRING && val->str_val) s_st.rangeVal = val->str_val;
         else if (std::strcmp(key, "Adv.Notes") == 0 && val->type == CRIMSON_VALUE_STRING && val->str_val) s_st.notes = val->str_val;
-        else if (std::strcmp(key, "Adv.File") == 0 && val->type == CRIMSON_VALUE_STRING && val->str_val) s_st.filePath = val->str_val;
+        else if (std::strcmp(key, "Adv.File") == 0 && val->type == CRIMSON_VALUE_STRING && val->str_val) { s_st.filePath = val->str_val; ++s_st.fileChanges; }
     };
     CMM_EXPECT(registry.RegisterMod(&reg));
 
@@ -1663,17 +2013,123 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(s_st.rangeVal == "20,70");
 
-    // 4. 下移至 FilePath 行并按 F 打开全屏文件浏览器，渲染一帧后按 Esc 关闭
-    // 4. Navigate to FilePath row, press F to open full-screen file browser, render one frame, then Esc to close
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // ProgressBar
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // StatusBadge
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // Table
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // FilePath
-    CMM_EXPECT(renderOnce() == true);
+    // 文件浏览：鼠标和键盘下拉不穿透、文件名编辑保存触发覆盖、取消保留状态、确认只提交一次。
+    // File browser: mouse/keyboard dropdown isolation, overwrite from filename editing, cancel state retention and exactly-once confirmation.
+    for (int i = 0; i < 4; ++i) input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0);
+    CMM_EXPECT(renderOnce());
+    auto press = [&](unsigned key) {
+        input.HandleWin32Message(nullptr, WM_KEYDOWN, key, 0);
+        return renderOnce();
+    };
+    auto click = [&](D2D1_RECT_F bounds) {
+        const auto vp = cmm::ui::ComputeViewportMetrics(1920.0f, 1200.0f);
+        const LPARAM point = MAKELPARAM(vp.VirtualToClientX((bounds.left + bounds.right) * 0.5f), vp.VirtualToClientY((bounds.top + bounds.bottom) * 0.5f));
+        input.HandleWin32Message(nullptr, WM_MOUSEMOVE, 0, point);
+        input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        input.HandleWin32Message(nullptr, WM_LBUTTONUP, 0, point);
+        return renderOnce();
+    };
+    const auto& model = ctrl.GetModelForTests();
+    auto dump = [&](const char* name) {
+        if (!std::getenv("CMM_DUMP_FRAMES")) return;
+        Sleep(180);
+        renderOnce();
+        const auto directory = std::filesystem::current_path() / L"build";
+        std::filesystem::create_directories(directory);
+        DumpDibAsPng((directory / name).string().c_str(), bits, 1920, 1200);
+    };
+    CMM_EXPECT(press('F'));
+    CMM_EXPECT(model.fileBrowser.active);
+    CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
+    CMM_EXPECT(model.fileBrowser.fileNameBounds.bottom < model.fileBrowser.confirmBtnBounds.top);
+    CMM_EXPECT(model.fileBrowser.confirmBtnBounds.bottom == model.fileBrowser.listBounds.bottom);
+    dump("file-browser-preview.png");
+    CMM_EXPECT(press('V'));
+    CMM_EXPECT(model.fileBrowser.driveMenuOpen);
+    CMM_EXPECT(press(VK_DOWN));
+    CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
+    CMM_EXPECT(press(VK_ESCAPE));
+    CMM_EXPECT(model.fileBrowser.active && !model.fileBrowser.driveMenuOpen);
+    CMM_EXPECT(click(model.fileBrowser.driveButtonBounds));
+    CMM_EXPECT(model.fileBrowser.driveMenuOpen);
+    dump("drive-dropdown-preview.png");
+    CMM_EXPECT(click(model.fileBrowser.entries[0].bounds));
+    CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
+    CMM_EXPECT(!model.fileBrowser.driveMenuOpen);
+    CMM_EXPECT(press('V'));
+    CMM_EXPECT(click(model.fileBrowser.driveOptionBounds[model.fileBrowser.currentDriveIndex]));
+    CMM_EXPECT(model.fileBrowser.currentDir == model.fileBrowser.drives[model.fileBrowser.currentDriveIndex] + "\\");
+    CMM_EXPECT(!model.fileBrowser.driveMenuOpen);
+    CMM_EXPECT(press(VK_ESCAPE));
+    CMM_EXPECT(press('F'));
+    CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
+    CMM_EXPECT(press('V'));
+    CMM_EXPECT(click(model.fileBrowser.cancelBtnBounds));
+    CMM_EXPECT(model.fileBrowser.active && !model.fileBrowser.driveMenuOpen);
+    CMM_EXPECT(s_st.fileChanges == 0);
+    CMM_EXPECT(press('R'));
+    CMM_EXPECT(input.IsTextEditing());
+    for (wchar_t ch : std::wstring(L"已有文件.txt")) input.HandleWin32Message(nullptr, WM_CHAR, ch, 0);
+    CMM_EXPECT(renderOnce());
+    CMM_EXPECT(click(model.fileBrowser.confirmBtnBounds));
+    CMM_EXPECT(model.confirmModal.active && !input.IsTextEditing());
+    CMM_EXPECT(model.confirmModal.selectedButton == 1 && s_st.fileChanges == 0);
+    dump("file-overwrite-preview.png");
+    CMM_EXPECT(press(VK_ESCAPE));
+    CMM_EXPECT(!model.confirmModal.active && model.fileBrowser.active);
+    CMM_EXPECT(model.fileBrowser.fileNameBuffer == cmm::ui::WideToUtf8(L"已有文件.txt"));
+    CMM_EXPECT(press(VK_SPACE));
+    CMM_EXPECT(model.confirmModal.active);
+    CMM_EXPECT(press(VK_RETURN));
+    CMM_EXPECT(model.fileBrowser.active && !model.confirmModal.active && s_st.fileChanges == 0);
+    CMM_EXPECT(press(VK_SPACE));
+    CMM_EXPECT(press(VK_LEFT));
+    CMM_EXPECT(press(VK_RETURN));
+    CMM_EXPECT(!model.fileBrowser.active && s_st.fileChanges == 1);
+    CMM_EXPECT(std::filesystem::equivalent(std::filesystem::path(cmm::ui::Utf8ToWide(s_st.filePath)), existingFile));
+    std::ifstream saved(existingFile);
+    std::string retained;
+    std::getline(saved, retained);
+    CMM_EXPECT(retained == "preserve until confirmed");
+    saved.close();
+
+    // 新文件可直接提交；进入子文件夹并用 < 返回，空文件名不会执行保存。
+    // New files submit directly; enter a subfolder and return with <; empty names never save.
+    s_st.filePath.clear();
+    CMM_EXPECT(press('F'));
+    CMM_EXPECT(click(model.fileBrowser.entries[0].bounds));
+    CMM_EXPECT(std::filesystem::path(cmm::ui::Utf8ToWide(model.fileBrowser.currentDir)) == fixture.directory / L"folder");
+    CMM_EXPECT(press('R'));
+    CMM_EXPECT(press(VK_HOME));
+    const auto oldNameLength = model.Editor().text.size();
+    for (std::size_t i = 0; i < oldNameLength; ++i) input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_DELETE, 0);
+    CMM_EXPECT(renderOnce());
+    CMM_EXPECT(press(VK_RETURN));
+    CMM_EXPECT(s_st.fileChanges == 1 && !model.fileBrowser.error_utf8.empty());
+    CMM_EXPECT(click(model.fileBrowser.upBtnBounds));
+    CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
+    CMM_EXPECT(press('R'));
+    for (wchar_t ch : std::wstring(L"new-file.txt")) input.HandleWin32Message(nullptr, WM_CHAR, ch, 0);
+    CMM_EXPECT(renderOnce());
+    CMM_EXPECT(press(VK_RETURN));
+    CMM_EXPECT(!model.confirmModal.active && !model.fileBrowser.active && s_st.fileChanges == 2);
+
+    // 手柄键盘占位后输入框和操作栏仍在可用内容区域，取消编辑不触发保存。
+    // The gamepad keyboard inset keeps input/actions in the available content region; canceling never saves.
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
-    CMM_EXPECT(renderOnce() == true);
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
-    CMM_EXPECT(renderOnce() == true);
+    input.SetActiveDevice(cmm::InputDevice::Gamepad);
+    CMM_EXPECT(renderOnce());
+    const float inputTopWithoutKeyboard = model.fileBrowser.fileNameBounds.top;
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'R', 0);
+    input.SetActiveDevice(cmm::InputDevice::Gamepad);
+    CMM_EXPECT(renderOnce());
+    CMM_EXPECT(model.virtualKeyboard.active && model.fileBrowser.editingFileName);
+    CMM_EXPECT(model.fileBrowser.fileNameBounds.top < inputTopWithoutKeyboard);
+    CMM_EXPECT(model.fileBrowser.cancelBtnBounds.bottom < model.virtualKeyboard.panelBounds.top);
+    dump("file-keyboard-preview.png");
+    CMM_EXPECT(press(VK_ESCAPE));
+    CMM_EXPECT(s_st.fileChanges == 2 && model.fileBrowser.active);
+    CMM_EXPECT(press(VK_ESCAPE));
 
     // 5. 下移至默认折叠分组，按 F 展开，下移到多行文本行并激活打开多行弹窗
     // 5. Move to default-collapsed section, press F to expand, move to multiline text and activate to open multiline modal
@@ -1741,7 +2197,15 @@ int TestGameLanguageDetection() {
 } // namespace 匿名命名空间结束
 // end of anonymous namespace
 
+int TestUnifiedTextEditor();
+int TestExternalTextEditorRendering();
+
+int TestNativeKeyguideAndTabs();
+
 int main() {
+    if (TestNativeKeyguideAndTabs() != 0) return 1;
+    if (TestUnifiedTextEditor() != 0) return 1;
+    if (TestExternalTextEditorRendering() != 0) return 1;
     // 依次运行全部测试，任一失败立即返回 1；全部通过则打印总结并返回 0
     // Runs all tests in order and returns 1 on the first failure; prints a summary and returns 0 when all pass
     if (TestModSettingsAbiVersionAndRegistrationContract() != 0) return 1;
@@ -1752,6 +2216,11 @@ int main() {
     if (TestFontLoaderLanguageResolution() != 0) return 1;
     if (TestOverlayInputStateMachine() != 0) return 1;
     if (TestTextEditMultilineAndViewportScaling() != 0) return 1;
+    if (TestNativeUiMaterialKernels() != 0) return 1;
+    if (TestFourWayBorderPixels() != 0) return 1;
+    if (TestTextShadowPixels() != 0) return 1;
+    if (TestNativeTextureMultiply() != 0) return 1;
+    if (TestNativeMaskGradient() != 0) return 1;
     if (TestOverlayAtlasResourceLoading() != 0) return 1;
     if (TestOverlayTwoLevelNavigationAndMouseHitTest() != 0) return 1;
     if (TestSavePromptModalHotkeysAndEscBack() != 0) return 1;

@@ -60,6 +60,8 @@ public:
     // Get DWrite factory instance
     IDWriteFactory* GetDWriteFactory() const noexcept { return m_controller.GetTheme().DWriteFactory(); }
 
+    ui::UiController& Controller() noexcept { return m_controller; }
+
 private:
     OverlayRenderer() = default;
     ~OverlayRenderer() { Release(); }

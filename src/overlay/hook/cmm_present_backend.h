@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <d2d1.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <d3d12.h>
 #include <dwrite.h>
 #include <dxgi1_4.h>
@@ -170,7 +171,12 @@ private:
     ID3D11Device*         m_gpuD3d11Device = nullptr;
     ID3D11DeviceContext*  m_gpuD3d11Ctx = nullptr;
     ID3D11Texture2D*      m_gpuD3d11Tex = nullptr;
-    ID3D11Query*          m_gpuD3d11Query = nullptr;
+    // 共享 fence 在 GPU 队列间交接纹理，避免 CPU 轮询和跨帧读写竞争。
+    // Shared fences hand textures between GPU queues without CPU polling or cross-frame read/write races.
+    ID3D11DeviceContext4* m_gpuContext4 = nullptr;
+    ID3D11Fence*         m_gpuFence11 = nullptr;
+    ID3D12Fence*         m_gpuFence12 = nullptr;
+    UINT64               m_gpuFenceValue = 0, m_gpuWriteDone = 0, m_gpuReadDone = 0;
     ID2D1RenderTarget*    m_gpuD2dTarget = nullptr;
 
     // D3D12 资源

@@ -280,7 +280,10 @@ bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) 
             item.options.push_back(SafeStr(c_item.constraints.options[o]));
         }
     }
-    const std::uint32_t defMaxLen = (item.control_type == CRIMSON_CONTROL_MULTILINE_TEXT) ? 1024u : 64u;
+    // 文件路径不能套用普通文本的 64 字节上限，否则已确认的目标会被截断到另一条路径。
+    // File paths must not inherit the 64-byte text default, which would truncate a confirmed destination into a different path.
+    const std::uint32_t defMaxLen = item.control_type == CRIMSON_CONTROL_FILE_PATH ? 4094u :
+                                  item.control_type == CRIMSON_CONTROL_MULTILINE_TEXT ? 1024u : 64u;
     item.max_length = c_item.constraints.max_length ? std::min(c_item.constraints.max_length, 4094u) : defMaxLen;
     item.placeholder = SafeStr(c_item.constraints.placeholder);
     item.button_text = SafeStr(c_item.constraints.button_text);
@@ -842,6 +845,7 @@ bool ModRegistry::ApplySettingChange(const std::string& mod_id,
                             if (item.read_only || !ValidValue(item, new_value)) return false;
                             item.current_value = new_value;
                             mod.has_unsaved_changes = true;
+                            ++m_revision;
                             fn = mod.on_setting_changed;
                             user_data = mod.user_data;
                             resolved_tab = tab.key;
@@ -1020,6 +1024,7 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
         // Mark unsaved changes when the value changed
         if (value_changed) {
             mod.has_unsaved_changes = true;
+            ++m_revision;
         }
         updated = item.current_value;
     }
@@ -1077,11 +1082,15 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
         // 绑定类控件要校验键盘/手柄兼容性
         // Binding controls validate keyboard/gamepad compatibility
         if (!IsCompatibleBindingValue(item.control_type, new_text)) return false;
+        // 文件路径超长时拒绝提交，不得静默截断或切开 UTF-8 文件名。
+        // Reject overlong file paths instead of silently truncating them or splitting a UTF-8 filename.
+        if (item.control_type == CRIMSON_CONTROL_FILE_PATH && new_text.size() > item.max_length) return false;
         // 写入字符串值并按 max_length 截断
         // Store the string value, truncated to max_length
         item.current_value.type = CRIMSON_VALUE_STRING;
         item.current_value.str_val = new_text.substr(0, item.max_length);
         mod.has_unsaved_changes = true;
+        ++m_revision;
         updated = item.current_value;
         item_key = item.key;
         fn = mod.on_setting_changed;
@@ -1147,6 +1156,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
                     // Restore the current value from the default value
                     item.current_value = item.default_value;
                     mod.has_unsaved_changes = true;
+                    ++m_revision;
                     // 没有 reset_defaults 时先记录兜底变更，稍后逐条通知
                     // Without reset_defaults, record fallback changes here to notify them one by one later
                     if (!reset_fn) {
@@ -1157,6 +1167,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
         }
         if (reset_fn) {
             mod.has_unsaved_changes = true;
+            ++m_revision;
         }
     }
 
@@ -1195,6 +1206,7 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
         // 先清掉未保存标记，即使回调失败也不再重复提示
         // Clear the unsaved flag first so it doesn't repeatedly prompt even on callback failure
         mod.has_unsaved_changes = false;
+        ++m_revision;
 
         // 收集需要导出的配置条目快照（跳过主页/未加载页签）
         // Snapshot the config entries to export (skip homepage/unloaded tabs)
@@ -1242,6 +1254,7 @@ bool ModRegistry::DiscardModChanges(std::size_t mod_index) {
     if (mod_index >= m_mods.size()) return false;
     auto& mod = m_mods[mod_index];
     mod.has_unsaved_changes = false;
+    ++m_revision;
     for (auto& tab : mod.tabs) {
         if (!tab.is_homepage) {
             tab.content_loaded = false;
@@ -1412,7 +1425,7 @@ bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& p
     if (prev.active && prev.entered && prev.callbacks.on_exit) {
         SafeInvokeCustomPageExit(prev.callbacks.on_exit, prev.page_id.c_str(), prev.user_data);
     }
-    EnsureCustomPageEntered();
+    Overlay::Instance().RequestOpen();
     return true;
 }
 

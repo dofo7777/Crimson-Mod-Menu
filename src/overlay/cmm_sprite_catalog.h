@@ -32,6 +32,12 @@ enum class AtlasId : std::uint8_t {
                            // diagonal_03_1 × #3f3b36 (right band of slider rows)
     InkRowPremult,         // cd_ink_bg_setting_list_mask × #252423 + 左渐隐（设置行背景，一次一张整行）
                            // cd_ink_bg_setting_list_mask × #252423 + left fade (setting row background, one full row per draw)
+    // 用户要求的原创功能图集；[GameCSS] settingsview.css:40-45 仅为箭头笔触与着色参考。
+    // Original function atlas requested by the user; [GameCSS] settingsview.css:40-45 only references arrow strokes and tint.
+    FunctionIcons,
+    // [GameXML] cd_hud_itemquickslot_03.xml:11：原生页签聚焦光晕图集。
+    // [GameXML] cd_hud_itemquickslot_03.xml:11: native tab focus-light atlas.
+    ItemQuickslot03,
     // 图集数量哨兵（不加载为真实图集）
     // Atlas count sentinel (not loaded as a real atlas)
     Count
@@ -43,6 +49,30 @@ enum class SpriteId : std::uint16_t {
     // 无精灵
     // No sprite
     None = 0,
+    // [GameCSS] keyguide.css:366-376；[GameXML] cd_icon_keyguide_00.xml:3-4、cd_icon_keyguide_01.xml:98-99：按键计时器原图。
+    // [GameCSS] keyguide.css:366-376; [GameXML] cd_icon_keyguide_00.xml:3-4, cd_icon_keyguide_01.xml:98-99: original hold-timer sprites.
+    KeyProgressBg,
+    KeyProgressBar,
+    PadProgressBg,
+    PadProgressBar,
+
+    // 原创功能符号；[GameCSS] keyguide.css:96 的 27px 图标框与 settingsview.css:40-45 的色彩作为风格参考。
+    // Original function symbols; [GameCSS] keyguide.css:96 supplies the 27px box and settingsview.css:40-45 supplies style colors.
+    Function_Back,
+    Function_Forward,
+    Function_Expand,
+    Function_Collapse,
+    Function_Folder,
+    Function_File,
+    Function_Drive,
+    Function_Keyboard,
+    Function_Shift,
+    Function_Backspace,
+    Function_Space,
+    Function_Newline,
+    Function_Clear,
+    Function_Confirm,
+    Function_Cancel,
 
     // cd_common_bg_00
     // common background atlas (cd_common_bg_00)
@@ -109,6 +139,7 @@ enum class SpriteId : std::uint16_t {
     // cd_common_pattern_00（噪点与斜纹平铺纹理）
     // cd_common_pattern_00 (noise and diagonal tiling patterns)
     Pattern_Noise01,
+    Pattern_Noise00,
     Pattern_Diagonal01,
     Pattern_Diagonal01Alpha,
     Pattern_Diagonal02,
@@ -177,6 +208,23 @@ struct SpriteInfo {
 // 查询精灵的图集与 UV 矩形；未知 id 落到 default 返回空矩形
 // Look up a sprite's atlas and UV rect; unknown ids hit default and return an empty rect
 inline SpriteInfo GetSpriteInfo(SpriteId id) {
+    // [GameXML] cd_icon_keyguide_01.xml:98-99、cd_icon_keyguide_00.xml:3-4：保留 80×80 原始裁片。
+    // [GameXML] cd_icon_keyguide_01.xml:98-99, cd_icon_keyguide_00.xml:3-4: retain the original 80×80 crops.
+    if (id == SpriteId::KeyProgressBar) return {AtlasId::Keyguide01, {411, 723, 491, 803}};
+    if (id == SpriteId::KeyProgressBg) return {AtlasId::Keyguide01, {493, 723, 573, 803}};
+    if (id == SpriteId::PadProgressBar) return {AtlasId::Keyguide00, {83, 493, 163, 573}};
+    if (id == SpriteId::PadProgressBg) return {AtlasId::Keyguide00, {83, 575, 163, 655}};
+    // 原创 UV：generate-ui-icons.py 每种颜色输出 4×4 个 128px 单元；[GameCSS] keyguide.css:96 为尺度参考，settingsview.css:40-45 为预烘焙 multiply 配色参考。
+    // Original UVs: generate-ui-icons.py outputs 4x4 cells of 128px per color; [GameCSS] keyguide.css:96 references sizing and settingsview.css:40-45 references baked multiply tint.
+    if (id >= SpriteId::Function_Back && id <= SpriteId::Function_Cancel) {
+        const auto index = static_cast<unsigned>(id) - static_cast<unsigned>(SpriteId::Function_Back);
+        const float x = static_cast<float>(index % 4) * 128.0f;
+        const float y = static_cast<float>(index / 4) * 128.0f;
+        // 用户指定折叠显示 16×16；方向符号去除外围留白后统一缩放，保持有效笔画清晰。
+        // User-specified folds display at 16x16; trim directional symbol padding before scaling to keep effective strokes clear.
+        if (index < 4) return {AtlasId::FunctionIcons, {x + 16.0f, y + 16.0f, x + 112.0f, y + 112.0f}};
+        return {AtlasId::FunctionIcons, {x, y, x + 128.0f, y + 128.0f}};
+    }
     switch (id) {
         // cd_common_bg_00
         // common background atlas (cd_common_bg_00)
@@ -295,6 +343,10 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
         // cd_common_pattern_00 (tiling blocks; the rect is x,y,w,h)
         case SpriteId::Pattern_Noise01:
             return { AtlasId::Pattern00, { 1.0f, 1.0f, 257.0f, 257.0f } };
+        // [GameCSS] cdcommon.css:75,78 使用 noise_00；[GameTexture] cd_common_pattern_00.xml:37 为 100×100 裁剪。
+        // [GameCSS] cdcommon.css:75,78 uses noise_00; [GameTexture] cd_common_pattern_00.xml:37 defines the 100x100 crop.
+        case SpriteId::Pattern_Noise00:
+            return { AtlasId::Pattern00, { 886.0f, 1.0f, 986.0f, 101.0f } };
         case SpriteId::Pattern_Diagonal01:
             return { AtlasId::Pattern00, { 822.0f, 131.0f, 882.0f, 191.0f } };
         case SpriteId::Pattern_Diagonal01Alpha:

@@ -22,6 +22,9 @@ struct HostConfig {
                                                  // Auto-save off by default: edits and saves are separated, prompt before exit
     bool        force_gamepad_ui  = false;       // 强制使用手柄风格 UI（键鼠用户也可预览手柄图标与虚拟键盘）
                                                  // Force gamepad-style UI (lets keyboard/mouse users preview gamepad icons and virtual keyboard)
+    // 鼠标模式也在编辑时显示虚拟键盘。
+    // Show the virtual keyboard while editing in mouse mode as well.
+    bool        force_virtual_keyboard = false;
     bool        virtual_gamepad_overlay = false; // 显示可点击的虚拟手柄测试面板，用鼠标模拟手柄按键驱动 UI
                                                  // Show clickable virtual gamepad test overlay to drive the UI with simulated gamepad buttons
 };
@@ -57,6 +60,7 @@ public:
     void UpdateGamepadToggle(const std::string& binding_str);
     void UpdateAutoSave(bool enabled);
     void UpdateForceGamepadUi(bool enabled);
+    void UpdateForceVirtualKeyboard(bool enabled);
     void UpdateVirtualGamepadOverlay(bool enabled);
     // 恢复为内置默认值
     // Restore built-in default values

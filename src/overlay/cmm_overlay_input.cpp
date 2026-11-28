@@ -26,6 +26,9 @@ constexpr UINT kMsgSyncImeState  = WM_APP + 0x431;
 constexpr UINT kMsgSyncImePos    = WM_APP + 0x432;
 constexpr UINT kMsgRestoreCursor = WM_APP + 0x433;
 constexpr UINT kMsgDetachTsf     = WM_APP + 0x434;
+constexpr UINT kMsgVirtualKey    = WM_APP + 0x435;
+constexpr UINT kMsgImeCandidate  = WM_APP + 0x436;
+constexpr UINT kMsgVirtualIme    = WM_APP + 0x437;
 
 // 把定长宽字符串切片转成 UTF-8（自动去掉结尾 NUL）
 // Convert a fixed-length wide-char slice to UTF-8 (trailing NULs stripped)
@@ -397,7 +400,9 @@ std::string OverlayInput::ReadClipboardUtf8(HWND owner) {
     std::string out;
     if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
         if (const auto* w = static_cast<const wchar_t*>(GlobalLock(hData))) {
-            out = WideToUtf8Slice(w, static_cast<int>(wcslen(w)));
+            const auto count = GlobalSize(hData) / sizeof(wchar_t);
+            const auto end = std::find(w, w + count, L'\0');
+            out = WideToUtf8Slice(w, static_cast<int>(end - w));
             GlobalUnlock(hData);
         }
     }
@@ -407,26 +412,26 @@ std::string OverlayInput::ReadClipboardUtf8(HWND owner) {
 
 // 把 UTF-8 文本写入系统剪贴板（CF_UNICODETEXT）
 // Write UTF-8 text to the system clipboard (CF_UNICODETEXT)
-void OverlayInput::WriteClipboardUtf8(HWND owner, const std::string& utf8) {
-    if (!OpenClipboard(owner)) return;
-    EmptyClipboard();
-    if (!utf8.empty()) {
-        const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
-        if (n > 0) {
-            HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(n + 1) * sizeof(wchar_t));
-            if (hMem) {
-                if (auto* dst = static_cast<wchar_t*>(GlobalLock(hMem))) {
-                    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), dst, n);
-                    dst[n] = L'\0';
-                    GlobalUnlock(hMem);
-                    SetClipboardData(CF_UNICODETEXT, hMem);
-                } else {
-                    GlobalFree(hMem);
-                }
-            }
-        }
+bool OverlayInput::WriteClipboardUtf8(HWND owner, const std::string& utf8) {
+    std::string windowsText;
+    for (std::size_t i = 0; i < utf8.size(); ++i) {
+        if (utf8[i] == '\n' && (i == 0 || utf8[i - 1] != '\r')) windowsText += '\r';
+        windowsText += utf8[i];
     }
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, windowsText.data(), static_cast<int>(windowsText.size()), nullptr, 0);
+    if (n <= 0) return false;
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(n + 1) * sizeof(wchar_t));
+    if (!memory) return false;
+    auto* dst = static_cast<wchar_t*>(GlobalLock(memory));
+    if (!dst) { GlobalFree(memory); return false; }
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, windowsText.data(), static_cast<int>(windowsText.size()), dst, n);
+    dst[n] = L'\0';
+    GlobalUnlock(memory);
+    if (!OpenClipboard(owner)) { GlobalFree(memory); return false; }
+    const bool copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
     CloseClipboard();
+    if (!copied) GlobalFree(memory);
+    return copied;
 }
 
 // 解析游戏 EXE 的 PE 导入表，把输入相关 API 的 IAT 槽换成我们的 Hook
@@ -694,21 +699,38 @@ void OverlayInput::SetMenuOpen(bool open) {
 // Clear all pending input events and transient state
 void OverlayInput::Reset() {
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_holdKeys.store(0);
+    m_holdPad.store(0);
     m_pendingActions.clear();
     m_mouseState.leftClicked = false;
     m_mouseState.leftReleased = false;
+    m_lastTextClickTick = 0;
+    m_textClickCount = 0;
     m_mouseState.rightClicked = false;
     m_mouseState.moved = false;
     m_mouseState.wheelDelta = 0.0f;
     m_textEvents = {};
+    m_pendingHighSurrogate = 0;
     m_keybindResult = {};
     m_lastNavDir = 0;
     m_navHoldStartTick = 0;
     m_lastNavRepeatTick = 0;
+    // 重置轮询防抖时间戳，避免单元测试中上一次轮询残留导致 120ms 防重复窗口误阻塞 Toggle 动作
+    // Reset poll debounce timestamps so unit tests are never blocked by a 120 ms dedup window left by a previous polling call
+    m_lastPollToggleTick.store(0, std::memory_order_release);
+    m_lastPollEscTick.store(0, std::memory_order_release);
+    m_lastWndProcToggleTick.store(0, std::memory_order_release);
+    m_lastWndProcEscTick.store(0, std::memory_order_release);
 }
 
 // 压入一个菜单动作（队列上限 32，防止未消费时无限增长）
 // Push a menu action (queue capped at 32 to avoid unbounded growth when unconsumed)
+unsigned OverlayInput::HeldActionSources(OverlayAction action) const noexcept {
+    const unsigned key = action == OverlayAction::SaveSettings ? 1u : action == OverlayAction::ResetDefault ? 2u : 0u;
+    const unsigned pad = action == OverlayAction::SaveSettings ? XINPUT_GAMEPAD_START : action == OverlayAction::ResetDefault ? XINPUT_GAMEPAD_Y : 0u;
+    return ((m_holdKeys.load() & key) ? 1u : 0u) | ((m_holdPad.load() & pad) ? 2u : 0u);
+}
+
 void OverlayInput::PushAction(OverlayAction action) {
     if (action == OverlayAction::None) return;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -755,6 +777,7 @@ MouseState OverlayInput::GetMouseStateAndClearEvents() {
 // Enter/leave text-editing mode (single- or multi-line) and clear IME intermediate state
 void OverlayInput::SetTextEditing(bool editing, bool multiline) {
     const bool prev = m_textEditing.exchange(editing, std::memory_order_acq_rel);
+    m_editSession.fetch_add(1, std::memory_order_acq_rel);
     m_textMultiline.store(multiline, std::memory_order_release);
     TsfImeManager::Instance().SetEditingActive(editing);
     {
@@ -764,6 +787,7 @@ void OverlayInput::SetTextEditing(bool editing, bool multiline) {
         m_imeCursorPos = -1;
         m_imeActive = false;
         m_imePendingCommit.clear();
+        m_pendingHighSurrogate = 0;
     }
     // 关键崩溃修复：绝不在 Present 渲染线程跨线程调用 ImmGetContext / ImmAssociateContext！
     // Critical crash fix: never call ImmGetContext / ImmAssociateContext cross-thread from the Present render thread!
@@ -774,6 +798,51 @@ void OverlayInput::SetTextEditing(bool editing, bool multiline) {
         if (hwnd && IsWindow(hwnd)) {
             PostMessageW(hwnd, kMsgSyncImeState, editing ? 1 : 0, 0);
         }
+    }
+}
+
+bool OverlayInput::QueueVirtualKey(UINT key, wchar_t fallback, bool shift) {
+    const HWND window = GetAttachedWindow();
+    if (!window || !IsTextEditing()) return false;
+    const WPARAM packed = (static_cast<WPARAM>(m_editSession.load()) << 32) |
+        (static_cast<WPARAM>(fallback) << 16) | (shift ? 0x100 : 0) | key;
+    return PostMessageW(window, kMsgVirtualKey, packed, 0) != FALSE;
+}
+
+bool OverlayInput::QueueVirtualCharacter(wchar_t character) {
+    const HWND window = GetAttachedWindow();
+    if (!window) return false;
+    const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window, nullptr));
+    const SHORT mapped = VkKeyScanExW(character, layout);
+    const UINT key = mapped == -1 ? 0 : LOBYTE(mapped);
+    return QueueVirtualKey(key, character, mapped != -1 && (HIBYTE(mapped) & 1));
+}
+
+void OverlayInput::SelectImeCandidate(std::uint32_t absoluteIndex) {
+    PostMessageW(GetAttachedWindow(), kMsgImeCandidate, absoluteIndex, m_editSession.load());
+}
+
+void OverlayInput::SetVirtualImeEnabled(bool enabled) {
+    m_virtualImeEnabled.store(enabled, std::memory_order_release);
+    PostMessageW(GetAttachedWindow(), kMsgVirtualIme, enabled, m_editSession.load());
+}
+
+void OverlayInput::ProcessVirtualKeyOnWindowThread(HWND window, UINT key, wchar_t fallback, bool shift) {
+    auto update = [this](const std::wstring& preedit, LONG caret, const std::wstring& committed, bool active) {
+        if (!IsTextEditing()) return;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_imeComp = WideToUtf8Slice(preedit.data(), static_cast<int>(preedit.size()));
+        m_imeCursorPos = caret;
+        m_imeActive = active;
+        if (!committed.empty()) m_textEvents.keyEvents.push_back({TextKeyAction::InsertText, false, false,
+            WideToUtf8Slice(committed.data(), static_cast<int>(committed.size()))});
+    };
+    if (VirtualImeEnabled() && key && TsfImeManager::Instance().ProcessVirtualKey(window, key, shift, update)) return;
+    if (fallback) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_textEvents.keyEvents.push_back({TextKeyAction::InsertText, false, false, WideCharToUtf8(fallback)});
+    } else if (key != VK_PRIOR && key != VK_NEXT) {
+        HandleWin32Message(window, WM_KEYDOWN, key, 0);
     }
 }
 
@@ -809,6 +878,7 @@ void OverlayInput::SyncImeOnWindowThread(HWND hwnd) {
         TsfImeManager::Instance().EnsureAttachedOnWindowThread(hwnd);
     }
     TsfImeManager::Instance().SetEditingActive(open);
+    if (!open) TsfImeManager::Instance().EndVirtualInputOnWindowThread();
 
     HIMC imc = ImmGetContext(hwnd);
     if (!imc && open) {
@@ -848,6 +918,7 @@ void OverlayInput::UpdateImeCandidatePositionOnWindowThread(HWND hwnd) {
     const int x = m_imeCaretX.load(std::memory_order_relaxed);
     const int y = m_imeCaretY.load(std::memory_order_relaxed);
     const int h = m_imeLineH.load(std::memory_order_relaxed);
+    TsfImeManager::Instance().SetVirtualCaretOnWindowThread({x, y, x + 2, y + h});
 
     COMPOSITIONFORM cf{};
     cf.dwStyle = CFS_POINT;
@@ -886,6 +957,7 @@ bool OverlayInput::HandleImeMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return true;
         }
         case WM_IME_STARTCOMPOSITION: {
+            { std::lock_guard<std::mutex> lock(m_mutex); m_imeActive = true; }
             UpdateImeCandidatePositionOnWindowThread(hwnd);
             if (outResult) *outResult = 0;
             return true;
@@ -897,11 +969,25 @@ bool OverlayInput::HandleImeMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             HIMC imc = ImmGetContext(hwnd);
             if (imc) {
                 std::lock_guard<std::mutex> lock(m_mutex);
-                // 组合串内光标位置（字节偏移）
-                // Caret offset (in bytes) within the composition string
+                // 组合串内光标位置为 UTF-16 代码单元偏移。
+                // Composition caret offsets count UTF-16 code units.
                 if (lParam & GCS_CURSORPOS) {
                     const LONG pos = ImmGetCompositionStringW(imc, GCS_CURSORPOS, nullptr, 0);
                     m_imeCursorPos = (pos >= 0) ? static_cast<int>(pos) : -1;
+                }
+                // 确定上屏的结果串，追加到待提交缓冲
+                // Final result string: append it to the pending-commit buffer
+                if (lParam & GCS_RESULTSTR) {
+                    const LONG bytes = ImmGetCompositionStringW(imc, GCS_RESULTSTR, nullptr, 0);
+                    if (bytes > 0 && bytes < 4096) {
+                        std::wstring w(static_cast<std::size_t>(bytes) / sizeof(wchar_t), L'\0');
+                        ImmGetCompositionStringW(imc, GCS_RESULTSTR, w.data(), static_cast<DWORD>(bytes));
+                        const auto committed = WideToUtf8Slice(w.data(), static_cast<int>(w.size()));
+                        m_imePendingCommit += committed;
+                        m_textEvents.keyEvents.push_back({TextKeyAction::InsertText, false, false, committed});
+                    }
+                    m_imeComp.clear();
+                    m_imeActive = false;
                 }
                 if (lParam & GCS_COMPSTR) {
                     const LONG bytes = ImmGetCompositionStringW(imc, GCS_COMPSTR, nullptr, 0);
@@ -915,18 +1001,6 @@ bool OverlayInput::HandleImeMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                         m_imeComp.clear();
                     }
                     m_imeActive = !m_imeComp.empty();
-                }
-                // 确定上屏的结果串，追加到待提交缓冲
-                // Final result string: append it to the pending-commit buffer
-                if (lParam & GCS_RESULTSTR) {
-                    const LONG bytes = ImmGetCompositionStringW(imc, GCS_RESULTSTR, nullptr, 0);
-                    if (bytes > 0 && bytes < 4096) {
-                        std::wstring w(static_cast<std::size_t>(bytes) / sizeof(wchar_t), L'\0');
-                        ImmGetCompositionStringW(imc, GCS_RESULTSTR, w.data(), static_cast<DWORD>(bytes));
-                        m_imePendingCommit += WideToUtf8Slice(w.data(), static_cast<int>(w.size()));
-                    }
-                    m_imeComp.clear();
-                    m_imeActive = false;
                 }
                 ImmReleaseContext(hwnd, imc);
             }
@@ -1013,6 +1087,7 @@ OverlayInput::TextEditEvents OverlayInput::ConsumeTextEditEvents() {
     if (!m_imePendingCommit.empty()) {
         out.imeCommitted = m_imePendingCommit;
         m_imePendingCommit.clear();
+        m_pendingHighSurrogate = 0;
     }
     return out;
 }
@@ -1055,6 +1130,29 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
 
     // 窗口线程内安全同步 IME 开关与候选窗位置
     // Safely sync IME state and candidate-window position on the window thread
+    if (msg == kMsgVirtualKey) {
+        if (self.IsTextEditing() && static_cast<unsigned>(wParam >> 32) == self.m_editSession.load())
+            self.ProcessVirtualKeyOnWindowThread(hwnd, static_cast<UINT>(wParam & 0xFF),
+                static_cast<wchar_t>((wParam >> 16) & 0xFFFF), (wParam & 0x100) != 0);
+        return 0;
+    }
+    if (msg == kMsgImeCandidate) {
+        if (self.IsTextEditing() && static_cast<unsigned>(lParam) == self.m_editSession.load()) {
+            if (!TsfImeManager::Instance().SelectCandidateOnWindowThread(static_cast<std::uint32_t>(wParam))) {
+                if (HIMC imc = ImmGetContext(hwnd)) {
+                    ImmNotifyIME(imc, NI_SELECTCANDIDATESTR, 0, static_cast<DWORD>(wParam));
+                    ImmReleaseContext(hwnd, imc);
+                }
+            }
+        }
+        return 0;
+    }
+    if (msg == kMsgVirtualIme) {
+        if (!self.IsTextEditing() || static_cast<unsigned>(lParam) != self.m_editSession.load()) return 0;
+        if (!wParam) TsfImeManager::Instance().EndVirtualInputOnWindowThread();
+        else TsfImeManager::Instance().ActivateInstalledImeOnWindowThread();
+        return 0;
+    }
     if (msg == kMsgSyncImeState) {
         self.SyncImeOnWindowThread(hwnd);
         return 0;
@@ -1191,6 +1289,20 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
 // Message handler while the menu is open; returns true when the message was consumed
 bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     (void)hwnd;
+    // 松开、失焦即时撤销计时；事件队列仍只接收首次按下。
+    // Release or focus loss immediately cancels holds; the action queue still accepts only initial presses.
+    if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATEAPP && !wParam)) {
+        m_holdKeys.store(0);
+        m_holdPad.store(0);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_mouseState.leftDown = false;
+        m_pendingActions.clear();
+    }
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+        const unsigned bit = wParam == VK_SPACE ? 1u : wParam == 'R' ? 2u : 0u;
+        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) m_holdKeys.fetch_or(bit);
+        else m_holdKeys.fetch_and(~bit);
+    }
 
     // 1. 快捷键录制模式（键盘与手柄严格互斥）
     // 1. Keybind capture mode (keyboard and gamepad are strictly exclusive)
@@ -1318,6 +1430,29 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     // 2. 文本行内编辑模式（单行 / 多行 + 完整光标、剪贴板、防双重退格）
     // 2. Inline text-editing mode (single/multi-line + full caret, clipboard, double-backspace guard)
     if (m_textEditing.load(std::memory_order_acquire)) {
+        if (msg == WM_UNICHAR) {
+            if (wParam == UNICODE_NOCHAR) return true;
+            if (wParam < 0x20 || wParam > 0x10ffff || (wParam >= 0xd800 && wParam <= 0xdfff)) return true;
+            wchar_t units[2]{};
+            int count = 1;
+            if (wParam > 0xffff) {
+                const auto scalar = wParam - 0x10000;
+                units[0] = static_cast<wchar_t>(0xd800 + (scalar >> 10));
+                units[1] = static_cast<wchar_t>(0xdc00 + (scalar & 0x3ff)); count = 2;
+            } else units[0] = static_cast<wchar_t>(wParam);
+            const auto text = WideToUtf8Slice(units, count);
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_pendingHighSurrogate = 0;
+            m_textEvents.appendedUtf8 += text;
+            m_textEvents.keyEvents.push_back({TextKeyAction::InsertText, false, false, text});
+            return true;
+        }
+        if (msg == WM_COPY || msg == WM_CUT || msg == WM_PASTE || msg == WM_UNDO || msg == WM_CLEAR) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            const auto action = msg == WM_COPY ? TextKeyAction::Copy : msg == WM_CUT ? TextKeyAction::Cut : msg == WM_PASTE ? TextKeyAction::Paste : msg == WM_UNDO ? TextKeyAction::Undo : TextKeyAction::Delete;
+            m_textEvents.keyEvents.push_back({action});
+            return true;
+        }
         if (msg == WM_CHAR) {
             const wchar_t ch = static_cast<wchar_t>(wParam);
             // 控制字符由 WM_KEYDOWN 统一处理，避免 Backspace/Enter 双重触发
@@ -1326,7 +1461,18 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             // Accept only printable chars (>=0x20 except DEL 0x7F)
             if (ch >= 0x20 && ch != 0x7F) {
                 std::lock_guard<std::mutex> lock(m_mutex);
-                m_textEvents.appendedUtf8 += WideCharToUtf8(ch);
+                if (ch >= 0xd800 && ch <= 0xdbff) { m_pendingHighSurrogate = ch; return true; }
+                std::string inserted;
+                if (ch >= 0xdc00 && ch <= 0xdfff) {
+                    if (!m_pendingHighSurrogate) return true;
+                    const wchar_t pair[] = {m_pendingHighSurrogate, ch};
+                    inserted = WideToUtf8Slice(pair, 2);
+                } else {
+                    inserted = WideCharToUtf8(ch);
+                }
+                m_pendingHighSurrogate = 0;
+                m_textEvents.appendedUtf8 += inserted;
+                m_textEvents.keyEvents.push_back({TextKeyAction::InsertText, false, false, inserted});
             }
             return true;
         }
@@ -1336,7 +1482,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             const bool shift = (::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
             const bool multiline = m_textMultiline.load(std::memory_order_acquire);
 
-            std::lock_guard<std::mutex> lock(m_mutex);
+            std::unique_lock<std::mutex> lock(m_mutex);
             // Ctrl 组合键：全选、复制、剪切、粘贴、确认
             // Ctrl combos: select-all, copy, cut, paste, confirm
             if (ctrl) {
@@ -1344,6 +1490,9 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 if (vk == 'C') { m_textEvents.keyEvents.push_back({ TextKeyAction::Copy, false }); return true; }
                 if (vk == 'X') { m_textEvents.keyEvents.push_back({ TextKeyAction::Cut, false }); return true; }
                 if (vk == 'V') { m_textEvents.keyEvents.push_back({ TextKeyAction::Paste, false }); return true; }
+                if (vk == 'Z') { m_textEvents.keyEvents.push_back({ shift ? TextKeyAction::Redo : TextKeyAction::Undo }); return true; }
+                if (vk == 'Y') { m_textEvents.keyEvents.push_back({ TextKeyAction::Redo }); return true; }
+                if (vk == VK_INSERT) { m_textEvents.keyEvents.push_back({ TextKeyAction::Copy }); return true; }
                 // Ctrl+Enter 也是确认
                 // Ctrl+Enter also confirms
                 if (vk == VK_RETURN) {
@@ -1352,13 +1501,15 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     return true;
                 }
             }
+            if (shift && vk == VK_INSERT) { m_textEvents.keyEvents.push_back({TextKeyAction::Paste}); return true; }
+            if (shift && vk == VK_DELETE) { m_textEvents.keyEvents.push_back({TextKeyAction::Cut}); return true; }
             // 普通编辑键
             // Regular editing keys
             switch (vk) {
                 case VK_RETURN:
                     // 多行模式下（或 Shift+回车）插入换行，否则确认提交
                     // In multiline mode (or Shift+Enter) insert a newline, otherwise confirm
-                    if (shift || multiline) {
+                    if (multiline) {
                         m_textEvents.keyEvents.push_back({ TextKeyAction::InsertNewline, shift });
                     } else {
                         m_textEvents.confirm = true;
@@ -1377,12 +1528,14 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     const bool imeComposing = m_imeActive || !m_imeComp.empty() ||
                                               TsfImeManager::Instance().GetSnapshot().visible;
                     if (imeComposing) {
+                        lock.unlock();
                         if (hwnd && IsWindow(hwnd)) {
                             if (HIMC imc = ImmGetContext(hwnd)) {
                                 ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
                                 ImmReleaseContext(hwnd, imc);
                             }
                         }
+                        lock.lock();
                         m_imeComp.clear();
                         m_imeActive = false;
                         m_imeCursorPos = -1;
@@ -1395,16 +1548,16 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 }
                 case VK_BACK:
                     ++m_textEvents.backspaceCount;
-                    m_textEvents.keyEvents.push_back({ TextKeyAction::Backspace, shift });
+                    m_textEvents.keyEvents.push_back({ TextKeyAction::Backspace, shift, ctrl });
                     return true;
                 case VK_DELETE:
-                    m_textEvents.keyEvents.push_back({ TextKeyAction::Delete, shift });
+                    m_textEvents.keyEvents.push_back({ TextKeyAction::Delete, shift, ctrl });
                     return true;
                 case VK_LEFT:
-                    m_textEvents.keyEvents.push_back({ TextKeyAction::MoveLeft, shift });
+                    m_textEvents.keyEvents.push_back({ TextKeyAction::MoveLeft, shift, ctrl });
                     return true;
                 case VK_RIGHT:
-                    m_textEvents.keyEvents.push_back({ TextKeyAction::MoveRight, shift });
+                    m_textEvents.keyEvents.push_back({ TextKeyAction::MoveRight, shift, ctrl });
                     return true;
                 case VK_UP:
                     m_textEvents.keyEvents.push_back({ TextKeyAction::MoveUp, shift });
@@ -1413,10 +1566,10 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     m_textEvents.keyEvents.push_back({ TextKeyAction::MoveDown, shift });
                     return true;
                 case VK_HOME:
-                    m_textEvents.keyEvents.push_back({ TextKeyAction::Home, shift });
+                    m_textEvents.keyEvents.push_back({ TextKeyAction::Home, shift, ctrl });
                     return true;
                 case VK_END:
-                    m_textEvents.keyEvents.push_back({ TextKeyAction::End, shift });
+                    m_textEvents.keyEvents.push_back({ TextKeyAction::End, shift, ctrl });
                     return true;
                 default:
                     return true;
@@ -1514,8 +1667,16 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return true;
         }
 
+        case WM_CAPTURECHANGED:
+        case WM_KILLFOCUS: {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_mouseState.leftDown = false;
+            m_mouseState.leftReleased = true;
+            return false;
+        }
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK: {
+            if (hwnd) SetCapture(hwnd);
             // 左键按下（含双击）记录一次点击
             // Left button down (including double-click) records a click
             m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
@@ -1525,10 +1686,22 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             m_mouseState.valid = true;
             m_mouseState.leftDown = true;
             m_mouseState.leftClicked = true;
+            const ULONGLONG now = GetTickCount64();
+            const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            const bool same = m_lastTextClickTick && now - m_lastTextClickTick <= GetDoubleClickTime() &&
+                std::abs(point.x - m_lastTextClickPos.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
+                std::abs(point.y - m_lastTextClickPos.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
+            m_textClickCount = same ? m_textClickCount % 3 + 1 : 1;
+            if (msg == WM_LBUTTONDBLCLK && m_textClickCount == 1) m_textClickCount = 2;
+            m_mouseState.clickCount = m_textClickCount;
+            m_mouseState.shiftHeld = (wParam & MK_SHIFT) != 0;
+            m_lastTextClickTick = now;
+            m_lastTextClickPos = point;
             return true;
         }
 
         case WM_LBUTTONUP: {
+            if (hwnd && GetCapture() == hwnd) ReleaseCapture();
             m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
             std::lock_guard<std::mutex> lock(m_mutex);
             m_mouseState.x = static_cast<float>(GET_X_LPARAM(lParam));
@@ -1622,6 +1795,7 @@ void OverlayInput::UpdateGamepad() {
     // 没有可用手柄：清空历史状态
     // No gamepad available: reset history state
     if (dwResult != ERROR_SUCCESS) {
+        m_holdPad.store(0);
         m_prevGamepadButtons = 0;
         m_prevLeftTrigger = 0;
         m_prevRightTrigger = 0;
@@ -1630,6 +1804,8 @@ void OverlayInput::UpdateGamepad() {
     }
 
     const WORD buttons = state.Gamepad.wButtons;
+    const HWND attached = GetAttachedWindow();
+    m_holdPad.store(!attached || GetForegroundWindow() == attached ? buttons : 0);
     // 上升沿：本帧新按下的键
     // Rising edge: buttons newly pressed this frame
     const WORD pressed = static_cast<WORD>(buttons & ~m_prevGamepadButtons);
@@ -1707,18 +1883,17 @@ void OverlayInput::UpdateGamepad() {
         if (pressed & XINPUT_GAMEPAD_A)     PushAction(OverlayAction::Activate);
         if (pressed & XINPUT_GAMEPAD_Y)     PushAction(OverlayAction::ResetDefault);
         if (pressed & XINPUT_GAMEPAD_START) PushAction(OverlayAction::SaveSettings);
-        if (pressed & XINPUT_GAMEPAD_X) {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            ++m_textEvents.backspaceCount;
-            m_textEvents.keyEvents.push_back({ TextKeyAction::Backspace, false });
-        }
+        if (pressed & XINPUT_GAMEPAD_X) PushAction(OverlayAction::VirtualBackspace);
+        if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) PushAction(OverlayAction::ImePreviousPage);
+        if (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) PushAction(OverlayAction::ImeNextPage);
+        if (pressed & XINPUT_GAMEPAD_RIGHT_THUMB) PushAction(OverlayAction::VirtualAlternate);
         const bool ltPressed = (state.Gamepad.bLeftTrigger > 120) && (m_prevLeftTrigger <= 120);
         const bool rtPressed = (state.Gamepad.bRightTrigger > 120) && (m_prevRightTrigger <= 120);
-        if (ltPressed || (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER)) {
+        if (ltPressed) {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_textEvents.keyEvents.push_back({ TextKeyAction::MoveLeft, false });
         }
-        if (rtPressed || (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
+        if (rtPressed) {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_textEvents.keyEvents.push_back({ TextKeyAction::MoveRight, false });
         }

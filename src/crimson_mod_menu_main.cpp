@@ -249,6 +249,18 @@ const LangText kSelfForcePadDesc[] = {
     { "ara", "يفرض عرض أيقونات ذراع التحكم ولوحة المفاتيح الافتراضية حتى عند استخدام لوحة المفاتيح والفأرة." }
 };
 
+// 虚拟键盘独立开关不改变当前输入设备或按键提示。
+// The independent virtual keyboard toggle preserves the current input device and prompts.
+const LangText kSelfForceKeyboardTitle[] = {
+    { "eng", "Always Show Virtual Keyboard" }, { "zho-cn", "强制开启虚拟键盘" }, { "zho-tw", "強制開啟虛擬鍵盤" },
+    { "kor", "가상 키보드 항상 표시" }, { "jpn", "仮想キーボードを常に表示" }
+};
+const LangText kSelfForceKeyboardDesc[] = {
+    { "eng", "Show the docked virtual keyboard whenever a text field is focused, including mouse mode. The page resizes above it." },
+    { "zho-cn", "编辑文本时自动显示底部虚拟键盘，支持鼠标点击和手柄操作；页面自动缩小以避让键盘。" },
+    { "zho-tw", "編輯文字時自動顯示底部虛擬鍵盤，支援滑鼠與手把操作；頁面自動縮小以避讓鍵盤。" }
+};
+
 // "虚拟手柄测试面板" 设置项标题与描述的多语言表
 // Localized title and description of the "Virtual Gamepad Test Panel" setting item
 const LangText kSelfVirtualPadTitle[] = {
@@ -511,7 +523,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         static thread_local CrimsonModSettingItem s_loc_items[1];
         static thread_local CrimsonModSettingItem s_input_items[2];
         static thread_local CrimsonModSettingItem s_persist_items[1];
-        static thread_local CrimsonModSettingItem s_test_items[2];
+        static thread_local CrimsonModSettingItem s_test_items[3];
         static thread_local CrimsonModSection s_sections[4];
 
         const auto& langs = cmm::I18nManager::GetSupportedLanguages();
@@ -586,6 +598,11 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             false,
             PickByLang(lang_code, kSelfVirtualPadDesc, std::size(kSelfVirtualPadDesc), kSelfVirtualPadDesc[0].text));
         s_test_items[1].current_value = crimson::Value(cfg.virtual_gamepad_overlay);
+        s_test_items[2] = crimson::Toggle(
+            "General.ForceVirtualKeyboard",
+            PickByLang(lang_code, kSelfForceKeyboardTitle, std::size(kSelfForceKeyboardTitle), kSelfForceKeyboardTitle[0].text), false,
+            PickByLang(lang_code, kSelfForceKeyboardDesc, std::size(kSelfForceKeyboardDesc), kSelfForceKeyboardDesc[0].text));
+        s_test_items[2].current_value = crimson::Value(cfg.force_virtual_keyboard);
 
         // 组装 General 页的四个区块：本地化 / 快捷键 / 持久化 / 测试与辅助
         // Assemble the four General-page sections: localization / hotkeys / persistence / testing & accessibility
@@ -611,7 +628,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             "sec_self_testing",
             PickByLang(lang_code, kSelfSecTesting, std::size(kSelfSecTesting), "Testing & Accessibility"),
             s_test_items,
-            2
+            3
         };
 
         out_content->sections = s_sections;
@@ -789,6 +806,8 @@ void SelfOnSettingChanged(const char*, const char* key, const CrimsonSettingValu
     // Virtual gamepad test panel toggle changed: persist it to the config
     } else if (std::strcmp(key, "General.VirtualGamepadOverlay") == 0 && val->type == CRIMSON_VALUE_BOOL) {
         cmm::HostConfigStore::Instance().UpdateVirtualGamepadOverlay(val->bool_val != 0);
+    } else if (std::strcmp(key, "General.ForceVirtualKeyboard") == 0 && val->type == CRIMSON_VALUE_BOOL) {
+        cmm::HostConfigStore::Instance().UpdateForceVirtualKeyboard(val->bool_val != 0);
     // 叠加层开关与排序：原生排序控件组响应
     // Overlay toggle and order: native reorder control group response
     } else if (std::strncmp(key, "Overlay.Layer:", 14) == 0 && val->type == CRIMSON_VALUE_BOOL) {

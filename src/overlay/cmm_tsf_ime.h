@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <functional>
 
 // 本文件：TSF UI-Less 输入法候选词采集器声明 —— 在游戏窗口线程拦截微软拼音、搜狗、微信/QQ 与 Rime 等输入法的候选词列表
 // This file: declares the TSF UI-Less IME candidate collector — captures candidate lists from Microsoft Pinyin, Sogou, WeChat/QQ and Rime on the game window thread.
@@ -78,6 +79,16 @@ public:
     // 清空当前候选词快照
     // Clear the current candidate snapshot
     void ClearSnapshot();
+
+    // 虚拟键盘使用独立 TSF 文档；按键、候选行为与文档生命周期都在窗口线程执行。
+    // The virtual keyboard uses its own TSF document; keys, candidates and document lifetime run on the window thread.
+    bool ActivateInstalledImeOnWindowThread();
+    bool ProcessVirtualKey(HWND window, UINT key, bool shift,
+        const std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>& update);
+    bool SelectCandidateOnWindowThread(std::uint32_t absoluteIndex);
+    void EndVirtualInputOnWindowThread();
+    void SetVirtualCaretOnWindowThread(RECT caret);
+
 
 private:
     TsfImeManager() = default;

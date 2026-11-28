@@ -6,6 +6,9 @@
 
 #include <cmath>
 #include <string>
+#include <vector>
+#include <wrl/client.h>
+#include "../cmm_key_icons.h"
 
 // 本文件：UiTheme 主题与 ViewportMetrics 布局度量声明 —— 游戏原生配色画刷、DWrite 文本格式与响应式视口坐标换算
 // This file: declares UiTheme (game-native color brushes and DWrite text formats) and ViewportMetrics (responsive viewport coordinate mapping).
@@ -23,6 +26,10 @@ struct ViewportMetrics {
                              // Client-area width (used for mouse/IME coordinate mapping)
     float clientH = 1080.0f; // 窗口客户区高度
                              // Client-area height
+    // [GameCSS] gamecommon.css:9 .fit-all；用户要求底部键盘占位，缩短可用内容区域。
+    // [GameCSS] gamecommon.css:9 .fit-all; the requested bottom keyboard reserves space in the content viewport.
+    float keyboardInset = 0.0f;
+    float ContentHeight() const noexcept { return viewH - keyboardInset; }
     float scale   = 1.0f;
     float viewW   = 1920.0f; // 逻辑宽度（21:9 上限 2520px）
                              // Logical width (capped at 2520px for 21:9)
@@ -42,16 +49,18 @@ struct ViewportMetrics {
     // [GameCSS] keyguide.css:402,404 .keyguide-horizontal-section.right-sticky (padding-bottom:48px, padding-right:87px)
     // [GameCSS] keyguide.css:402,404 — .keyguide-horizontal-section.right-sticky padding-bottom:48px padding-right:87px
     float ListTop() const noexcept       { return 140.0f; }
-    float ListBottom() const noexcept    { return std::floor(viewH - 140.0f); }
-    float ListHeight() const noexcept    { return std::max(240.0f, ListBottom() - ListTop()); }
+    float ListBottom() const noexcept    { return std::floor(ContentHeight() - 140.0f); }
+    float ListHeight() const noexcept    { return std::max(0.0f, ListBottom() - ListTop()); }
     float DescLeft() const noexcept      { return std::floor(viewW - 120.0f - 455.0f); }
     float DecoVerX() const noexcept      { return std::floor(viewW - 100.0f); }
     float DecoVerH() const noexcept      { return std::max(200.0f, ListHeight() - 20.0f); }
     float DecoHorY() const noexcept      { return std::floor(ListBottom() + 10.0f); }
     float DecoHorRight() const noexcept  { return std::floor(viewW - 110.0f); }
-    float KeyguideY() const noexcept     { return std::floor(viewH - 32.0f - 40.0f); } // 实机 640p 测量 y=603..618 -> 1080p y=1008..1048
+    // [GameCSS] templatecommon.css:565 的 53px 容器和 48px 底部 padding 由原生 flex 解释；未闭环前保留现有纵向锚点。
+    // [GameCSS] templatecommon.css:565 uses a 53px section and 48px bottom padding interpreted by native flex; retain the existing vertical anchor pending verification.
+    float KeyguideY() const noexcept     { return std::floor(ContentHeight() - 32.0f - 40.0f); }
     float KeyguideRight() const noexcept { return std::floor(viewW - 87.0f); }
-    float BottomFadeTop() const noexcept { return std::floor(viewH - 260.0f); }
+    float BottomFadeTop() const noexcept { return std::floor(ContentHeight() - 260.0f); }
 
     // 客户区物理像素 <-> 1920x1080 设计逻辑坐标（先映射至游戏渲染分辨率，再变换到逻辑坐标）
     // Client-area physical pixels <-> 1920x1080 design logical coordinates (map to the render resolution first, then to logical coordinates)
@@ -122,12 +131,12 @@ namespace Layout {
     constexpr float kDesignW         = 1920.0f;
     constexpr float kDesignH         = 1080.0f;
 
-    // 顶部二级页签栏（Tabbar.SubDepthMenuList: 实机 y=58..75@640p -> 86..126@1080p）
-    // Top secondary tab bar (Tabbar.SubDepthMenuList: live y=58..75@640p -> 86..126@1080p)
+    // [GameCSS] tabbar.css:47,50,85：容器 top=78、高 40、底部对齐 21px 行高；按键见 cdcommon.css:149。
+    // [GameCSS] tabbar.css:47,50,85: container top=78, height=40, bottom-aligned 21px line height; keys follow cdcommon.css:149.
     constexpr float kTabbarLeft      = 50.0f;
-    constexpr float kTabbarTop       = 86.0f;
-    constexpr float kTabbarHeight    = 40.0f;
-    constexpr float kTabKeyguideSize = 34.0f;
+    constexpr float kTabbarTop       = 97.0f;
+    constexpr float kTabbarHeight    = 21.0f;
+    constexpr float kTabKeyguideSize = 40.0f;
     constexpr float kTabMinWidth     = 160.0f;
     constexpr float kTabMaxWidth     = 220.0f;
     constexpr float kTabLineY        = 132.0f;
@@ -164,6 +173,39 @@ namespace Layout {
     constexpr float kKeyguideIconH   = 40.0f;
     constexpr float kKeyguideWideH   = 30.0f;
 
+    // [GameCSS] templatecommon.css:519,556 按键组右外边距 10px，标签左右外边距各 5px。
+    // [GameCSS] templatecommon.css:519,556 set a 10px group right margin and 5px margins on both sides of the label.
+    constexpr float kKeyguideGroupRightMargin = 10.0f;
+    constexpr float kKeyguideLabelMargin = 5.0f;
+
+    // [GameCSS] cdcommon.css:303,329,372 普通键为 40×40；:362-371,385-392 宽键为 50×30，四边 margin 为 2px。
+    // [GameCSS] cdcommon.css:303,329,372 use 40x40 regular keys; :362-371,385-392 use 50x30 wide keys with 2px margins on all sides.
+    struct BottomKeyguideIconMetrics {
+        float width = 40.0f;
+        float height = 40.0f;
+        float margin = 0.0f;
+    };
+
+    // [GameCSS] cdcommon.css:362-371,385-392 按具体键种匹配宽键规则，不能从图集裁剪框比例推导 CSS 尺寸。
+    // [GameCSS] cdcommon.css:362-371,385-392 select wide-key rules by key identity, not by the atlas crop aspect ratio.
+    inline BottomKeyguideIconMetrics ComputeBottomKeyguideIconMetrics(bool keyboardAtlas, const D2D1_RECT_F& src) noexcept {
+        if (keyboardAtlas) {
+            constexpr unsigned wideKeys[] = {
+                VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_SHIFT, VK_LSHIFT, VK_RSHIFT,
+                VK_SPACE, VK_TAB, VK_ESCAPE, VK_CAPITAL, VK_BACK, VK_INSERT, VK_HOME,
+                VK_PRIOR, VK_NEXT, VK_DELETE, VK_END
+            };
+            for (const unsigned vk : wideKeys) {
+                const auto key = KeyIconRectForVK(vk);
+                if (key.valid && src.left == key.x && src.top == key.y &&
+                    src.right == key.x + key.w && src.bottom == key.y + key.h) {
+                    return {50.0f, 30.0f, 2.0f};
+                }
+            }
+        }
+        return {};
+    }
+
     // 根据图集源尺寸计算底部按键图标的绘制宽高（对齐 cdcommon.css:303/369/371）
     // Compute bottom keyguide icon draw dimensions from atlas source size (aligned with cdcommon.css:303/369/371)
     inline void ComputeKeyguideIconSize(float srcW, float srcH, float& outW, float& outH) noexcept {
@@ -199,14 +241,23 @@ public:
     void DrawTextShadowed(ID2D1RenderTarget* dc, const std::wstring& text,
                           IDWriteTextFormat* fmt, const D2D1_RECT_F& rect, ID2D1Brush* fg) const;
 
-    // 绘制带描边的文本（shadow3 控制 3px 厚描边）
-    // Draw stroked text (shadow3 selects a 3px thick stroke)
+    // [GameHTML] modalmessage.thtml:1745 输入框引用 font-text-minor-white；只绘制阴影，可复用已有编辑布局。
+    // [GameHTML] modalmessage.thtml:1745 inputs use font-text-minor-white; draw only the shadow and optionally reuse an existing edit layout.
+    void DrawTextShadowOnly(ID2D1RenderTarget* dc, const std::wstring& text,
+                            IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
+                            IDWriteTextLayout* layout = nullptr) const;
+
+    // [GameHTML] keyguide.thtml:63 继承 font-text-sub-white 的 2px 阴影；shadow3 仅保留旧调用接口兼容性。
+    // [GameHTML] keyguide.thtml:63 inherits the 2px shadow from font-text-sub-white; shadow3 only preserves compatibility with existing callers.
     void DrawTextStroked(ID2D1RenderTarget* dc, const std::wstring& text,
                          IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
                          ID2D1Brush* fg, bool shadow3) const;
 
     // 测量文本宽度（受 maxWidth 限制）
     // Measure text width (clamped by maxWidth)
+    // 缓存排版供绘制、度量和命中共用；返回的引用由调用方 Release。
+    // Share cached layouts across drawing, measurement and hit testing; callers Release the returned reference.
+    IDWriteTextLayout* AcquireTextLayout(const std::wstring& text, IDWriteTextFormat* format, float width, float height) const;
     float MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt, float maxWidth = 1000.0f) const;
 
     // 绘制水平渐隐线（中心色向两端透明）
@@ -369,6 +420,18 @@ public:
     IDWriteTextFormat* FormatEditMultiline() const noexcept{ return m_formatEditMultiline; }
 
 private:
+    // [GameCSS] cdcommon_font.css:6-45 text-shadow:2px 2px 1px #181818；缓存原生九点核过滤后的文字阴影。
+    // [GameCSS] cdcommon_font.css:6-45 text-shadow:2px 2px 1px #181818; cache text shadows filtered with the native nine-tap kernel.
+    struct TextShadowCache;
+    mutable TextShadowCache* m_textShadowCache = nullptr;
+    // [GameCSS] templatecommon.css:366 text-stroke:1px #00000066；描边与阴影复用覆盖率表面及有界缓存。
+    // [GameCSS] templatecommon.css:366 text-stroke:1px #00000066; stroke and shadow reuse the coverage surface and bounded cache.
+    bool DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text,
+                            IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
+                            IDWriteTextLayout* existingLayout = nullptr,
+                            bool stroke = false, float fillColorAlpha = 1.0f) const;
+    void ReleaseTextShadows();
+
     // 创建全部纯色/渐变画刷
     // Create all solid/gradient brushes
     void CreateBrushes(ID2D1RenderTarget* dc);
@@ -443,6 +506,18 @@ private:
 
     // 上次应用的语言与字体（用于检测语言/字体集变化）
     // Last applied language and font (used to detect language/font-collection changes)
+    struct LayoutEntry {
+        std::wstring text;
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        float width, height;
+        DWRITE_TEXT_ALIGNMENT align;
+        DWRITE_PARAGRAPH_ALIGNMENT paragraph;
+        DWRITE_WORD_WRAPPING wrap;
+        std::uint64_t used;
+    };
+    mutable std::vector<LayoutEntry> m_layouts;
+    mutable std::uint64_t m_layoutClock = 0;
     std::string           m_lastLangCode;
     std::wstring          m_currentFontFamily;
     IDWriteFontCollection* m_lastFontCollection = nullptr;

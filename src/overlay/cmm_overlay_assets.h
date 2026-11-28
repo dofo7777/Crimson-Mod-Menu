@@ -1,6 +1,8 @@
 #pragma once
 
 #include "cmm_sprite_catalog.h"
+#include "ui/cmm_ui_fourway.h"
+#include "ui/cmm_ui_texture.h"
 
 #include <d2d1_1.h>
 #include <wincodec.h>
@@ -33,6 +35,9 @@ public:
     // 绘制图集中指定源区域到目标矩形
     // Draw a source region of an atlas into the destination rectangle
     void DrawAtlasRegion(ID2D1RenderTarget* dc, AtlasId atlas, const D2D1_RECT_F& src, const D2D1_RECT_F& dest, float opacity = 1.0f);
+    // [GameCSS] keyguide.css:336 .keyguide-icon：图标统一乘 #f6f0f0，计时器仍使用原始图集。
+    // [GameCSS] keyguide.css:336 .keyguide-icon: multiply icons by #f6f0f0 while timers retain the original atlases.
+    void DrawKeyIconRegion(ID2D1RenderTarget* dc, AtlasId atlas, const D2D1_RECT_F& src, const D2D1_RECT_F& dest, float opacity = 1.0f);
     // 平铺绘制某个精灵填满目标矩形
     // Tile a sprite to fill the destination rectangle
     void DrawTiled(ID2D1RenderTarget* dc, SpriteId tile, const D2D1_RECT_F& dest, float opacity = 1.0f);
@@ -56,9 +61,14 @@ public:
     // Tab-active diagonal warm-gold brush (tabbar.css .sub-tabbar-header-focus-bg: diagonal_01_alpha × #ffe7c4, 35px)
     ID2D1BitmapBrush* GetTabGlowBrush() const { return m_tabGlowBrush; }
 
-    // 聚焦行金边颗粒材质画刷（对齐 itemlist.css preset-list-item-focus-line _4wayMaskRatio: 0.5）
-    // Focused-row gold grain border brush (aligned with itemlist.css preset-list-item-focus-line _4wayMaskRatio: 0.5)
-    ID2D1BitmapBrush* GetGoldBorderBrush() const { return m_goldBorderBrush; }
+    // [GameCSS] templatecommon.css:1685、gamecommon.css:949：原生四向材质按覆盖率扣减，并缓存上传结果。
+    // [GameCSS] templatecommon.css:1685, gamecommon.css:949: subtract the native four-way material from coverage and cache the uploaded result.
+    bool DrawFourWayBorder(ID2D1RenderTarget* dc, const D2D1_RECT_F& bounds, float opacity,
+                          const ui::shader::FourWayMaskParams& params) {
+        return m_fourWayBorder.Draw(dc, bounds, opacity, params);
+    }
+    ui::shader::FourWayNoiseView FourWayNoise() const { return m_fourWayBorder.Noise(); }
+    std::uint64_t FourWaySurfaceBuildCount() const { return m_fourWayBorder.SurfaceBuildCount(); }
 
     // 滚动条颗粒画刷（对齐 cdcommon.css:75 .builtin-vscroll-thumb）
     // Scrollbar thumb grain brush (aligned with cdcommon.css:75 .builtin-vscroll-thumb)
@@ -71,6 +81,13 @@ public:
     // 获取预创建平铺画刷（如 Pattern_Diagonal01Alpha 等）
     // Get pre-created tile brush (e.g. Pattern_Diagonal01Alpha)
     ID2D1BitmapBrush* GetTileBrush(SpriteId id) const;
+    enum class NativeGlow { Keyguide, TabHover, TabFocus, TabLight, TabLine, TabHoverLine };
+    // [GameCSS] keyguide.css:319、tabbar.css:68,77,80：复用原始纹理合成和缓存，保留 RGB、mask 与 multiply。
+    // [GameCSS] keyguide.css:319, tabbar.css:68,77,80: share original texture composition and caching, preserving RGB, masks and multiply.
+    void DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const D2D1_RECT_F& bounds, float opacity, float maskOffsetX = 0);
+    // [GameHTML] keyguide.thtml:53-54；[GameCSS] keyguide.css:364-376：按键外围 120% 顺时针计时器。
+    // [GameHTML] keyguide.thtml:53-54; [GameCSS] keyguide.css:364-376: clockwise hold timer at 120% of the key icon.
+    void DrawKeyProgress(ID2D1RenderTarget* dc, const D2D1_RECT_F& icon, bool pad, float progress);
 
 private:
     OverlayAssets() = default;
@@ -104,10 +121,9 @@ private:
     // 页签辉光平铺画刷
     // Tab-glow tile brush
     ID2D1BitmapBrush* m_tabGlowBrush = nullptr;
-    // 聚焦行金边颗粒平铺位图与画刷
-    // Focused-row gold grain border tile bitmap and brush
-    ID2D1Bitmap* m_goldBorderTile = nullptr;
-    ID2D1BitmapBrush* m_goldBorderBrush = nullptr;
+    // [GameCSS] gamecommon.css:949-960：四向专用噪声与聚焦边框缓存，不复用 Pattern_Noise01。
+    // [GameCSS] gamecommon.css:949-960: dedicated four-way noise and focus-border cache, independent of Pattern_Noise01.
+    ui::shader::FourWayBorderRenderer m_fourWayBorder;
     // 滚动条颗粒平铺位图与画刷
     // Scrollbar thumb grain tile bitmap and brush
     ID2D1Bitmap* m_scrollThumbTile = nullptr;
@@ -119,6 +135,22 @@ private:
     // WIC 图像工厂（用于解码 PNG 资源）
     // WIC imaging factory (used to decode PNG resources)
     IWICImagingFactory* m_wicFactory = nullptr;
+    // 模块句柄用于初始化时解码原始 RGB，不在逐帧绘制中重新读取资源。
+    // Retain the module handle to decode original RGB during initialization without re-reading resources every frame.
+    HMODULE m_resourceModule = nullptr;
+    std::array<ui::UiTexturePixels, 7> m_nativeGlowPixels;
+    struct GlowCache {
+        ID2D1Bitmap* bitmap = nullptr;
+        NativeGlow kind = NativeGlow::Keyguide;
+        UINT width = 0, height = 0;
+        float maskOffsetX = 0;
+    };
+    std::array<GlowCache, 8> m_nativeGlowCache{};
+    std::size_t m_nextGlowCache = 0;
+    std::vector<std::uint8_t> m_nativeGlowScratch;
+    ID2D1Layer* m_progressLayer = nullptr;
+    std::array<ID2D1PathGeometry*, 360> m_progressWedges{};
+    std::array<ID2D1Bitmap*, 2> m_keyIconAtlases{};
     // 记录已加载的渲染目标指针
     // Render target pointer for the currently loaded resources
     ID2D1RenderTarget*  m_loadedDc = nullptr;

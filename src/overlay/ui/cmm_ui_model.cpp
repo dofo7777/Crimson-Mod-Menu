@@ -309,10 +309,13 @@ std::string FormatItemValueText(const RegisteredItem& item) {
 // 重建两级导航的页签与行快照；langCode 用于按需加载本地化数据
 // Rebuild the tab and row snapshots of the two-level navigation; langCode drives lazy localized loading
 void UiModel::Rebuild(const std::string& langCode) {
+    auto& registry = ModRegistry::Instance();
+    const BuildKey key{registry.GetRevision(), langCode, activeModId, search.query, activeTabIndex,
+                       inDetail, search.active, expandedColors, expandedMultiSelects, toggledSections};
+    if (key == lastBuild) return;
+    lastBuild = key;
     tabs.clear();
     rows.clear();
-
-    auto& registry = ModRegistry::Instance();
     if (!inDetail) {
         // 列表态：确保模组列表元信息已加载
         // List view: ensure mod list metadata is loaded

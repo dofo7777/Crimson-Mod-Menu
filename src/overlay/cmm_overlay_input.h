@@ -68,7 +68,11 @@ enum class OverlayAction : std::uint16_t {
     NextTab,
     // 打开设置搜索框（Ctrl+F）
     // Open settings search bar (Ctrl+F)
-    Search
+    Search,
+    ImePreviousPage,
+    ImeNextPage,
+    VirtualBackspace,
+    VirtualAlternate
 };
 
 // 鼠标状态快照（由窗口消息采集，供 UI 每帧消费并清空事件位）
@@ -80,6 +84,8 @@ struct MouseState {
     bool  moved = false;
     bool  leftDown = false;
     bool  leftClicked = false;
+    unsigned clickCount = 0;
+    bool shiftHeld = false;
     bool  leftReleased = false;
     bool  rightClicked = false;
     float wheelDelta = 0.0f;
@@ -122,7 +128,10 @@ enum class TextKeyAction : std::uint8_t {
     Cut,
     Paste,
     Confirm,
-    Cancel
+    Cancel,
+    InsertText,
+    Undo,
+    Redo
 };
 
 // 单次文本编辑按键事件
@@ -130,6 +139,8 @@ enum class TextKeyAction : std::uint8_t {
 struct TextKeyEvent {
     TextKeyAction action = TextKeyAction::Confirm;
     bool          shiftHeld = false;
+    bool          ctrlHeld = false;
+    std::string   text;
 };
 
 // Present 叠加层统一输入控制器：负责游戏窗口 WndProc 子类化、IAT 输入屏蔽、键盘/鼠标/手柄/线程安全 IME 输入
@@ -196,10 +207,19 @@ public:
     // Drain and clear text-edit events
     TextEditEvents ConsumeTextEditEvents();
 
+    // 虚拟输入排入窗口线程，使用同一个 TSF 文档与输入隔离边界。
+    // Queue virtual input on the window thread using one TSF document and the existing input isolation boundary.
+    bool QueueVirtualKey(UINT key, wchar_t fallback = 0, bool shift = false);
+    bool QueueVirtualCharacter(wchar_t character);
+    void SelectImeCandidate(std::uint32_t absoluteIndex);
+    void SetVirtualImeEnabled(bool enabled);
+    bool VirtualImeEnabled() const { return m_virtualImeEnabled.load(std::memory_order_acquire); }
+
+
     // 剪贴板 UTF-8 读写辅助（用于 Ctrl+C / Ctrl+V / Ctrl+X）
     // Clipboard UTF-8 read/write helpers (used by Ctrl+C / Ctrl+V / Ctrl+X)
     static std::string ReadClipboardUtf8(HWND owner);
-    static void WriteClipboardUtf8(HWND owner, const std::string& utf8);
+    static bool WriteClipboardUtf8(HWND owner, const std::string& utf8);
 
     // 开始按键绑定捕获（键盘或手柄）
     // Start keybind capture (keyboard or gamepad)
@@ -216,6 +236,9 @@ public:
     // 当前活动输入设备
     // Currently active input device
     InputDevice GetActiveDevice() const noexcept { return m_activeDevice.load(std::memory_order_acquire); }
+    // 长按确认读取真实持续状态；位 0 为键盘，位 1 为手柄，不依赖强制显示的设备类型。
+    // Hold confirmation reads sustained physical state: bit 0 is keyboard and bit 1 is gamepad, independent of forced UI device.
+    unsigned HeldActionSources(OverlayAction action) const noexcept;
     void SetActiveDevice(InputDevice dev) noexcept { m_activeDevice.store(dev, std::memory_order_release); }
 
     // 重置全部输入状态
@@ -255,6 +278,7 @@ private:
     void UpdateImeCandidatePositionOnWindowThread(HWND hwnd);
     // 处理 IMM32 IME 消息；返回 true 表示已处理
     // Handle IMM32 IME messages; returns true when handled
+    void ProcessVirtualKeyOnWindowThread(HWND window, UINT key, wchar_t fallback, bool shift);
     bool HandleImeMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, LRESULT* outResult);
 
     // 安装游戏输入屏蔽（IAT 钩子）
@@ -267,10 +291,14 @@ private:
     mutable std::mutex           m_mutex;
     std::atomic<bool>            m_menuOpen{false};
     std::atomic<bool>            m_textEditing{false};
+    std::atomic<bool>            m_virtualImeEnabled{false};
+    std::atomic<unsigned>        m_editSession{0};
     std::atomic<bool>            m_textMultiline{false};
     std::atomic<bool>            m_capturingKeybind{false};
     std::atomic<KeybindCaptureMode> m_captureMode{KeybindCaptureMode::KeyboardOnly};
     std::atomic<InputDevice>     m_activeDevice{InputDevice::KeyboardMouse};
+    std::atomic<unsigned>        m_holdKeys{0};
+    std::atomic<unsigned>        m_holdPad{0};
     std::atomic<HWND>            m_attachedHwnd{nullptr};
     // 原始窗口过程与保存的光标
     // Original window procedure and saved cursor
@@ -292,6 +320,10 @@ private:
     std::vector<OverlayAction>   m_pendingActions;
     MouseState                   m_mouseState{};
     TextEditEvents               m_textEvents{};
+    wchar_t                     m_pendingHighSurrogate = 0;
+    ULONGLONG                   m_lastTextClickTick = 0;
+    POINT                       m_lastTextClickPos{};
+    unsigned                    m_textClickCount = 0;
     KeybindCaptureResult         m_keybindResult{};
 
     // IME 持续组合串（在两次 WM_IME_COMPOSITION 之间保持）

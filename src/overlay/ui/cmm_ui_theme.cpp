@@ -1,10 +1,15 @@
 // 覆盖层 UI 主题：D2D 画刷与 DWrite 文本格式的创建/释放、游戏原版配色（溯源见 GameCSS 注释）、字体与抗锯齿设置、阴影文字与渐隐线绘制
 // Overlay UI theme: creation/release of D2D brushes and DWrite text formats, game-original palette (traced in GameCSS comments), font & antialiasing setup, shadowed text and fade-line drawing
 #include "cmm_ui_theme.h"
+#include "cmm_ui_text_shadow.h"
+#include "cmm_ui_text_stroke.h"
 #include "../cmm_font_loader.h"
 #include "../cmm_overlay_assets.h"
 
 #include <algorithm>
+#include <new>
+#include <wincodec.h>
+#include <wrl/client.h>
 
 namespace cmm::ui {
 namespace {
@@ -21,9 +26,222 @@ void SafeRelease(T** pp) {
 
 } // namespace
 
+// [GameCSS] cdcommon_font.css:6-45 text-shadow 与 templatecommon.css:366 text-stroke；仅缓存装饰覆盖率，正文保留原绘制路径。
+// [GameCSS] cdcommon_font.css:6-45 text-shadow and templatecommon.css:366 text-stroke; cache decorative coverage while preserving the foreground draw path.
+struct UiTheme::TextShadowCache {
+    struct Entry {
+        std::wstring text;
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
+        float width = 0.0f, height = 0.0f;
+        float scaleX = 1.0f, scaleY = 1.0f, phaseX = 0.0f, phaseY = 0.0f;
+        DWRITE_TEXT_ALIGNMENT alignment = DWRITE_TEXT_ALIGNMENT_LEADING;
+        DWRITE_PARAGRAPH_ALIGNMENT paragraph = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
+        DWRITE_WORD_WRAPPING wrapping = DWRITE_WORD_WRAPPING_WRAP;
+        bool stroke = false;
+        float fillColorAlpha = 1.0f;
+        D2D1_COLOR_F color{};
+        D2D1_POINT_2F offset{};
+        D2D1_SIZE_F size{};
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+        size_t bytes = 0;
+        uint64_t used = 0;
+    };
+    std::vector<Entry> entries;
+    size_t bytes = 0;
+    uint64_t clock = 0;
+    ID2D1RenderTarget* owner = nullptr;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
+    Microsoft::WRL::ComPtr<IWICBitmap> scratch;
+    Microsoft::WRL::ComPtr<ID2D1RenderTarget> scratchTarget;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> coverageBrush;
+    UINT scratchWidth = 0, scratchHeight = 0;
+};
+
+// 字体、语言或目标改变时释放设备相关缓存，避免旧字形或跨目标位图复用。
+// Release device-dependent caches on font, language, or target changes to avoid stale glyphs and cross-target bitmaps.
+void UiTheme::ReleaseTextShadows() {
+    delete m_textShadowCache;
+    m_textShadowCache = nullptr;
+}
+
+// [GameCSS] cdcommon_font.css:6 .font-title-main 与同文件正文类：偏移 2px，模糊采样间距 1px，颜色 #181818。
+// [GameCSS] cdcommon_font.css:6 .font-title-main and body classes in the same file: 2px offset, 1px blur sampling distance, color #181818.
+// [GameDXIL] font.dxil.txt:1570-1632 的阴影核为中心 1/4、边 1/8、角 1/16；只在缓存未命中时过滤覆盖率。
+// [GameDXIL] font.dxil.txt:1570-1632 weights shadow samples by 1/4 at center, 1/8 on axes, and 1/16 at corners; filter coverage only on cache misses.
+bool UiTheme::DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text,
+                                IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
+                                IDWriteTextLayout* existingLayout, bool stroke, float fillColorAlpha) const {
+    ID2D1SolidColorBrush* maskBrush = stroke ? m_strokeBrush : m_shadowBrush;
+    if (!dc || !fmt || !m_dwriteFactory || !maskBrush || text.empty()) return false;
+    const D2D1_COLOR_F maskColor = maskBrush->GetColor();
+    // [GameCSS] cdcommon_font.css:6 阴影偏移 2px；templatecommon.css:366 描边围绕原字形，不平移。
+    // [GameCSS] cdcommon_font.css:6 offsets shadows by 2px; templatecommon.css:366 strokes surround the original glyph without translation.
+    const float drawOffset = stroke ? 0.0f : 2.0f;
+    D2D1_MATRIX_3X2_F transform{};
+    dc->GetTransform(&transform);
+    float dpiX = 96.0f, dpiY = 96.0f;
+    dc->GetDpi(&dpiX, &dpiY);
+    const float scaleX = transform._11 * dpiX / 96.0f;
+    const float scaleY = transform._22 * dpiY / 96.0f;
+    const float width = rect.right - rect.left, height = rect.bottom - rect.top;
+    if (transform._12 != 0.0f || transform._21 != 0.0f ||
+        !std::isfinite(scaleX) || !std::isfinite(scaleY) || scaleX <= 0.0f || scaleY <= 0.0f ||
+        !std::isfinite(width) || !std::isfinite(height) || width <= 0.0f || height <= 0.0f)
+        return false;
+    const float originX = ((rect.left + drawOffset) * transform._11 + transform._31) * dpiX / 96.0f;
+    const float originY = ((rect.top + drawOffset) * transform._22 + transform._32) * dpiY / 96.0f;
+    if (!std::isfinite(originX) || !std::isfinite(originY)) return false;
+    const float phaseX = originX - std::floor(originX), phaseY = originY - std::floor(originY);
+    if (!m_textShadowCache) m_textShadowCache = new (std::nothrow) TextShadowCache;
+    if (!m_textShadowCache) return false;
+    auto& cache = *m_textShadowCache;
+    if (cache.owner != dc) {
+        cache.entries.clear();
+        cache.bytes = 0;
+        cache.owner = dc;
+    }
+    ++cache.clock;
+    const auto drawEntry = [&](const TextShadowCache::Entry& entry) {
+        const D2D1_RECT_F dest = D2D1::RectF(rect.left + drawOffset + entry.offset.x,
+                                           rect.top + drawOffset + entry.offset.y,
+                                           rect.left + drawOffset + entry.offset.x + entry.size.width,
+                                           rect.top + drawOffset + entry.offset.y + entry.size.height);
+        dc->DrawBitmap(entry.bitmap.Get(), dest, maskBrush->GetOpacity(), D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    };
+    for (auto& entry : cache.entries) {
+        if (entry.format.Get() == fmt && entry.width == width && entry.height == height &&
+            entry.scaleX == scaleX && entry.scaleY == scaleY && entry.phaseX == phaseX && entry.phaseY == phaseY &&
+            entry.alignment == fmt->GetTextAlignment() && entry.paragraph == fmt->GetParagraphAlignment() &&
+            entry.wrapping == fmt->GetWordWrapping() && entry.text == text && entry.stroke == stroke &&
+            entry.fillColorAlpha == fillColorAlpha && entry.color.r == maskColor.r && entry.color.g == maskColor.g &&
+            entry.color.b == maskColor.b && entry.color.a == maskColor.a) {
+            entry.used = cache.clock;
+            drawEntry(entry);
+            return true;
+        }
+    }
+
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDWriteTextLayout> layout = existingLayout;
+    if (!layout && FAILED(m_dwriteFactory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt,
+                                                           width, height, layout.GetAddressOf()))) return false;
+    DWRITE_OVERHANG_METRICS overhang{};
+    DWRITE_TEXT_METRICS metrics{};
+    if (FAILED(layout->GetOverhangMetrics(&overhang)) || FAILED(layout->GetMetrics(&metrics))) return false;
+    if (metrics.widthIncludingTrailingWhitespace <= 0.0f || metrics.height <= 0.0f) return true;
+    // [GameCSS] cdcommon_font.css:6 的 1px 模糊需要四周透明留边；额外一像素承接双线性采样。
+    // [GameCSS] cdcommon_font.css:6 requires transparent margins for the 1px blur; one extra pixel accommodates bilinear sampling.
+    const float padX = stroke ? 2.0f : std::ceil(scaleX) + 1.0f;
+    const float padY = stroke ? 2.0f : std::ceil(scaleY) + 1.0f;
+    // 按实际文字边界裁剪缓存，避免编辑框 20000px 的布局高度生成无用的大位图。
+    // Crop the cache to actual text bounds so a 20000px editor layout does not allocate an empty oversized bitmap.
+    const float pixelLeft = std::floor((metrics.left - std::max(0.0f, overhang.left)) * scaleX + phaseX) - padX;
+    const float pixelTop = std::floor((metrics.top - std::max(0.0f, overhang.top)) * scaleY + phaseY) - padY;
+    const float pixelRight = std::ceil((metrics.left + metrics.widthIncludingTrailingWhitespace + std::max(0.0f, overhang.right)) * scaleX + phaseX) + padX;
+    const float pixelBottom = std::ceil((metrics.top + metrics.height + std::max(0.0f, overhang.bottom)) * scaleY + phaseY) + padY;
+    const float pixelWidth = pixelRight - pixelLeft, pixelHeight = pixelBottom - pixelTop;
+    // 限制每项分配和总缓存占用；异常输入走原有阴影路径而不申请无限大小的表面。
+    // Bound each allocation and the total cache; invalid input falls back to the existing shadow path without unbounded surfaces.
+    constexpr size_t kCacheBytes = 16u * 1024u * 1024u;
+    constexpr size_t kCacheEntries = 256;
+    if (!std::isfinite(pixelWidth) || !std::isfinite(pixelHeight) ||
+        pixelWidth <= 0.0f || pixelHeight <= 0.0f || pixelWidth > 8192.0f || pixelHeight > 8192.0f ||
+        pixelWidth * pixelHeight > static_cast<float>(kCacheBytes / 4)) return false;
+    const UINT pw = static_cast<UINT>(pixelWidth), ph = static_cast<UINT>(pixelHeight);
+    if (!cache.wic && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                             IID_PPV_ARGS(cache.wic.GetAddressOf())))) return false;
+    if (!cache.scratchTarget || !cache.coverageBrush || !cache.scratch || cache.scratchWidth < pw || cache.scratchHeight < ph) {
+        // 复用宽高分别增长的暂存表面，避免长窄文本与短高文本交替时反复重建；总面积仍有上限。
+        // Grow scratch dimensions independently to avoid rebuilding for alternating wide and tall text while keeping a bounded total area.
+        UINT scratchWidth = std::max(cache.scratchWidth, pw);
+        UINT scratchHeight = std::max(cache.scratchHeight, ph);
+        if (static_cast<size_t>(scratchWidth) * scratchHeight > kCacheBytes / 4) {
+            scratchWidth = pw;
+            scratchHeight = ph;
+        }
+        cache.coverageBrush.Reset();
+        cache.scratchTarget.Reset();
+        cache.scratch.Reset();
+        cache.scratchWidth = scratchWidth;
+        cache.scratchHeight = scratchHeight;
+        ComPtr<ID2D1Factory> factory;
+        dc->GetFactory(factory.GetAddressOf());
+        if (FAILED(cache.wic->CreateBitmap(scratchWidth, scratchHeight, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad,
+                                           cache.scratch.GetAddressOf())) || !factory) return false;
+        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        if (FAILED(factory->CreateWicBitmapRenderTarget(cache.scratch.Get(), props, cache.scratchTarget.GetAddressOf())) ||
+            FAILED(cache.scratchTarget->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), cache.coverageBrush.GetAddressOf())))
+            return false;
+    }
+    cache.scratchTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    cache.scratchTarget->SetTextRenderingParams(m_textRenderingParams);
+    cache.scratchTarget->SetTransform(D2D1::Matrix3x2F(scaleX, 0.0f, 0.0f, scaleY,
+                                                    phaseX - pixelLeft, phaseY - pixelTop));
+    cache.scratchTarget->BeginDraw();
+    cache.scratchTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    cache.scratchTarget->DrawTextLayout(D2D1::Point2F(0.0f, 0.0f), layout.Get(), cache.coverageBrush.Get());
+    if (FAILED(cache.scratchTarget->EndDraw())) return false;
+    std::vector<uint8_t> coverage(static_cast<size_t>(pw) * ph);
+    {
+        ComPtr<IWICBitmapLock> lock;
+        const WICRect bounds{0, 0, static_cast<INT>(pw), static_cast<INT>(ph)};
+        if (FAILED(cache.scratch->Lock(&bounds, WICBitmapLockRead, lock.GetAddressOf()))) return false;
+        UINT stride = 0, bytes = 0;
+        BYTE* data = nullptr;
+        if (FAILED(lock->GetStride(&stride)) || FAILED(lock->GetDataPointer(&bytes, &data)) || !data ||
+            bytes < static_cast<size_t>(ph - 1) * stride + static_cast<size_t>(pw) * 4) return false;
+        for (UINT y = 0; y < ph; ++y)
+            for (UINT x = 0; x < pw; ++x)
+                coverage[static_cast<size_t>(y) * pw + x] = data[static_cast<size_t>(y) * stride + x * 4 + 3];
+    }
+    std::vector<uint8_t> filtered;
+    if (stroke ? !DilateGameTextStrokeCoverage(coverage, pw, ph, filtered)
+               : !FilterGameTextShadowCoverage(coverage, pw, ph, scaleX, scaleY, filtered)) return false;
+    std::vector<uint8_t> pixels(filtered.size() * 4);
+    for (size_t i = 0; i < filtered.size(); ++i) {
+        // [GameDXIL] font.dxil.txt:886-899、954-956：正文覆盖描边；仅描边区域还乘正文颜色 alpha。
+        // [GameDXIL] font.dxil.txt:886-899,954-956: foreground covers the stroke; stroke-only pixels also multiply the fill color alpha.
+        const float fillFactor = stroke && coverage[i] == 0 ? fillColorAlpha : 1.0f;
+        const auto byte = [](float v) { return static_cast<uint8_t>(std::clamp(std::lround(v), 0L, 255L)); };
+        const uint8_t alpha = byte(filtered[i] * maskColor.a * fillFactor);
+        pixels[i * 4] = byte(alpha * maskColor.b);
+        pixels[i * 4 + 1] = byte(alpha * maskColor.g);
+        pixels[i * 4 + 2] = byte(alpha * maskColor.r);
+        pixels[i * 4 + 3] = alpha;
+    }
+    TextShadowCache::Entry entry;
+    const auto props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                              D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    if (FAILED(dc->CreateBitmap(D2D1::SizeU(pw, ph), pixels.data(), pw * 4, props, entry.bitmap.GetAddressOf())))
+        return false;
+    entry.text = text;
+    entry.format = fmt;
+    entry.width = width; entry.height = height;
+    entry.scaleX = scaleX; entry.scaleY = scaleY;
+    entry.phaseX = phaseX; entry.phaseY = phaseY;
+    entry.alignment = fmt->GetTextAlignment(); entry.paragraph = fmt->GetParagraphAlignment();
+    entry.wrapping = fmt->GetWordWrapping();
+    entry.stroke = stroke; entry.fillColorAlpha = fillColorAlpha; entry.color = maskColor;
+    entry.offset = D2D1::Point2F((pixelLeft - phaseX) / scaleX, (pixelTop - phaseY) / scaleY);
+    entry.size = D2D1::SizeF(pixelWidth / scaleX, pixelHeight / scaleY);
+    entry.bytes = pixels.size(); entry.used = cache.clock;
+    while (!cache.entries.empty() && (cache.entries.size() >= kCacheEntries || cache.bytes + entry.bytes > kCacheBytes)) {
+        const auto oldest = std::min_element(cache.entries.begin(), cache.entries.end(),
+            [](const auto& a, const auto& b) { return a.used < b.used; });
+        cache.bytes -= oldest->bytes;
+        cache.entries.erase(oldest);
+    }
+    cache.bytes += entry.bytes;
+    cache.entries.push_back(std::move(entry));
+    drawEntry(cache.entries.back());
+    return true;
+}
+
 // 释放全部画刷
 // Release all brushes
 void UiTheme::ReleaseBrushes() {
+    ReleaseTextShadows();
     SafeRelease(&m_goldBrush);
     SafeRelease(&m_yellowBrush);
     SafeRelease(&m_tabUnderlineBrush);
@@ -69,6 +287,7 @@ void UiTheme::ReleaseBrushes() {
 // 释放全部文本格式
 // Release all text formats
 void UiTheme::ReleaseTextFormats() {
+    ReleaseTextShadows();
     SafeRelease(&m_formatTab);
     SafeRelease(&m_formatSection);
     SafeRelease(&m_formatItem);
@@ -86,6 +305,7 @@ void UiTheme::ReleaseTextFormats() {
 // 释放主题持有的全部 D2D/DWrite 资源并复位缓存状态
 // Release every D2D/DWrite resource held by the theme and reset cached state
 void UiTheme::Release() {
+    m_layouts.clear();
     ReleaseBrushes();
     ReleaseTextFormats();
     SafeRelease(&m_textRenderingParams);
@@ -123,13 +343,13 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_pureWhiteBrush);
     // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 文字核心阴影画刷
     // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 text shadow core brush
-    dc->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.85f), &m_shadowBrush);
+    dc->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 1.0f), &m_shadowBrush);
     // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 文字柔边阴影画刷
     // [GameCSS] cdcommon_font.css:6-45 text-shadow: 2px 2px 1px #181818 text shadow soft brush
     dc->CreateSolidColorBrush(D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 24.0f / 255.0f, 0.145f), &m_shadowSoftBrush);
-    // [GameCSS] keyguide.css:27 #00000066 描边黑画刷 40%
-    // [GameCSS] keyguide.css:27 #00000066 stroke black brush at 40% alpha
-    dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f), &m_strokeBrush);
+    // [GameCSS] templatecommon.css:366 .interaction-keyguide-text 的 #00000066 描边为 102/255 alpha。
+    // [GameCSS] templatecommon.css:366 .interaction-keyguide-text uses a #00000066 stroke with alpha 102/255.
+    dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 102.0f / 255.0f), &m_strokeBrush);
     // [GameCSS] settingsview.css:55 #acacac 次级文本灰画刷
     // [GameCSS] settingsview.css:55 #acacac secondary text gray brush
     dc->CreateSolidColorBrush(D2D1::ColorF(172.0f / 255.0f, 172.0f / 255.0f, 172.0f / 255.0f, 1.0f), &m_textDimBrush);
@@ -314,6 +534,7 @@ ID2D1LinearGradientBrush* UiTheme::ModalRibbonBrush(float left, float right) con
 // 按语言解析字体并创建全部 DWrite 文本格式
 // Resolve the font for the language and create all DWrite text formats
 void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string& langCode) {
+    m_layouts.clear();
     ReleaseTextFormats();
     if (!dwriteFactory) return;
 
@@ -335,27 +556,33 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
         }
     }
 
-    // 有游戏字体时用常规字重；缺失则用粗体/半粗体补偿辨识度
-    // Normal weight with the game font; bold/semi-bold to compensate when it is missing
+    // 有游戏字体时用常规字重；缺失时仅项目大标题回退为粗体。
+    // Use normal weight with the game font; only project headings fall back to bold when it is missing.
     const DWRITE_FONT_WEIGHT titleW = useCol ? DWRITE_FONT_WEIGHT_NORMAL : DWRITE_FONT_WEIGHT_BOLD;
-    const DWRITE_FONT_WEIGHT semiW  = useCol ? DWRITE_FONT_WEIGHT_NORMAL : DWRITE_FONT_WEIGHT_SEMI_BOLD;
 
-    // 对齐实机截图光栅化字高（DirectWrite EM 框相对游戏 FreeType 略偏矮约 5-8%，微调补偿以对齐视觉字号）
-    // Match live game rasterized glyph height (DirectWrite EM box renders ~5-8% shorter than game FreeType at nominal CSS px)
-    dwriteFactory->CreateTextFormat(fontName, useCol, semiW,  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatTab);
+    // [GameHTML] tabbar.thtml:234 #QuickSlotHeaderText font-text-sub-white；[GameCSS] cdcommon_font.css:19：18px 常规字重。
+    // [GameHTML] tabbar.thtml:234 #QuickSlotHeaderText font-text-sub-white; [GameCSS] cdcommon_font.css:19: 18px normal weight.
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatTab);
     dwriteFactory->CreateTextFormat(fontName, useCol, titleW, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 24.0f, L"", &m_formatSection);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.5f, L"", &m_formatItem);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.5f, L"", &m_formatValue);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.5f, L"", &m_formatValueLeft);
+    // [GameHTML] selection.thtml:96,100,156,159 名称与选项值使用 font-text-minor-white；[GameCSS] cdcommon_font.css:26 字号 19px。
+    // [GameHTML] selection.thtml:96,100,156,159 labels and option values use font-text-minor-white; [GameCSS] cdcommon_font.css:26 sets font-size:19px.
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatItem);
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatValue);
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatValueLeft);
     dwriteFactory->CreateTextFormat(fontName, useCol, titleW, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 24.0f, L"", &m_formatDescTitle);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatDescBody);
+    // [GameHTML] settingsview.html:270 #SettingOptionDesc 使用 font-text-caption-white；[GameCSS] cdcommon_font.css:34 字号 17px。
+    // [GameHTML] settingsview.html:270 #SettingOptionDesc uses font-text-caption-white; [GameCSS] cdcommon_font.css:34 sets font-size:17px.
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"", &m_formatDescBody);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.5f, L"", &m_formatSmall);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.5f, L"", &m_formatVersion);
-    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.5f, L"", &m_formatKeyguide); // keyguide.thtml:65 font-text-sub-white 快捷键栏字号
-    // keyguide.thtml:65 font-text-sub-white (18px) keyguide bar font size
+    // [GameCSS] settingsview.html:47 #VersionWrap 明确使用 font-size:15px。
+    // [GameCSS] settingsview.html:47 #VersionWrap explicitly uses font-size:15px.
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatVersion);
+    // [GameHTML] keyguide.thtml:63 #KeyGuideButtonText 使用 font-text-sub-white；[GameCSS] cdcommon_font.css:19 字号 18px。
+    // [GameHTML] keyguide.thtml:63 #KeyGuideButtonText uses font-text-sub-white; [GameCSS] cdcommon_font.css:19 sets font-size:18px.
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"", &m_formatKeyguide);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"", &m_formatEdit);
-    // [GameCSS] cdcommon_font.css:34 .font-text-caption-white (17px #f6f0f0)，多行文本与详情正文采用统一的 17px 字号与 26px 行距规范
-    // [GameCSS] cdcommon_font.css:34 .font-text-caption-white (17px #f6f0f0): multiline text and description body share unified 17px font size and 26px line spacing
+    // [GameCSS] cdcommon_font.css:34 .font-text-caption-white 为 17px；项目多行输入沿用该字号，行距另行设置。
+    // [GameCSS] cdcommon_font.css:34 .font-text-caption-white is 17px; project multiline inputs reuse this size with separately configured line spacing.
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"", &m_formatEditMultiline);
 
     // 按各文本用途设置对齐与换行：页签/值居中，标题/正文左对齐，长文本允许换行
@@ -370,8 +597,8 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
         m_formatDescBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         m_formatDescBody->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         m_formatDescBody->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-        // 设置与游戏详情正文一致的统一行距规范（26px 行高、20px 基线）
-        // Set uniform line spacing consistent with game description body (26px line height, 20px baseline)
+        // [GameHTML] settingsview.html:270 未声明正文行距；暂留项目现有 26px 行高、20px 基线，原生布局仍待取证。
+        // [GameHTML] settingsview.html:270 does not specify body line spacing; retain the existing project 26px line height and 20px baseline pending native layout evidence.
         m_formatDescBody->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 26.0f, 20.0f);
     }
     if (m_formatSmall)         { m_formatSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); m_formatSmall->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); }
@@ -395,12 +622,10 @@ void UiTheme::EnsureResources(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFacto
     if (!dc || !dwriteFactory) return;
     m_dwriteFactory = dwriteFactory;
 
-    // 严格对齐 CrimsonDesert.exe 字形栅格化实证（0x1442a053d: FT_Load_Glyph(..., 0x8006 = FT_LOAD_NO_HINTING | FT_LOAD_NO_AUTOHINT | FT_LOAD_RENDER)）：
-    // Strictly matches CrimsonDesert.exe glyph rasterization evidence (0x1442a053d: FT_Load_Glyph(..., 0x8006 = FT_LOAD_NO_HINTING | FT_LOAD_NO_AUTOHINT | FT_LOAD_RENDER)):
-    // 使用无微调纯轮廓抗锯齿（DWRITE_RENDERING_MODE_OUTLINE, enhancedContrast=0.0, clearTypeLevel=0.0），
-    // Use hinting-free outline antialiasing (DWRITE_RENDERING_MODE_OUTLINE, enhancedContrast=0.0, clearTypeLevel=0.0),
-    // 消除 ClearType/网格对齐带来的笔画粗细跳变与锯齿，1:1 贴近游戏 FreeType 无微调灰阶覆盖率。
-    // eliminating ClearType/grid-fitting stroke-width jumps and jaggies, 1:1 matching the game FreeType no-hinting grayscale coverage.
+    // [GameEXE] PE 6B07E5E9，RVA 0x440F377/0x440F38E：FT_Load_Glyph flags=0x8006，禁用 hinting 并生成灰阶字形。
+    // [GameEXE] PE 6B07E5E9, RVA 0x440F377/0x440F38E: FT_Load_Glyph flags=0x8006 disable hinting and render grayscale glyphs.
+    // 保留既有 DWrite OUTLINE 参数；它避免 ClearType，但尚未证明与游戏 FreeType 覆盖率或 gamma 逐像素相等。
+    // Retain the existing DWrite OUTLINE parameters; they avoid ClearType but do not establish pixel-identical FreeType coverage or gamma.
     if (!m_textRenderingParams) {
         dwriteFactory->CreateCustomRenderingParams(
             1.8f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
@@ -434,32 +659,58 @@ void UiTheme::EnsureResources(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFacto
     }
 }
 
-// 带 2px 偏移阴影绘制文字（复刻游戏 CSS text-shadow，单次投影避免软件渲染卡顿）
-// Draw text with a 2px-offset shadow (mirrors the game's CSS text-shadow; a single pass avoids software-render stutter)
+// [GameCSS] cdcommon_font.css:6-45 text-shadow:2px 2px 1px #181818；缓存模糊阴影后绘制原有正文。
+// [GameCSS] cdcommon_font.css:6-45 text-shadow:2px 2px 1px #181818; draw a cached blurred shadow before the unchanged foreground.
 void UiTheme::DrawTextShadowed(ID2D1RenderTarget* dc, const std::wstring& text,
                                IDWriteTextFormat* fmt, const D2D1_RECT_F& rect, ID2D1Brush* fg) const {
     if (!dc || !fmt || !fg || text.empty()) return;
     const auto len = static_cast<UINT32>(text.size());
-    // 复刻 CdCommon_Font.css：text-shadow: 2px 2px 1px #181818（单次投影 + 主文字，避免软件目标每字 6 次 DrawText 卡顿）
-    // Mirrors CdCommon_Font.css text-shadow: 2px 2px 1px #181818 (single shadow pass + main text, avoiding 6 DrawText calls per glyph on software targets)
-    if (m_shadowBrush) {
-        dc->DrawText(text.c_str(), len, fmt,
-                     D2D1::RectF(rect.left + 2.0f, rect.top + 2.0f, rect.right + 2.0f, rect.bottom + 2.0f),
-                     m_shadowBrush);
+    if (auto* layout = AcquireTextLayout(text, fmt, rect.right - rect.left, rect.bottom - rect.top)) {
+        DrawTextShadowOnly(dc, text, fmt, rect, layout);
+        dc->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout, fg);
+        layout->Release();
     }
-    dc->DrawText(text.c_str(), len, fmt, rect, fg);
 }
 
-// [GameCSS] keyguide.css:27 text-stroke-width: 1; text-stroke-color: #00000066 + text-shadow: 2px 2px 1px #181818
-// 仅用于底部按键提示等少量标签，绘制 4 向 1px 柔和暗描边与 2px 阴影，对齐游戏 UIRenderer2 文字描边表现
-// [GameCSS] keyguide.css:27 text-stroke-width: 1; text-stroke-color: #00000066 + text-shadow: 2px 2px 1px #181818
-// Used on the handful of bottom keyguide labels: draws a crisp 4-way 1px dark stroke + drop shadow matching UIRenderer2
+// [GameCSS] cdcommon_font.css:6,26 的 2px 2px 1px #181818；编辑框可复用与命中测试相同的布局。
+// [GameCSS] cdcommon_font.css:6,26 specify 2px 2px 1px #181818; editors may reuse the layout used for hit testing.
+void UiTheme::DrawTextShadowOnly(ID2D1RenderTarget* dc, const std::wstring& text,
+                                 IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
+                                 IDWriteTextLayout* layout) const {
+    if (!dc || !fmt || text.empty()) return;
+    // [GameCSS] cdcommon_font.css:6 的 2px 偏移；资源失败时保留基础投影，正常路径使用原生九点阴影核。
+    // [GameCSS] cdcommon_font.css:6 specifies a 2px offset; retain a basic shadow on resource failure, otherwise use the native nine-tap kernel.
+    if (!DrawCachedTextMask(dc, text, fmt, rect, layout) && m_shadowBrush) {
+        if (layout) {
+            dc->DrawTextLayout(D2D1::Point2F(rect.left + 2.0f, rect.top + 2.0f), layout, m_shadowBrush);
+        } else {
+            dc->DrawText(text.c_str(), static_cast<UINT32>(text.size()), fmt,
+                         D2D1::RectF(rect.left + 2.0f, rect.top + 2.0f, rect.right + 2.0f, rect.bottom + 2.0f),
+                         m_shadowBrush);
+        }
+    }
+}
+
+// [GameCSS] templatecommon.css:366 .interaction-keyguide-text 的 1px 描边；[GameDXIL] font.dxil.txt:747-825 以九邻域最大值生成描边。
+// [GameCSS] templatecommon.css:366 .interaction-keyguide-text uses a 1px stroke; [GameDXIL] font.dxil.txt:747-825 generates it from the nine-neighbor maximum.
 void UiTheme::DrawTextStroked(ID2D1RenderTarget* dc, const std::wstring& text,
                               IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
                               ID2D1Brush* fg, bool shadow3) const {
     if (!dc || !fmt || !fg || text.empty()) return;
     const auto len = static_cast<UINT32>(text.size());
-    if (m_strokeBrush) {
+    // [GameEXE] PE 6B07E5E9 RVA 0x4401DF0/0x4401EB3 先提交阴影，再提交正文与描边；保留已验证的阴影核。
+    // [GameEXE] PE 6B07E5E9 RVA 0x4401DF0/0x4401EB3 submit shadow before fill and stroke; preserve the verified shadow kernel.
+    (void)shadow3;
+    DrawTextShadowOnly(dc, text, fmt, rect);
+    float fillColorAlpha = 1.0f;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fillBrush;
+    if (SUCCEEDED(fg->QueryInterface(IID_PPV_ARGS(fillBrush.GetAddressOf()))))
+        fillColorAlpha = fillBrush->GetColor().a;
+    // [GameDXIL] font.dxil.txt:886-899：单次描边层在正文下方，使贡献自然成为 (1-fillAlpha)*maxCoverage*strokeAlpha。
+    // [GameDXIL] font.dxil.txt:886-899: one stroke layer below the fill yields (1-fillAlpha)*maxCoverage*strokeAlpha.
+    if (!DrawCachedTextMask(dc, text, fmt, rect, nullptr, true, fillColorAlpha) && m_strokeBrush) {
+        // 设备资源创建失败或非轴对齐变换才保留旧绘制回退，正常路径不会重复叠加四份描边。
+        // Retain the old drawing fallback only for resource failures or non-axis-aligned transforms; the normal path does not alpha-over four stroke copies.
         static constexpr float kDirs[4][2] = { { -1.0f, 0.0f }, { 1.0f, 0.0f }, { 0.0f, -1.0f }, { 0.0f, 1.0f } };
         for (const auto& d : kDirs) {
             dc->DrawText(text.c_str(), len, fmt,
@@ -467,24 +718,41 @@ void UiTheme::DrawTextStroked(ID2D1RenderTarget* dc, const std::wstring& text,
                          m_strokeBrush);
         }
     }
-    if (m_shadowBrush) {
-        const float off = shadow3 ? 2.0f : 1.0f;
-        dc->DrawText(text.c_str(), len, fmt,
-                     D2D1::RectF(rect.left + off, rect.top + off, rect.right + off, rect.bottom + off),
-                     m_shadowBrush);
-    }
     dc->DrawText(text.c_str(), len, fmt, rect, fg);
 }
 
 // 用 DWrite 布局测量文本宽度；创建布局失败时按每字符 16px 估算
 // Measure text width with a DWrite layout; fall back to 16px per character when layout creation fails
+IDWriteTextLayout* UiTheme::AcquireTextLayout(const std::wstring& text, IDWriteTextFormat* format, float width, float height) const {
+    if (!format || !m_dwriteFactory) return nullptr;
+    const auto align = format->GetTextAlignment();
+    const auto paragraph = format->GetParagraphAlignment();
+    const auto wrap = format->GetWordWrapping();
+    for (auto& entry : m_layouts) {
+        if (entry.format.Get() == format && entry.width == width && entry.height == height &&
+            entry.align == align && entry.paragraph == paragraph && entry.wrap == wrap && entry.text == text) {
+            entry.used = ++m_layoutClock;
+            entry.layout->AddRef();
+            return entry.layout.Get();
+        }
+    }
+    LayoutEntry entry{};
+    entry.text = text; entry.format = format; entry.width = width; entry.height = height;
+    entry.align = align; entry.paragraph = paragraph; entry.wrap = wrap; entry.used = ++m_layoutClock;
+    if (FAILED(m_dwriteFactory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, width, height, &entry.layout))) return nullptr;
+    auto* layout = entry.layout.Get();
+    layout->AddRef();
+    if (m_layouts.size() < 256) m_layouts.push_back(std::move(entry));
+    else *std::min_element(m_layouts.begin(), m_layouts.end(), [](const auto& a, const auto& b) { return a.used < b.used; }) = std::move(entry);
+    return layout;
+}
+
+// [GameCSS] cdcommon_font.css:6-45：使用实际字体排版度量，并共享缓存。
+// [GameCSS] cdcommon_font.css:6-45: measure the actual font layout using the shared cache.
 float UiTheme::MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt, float maxWidth) const {
     if (!m_dwriteFactory || !fmt || text.empty()) return 0.0f;
-    IDWriteTextLayout* layout = nullptr;
-    if (FAILED(m_dwriteFactory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt, maxWidth, 64.0f, &layout)) || !layout)
-        // 回退估算：16px/字符
-        // Fallback estimate: 16px per character
-        return static_cast<float>(text.size()) * 16.0f;
+    IDWriteTextLayout* layout = AcquireTextLayout(text, fmt, maxWidth, 64.0f);
+    if (!layout) return 0.0f;
     DWRITE_TEXT_METRICS metrics{};
     layout->GetMetrics(&metrics);
     layout->Release();

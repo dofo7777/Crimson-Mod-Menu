@@ -789,6 +789,42 @@ CRIMSON_HOST_API int  CrimsonModMenu_Unregister(const char* mod_id);
 CRIMSON_HOST_API int  CrimsonModMenu_RefreshTab(const char* mod_id, const char* tab_key);
 CRIMSON_HOST_API void CrimsonModMenu_RefreshModList(void);
 CRIMSON_HOST_API int  CrimsonModMenu_UpdateItem(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonModSettingItem* new_item);
+// 文本编辑器句柄与外观。使用默认初始化函数后可覆盖颜色、字号、字体族及内边距；空字体族跟随游戏当前语言。
+// Text editor handles and appearance. Initialize defaults then override colors, font size/family and padding; an empty family follows the current game language.
+typedef uint64_t CrimsonTextEditorHandle;
+typedef struct CrimsonTextEditorStyle {
+    const wchar_t* font_family;
+    float font_size;
+    float padding;
+    float border_width;
+    CrimsonColorRGBA text_color;
+    CrimsonColorRGBA background_color;
+    CrimsonColorRGBA border_color;
+    CrimsonColorRGBA selection_color;
+    CrimsonColorRGBA caret_color;
+} CrimsonTextEditorStyle;
+
+enum CrimsonTextEditorResult {
+    CRIMSON_EDITOR_CHANGED = 1,
+    CRIMSON_EDITOR_COMMITTED = 2,
+    CRIMSON_EDITOR_CANCELLED = 4,
+    CRIMSON_EDITOR_FOCUSED = 8
+};
+
+// 创建与销毁持久编辑状态；这些接口及 Draw/Get/Set 在宿主渲染回调线程调用。
+// Create/destroy persistent editor state; call these APIs and Draw/Get/Set on the host render callback thread.
+CRIMSON_HOST_API CrimsonTextEditorHandle CrimsonModMenu_CreateTextEditor(const char* initial_utf8, uint32_t max_bytes, int multiline);
+CRIMSON_HOST_API void CrimsonModMenu_DestroyTextEditor(CrimsonTextEditorHandle editor);
+CRIMSON_HOST_API void CrimsonModMenu_DefaultTextEditorStyle(CrimsonTextEditorStyle* style);
+// 在第三层页面或自绘行回调中绘制并自动处理输入、滚动和 IME；坐标与回调相同，返回本次状态标记。
+// Draw inside a custom page or custom row callback with automatic input, scrolling and IME; coordinates match the callback, and the return value contains status flags.
+CRIMSON_HOST_API uint32_t CrimsonModMenu_DrawTextEditor(CrimsonTextEditorHandle editor, void* d2d1_render_target, float x, float y, float width, float height, const CrimsonTextEditorStyle* style);
+// 返回含终止符的所需字节数；缓冲区不足时不截断 UTF-8。SetText 会重置选区与撤销历史。
+// Return required bytes including the terminator; insufficient buffers never truncate UTF-8. SetText resets selection and undo history.
+CRIMSON_HOST_API uint32_t CrimsonModMenu_GetTextEditorText(CrimsonTextEditorHandle editor, char* buffer, uint32_t capacity);
+CRIMSON_HOST_API int CrimsonModMenu_SetTextEditorText(CrimsonTextEditorHandle editor, const char* text_utf8);
+CRIMSON_HOST_API int CrimsonModMenu_FocusTextEditor(CrimsonTextEditorHandle editor);
+
 CRIMSON_HOST_API int  CrimsonModMenu_RegisterButton(const char* mod_id, const char* item_key, CrimsonModButtonCallbackFn fn, void* user_data);
 CRIMSON_HOST_API int  CrimsonModMenu_RegisterItemActivated(const char* mod_id, const char* item_key, CrimsonModItemActivatedFn fn, void* user_data);
 CRIMSON_HOST_API int  CrimsonModMenu_UpdateTabs(const char* mod_id);

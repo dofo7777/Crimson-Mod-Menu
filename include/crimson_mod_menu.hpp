@@ -359,6 +359,49 @@ inline bool OpenCustomPage(const char* mod_id, const char* page_id, const Crimso
     return fn ? (fn(mod_id, page_id, callbacks, user_data) != 0) : false;
 }
 
+// 自绘文本框的持久句柄包装，析构自动释放；在宿主渲染线程创建与使用。
+// Persistent custom text-field handle wrapper with automatic destruction; create and use on the host render thread.
+class TextEditor {
+public:
+    TextEditor(const char* initial = "", uint32_t maxBytes = 4096, bool multiline = false) {
+        if (auto fn = Resolve<decltype(&CrimsonModMenu_CreateTextEditor)>("CrimsonModMenu_CreateTextEditor")) handle_ = fn(initial, maxBytes, multiline);
+    }
+    ~TextEditor() { if (auto fn = Resolve<decltype(&CrimsonModMenu_DestroyTextEditor)>("CrimsonModMenu_DestroyTextEditor")) fn(handle_); }
+    TextEditor(const TextEditor&) = delete;
+    TextEditor& operator=(const TextEditor&) = delete;
+    TextEditor(TextEditor&& other) noexcept : handle_(other.handle_) { other.handle_ = 0; }
+    uint32_t Draw(void* target, float x, float y, float width, float height, const CrimsonTextEditorStyle* style = nullptr) {
+        auto fn = Resolve<decltype(&CrimsonModMenu_DrawTextEditor)>("CrimsonModMenu_DrawTextEditor");
+        return fn ? fn(handle_, target, x, y, width, height, style) : 0;
+    }
+    std::string GetText() const {
+        auto fn = Resolve<decltype(&CrimsonModMenu_GetTextEditorText)>("CrimsonModMenu_GetTextEditorText");
+        const auto count = fn ? fn(handle_, nullptr, 0) : 0;
+        if (!count) return {};
+        std::string text(count, '\0');
+        fn(handle_, text.data(), count); text.pop_back(); return text;
+    }
+    bool SetText(const char* text) {
+        auto fn = Resolve<decltype(&CrimsonModMenu_SetTextEditorText)>("CrimsonModMenu_SetTextEditorText");
+        return fn && fn(handle_, text);
+    }
+    bool Focus() {
+        auto fn = Resolve<decltype(&CrimsonModMenu_FocusTextEditor)>("CrimsonModMenu_FocusTextEditor");
+        return fn && fn(handle_);
+    }
+    static CrimsonTextEditorStyle DefaultStyle() {
+        CrimsonTextEditorStyle style{};
+        if (auto fn = Resolve<decltype(&CrimsonModMenu_DefaultTextEditorStyle)>("CrimsonModMenu_DefaultTextEditorStyle")) fn(&style);
+        return style;
+    }
+private:
+    template<class T> static T Resolve(const char* name) {
+        auto host = detail::HostModule();
+        return host ? reinterpret_cast<T>(GetProcAddress(host, name)) : nullptr;
+    }
+    CrimsonTextEditorHandle handle_ = 0;
+};
+
 // 关闭第三层自定义页面，返回设置页
 // Close the third-level custom page and return to the settings page
 inline bool CloseCustomPage(const char* mod_id) {

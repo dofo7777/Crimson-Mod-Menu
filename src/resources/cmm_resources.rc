@@ -55,3 +55,14 @@ IDR_TEX_NOISE_DARK       RCDATA "textures/tex_noise_dark.png"
 IDR_TEX_NOISE_GAUGEBACK  RCDATA "textures/tex_noise_gaugeback.png"
 IDR_TEX_DIAG_BAND        RCDATA "textures/tex_diag_band.png"
 IDR_TEX_INK_ROW          RCDATA "textures/tex_ink_row.png"
+
+; [GameCSS] gamecommon.css:949-960；[GameMaterial] uimaterialparameters.xml:2：保留完整四通道，运行时按绿色通道采样。
+; [GameCSS] gamecommon.css:949-960; [GameMaterial] uimaterialparameters.xml:2: retain all four channels and sample green at runtime.
+IDR_TEX_MATERIAL_NOISE_COMMON RCDATA "textures/material_noise_common.png"
+
+; 原创透明功能贴图；[GameCSS] keyguide.css:96 与 settingsview.css:40-45 为风格参考。
+; Original transparent function textures; [GameCSS] keyguide.css:96 and settingsview.css:40-45 are style references.
+IDR_TEX_FUNCTION_ICONS RCDATA "textures/cmm_function_icons.png"
+; [GameCSS] tabbar.css:80：原生聚焦光晕图集。
+; [GameCSS] tabbar.css:80: native focus-light atlas.
+IDR_TEX_ITEMQUICKSLOT_03 RCDATA "textures/cd_hud_itemquickslot_03.png"

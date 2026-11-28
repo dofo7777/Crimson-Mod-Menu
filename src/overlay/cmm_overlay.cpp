@@ -126,6 +126,7 @@ bool Overlay::Start(HMODULE selfModule) {
             m_gameWindow.store(gameHwnd, std::memory_order_release);
             OverlayInput::Instance().AttachToWindow(gameHwnd);
         }
+        if (m_openRequested.exchange(false, std::memory_order_acq_rel) && !IsOpen()) Open();
         OverlayInput::Instance().UpdateFrame();
         if (!IsOpen()) {
             const auto acts = OverlayInput::Instance().ConsumePendingActions();
@@ -176,7 +177,7 @@ bool Overlay::Start(HMODULE selfModule) {
             const bool keep = OverlayRenderer::Instance().RenderFrame(dc, width, height, lang);
             if (IsOpen() && (!keep || OverlayRenderer::Instance().IsClosing())) {
                 Close();
-                return keep;
+                return true;
             }
             return keep;
         }

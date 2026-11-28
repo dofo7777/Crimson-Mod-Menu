@@ -1,6 +1,7 @@
 // cmm_tsf_ime.cpp — TSF UI-Less 输入法候选词采集实现（支持微软拼音、搜狗、微信/QQ、Rime/小狼毫，失败时安全放行系统候选窗）
 // cmm_tsf_ime.cpp — TSF UI-Less IME candidate collector implementation (supports Microsoft Pinyin, Sogou, WeChat/QQ, Rime/Weasel with fail-open native fallback)
 #include "cmm_tsf_ime.h"
+#include "cmm_ime_text_store.h"
 #include "../core/cmm_log.h"
 
 #include <msctf.h>
@@ -128,6 +129,10 @@ struct TsfImeManager::Impl final : public ITfUIElementSink {
     DWORD                sinkCookie = TF_INVALID_COOKIE;
     DWORD                activeCandidateId = TF_INVALID_UIELEMENTID;
     DWORD                activeReadingId = TF_INVALID_UIELEMENTID;
+    ITfDocumentMgr*       virtualDocument = nullptr;
+    ITfDocumentMgr*       previousFocus = nullptr;
+    ITfContext*           virtualContext = nullptr;
+    ImeTextStore*         virtualStore = nullptr;
 
     explicit Impl(TsfImeManager* o) : owner(o) {}
 
@@ -347,6 +352,7 @@ void TsfImeManager::EnsureAttachedOnWindowThread(HWND hwnd) {
 }
 
 void TsfImeManager::DetachOnWindowThread() {
+    EndVirtualInputOnWindowThread();
     ClearSnapshot();
     Impl* impl = m_impl;
     m_impl = nullptr;
@@ -378,6 +384,115 @@ void TsfImeManager::DetachOnWindowThread() {
     if (uninit) {
         CoUninitialize();
     }
+}
+
+bool TsfImeManager::ActivateInstalledImeOnWindowThread() {
+    ITfInputProcessorProfiles* profiles = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+        __uuidof(ITfInputProcessorProfiles), reinterpret_cast<void**>(&profiles)))) return false;
+    LANGID* languages = nullptr;
+    ULONG count = 0;
+    TF_LANGUAGEPROFILE choice{};
+    int bestScore = -1;
+    const LANGID current = LOWORD(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(0)));
+    if (SUCCEEDED(profiles->GetLanguageList(&languages, &count))) {
+        for (ULONG i = 0; i < count; ++i) {
+            IEnumTfLanguageProfiles* entries = nullptr;
+            if (FAILED(profiles->EnumLanguageProfiles(languages[i], &entries))) continue;
+            TF_LANGUAGEPROFILE profile{};
+            ULONG fetched = 0;
+            while (entries->Next(1, &profile, &fetched) == S_OK) {
+                if (profile.catid != GUID_TFCAT_TIP_KEYBOARD) continue;
+                BOOL enabled = FALSE;
+                profiles->IsEnabledLanguageProfile(profile.clsid, profile.langid, profile.guidProfile, &enabled);
+                if (!enabled) continue;
+                const int score = (profile.langid == current ? 4 : profile.langid == 0x0804 ? 2 : 0) + (profile.fActive ? 1 : 0);
+                if (score > bestScore) { choice = profile; bestScore = score; }
+            }
+            entries->Release();
+        }
+        CoTaskMemFree(languages);
+    }
+    bool activated = false;
+    if (bestScore >= 0 && SUCCEEDED(profiles->ChangeCurrentLanguage(choice.langid)))
+        activated = SUCCEEDED(profiles->ActivateLanguageProfile(choice.clsid, choice.langid, choice.guidProfile));
+    profiles->Release();
+    return activated;
+}
+
+bool TsfImeManager::ProcessVirtualKey(HWND window, UINT key, bool shift,
+        const std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>& update) {
+    EnsureAttachedOnWindowThread(window);
+    if (!m_impl) return false;
+    auto& impl = *m_impl;
+    if (!impl.virtualDocument) {
+        impl.virtualStore = new ImeTextStore(window, update);
+        TfEditCookie cookie = 0;
+        if (FAILED(impl.threadMgrEx->CreateDocumentMgr(&impl.virtualDocument)) ||
+            FAILED(impl.virtualDocument->CreateContext(impl.clientId, 0,
+                static_cast<ITextStoreACP*>(impl.virtualStore), &impl.virtualContext, &cookie)) ||
+            FAILED(impl.virtualDocument->Push(impl.virtualContext))) {
+            EndVirtualInputOnWindowThread();
+            return false;
+        }
+        impl.threadMgrEx->GetFocus(&impl.previousFocus);
+        impl.threadMgrEx->SetFocus(impl.virtualDocument);
+    }
+    ITfKeystrokeMgr* keys = nullptr;
+    if (FAILED(impl.threadMgrEx->QueryInterface(__uuidof(ITfKeystrokeMgr), reinterpret_cast<void**>(&keys)))) return false;
+    // 只修改当前窗口线程的键盘状态，不向游戏或系统全局注入输入。
+    // Change only this window thread's key state; never inject input globally or into the game.
+    BYTE previous[256]{};
+    GetKeyboardState(previous);
+    BYTE state[256]{};
+    state[key] = 0x80;
+    if (shift) state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
+    SetKeyboardState(state);
+    const LPARAM scan = static_cast<LPARAM>(MapVirtualKeyW(key, MAPVK_VK_TO_VSC)) << 16;
+    BOOL consumed = FALSE;
+    BOOL tested = FALSE;
+    if (SUCCEEDED(keys->TestKeyDown(key, scan | 1, &tested)) && tested)
+        keys->KeyDown(key, scan | 1, &consumed);
+    state[key] = 0;
+    SetKeyboardState(state);
+    if (SUCCEEDED(keys->TestKeyUp(key, scan | 0xC0000001LL, &tested)) && tested) {
+        BOOL up = FALSE;
+        keys->KeyUp(key, scan | 0xC0000001LL, &up);
+    }
+    SetKeyboardState(previous);
+    keys->Release();
+    return consumed != FALSE;
+}
+
+bool TsfImeManager::SelectCandidateOnWindowThread(std::uint32_t absoluteIndex) {
+    if (!m_impl || m_impl->activeCandidateId == TF_INVALID_UIELEMENTID) return false;
+    ITfUIElement* element = nullptr;
+    if (FAILED(m_impl->uiElemMgr->GetUIElement(m_impl->activeCandidateId, &element))) return false;
+    ITfCandidateListUIElementBehavior* behavior = nullptr;
+    HRESULT hr = element->QueryInterface(__uuidof(ITfCandidateListUIElementBehavior), reinterpret_cast<void**>(&behavior));
+    element->Release();
+    if (FAILED(hr)) return false;
+    hr = behavior->SetSelection(absoluteIndex);
+    if (SUCCEEDED(hr)) hr = behavior->Finalize();
+    behavior->Release();
+    return SUCCEEDED(hr);
+}
+
+void TsfImeManager::SetVirtualCaretOnWindowThread(RECT caret) {
+    if (m_impl && m_impl->virtualStore) m_impl->virtualStore->SetCaret(caret);
+}
+
+void TsfImeManager::EndVirtualInputOnWindowThread() {
+    if (!m_impl) return;
+    auto& impl = *m_impl;
+    if (impl.virtualDocument) {
+        impl.threadMgrEx->SetFocus(impl.previousFocus);
+        impl.virtualDocument->Pop(TF_POPF_ALL);
+    }
+    if (impl.virtualContext) { impl.virtualContext->Release(); impl.virtualContext = nullptr; }
+    if (impl.virtualDocument) { impl.virtualDocument->Release(); impl.virtualDocument = nullptr; }
+    if (impl.previousFocus) { impl.previousFocus->Release(); impl.previousFocus = nullptr; }
+    if (impl.virtualStore) { impl.virtualStore->Release(); impl.virtualStore = nullptr; }
 }
 
 void TsfImeManager::SetEditingActive(bool active) {

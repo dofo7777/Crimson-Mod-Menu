@@ -1,6 +1,10 @@
 #pragma once
 
 #include "../cmm_overlay_assets.h"
+#include "cmm_text_editor.h"
+#include "cmm_text_scroll.h"
+#include "cmm_ui_native_motion.h"
+#include "cmm_external_text_editor.h"
 #include "../cmm_overlay_input.h"
 #include "../../mod_discovery/cmm_registry.h"
 
@@ -172,6 +176,11 @@ struct KeyguideButton {
     std::wstring  label;
     OverlayAction action = OverlayAction::None;
     D2D1_RECT_F   bounds{0, 0, 0, 0};
+    // [GameHTML] keyguide.thtml:53-54：背景与顺时针进度位于图标之前。
+    // [GameHTML] keyguide.thtml:53-54: the background and clockwise progress precede the icon.
+    std::uint64_t holdMs = 0;
+    float holdProgress = 0;
+    bool holding = false;
 };
 
 // 字符串编码与 UTF-8 光标移动工具
@@ -224,7 +233,22 @@ enum class VirtualKeyKind : std::uint8_t {
     Clear,
     Newline,
     Confirm,
-    Cancel
+    Cancel,
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+    Symbols,
+    Tab,
+    Control,
+    MoveLeft,
+    MoveRight,
+    ToggleIme,
+    Candidate,
+    PreviousCandidatePage,
+    NextCandidatePage
 };
 
 // 虚拟键盘单个按键单元格
@@ -234,8 +258,10 @@ struct VirtualKeyCell {
     std::string    insertText;
     std::wstring   label;
     int            row = 0;
-    int            col = 0;
-    int            colSpan = 1;
+    float          col = 0;
+    float          colSpan = 1;
+    std::string    alternateText;
+    std::uint32_t candidateIndex = 0;
     D2D1_RECT_F    bounds{0, 0, 0, 0};
 };
 
@@ -244,8 +270,12 @@ struct VirtualKeyCell {
 struct VirtualKeyboardState {
     bool                        active = false;
     bool                        shiftOn = false;
+    bool                        symbolsOn = false;
+    bool                        controlOn = false;
+    int                         pressedKey = -1;
+    ULONGLONG                   pressedTick = 0;
     int                         selectedRow = 0;
-    int                         selectedCol = 0;
+    int                         selectedCol = 1;
     int                         rowCount = 0;
     D2D1_RECT_F                 panelBounds{0, 0, 0, 0};
     D2D1_RECT_F                 previewBounds{0, 0, 0, 0};
@@ -358,6 +388,7 @@ struct FileBrowserModal {
     std::string                   title_utf8;
     std::string                   filter_utf8;
     std::string                   currentDir;
+    bool                          canGoParent = false;
     std::string                   fileNameBuffer;
     bool                          editingFileName = false;
     std::size_t                   targetModIndex = 0;
@@ -366,6 +397,11 @@ struct FileBrowserModal {
     std::size_t                   targetItemIndex = 0;
     std::vector<std::string>      drives;
     std::size_t                   currentDriveIndex = 0;
+    bool                          driveMenuOpen = false;
+    std::size_t                   highlightedDrive = 0;
+    std::size_t                   driveFirstVisible = 0;
+    std::vector<D2D1_RECT_F>        driveOptionBounds;
+    std::string                   error_utf8;
     std::vector<FileBrowserEntry> entries;
     std::size_t                   selectedEntry = 0;
     float                         scrollOffset = 0.0f;
@@ -374,14 +410,14 @@ struct FileBrowserModal {
     float                         scrollbarDragAnchorY = 0.0f;
     float                         scrollbarDragStartOffset = 0.0f;
     D2D1_RECT_F                   panelBounds{0, 0, 0, 0};
-    D2D1_RECT_F                   driveLeftBounds{0, 0, 0, 0};
-    D2D1_RECT_F                   driveRightBounds{0, 0, 0, 0};
-    D2D1_RECT_F                   driveLabelBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   driveButtonBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   driveMenuBounds{0, 0, 0, 0};
     D2D1_RECT_F                   upBtnBounds{0, 0, 0, 0};
     D2D1_RECT_F                   listBounds{0, 0, 0, 0};
     D2D1_RECT_F                   scrollbarTrackBounds{0, 0, 0, 0};
     D2D1_RECT_F                   scrollbarThumbBounds{0, 0, 0, 0};
     D2D1_RECT_F                   fileNameBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   fileNameTextBounds{0, 0, 0, 0};
     D2D1_RECT_F                   confirmBtnBounds{0, 0, 0, 0};
     D2D1_RECT_F                   cancelBtnBounds{0, 0, 0, 0};
 };
@@ -447,9 +483,11 @@ struct UiModel {
     bool                            editingMultiline = false;
     bool                            editingNumeric = false;
     std::size_t                     editingRowIndex = SIZE_MAX;
-    std::string                     editingBuffer;
-    std::size_t                     editingCaret = 0;
-    std::size_t                     editingSelAnchor = 0;
+    TextEditor                      textEditor;
+    std::shared_ptr<ExternalTextEditor> externalEditor;
+    TextEditor& Editor() { return externalEditor ? externalEditor->editor : textEditor; }
+    const TextEditor& Editor() const { return externalEditor ? externalEditor->editor : textEditor; }
+    TextScroll& EditScroll() const { return externalEditor ? externalEditor->scroll : editScroll; }
     bool                            editingIsHexColor = false;
     // Date(年/月/日) 或 Time(时/分/秒) 当前分段
     // Active segment of Date (year/month/day) or Time (hour/minute/second)
@@ -466,7 +504,7 @@ struct UiModel {
     mutable float                   imeCaretDesignH = 24.0f;
     // 多行输入框垂直滚动偏移
     // Multiline edit box vertical scroll offset
-    mutable float                   multilineScrollY = 0.0f;
+    mutable TextScroll              editScroll;
     // 是否正在使用鼠标拖拽选择文本
     // Whether the user is currently drag-selecting text with the mouse
     bool                            isDraggingTextSel = false;
@@ -518,6 +556,10 @@ struct UiModel {
     std::vector<TabItem>            tabs;
     std::vector<DisplayRow>         rows;
     std::vector<KeyguideButton>     keyguides;
+    HoldGesture saveHold;
+    HoldGesture resetHold;
+    std::string holdScope;
+    std::size_t tabExitingIndex = SIZE_MAX;
     D2D1_RECT_F                     prevTabGuideBounds{0, 0, 0, 0};
     D2D1_RECT_F                     nextTabGuideBounds{0, 0, 0, 0};
     D2D1_RECT_F                     scrollbarTrackBounds{0, 0, 0, 0};
@@ -536,6 +578,16 @@ struct UiModel {
     // 按当前语言重建页签/行视图数据
     // Rebuild the tab/row view data for the given language
     void Rebuild(const std::string& langCode);
+    struct BuildKey {
+        std::uint64_t revision;
+        std::string language, mod, query;
+        std::size_t tab;
+        bool detail, searching;
+        std::unordered_set<std::string> colors, multi, sections;
+        bool operator==(const BuildKey&) const = default;
+    };
+    BuildKey lastBuild{};
+
     // 校验并修正焦点行（跳过不可聚焦行）
     // Validate and fix the focused row (skipping non-focusable rows)
     void EnsureValidFocus(int preferDir = 1);

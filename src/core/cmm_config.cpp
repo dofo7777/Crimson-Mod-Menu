@@ -397,6 +397,9 @@ HostConfig HostConfigStore::Load() {
         if (doc.TryGet("Input", "ForceGamepadUI", &val)) {
             loaded.force_gamepad_ui = ParseBoolValue(val, false);
         }
+        if (doc.TryGet("Input", "ForceVirtualKeyboard", &val)) {
+            loaded.force_virtual_keyboard = ParseBoolValue(val, false);
+        }
         if (doc.TryGet("Input", "VirtualGamepadOverlay", &val)) {
             loaded.virtual_gamepad_overlay = ParseBoolValue(val, false);
         }
@@ -450,6 +453,11 @@ void HostConfigStore::UpdateAutoSave(bool enabled) {
 void HostConfigStore::UpdateForceGamepadUi(bool enabled) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg.force_gamepad_ui = enabled;
+}
+
+void HostConfigStore::UpdateForceVirtualKeyboard(bool enabled) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.force_virtual_keyboard = enabled;
 }
 
 // 更新虚拟手柄测试面板开关
@@ -532,6 +540,7 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
     doc.Set("Input", "ToggleKey", cfg.toggle_key);
     doc.Set("Input", "GamepadToggle", cfg.gamepad_toggle);
     doc.Set("Input", "ForceGamepadUI", cfg.force_gamepad_ui ? "true" : "false");
+    doc.Set("Input", "ForceVirtualKeyboard", cfg.force_virtual_keyboard ? "true" : "false");
     doc.Set("Input", "VirtualGamepadOverlay", cfg.virtual_gamepad_overlay ? "true" : "false");
     doc.Set("General", "AutoSave", cfg.auto_save ? "true" : "false");
 
