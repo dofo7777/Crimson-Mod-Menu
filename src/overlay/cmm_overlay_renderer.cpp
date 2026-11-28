@@ -62,7 +62,7 @@ int DrawTextWideEx(
 
     const std::string lang = cmm::I18nManager::Instance().GetActiveLanguage();
     const std::wstring family = cmm::FontLoader::Instance().ResolveFontFamilyForLanguage(lang);
-    IDWriteFontCollection* fontCol = cmm::FontLoader::Instance().GetFontCollection();
+    const auto fontCol = cmm::FontLoader::Instance().GetFontCollection();
     const wchar_t* fontName = (params && params->custom_font_family && params->custom_font_family[0] != L'\0')
         ? params->custom_font_family
         : family.c_str();
@@ -71,7 +71,7 @@ int DrawTextWideEx(
         UINT32 idx = 0;
         BOOL exists = FALSE;
         if (SUCCEEDED(fontCol->FindFamilyName(fontName, &idx, &exists)) && exists) {
-            useCol = fontCol;
+            useCol = fontCol.Get();
         }
     }
 

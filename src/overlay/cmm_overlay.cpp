@@ -185,12 +185,15 @@ bool Overlay::Start(HMODULE selfModule) {
         oCtx.hdr_mode = hook::DxgiPresentHookEngine::Instance().GetColorMode();
         oCtx.paper_white_nits = hook::DxgiPresentHookEngine::Instance().GetPaperWhiteNits();
         const std::string lang = I18nManager::Instance().GetActiveLanguage();
-        oCtx.font_collection = FontLoader::Instance().GetFontCollection();
         // 使用 thread_local 缓存避免跨渲染线程竞争
         // Use thread_local cache to avoid races across render threads
         static thread_local std::wstring s_cachedFontFamily;
         s_cachedFontFamily = FontLoader::Instance().ResolveFontFamilyForLanguage(lang);
         oCtx.font_family_name = s_cachedFontFamily.c_str();
+        // 先解析字体（语言切换会重建字体集），再取集合并在叠加层回调期间持有引用
+        // Resolve first (a language switch rebuilds the collection), then fetch it and hold a reference for the layer callbacks
+        const auto fontCollection = FontLoader::Instance().GetFontCollection();
+        oCtx.font_collection = fontCollection.Get();
         ModRegistry::Instance().RenderOverlayLayers(oCtx);
 
         // 若菜单处于打开或关闭淡出状态，在最上层绘制模组菜单 UI

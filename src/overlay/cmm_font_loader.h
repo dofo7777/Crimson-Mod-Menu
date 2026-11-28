@@ -2,6 +2,7 @@
 
 #include <dwrite_3.h>
 #include <windows.h>
+#include <wrl/client.h>
 
 #include <cstdint>
 #include <atomic>
@@ -37,7 +38,9 @@ public:
 
     // 返回已注册内存字体的 DirectWrite 自定义字体集（未加载到游戏字体时返回 nullptr，回退系统字体集）
     // Return the DirectWrite custom font collection of registered in-memory fonts (nullptr when no game font is loaded, falls back to the system font collection)
-    IDWriteFontCollection* GetFontCollection() const;
+    // 返回持有引用的集合：切换语言时 ResolveFontFamilyForLanguage 会重建并释放旧集合，调用方持有期间仍有效。
+    // Returns an owning reference: a language switch in ResolveFontFamilyForLanguage rebuilds and releases the old collection, so it stays valid while the caller holds it.
+    Microsoft::WRL::ComPtr<IDWriteFontCollection> GetFontCollection() const;
     // 原子复制当前已加载游戏字体并持有集合引用；不触发解包或系统回退。
     // Atomically copy the loaded game font and retain its collection without extraction or system fallback.
     bool CopyGameFont(wchar_t* family, uint32_t capacity, void** collection) const;

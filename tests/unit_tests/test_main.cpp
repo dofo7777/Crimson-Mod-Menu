@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // 断言宏：条件不成立时打印表达式与文件行号，并使当前测试函数返回 1（失败）
@@ -707,6 +708,9 @@ int TestFontLoaderLanguageResolution() {
     CMM_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwriteFactory))));
 
     auto& fontLoader = cmm::FontLoader::Instance();
+    // 字体集必须以持有引用的方式返回，语言切换重建时调用方的指针不会悬空
+    // The collection must be returned as an owning reference so a rebuild on a language switch cannot dangle the caller's pointer
+    static_assert(std::is_same_v<decltype(fontLoader.GetFontCollection()), Microsoft::WRL::ComPtr<IDWriteFontCollection>>);
     fontLoader.Shutdown();
     wchar_t familyBuffer[256]{};
     void* collection = nullptr;
@@ -718,10 +722,18 @@ int TestFontLoaderLanguageResolution() {
     if (std::filesystem::is_regular_file(gameRoot / L"0012\\0.pamt", ec)) {
         fontLoader.Initialize(nullptr, dwriteFactory, gameRoot);
         const std::wstring zhoCnFont = fontLoader.ResolveFontFamilyForLanguage("zho-cn");
+        // 切换语言前取得的字体集在重建后仍由调用方持有且可用
+        // A collection fetched before a language switch stays held and usable after the rebuild
+        const auto zhoCnCollection = fontLoader.GetFontCollection();
+        CMM_EXPECT(zhoCnCollection != nullptr);
         const std::wstring engFont = fontLoader.ResolveFontFamilyForLanguage("eng");
         CMM_EXPECT(!zhoCnFont.empty());
         CMM_EXPECT(!engFont.empty());
         CMM_EXPECT(fontLoader.GetLoadedGameFontCount() >= 2u);
+        CMM_EXPECT(fontLoader.GetFontCollection() != zhoCnCollection);
+        UINT32 heldIndex = 0;
+        BOOL heldExists = FALSE;
+        CMM_EXPECT(SUCCEEDED(zhoCnCollection->FindFamilyName(zhoCnFont.c_str(), &heldIndex, &heldExists)) && heldExists);
         CMM_EXPECT(fontLoader.GetFontCollection() != nullptr);
         CMM_EXPECT(fontLoader.GameFontRevision() > revision);
         CMM_EXPECT(!fontLoader.CopyGameFont(familyBuffer, 1, &collection) && collection == nullptr);

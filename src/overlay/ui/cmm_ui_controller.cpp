@@ -4415,7 +4415,7 @@ std::uint32_t UiController::DrawExternalTextEditor(const std::shared_ptr<Externa
     const float fontSize = field->style.font_size > 0 ? field->style.font_size : 24.0f;
     if (!field->format || field->resolvedFamily != family || field->resolvedFontSize != fontSize) {
         field->format.Reset();
-        m_dwriteFactory->CreateTextFormat(family.c_str(), field->fontFamily.empty() ? FontLoader::Instance().GetFontCollection() : nullptr,
+        m_dwriteFactory->CreateTextFormat(family.c_str(), field->fontFamily.empty() ? FontLoader::Instance().GetFontCollection().Get() : nullptr,
             DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"", &field->format);
         if (!field->format) return 0;
         field->format->SetWordWrapping(field->multiline ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);

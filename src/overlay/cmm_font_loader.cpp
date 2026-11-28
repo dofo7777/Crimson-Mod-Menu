@@ -807,9 +807,9 @@ void FontLoader::RebuildDWriteFontCollection() {
 
 // 获取当前的 DWrite 字体集合（可能为空）
 // Get the current DWrite font collection (may be null)
-IDWriteFontCollection* FontLoader::GetFontCollection() const {
+Microsoft::WRL::ComPtr<IDWriteFontCollection> FontLoader::GetFontCollection() const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_fontCollection;
+    return Microsoft::WRL::ComPtr<IDWriteFontCollection>(m_fontCollection);
 }
 
 // 已注册为内存字体的数量

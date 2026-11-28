@@ -535,9 +535,9 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
     if (!dwriteFactory) return;
 
     const std::wstring family = FontLoader::Instance().ResolveFontFamilyForLanguage(langCode);
-    IDWriteFontCollection* fontCol = FontLoader::Instance().GetFontCollection();
+    const auto fontCol = FontLoader::Instance().GetFontCollection();
     m_currentFontFamily = family;
-    m_lastFontCollection = fontCol;
+    m_lastFontCollection = fontCol.Get();
     m_lastLangCode = langCode;
 
     // 自定义字体族在游戏字体集中存在时使用该字体集
@@ -548,7 +548,7 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
         UINT32 idx = 0;
         BOOL exists = FALSE;
         if (SUCCEEDED(fontCol->FindFamilyName(fontName, &idx, &exists)) && exists) {
-            useCol = fontCol;
+            useCol = fontCol.Get();
         }
     }
 
@@ -664,10 +664,10 @@ void UiTheme::EnsureResources(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFacto
     }
 
     const std::wstring family = FontLoader::Instance().ResolveFontFamilyForLanguage(langCode);
-    IDWriteFontCollection* fontCol = FontLoader::Instance().GetFontCollection();
+    const auto fontCol = FontLoader::Instance().GetFontCollection();
     // 语言、字体族、字体集变化或文本格式缺失时重建
     // Rebuild text formats when language, font family, or collection changes, or formats are missing
-    if (m_lastLangCode != langCode || m_currentFontFamily != family || m_lastFontCollection != fontCol || !m_formatItem) {
+    if (m_lastLangCode != langCode || m_currentFontFamily != family || m_lastFontCollection != fontCol.Get() || !m_formatItem) {
         CreateTextFormats(dwriteFactory, langCode);
     }
 }
