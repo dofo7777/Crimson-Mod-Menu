@@ -41,7 +41,6 @@ void UiController::Release() {
 // 菜单打开时调用：记录打开动画起始时间并重置所有瞬时交互/弹窗/拖拽状态
 // Called when the menu opens: record the open-animation start tick and reset all transient modal/edit/drag states
 void UiController::NotifyOpened() {
-    for (auto& exit : m_modalExits) exit = {};
     m_clickEffect = {};
     m_model.saveHold = {};
     m_model.resetHold = {};
@@ -72,6 +71,7 @@ void UiController::NotifyOpened() {
     m_model.search.editing = false;
     m_model.multilineModal.active = false;
     m_model.multilineModal.confirmation = {};
+    for (auto& exit : m_modalExits) exit = {};
 }
 
 // 菜单关闭时调用：记录关闭淡出动画起始节拍（若已在淡出中则保持当前进度，避免重复触发导致闪烁）
@@ -488,6 +488,8 @@ void UiController::CaptureModalExit(unsigned id) {
     snapshot.keyguides=m_model.keyguides;
     exit.started=now;
     exit.initialAlpha=m_model.animModalStartTicks[id] ? ModalOpacity(now,m_model.animModalStartTicks[id],false) : 1;
+    exit.mouse=m_frameMouse;
+    exit.buttonAlpha=m_model.modalBtnAnimTick ? std::clamp(float(now-m_model.modalBtnAnimTick)/150.0f,0.0f,1.0f) : 1;
 }
 
 void UiController::CloseFileBrowser() {
@@ -739,8 +741,7 @@ D2D1_RECT_F UiController::EditingTextRect() const {
         return {r.left + 14, r.top + 12, r.right - 18, r.bottom - 12};
     }
     if (m_model.search.active) {
-        const auto r = m_model.search.barBounds;
-        return {r.left + 14, r.top + 2, r.right - 38, r.bottom - 2};
+        return m_model.search.TextBounds();
     }
     if (m_model.fileBrowser.editingFileName) {
         return m_model.fileBrowser.fileNameTextBounds;
@@ -1469,13 +1470,7 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
                 else CancelTextEdit();
                 return;
             }
-            if (!m_model.Editor().text.empty() && PointInRect(mouse.x, mouse.y, m_model.search.clearBtnBounds)) {
-                ClearSearchQuery();
-                return;
-            }
             if (PointInRect(mouse.x, mouse.y, m_model.search.barBounds)) {
-                const auto& sb = m_model.search.barBounds;
-                const D2D1_RECT_F tr = D2D1::RectF(sb.left + 14.0f, sb.top + 2.0f, sb.right - 38.0f, sb.bottom - 2.0f);
                 const std::size_t off = HitTestTextByteOffset(m_model.Editor().text, EditingTextRect(), mouse.x, mouse.y, 0.0f, false);
                 m_model.Editor().BeginSelection(off, std::max(1u, mouse.clickCount), mouse.shiftHeld);
                 m_model.isDraggingTextSel = true;
@@ -2202,7 +2197,6 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         const float left = std::floor(cx - mw * 0.5f);
         sb.panelBounds = D2D1::RectF(left, top, left + mw, top + mh);
         sb.barBounds = D2D1::RectF(left + 22.0f, top + 20.0f, left + mw - 22.0f, top + 66.0f);
-        sb.clearBtnBounds = D2D1::RectF(sb.barBounds.right - 38.0f, sb.barBounds.top, sb.barBounds.right, sb.barBounds.bottom);
         // [GameCSS] templatecommon.css:2971 .modal-message-keyguide-section：结果列表为底部 60px 按键区留出空间。
         // [GameCSS] templatecommon.css:2971 .modal-message-keyguide-section: reserve the bottom 60px action strip beneath results.
         sb.listBounds = D2D1::RectF(left + 22.0f, sb.barBounds.bottom + 22.0f, left + mw - 22.0f, top + mh - 70.0f);
@@ -2224,7 +2218,6 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     } else {
         m_model.search.panelBounds = {0, 0, 0, 0};
         m_model.search.barBounds = {0, 0, 0, 0};
-        m_model.search.clearBtnBounds = {0, 0, 0, 0};
         m_model.search.listBounds = {0, 0, 0, 0};
     }
 
@@ -3240,12 +3233,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             }
             return true;
         }
-        // 点击搜索栏或清空按钮
-        // Click on the search bar or its clear button
-        if (!m_model.search.query.empty() && PointInRect(mouse.x, mouse.y, m_model.search.clearBtnBounds)) {
-            m_model.search.query.clear();
-            return true;
-        }
+        // 点击搜索栏恢复文本焦点。
+        // Clicking the search bar restores text focus.
         if (PointInRect(mouse.x, mouse.y, m_model.search.barBounds)) {
             m_model.search.editing = true;
             m_model.isEditingText = true;
@@ -3787,8 +3776,12 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
             modal.model=m_modalExits[id].model.get();
             modal.frozen=true;
             modal.frameTick=m_modalExits[id].started;
+            const auto& exit=m_modalExits[id];
+            modal.mouseValid=exit.mouse.valid;
+            modal.mouseX=exit.mouse.x;modal.mouseY=exit.mouse.y;
+            modal.modalBtnAlpha=exit.buttonAlpha;
         }
-        if (id != curModalId || modal.frozen) { modal.mouseValid = false; modal.mouseX = modal.mouseY = -100000.0f; modal.modalBtnAlpha = 1.0f; }
+        if (id != curModalId && !modal.frozen) { modal.mouseValid = false; modal.mouseX = modal.mouseY = -100000.0f; modal.modalBtnAlpha = 1.0f; }
         return modal;
     };
     if (ModRegistry::Instance().GetActiveCustomPage().active) {

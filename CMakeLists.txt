@@ -120,10 +120,17 @@ set_target_properties(CrimsonModMenu PROPERTIES
 
 # 子目录：示例模组与单元测试
 # Subdirectories: sample mod and unit tests
-# 资源编译器不总能追踪 RCDATA 内的 PNG；显式依赖原创图集，确保重新绘制后 ASI 与测试都嵌入最新版。
-# The resource compiler may miss PNG files referenced by RCDATA; explicitly track the original atlas so ASI and tests embed every redraw.
-set_property(SOURCE src/resources/cmm_resources.rc APPEND PROPERTY OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/textures/cmm_function_icons.png"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/textures/cmm_mod_menu.png")
+# 从 RCDATA 声明收集全部图片依赖；压缩任意资源后，宿主与测试都必须重新嵌入。
+# Collect every image dependency from RCDATA declarations so optimizing any resource rebuilds both host and tests.
+set(CMM_RESOURCE_SCRIPT "${CMAKE_SOURCE_DIR}/src/resources/cmm_resources.rc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMM_RESOURCE_SCRIPT}")
+file(STRINGS "${CMM_RESOURCE_SCRIPT}" CMM_RESOURCE_LINES REGEX "^[A-Za-z0-9_]+[ \t]+RCDATA")
+set(CMM_TEXTURE_RESOURCES)
+foreach(CMM_RESOURCE_LINE IN LISTS CMM_RESOURCE_LINES)
+    if(CMM_RESOURCE_LINE MATCHES "RCDATA[ \t]+\"([^\"]+)\"")
+        list(APPEND CMM_TEXTURE_RESOURCES "${CMAKE_SOURCE_DIR}/src/resources/${CMAKE_MATCH_1}")
+    endif()
+endforeach()
+set_property(SOURCE "${CMM_RESOURCE_SCRIPT}" APPEND PROPERTY OBJECT_DEPENDS ${CMM_TEXTURE_RESOURCES})
 add_subdirectory(tests/sample_mod)
 add_subdirectory(tests/unit_tests)

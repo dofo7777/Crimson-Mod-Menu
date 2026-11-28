@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace cmm {
@@ -586,8 +587,9 @@ void OverlayAssets::DrawKeyProgress(ID2D1RenderTarget* dc, const D2D1_RECT_F& ic
 
 void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const D2D1_RECT_F& bounds, float opacity, float maskOffsetX) {
     if (!dc || opacity <= 0 || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
-    const UINT width = std::clamp(UINT(std::ceil(bounds.right-bounds.left)), 1u, dc->GetMaximumBitmapSize());
-    const UINT height = std::clamp(UINT(std::ceil(bounds.bottom-bounds.top)), 1u, dc->GetMaximumBitmapSize());
+    const UINT width = std::clamp(UINT(std::ceil(bounds.right-bounds.left)), 1u, dc->GetMaximumBitmapSize()-2);
+    const UINT height = std::clamp(UINT(std::ceil(bounds.bottom-bounds.top)), 1u, dc->GetMaximumBitmapSize()-2);
+    const UINT uploadWidth = width+2, uploadHeight = height+2;
     GlowCache* cache = nullptr;
     for (auto& c : m_nativeGlowCache) if (c.width == width && c.height == height && c.kind == kind && c.maskOffsetX == maskOffsetX) { cache = &c; break; }
     if (!cache) {
@@ -595,9 +597,9 @@ void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const
         // Animation replaces only cold entries; LRU retains static materials used this frame instead of thrashing an eight-slot ring.
         cache = &*std::min_element(m_nativeGlowCache.begin(),m_nativeGlowCache.end(),
             [](const auto& a,const auto& b) { return a.used<b.used; });
-        if (!cache->bitmap || width>cache->capacityWidth || height>cache->capacityHeight) {
-            const UINT capacityWidth=std::max(cache->capacityWidth,(width+63u)&~63u);
-            const UINT capacityHeight=std::max(cache->capacityHeight,(height+31u)&~31u);
+        if (!cache->bitmap || uploadWidth>cache->capacityWidth || uploadHeight>cache->capacityHeight) {
+            const UINT capacityWidth=std::min(dc->GetMaximumBitmapSize(),std::max(cache->capacityWidth,(uploadWidth+63u)&~63u));
+            const UINT capacityHeight=std::min(dc->GetMaximumBitmapSize(),std::max(cache->capacityHeight,(uploadHeight+31u)&~31u));
             SafeRelease(&cache->bitmap);
             const auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
             if (FAILED(dc->CreateBitmap(D2D1::SizeU(capacityWidth,capacityHeight),nullptr,0,props,&cache->bitmap))) { cache->width=0; return; }
@@ -621,7 +623,7 @@ void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const
             }
             return out;
         };
-        m_nativeGlowScratch.resize(std::size_t(width)*height*4);
+        m_nativeGlowScratch.resize(std::size_t(uploadWidth)*uploadHeight*4);
         // [GameCSS] templatecommon.css:2856,2962-2967：弹窗背景 100px、顶点线 250px，其余装饰线 200px 渐隐。
         // [GameCSS] templatecommon.css:2856,2962-2967: modal edges fade over 100px, top dots over 250px and other rules over 200px.
         const float fadeWidth = kind==NativeGlow::ModalBackground ? 100.0f : kind==NativeGlow::ModalDotsTop ? 250.0f :
@@ -688,15 +690,28 @@ void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const
                 if (gold) { color[0] *= 113.0f/255; color[1] *= 216.0f/255; }
                 mask = gradient ? ui::shader::SampleMaskGradient(*gradient,px/width,py/height) : 0;
             }
-            for (int c=0; c<4; ++c) m_nativeGlowScratch[(std::size_t(y)*width+x)*4+c] =
+            for (int c=0; c<4; ++c) m_nativeGlowScratch[(std::size_t(y+1)*uploadWidth+x+1)*4+c] =
                 std::uint8_t(std::lround(std::clamp(color[c]*mask,0.0f,1.0f)*255));
         }
-        const D2D1_RECT_U upload{0,0,width,height};
-        if (FAILED(cache->bitmap->CopyFromMemory(&upload,m_nativeGlowScratch.data(),width*4))) return;
+        // [GameCSS] keyguide.css:319、tabbar.css:66-80：围绕合成材质复制一圈边缘像素，保持线性采样的 clamp 语义。
+        // [GameCSS] keyguide.css:319, tabbar.css:66-80: extrude the composed surface edges by one pixel to preserve linear clamp sampling.
+        // DrawBitmap 的源矩形不会隔离大缓存中的旧像素；小数缩放时边缘不能采入旧辉光或装饰线。
+        // DrawBitmap's source rectangle does not isolate stale pixels in oversized caches; fractional scaling must not sample old glows or rules.
+        auto* pixels=m_nativeGlowScratch.data();
+        const auto stride=uploadWidth*4;
+        for (UINT y=1;y<=height;++y) {
+            auto* row=pixels+std::size_t(y)*stride;
+            std::memcpy(row,row+4,4);
+            std::memcpy(row+(width+1)*4,row+width*4,4);
+        }
+        std::memcpy(pixels,pixels+stride,stride);
+        std::memcpy(pixels+std::size_t(height+1)*stride,pixels+std::size_t(height)*stride,stride);
+        const D2D1_RECT_U upload{0,0,uploadWidth,uploadHeight};
+        if (FAILED(cache->bitmap->CopyFromMemory(&upload,pixels,stride))) return;
         cache->kind=kind; cache->width=width; cache->height=height; cache->maskOffsetX=maskOffsetX;
     }
     cache->used=++m_nextGlowCache;
-    const D2D1_RECT_F source{0,0,float(width),float(height)};
+    const D2D1_RECT_F source{1,1,float(width+1),float(height+1)};
     dc->DrawBitmap(cache->bitmap,bounds,std::clamp(opacity,0.0f,1.0f),D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,&source);
 }
 

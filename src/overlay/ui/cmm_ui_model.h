@@ -484,8 +484,10 @@ struct SearchBarState {
     float                          scrollOffset = 0.0f;
     D2D1_RECT_F                    panelBounds{0, 0, 0, 0};
     D2D1_RECT_F                    barBounds{0, 0, 0, 0};
-    D2D1_RECT_F                    clearBtnBounds{0, 0, 0, 0};
     D2D1_RECT_F                    listBounds{0, 0, 0, 0};
+    // [GameCSS] cdcommon.css:86-92 .builtin_editbox：搜索扩展沿用现有内边距；按用户要求去掉清空图标预留，绘制与选区共用文本区域。
+    // [GameCSS] cdcommon.css:86-92 .builtin_editbox: the search extension retains its padding; remove clear-icon space as requested and share text bounds with selection.
+    D2D1_RECT_F TextBounds() const { return {barBounds.left+14,barBounds.top+2,barBounds.right-12,barBounds.bottom-2}; }
 };
 
 // UI 状态模型：维护两级导航、行/页签快照、焦点、滚动、展开状态、文本光标/选区与状态提示

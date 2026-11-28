@@ -273,6 +273,10 @@ public:
     // 缓存排版供绘制、度量和命中共用；返回的引用由调用方 Release。
     // Share cached layouts across drawing, measurement and hit testing; callers Release the returned reference.
     IDWriteTextLayout* AcquireTextLayout(const std::wstring& text, IDWriteTextFormat* format, float width, float height) const;
+#ifdef CMM_UNIT_TESTS
+    struct CacheCounters { uint64_t maskHits=0, maskMisses=0, layoutHits=0, layoutMisses=0, scratchPixels=0, glyphPixels=0; double rasterMs=0, filterMs=0, uploadMs=0; };
+    mutable CacheCounters cacheCounters;
+#endif
     float MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt, float maxWidth = 1000.0f) const;
 
     // 绘制水平渐隐线（中心色向两端透明）

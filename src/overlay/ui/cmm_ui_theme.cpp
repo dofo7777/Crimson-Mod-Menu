@@ -11,6 +11,9 @@
 #include <new>
 #include <wincodec.h>
 #include <wrl/client.h>
+#ifdef CMM_UNIT_TESTS
+#include <chrono>
+#endif
 
 namespace cmm::ui {
 namespace {
@@ -119,11 +122,18 @@ bool UiTheme::DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text
             entry.fillColorAlpha == fillColorAlpha && entry.color.r == maskColor.r && entry.color.g == maskColor.g &&
             entry.color.b == maskColor.b && entry.color.a == maskColor.a) {
             entry.used = cache.clock;
+#ifdef CMM_UNIT_TESTS
+            ++cacheCounters.maskHits;
+#endif
             drawEntry(entry);
             return true;
         }
     }
 
+#ifdef CMM_UNIT_TESTS
+    ++cacheCounters.maskMisses;
+    const auto missStart=std::chrono::steady_clock::now();
+#endif
     using Microsoft::WRL::ComPtr;
     ComPtr<IDWriteTextLayout> layout = existingLayout;
     if (!layout && FAILED(m_dwriteFactory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt,
@@ -145,11 +155,14 @@ bool UiTheme::DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text
     const float pixelWidth = pixelRight - pixelLeft, pixelHeight = pixelBottom - pixelTop;
     // 限制每项分配和总缓存占用；异常输入走原有阴影路径而不申请无限大小的表面。
     // Bound each allocation and the total cache; invalid input falls back to the existing shadow path without unbounded surfaces.
-    constexpr size_t kCacheBytes = 16u * 1024u * 1024u;
-    constexpr size_t kCacheEntries = 256;
+    // 非整数缩放保留精确子像素相位；有界工作集容纳可见行的相位变体，避免滚动时互相驱逐。
+    // Retain exact subpixel phases at fractional scales; a bounded working set holds visible-row variants without scroll-time eviction thrashing.
+    constexpr size_t kCacheBytes = 64u * 1024u * 1024u;
+    constexpr size_t kCacheEntries = 2048;
+    constexpr size_t kEntryBytes = 16u * 1024u * 1024u;
     if (!std::isfinite(pixelWidth) || !std::isfinite(pixelHeight) ||
         pixelWidth <= 0.0f || pixelHeight <= 0.0f || pixelWidth > 8192.0f || pixelHeight > 8192.0f ||
-        pixelWidth * pixelHeight > static_cast<float>(kCacheBytes / 4)) return false;
+        pixelWidth * pixelHeight > static_cast<float>(kEntryBytes / 4)) return false;
     const UINT pw = static_cast<UINT>(pixelWidth), ph = static_cast<UINT>(pixelHeight);
     if (!cache.wic && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                              IID_PPV_ARGS(cache.wic.GetAddressOf())))) return false;
@@ -158,7 +171,7 @@ bool UiTheme::DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text
         // Grow scratch dimensions independently to avoid rebuilding for alternating wide and tall text while keeping a bounded total area.
         UINT scratchWidth = std::max(cache.scratchWidth, pw);
         UINT scratchHeight = std::max(cache.scratchHeight, ph);
-        if (static_cast<size_t>(scratchWidth) * scratchHeight > kCacheBytes / 4) {
+        if (static_cast<size_t>(scratchWidth) * scratchHeight > kEntryBytes / 4) {
             scratchWidth = pw;
             scratchHeight = ph;
         }
@@ -177,6 +190,10 @@ bool UiTheme::DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text
             FAILED(cache.scratchTarget->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), cache.coverageBrush.GetAddressOf())))
             return false;
     }
+#ifdef CMM_UNIT_TESTS
+    cacheCounters.scratchPixels+=uint64_t(cache.scratchWidth)*cache.scratchHeight;
+    cacheCounters.glyphPixels+=uint64_t(pw)*ph;
+#endif
     cache.scratchTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     cache.scratchTarget->SetTextRenderingParams(m_textRenderingParams);
     cache.scratchTarget->BeginDraw();
@@ -205,6 +222,10 @@ bool UiTheme::DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text
                 coverage[static_cast<size_t>(y) * pw + x] = data[static_cast<size_t>(y) * stride + x * 4 + 3];
     }
     auto& filtered = cache.filtered;
+#ifdef CMM_UNIT_TESTS
+    const auto rasterEnd=std::chrono::steady_clock::now();
+    cacheCounters.rasterMs+=std::chrono::duration<double,std::milli>(rasterEnd-missStart).count();
+#endif
     if (stroke ? !DilateGameTextStrokeCoverage(coverage, pw, ph, filtered)
                : !FilterGameTextShadowCoverage(coverage, pw, ph, scaleX, scaleY, filtered, &cache.filterScratch)) return false;
     auto& pixels = cache.pixels;
@@ -227,6 +248,10 @@ bool UiTheme::DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text
         std::copy(color.begin(), color.end(), pixels.begin() + i * 4);
     }
     TextShadowCache::Entry entry;
+#ifdef CMM_UNIT_TESTS
+    const auto filterEnd=std::chrono::steady_clock::now();
+    cacheCounters.filterMs+=std::chrono::duration<double,std::milli>(filterEnd-rasterEnd).count();
+#endif
     const auto props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                                                               D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
     if (FAILED(dc->CreateBitmap(D2D1::SizeU(pw, ph), pixels.data(), pw * 4, props, entry.bitmap.GetAddressOf())))
@@ -250,6 +275,9 @@ bool UiTheme::DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text
     }
     cache.bytes += entry.bytes;
     cache.entries.push_back(std::move(entry));
+#ifdef CMM_UNIT_TESTS
+    cacheCounters.uploadMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-filterEnd).count();
+#endif
     drawEntry(cache.entries.back());
     return true;
 }
@@ -687,10 +715,16 @@ IDWriteTextLayout* UiTheme::AcquireTextLayout(const std::wstring& text, IDWriteT
         if (entry.format.Get() == format && entry.width == width && entry.height == height &&
             entry.align == align && entry.paragraph == paragraph && entry.wrap == wrap && entry.text == text) {
             entry.used = ++m_layoutClock;
+#ifdef CMM_UNIT_TESTS
+            ++cacheCounters.layoutHits;
+#endif
             entry.layout->AddRef();
             return entry.layout.Get();
         }
     }
+#ifdef CMM_UNIT_TESTS
+    ++cacheCounters.layoutMisses;
+#endif
     LayoutEntry entry{};
     entry.text = text; entry.format = format; entry.width = width; entry.height = height;
     entry.align = align; entry.paragraph = paragraph; entry.wrap = wrap; entry.used = ++m_layoutClock;

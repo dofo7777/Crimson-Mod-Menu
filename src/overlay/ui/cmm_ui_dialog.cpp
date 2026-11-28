@@ -72,7 +72,7 @@ void UiController::RenderDialog(ID2D1RenderTarget* dc, float width, float height
     mouse.x = vp.ScreenToVirtualX(mouse.x); mouse.y = vp.ScreenToVirtualY(mouse.y);
     const auto config = HostConfigStore::Instance().GetSnapshot();
     const auto device = config.force_gamepad_ui ? InputDevice::Gamepad : input.GetActiveDevice();
-    Widgets::LayoutMessageModal(m_theme, vp, device, modal, modal.panelBounds, modal.message_utf8,
+    if (!m_dialogExitStarted) Widgets::LayoutMessageModal(m_theme, vp, device, modal, modal.panelBounds, modal.message_utf8,
         {modal.yes_text_utf8, modal.no_text_utf8}, false);
     // [GameHTML] modalmessage.thtml:126 progress-time：按调用方指定的毫秒数驱动原生进度组件。
     // [GameHTML] modalmessage.thtml:126 progress-time: drive the native progress component with caller-supplied milliseconds.
@@ -90,7 +90,7 @@ void UiController::RenderDialog(ID2D1RenderTarget* dc, float width, float height
     if (mouse.valid && (mouse.moved || mouse.leftClicked)) for (int i = 0; i < 2; ++i)
         if (PointInRect(mouse.x, mouse.y, modal.buttonBounds[i])) modal.selectedButton = i;
     int choice = -1;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; !m_dialogExitStarted && i < 2; ++i) {
         auto state = Widgets::ReadKeyguideInput(m_dialogModel, modal.keyguides[i], actions, mouse, i == modal.selectedButton);
         if (newDialog || m_dialogExitStarted) state={};
         if (Widgets::UpdateKeyguideHold(modal.keyguides[i], modal.holds[i], state,
@@ -99,7 +99,9 @@ void UiController::RenderDialog(ID2D1RenderTarget* dc, float width, float height
     RenderContext ctx{};
     ctx.dc = dc; ctx.dwrite = m_dwriteFactory; ctx.theme = &m_theme; ctx.model = &m_dialogModel;
     ctx.viewport = vp; ctx.device = device; ctx.langCode = language; ctx.frameTick = now;
-    ctx.mouseX = mouse.x; ctx.mouseY = mouse.y; ctx.mouseValid = mouse.valid; ctx.forceShowCursor = config.force_gamepad_ui;
+    if (!m_dialogExitStarted) m_dialogMouse=mouse;
+    ctx.mouseX = m_dialogMouse.x; ctx.mouseY = m_dialogMouse.y; ctx.mouseValid = m_dialogMouse.valid; ctx.forceShowCursor = config.force_gamepad_ui;
+    ctx.frozen=m_dialogExitStarted!=0;
     D2D1_MATRIX_3X2_F previousTransform;
     dc->GetTransform(&previousTransform);
     dc->SetTransform(D2D1::Matrix3x2F::Scale(vp.scale, vp.scale) * D2D1::Matrix3x2F::Translation(vp.originX, vp.originY));

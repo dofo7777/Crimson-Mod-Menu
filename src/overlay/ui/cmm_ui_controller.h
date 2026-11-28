@@ -62,6 +62,7 @@ public:
 
 #ifdef CMM_UNIT_TESTS
     friend struct NativeInputTestAccess;
+    friend struct DialogExitTestAccess;
     friend struct BindingStepTestAccess;
     friend struct NativeClickEffectTestAccess;
     friend struct ControlRefinementTestAccess;
@@ -195,6 +196,8 @@ private:
         std::unique_ptr<UiModel> model;
         ULONGLONG started = 0;
         float initialAlpha = 1;
+        MouseState mouse;
+        float buttonAlpha = 1;
     };
     ModalExit m_modalExits[6];
 
@@ -209,6 +212,7 @@ private:
     ULONGLONG m_dialogStarted = 0;
     ULONGLONG m_dialogExitStarted = 0;
     float m_dialogExitAlpha = 1;
+    MouseState m_dialogMouse;
     // 视图状态模型
     // View state model
     UiModel         m_model;

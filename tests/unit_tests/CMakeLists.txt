@@ -18,6 +18,7 @@ add_executable(cmm_unit_tests
     test_binding_step.cpp
     test_native_keyguide.cpp
     test_row_material.cpp
+    test_texture_integrity.cpp
     test_mouse_click_effect.cpp
     test_render_performance.cpp
     test_control_refinements.cpp
@@ -93,8 +94,7 @@ target_link_libraries(cmm_unit_tests PRIVATE
 add_dependencies(cmm_unit_tests sample_mod cmm_api_query_host)
 set_target_properties(cmm_unit_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 
-# 测试与宿主必须加载同一版原创图集，防止图像更新却沿用旧资源对象。
-# Tests and host must load the same original atlas revision rather than a stale resource object after image edits.
+# 测试与宿主追踪同一组完整图片依赖，防止资源优化后仍测试旧的内嵌图片。
+# Tests and host track the same complete image dependencies to avoid testing stale embedded assets after optimization.
 set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/resources/cmm_resources.rc" APPEND PROPERTY OBJECT_DEPENDS
-    "${CMAKE_SOURCE_DIR}/src/resources/textures/cmm_function_icons.png"
-    "${CMAKE_SOURCE_DIR}/src/resources/textures/cmm_mod_menu.png")
+    ${CMM_TEXTURE_RESOURCES})

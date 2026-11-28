@@ -18,6 +18,18 @@ struct NativeInputTestAccess {
     static void Key(UiController& c, VirtualKeyKind kind) { VirtualKeyCell key{}; key.kind=kind; c.ActivateVirtualKey(key,1024); }
     static UiModel& Model(UiController& c) { return c.m_model; }
     static void Process(UiController& c, std::vector<OverlayAction>& a, MouseState& m, ULONGLONG t) { c.ProcessHoldInputs(a,m,t); }
+    static void Search(UiController& c) { c.OpenSearchModal(); }
+    static void Layout(UiController& c, InputDevice dev) { c.ComputeLayout(ComputeViewportMetrics(1920,1080),dev,"eng"); }
+    static void Theme(UiController& c, ID2D1RenderTarget* dc, IDWriteFactory* dw) { c.m_theme.EnsureResources(dc,dw,GetModuleHandleW(nullptr),"eng"); }
+    static void SearchInput(UiController& c, std::vector<OverlayAction> a={}, MouseState m={}) { c.ProcessTextEditInput(ComputeViewportMetrics(1920,1080),a,m); }
+    static const UiModel* Exit(UiController& c, unsigned id) { return c.m_modalExits[id].model.get(); }
+    static void Close(UiController& c, unsigned id) {
+        if (id==1) c.ExecuteSavePromptChoice(2);
+        if (id==2) c.ExecuteConfirmModalChoice(1);
+        if (id==3 || id==4) c.CancelTextEdit();
+        if (id==5) c.CloseFileBrowser();
+    }
+    static void Expire(UiController& c) { for (auto& exit : c.m_modalExits) exit.started=GetTickCount64()-151; }
 };
 }
 
@@ -45,6 +57,9 @@ int TestNativeKeyguideAndTabs() {
     NATIVE_CHECK(std::abs(shader::NativeTextureOpacity(.1f,.5f)-.1745951f) < .00001f);
     NATIVE_CHECK(std::abs(shader::NativeTextureOpacity(.2f,.2f)-.0969058f) < .00001f);
     NATIVE_CHECK(shader::NativeTextureOpacity(0,.8f)==0);
+    NATIVE_CHECK(ModalOpacity(100,100,false)==0 && ModalOpacity(300,100,false)==1);
+    NATIVE_CHECK(ModalOpacity(100,100,true)==1 && ModalOpacity(175,100,true)==.5f && ModalOpacity(250,100,true)==0);
+    NATIVE_CHECK(std::abs(ModalOpacity(175,100,true,.4f)-.2f)<.00001f);
 
     auto& input = OverlayInput::Instance();
     input.Reset();
@@ -144,6 +159,33 @@ int TestNativeKeyguideAndTabs() {
     auto& assets=OverlayAssets::Instance();
     NATIVE_CHECK(assets.LoadResources(target.Get(),GetModuleHandleW(nullptr)));
     using Surface=OverlayAssets::NativeGlow;
+    // [GameCSS] keyguide.css:319、tabbar.css:75：小数缩放不得采到复用缓存外的旧纹理，辉光与细线都须保持一致。
+    // [GameCSS] keyguide.css:319, tabbar.css:75: fractional scaling must not sample stale pixels outside reused glow/line surfaces.
+    for (const auto surface : {Surface::Keyguide, Surface::TabFocusLine}) {
+        std::vector<BYTE> before(320*200*4), after(before.size());
+        const auto draw = [&](std::vector<BYTE>& pixels) {
+            target->BeginDraw(); target->Clear(D2D1::ColorF(0,0,0,0));
+            target->SetTransform(D2D1::Matrix3x2F::Scale(1.25f,1.25f));
+            assets.DrawNativeGlow(target.Get(),surface,{20.3f,20.3f,180.8f,surface==Surface::Keyguide ? 60.3f : 21.3f},1);
+            target->SetTransform(D2D1::Matrix3x2F::Identity());
+            return SUCCEEDED(target->EndDraw()) && SUCCEEDED(bitmap->CopyPixels(nullptr,320*4,UINT(pixels.size()),pixels.data()));
+        };
+        NATIVE_CHECK(draw(before));
+        target->BeginDraw();
+        for (int i=0;i<32;++i) assets.DrawNativeGlow(target.Get(),Surface::TabFocusLine,{0,0,260.0f+i,80},1);
+        NATIVE_CHECK(SUCCEEDED(target->EndDraw()));
+        NATIVE_CHECK(draw(after));
+        if (std::getenv("CMM_DUMP_FRAMES")) {
+            for (int i=0;i<2;++i) {
+                const auto filename=std::filesystem::path("build")/(std::string(surface==Surface::Keyguide ? "keyguide" : "tabline")+(i ? "-reused.bgra" : "-fresh.bgra"));
+                if (auto* file=std::fopen(filename.string().c_str(),"wb")) {
+                    const auto& pixels=i ? after : before;
+                    std::fwrite(pixels.data(),1,pixels.size(),file);std::fclose(file);
+                }
+            }
+        }
+        NATIVE_CHECK(before==after);
+    }
     const Surface kinds[]{Surface::TabFocus,Surface::TabLight,Surface::TabLine,Surface::TabHoverLine,Surface::TabFocusLine,
         Surface::ModalBackground,Surface::ModalLine,Surface::ModalLine,Surface::ModalDotsTop,Surface::ModalDotsBottom};
     const D2D1_RECT_F rects[]{{0,0,160,40},{0,0,240,160},{0,0,160,1},{0,0,160,1},{0,0,160,1},
@@ -303,6 +345,64 @@ int TestNativeKeyguideAndTabs() {
         NATIVE_CHECK(model.Editor().caret==3);
         input.SetTextEditing(false);input.DetachFromWindow();DestroyWindow(candidateWindow);input.Reset();
         model.isEditingText=false;model.imeCandidates={};
+        {
+            // 清空及退出走真实键盘、手柄和鼠标路由；退出快照必须保留关闭前文本。
+            // Clear and close use real keyboard, gamepad and mouse routes; exit snapshots must retain the previous text.
+            UiController searchController;
+            searchController.Initialize(target.Get(),dwrite.Get(),GetModuleHandleW(nullptr));
+            NativeInputTestAccess::Theme(searchController,target.Get(),dwrite.Get());
+            auto& searchModel=searchController.TestModel();
+            NativeInputTestAccess::Search(searchController);
+            NativeInputTestAccess::Layout(searchController,InputDevice::KeyboardMouse);
+            NATIVE_CHECK(searchModel.search.actions.keyguides.size()==2 && searchModel.keyguides.empty());
+            const auto setQuery=[&] {
+                searchModel.Editor().text=searchModel.search.query="query";
+                searchModel.Editor().caret=searchModel.Editor().anchor=5;
+            };
+            setQuery();
+            input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_DELETE,0);
+            NativeInputTestAccess::SearchInput(searchController);
+            input.HandleWin32Message(nullptr,WM_KEYUP,VK_DELETE,0);
+            NATIVE_CHECK(searchModel.search.active && searchModel.search.query.empty() && searchModel.Editor().text.empty());
+            setQuery();
+            NativeInputTestAccess::SearchInput(searchController,{OverlayAction::ResetDefault});
+            NATIVE_CHECK(searchModel.Editor().text.empty());
+            setQuery();
+            const auto click=[&](int index) {
+                const auto bounds=searchModel.search.actions.keyguides[index].bounds;
+                MouseState m{};m.valid=m.leftClicked=true;
+                m.x=(bounds.left+bounds.right)*.5f;m.y=(bounds.top+bounds.bottom)*.5f;
+                NativeInputTestAccess::SearchInput(searchController,{},m);
+            };
+            click(0);
+            NATIVE_CHECK(searchModel.Editor().text.empty());
+            setQuery();click(1);
+            const auto* exit=NativeInputTestAccess::Exit(searchController,3);
+            NATIVE_CHECK(!searchModel.search.active && exit && exit->search.active && exit->Editor().text=="query");
+            NativeInputTestAccess::Search(searchController);
+            NATIVE_CHECK(!NativeInputTestAccess::Exit(searchController,3));
+            searchController.NotifyOpened();
+            NATIVE_CHECK(!NativeInputTestAccess::Exit(searchController,3) && !searchModel.search.active);
+            searchModel.savePrompt.active=true;
+            NativeInputTestAccess::Close(searchController,1);
+            searchModel.confirmModal.active=true;searchModel.confirmModal.message_utf8="Keep this message";
+            NativeInputTestAccess::Close(searchController,2);
+            searchModel.isEditingText=searchModel.multilineModal.active=true;
+            searchModel.Editor().text="unsaved\ntext";
+            NativeInputTestAccess::Close(searchController,4);
+            searchModel.fileBrowser.active=true;searchModel.fileBrowser.currentDir="C:\\";
+            NativeInputTestAccess::Close(searchController,5);
+            NATIVE_CHECK(NativeInputTestAccess::Exit(searchController,1)->savePrompt.active);
+            NATIVE_CHECK(NativeInputTestAccess::Exit(searchController,2)->confirmModal.message_utf8=="Keep this message");
+            NATIVE_CHECK(NativeInputTestAccess::Exit(searchController,4)->Editor().text=="unsaved\ntext");
+            NATIVE_CHECK(NativeInputTestAccess::Exit(searchController,5)->fileBrowser.currentDir=="C:\\");
+            NativeInputTestAccess::Expire(searchController);
+            target->BeginDraw();
+            NATIVE_CHECK(searchController.RenderFrame(target.Get(),1920,1080,"eng"));
+            NATIVE_CHECK(SUCCEEDED(target->EndDraw()));
+            for (unsigned id=1;id<=5;++id) NATIVE_CHECK(!NativeInputTestAccess::Exit(searchController,id));
+            input.Reset();input.SetTextEditing(false);
+        }
         theme.Release();
     }
     if (std::getenv("CMM_DUMP_FRAMES")) {

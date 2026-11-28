@@ -12,6 +12,12 @@
 
 #define DIALOG_CHECK(x) do { if (!(x)) { std::printf("[FAIL] Dialogs:%d: %s\n", __LINE__, #x); return 1; } } while (false)
 
+namespace cmm::ui {
+struct DialogExitTestAccess {
+    static void Finish(UiController& c) { c.m_dialogExitStarted=GetTickCount64()-151; }
+};
+}
+
 int TestModDialogs() {
     using namespace cmm;
     using Microsoft::WRL::ComPtr;
@@ -128,8 +134,15 @@ int TestModDialogs() {
     modal.holds[1].started = GetTickCount64() - 301;
     DIALOG_CHECK(render() && !registry.GetActiveDialog());
     overlay.PrepareDialogs();
-    DIALOG_CHECK(!input.IsMenuOpen() && !client.IsMenuOpen());
+    DIALOG_CHECK(input.IsMenuOpen() && !client.IsMenuOpen() && controller.HasDialogVisual());
     DIALOG_CHECK(results.values.back() == CRIMSON_DIALOG_NO && results.values.size() == 3);
+    // 原生退场期间仍隔离输入并保留文字、按钮计时设置；结束后才归还游戏输入。
+    // Native exit keeps input isolated and preserves text and hold durations until game input is restored after fading.
+    DIALOG_CHECK(render() && modal.keyguides[0].holdMs==900 && modal.keyguides[1].holdMs==300);
+    ui::DialogExitTestAccess::Finish(controller);
+    DIALOG_CHECK(render() && !controller.HasDialogVisual());
+    overlay.PrepareDialogs();
+    DIALOG_CHECK(!input.IsMenuOpen());
     input.HandleWin32Message(nullptr, WM_KEYUP, VK_ESCAPE, 0);
 
     // 第三层页面继续绘制，但弹窗期间不接收输入；完成后原页面恢复。
@@ -154,6 +167,8 @@ int TestModDialogs() {
     overlay.PrepareDialogs();
     DIALOG_CHECK(client.IsMenuOpen() && input.IsMenuOpen() && registry.GetActiveCustomPage().active);
     DIALOG_CHECK(results.values.size() == 4 && results.values.back() == CRIMSON_DIALOG_YES);
+    ui::DialogExitTestAccess::Finish(controller);
+    DIALOG_CHECK(render() && !controller.HasDialogVisual());
     DIALOG_CHECK(mod.ClosePage());
     overlay.Close(); overlay.FinishClose();
     registry.Clear(); overlay.PrepareDialogs(); input.Reset();

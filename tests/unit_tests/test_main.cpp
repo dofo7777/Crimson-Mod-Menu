@@ -494,8 +494,8 @@ int TestOverlaySpriteCatalog() {
     CMM_EXPECT(checkInfo.rect.left == 429.0f);
     CMM_EXPECT(checkInfo.rect.top == 79.0f);
 
-    // 校验主菜单暗角图集尺寸为 256x256，与 DDS 资源实际尺寸严格一致
-    // Verify main menu dimmed atlas rect is 256x256, strictly matching DDS resource dimensions
+    // 校验主菜单暗角图集尺寸为 256x256，与原始游戏图集尺寸严格一致。
+    // Verify the dimmed main-menu atlas remains 256x256, matching the original game atlas dimensions.
     const auto dimmedInfo = cmm::GetSpriteInfo(cmm::SpriteId::Dimmed_MainMenu);
     CMM_EXPECT(dimmedInfo.atlas == cmm::AtlasId::MainMenuDimmed);
     CMM_EXPECT(dimmedInfo.rect.left == 0.0f);
@@ -2496,8 +2496,10 @@ int TestExternalTextEditorRendering();
 
 int TestNativeKeyguideAndTabs();
 int TestNativeRowMaterial();
+int TestEmbeddedTextureIntegrity();
 int TestNativeMouseClickEffect();
 int TestScrollingTextRendering();
+int BenchmarkMenuScrolling();
 int TestControlRefinements();
 int TestCloseEscapeIsolation();
 int TestBindingFiltersAndNumericSteps();
@@ -2507,12 +2509,13 @@ int TestApiOperations();
 int TestModDialogs();
 
 int main() {
+    if (std::getenv("CMM_BENCH_MENU")) return BenchmarkMenuScrolling();
+    if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
     if (TestApiVersionNegotiation() != 0) return 1;
     if (TestApiClientNegotiation() != 0) return 1;
     if (TestApiOperations() != 0) return 1;
     if (TestModDialogs() != 0) return 1;
     if (std::getenv("CMM_TEST_FILE_BROWSER_ONLY")) return TestNewControlsAndFileBrowser();
-    if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
     if (std::getenv("CMM_TEST_CONTROLS_ONLY")) {
         if (TestControlRefinements() != 0) return 1;
         if (TestScrollingTextRendering() != 0) return 1;
@@ -2522,6 +2525,7 @@ int main() {
     if (TestVirtualInputQueue() != 0) return 1;
     if (TestNativeKeyguideAndTabs() != 0) return 1;
     if (TestNativeRowMaterial() != 0) return 1;
+    if (TestEmbeddedTextureIntegrity() != 0) return 1;
     if (TestNativeMouseClickEffect() != 0) return 1;
     if (TestScrollingTextRendering() != 0) return 1;
     if (TestControlRefinements() != 0) return 1;

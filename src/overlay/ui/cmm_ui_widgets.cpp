@@ -1907,17 +1907,9 @@ void RenderSearchBar(const RenderContext& ctx) {
     const D2D1_RECT_F& ib = sb.barBounds;
     DrawNativeInputWell(ctx, ib, sb.editing);
 
-    const float clearW = !ctx.model->Editor().text.empty() ? 38.0f : 12.0f;
-    const D2D1_RECT_F tr = D2D1::RectF(ib.left + 14.0f, ib.top + 2.0f, ib.right - clearW, ib.bottom - 2.0f);
+    const D2D1_RECT_F tr = sb.TextBounds();
     const std::wstring ph = Utf8ToWide(I18nManager::Instance().GetText("cmm_search_placeholder", "Search..."));
     DrawUnifiedTextField(ctx, tr, ctx.model->Editor().text, ctx.model->Editor().caret, ctx.model->Editor().anchor, false, nullptr, ph);
-
-    if (!ctx.model->Editor().text.empty()) {
-        const bool clrHov = PointInRect(ctx.mouseX, ctx.mouseY, sb.clearBtnBounds);
-        ctx.theme->DrawTextShadowed(ctx.dc, L"×", ctx.theme->FormatValue(), sb.clearBtnBounds,
-                                    clrHov ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
-                                           : static_cast<ID2D1Brush*>(ctx.theme->TextDim()));
-    }
 
     ctx.theme->DrawHorizontalFadeLine(ctx.dc, pb.left + 20.0f, ib.bottom + 12.0f, panelW - 40.0f, 1.0f,
                                       D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.16f));

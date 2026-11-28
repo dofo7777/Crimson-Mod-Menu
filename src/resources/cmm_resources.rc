@@ -42,15 +42,17 @@ END
 
 ; 游戏原生 UI 图集（编译时直接内嵌至 ASI 文件）
 ; Native game UI textures (embedded into the ASI file at compile time)
+; 无损 PNG 保留原始尺寸和全部 RGBA 像素；DDS 转换以 Windows WIC 解码结果为准。
+; Lossless PNGs preserve original dimensions and every RGBA pixel; DDS conversion uses Windows WIC decoded pixels.
 IDR_TEX_COMMON_BG_00     RCDATA "textures/cd_common_bg_00.png"
 IDR_TEX_KEYGUIDE_00      RCDATA "textures/cd_icon_keyguide_00.png"
 IDR_TEX_KEYGUIDE_01      RCDATA "textures/cd_icon_keyguide_01.png"
 IDR_TEX_ICON_COMMON_00   RCDATA "textures/cd_icon_common_00.png"
-IDR_TEX_ITEMSLOT_00      RCDATA "textures/cd_itemslot_00.dds"
-IDR_TEX_PATTERN_00       RCDATA "textures/cd_common_pattern_00.dds"
-IDR_TEX_MAINMENU_DIMMED  RCDATA "textures/cd_commonimage_mainmenu_dimmed.dds"
+IDR_TEX_ITEMSLOT_00      RCDATA "textures/cd_itemslot_00.png"
+IDR_TEX_PATTERN_00       RCDATA "textures/cd_common_pattern_00.png"
+IDR_TEX_MAINMENU_DIMMED  RCDATA "textures/cd_commonimage_mainmenu_dimmed.png"
 IDR_TEX_CURSOR_DEFAULT   RCDATA "textures/cd_common_mouse_cursor_normal.png"
-IDR_TEX_COMMON_00        RCDATA "textures/cd_common_00.dds"
+IDR_TEX_COMMON_00        RCDATA "textures/cd_common_00.png"
 IDR_TEX_NOISE_DARK       RCDATA "textures/tex_noise_dark.png"
 IDR_TEX_NOISE_GAUGEBACK  RCDATA "textures/tex_noise_gaugeback.png"
 IDR_TEX_DIAG_BAND        RCDATA "textures/tex_diag_band.png"

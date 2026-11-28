@@ -84,7 +84,7 @@ int TestCloseEscapeIsolation() {
     auto delayed=Keyboard(VK_ESCAPE);
     guard.FilterRawPacket(&delayed,delayed.header.dwSize,false,23002,false);
     ESC_EXPECT(delayed.data.keyboard.VKey==0);
-    ESC_EXPECT(!guard.SuppressMessage(WM_KEYDOWN, VK_ESCAPE, 0, 22081, true));
+    ESC_EXPECT(!guard.SuppressMessage(WM_KEYDOWN, VK_ESCAPE, 0, 23003, true));
 
     // 原始缓冲区含非固定长度 HID、Esc、鼠标和其他键；只改 Esc，不改变数量或布局。
     // A raw buffer mixes variable-length HID, Esc, mouse and another key; only Esc changes, with count and layout preserved.
@@ -165,7 +165,7 @@ int TestCloseEscapeIsolation() {
     ESC_EXPECT(!guard.SuppressMessage(WM_KEYDOWN,VK_ESCAPE,0,50102,false));
     std::array<BYTE, 256> openKeys;
     openKeys.fill(0x81);
-    guard.FilterKeyboardState(openKeys.data(), true, 50081, false);
+    guard.FilterKeyboardState(openKeys.data(), true, 50103, false);
     for (const auto key : openKeys) ESC_EXPECT(key == 0);
     guard.Arm(60000, true);
     guard.Reset();
