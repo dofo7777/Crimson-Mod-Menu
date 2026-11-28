@@ -406,22 +406,34 @@ DxgiSetColorSpaceFn g_originalSetColorSpace = nullptr;
 
 // ===== SwapChain 钩子回调（对齐 CrimsonRoute） =====
 // ===== SwapChain hook callbacks (aligned with CrimsonRoute) =====
-// IDXGISwapChain::Present 钩子：非 TEST 时先渲染叠加层再调用原始 Present；thread_local 标志防止重入
-// IDXGISwapChain::Present hook: render the overlay (unless the TEST flag is set), then call the original Present; a thread_local flag guards against re-entry
-HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* swapChain,
-                                      UINT syncInterval, UINT flags) {
-    ScopedRuntimeHookCall hookCall;
-    const DxgiPresentFn original = g_originalPresent;
-    if (g_insideDxgiPresentHook)
-        return original ? original(swapChain, syncInterval, flags) : E_FAIL;
+// Present / Present1 共用流程：非 TEST 时先渲染叠加层再调用原始 Present；thread_local 标志防止重入
+// Shared Present / Present1 flow: render the overlay (unless the TEST flag is set), then call the original Present; a thread_local flag guards against re-entry
+template <typename Fn, typename SwapChain, typename... Extra>
+HRESULT CallPresentWithOverlay(Fn original, SwapChain* swapChain,
+                               UINT syncInterval, UINT flags,
+                               Extra... extra) {
+    if (g_insideDxgiPresentHook) {
+        return original ? original(swapChain, syncInterval, flags, extra...)
+                        : E_FAIL;
+    }
     g_insideDxgiPresentHook = true;
     if ((flags & DXGI_PRESENT_TEST) == 0) {
         RenderPresentOverlay(swapChain, flags);
     }
     const HRESULT result =
-        original ? original(swapChain, syncInterval, flags) : E_FAIL;
+        original ? original(swapChain, syncInterval, flags, extra...)
+                 : E_FAIL;
     g_insideDxgiPresentHook = false;
     return result;
+}
+
+// IDXGISwapChain::Present 钩子
+// IDXGISwapChain::Present hook
+HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* swapChain,
+                                      UINT syncInterval, UINT flags) {
+    ScopedRuntimeHookCall hookCall;
+    const DxgiPresentFn original = g_originalPresent;
+    return CallPresentWithOverlay(original, swapChain, syncInterval, flags);
 }
 
 // IDXGISwapChain1::Present1 钩子：流程同 PresentHook
@@ -431,20 +443,8 @@ HRESULT STDMETHODCALLTYPE Present1Hook(
     const DXGI_PRESENT_PARAMETERS* parameters) {
     ScopedRuntimeHookCall hookCall;
     const DxgiPresent1Fn original = g_originalPresent1;
-    if (g_insideDxgiPresentHook) {
-        return original
-            ? original(swapChain, syncInterval, flags, parameters)
-            : E_FAIL;
-    }
-    g_insideDxgiPresentHook = true;
-    if ((flags & DXGI_PRESENT_TEST) == 0) {
-        RenderPresentOverlay(swapChain, flags);
-    }
-    const HRESULT result =
-        original ? original(swapChain, syncInterval, flags, parameters)
-                 : E_FAIL;
-    g_insideDxgiPresentHook = false;
-    return result;
+    return CallPresentWithOverlay(original, swapChain, syncInterval, flags,
+                                  parameters);
 }
 
 // IDXGISwapChain3::SetColorSpace1 钩子：记录成功请求，颜色状态实际改变时才为已绑定链安排重绑。
@@ -511,6 +511,29 @@ bool TryReleasePresentRendererBeforeResize(IDXGISwapChain* swapChain) {
         return true;
     }
     return g_backend.TryReleaseGpuResourcesWithoutWait();
+}
+
+// ResizeBuffers / ResizeBuffers1 调用前：开始跟踪，已跟踪时尝试无等待释放渲染器资源
+// Before ResizeBuffers / ResizeBuffers1: start tracking and, if tracked, try releasing renderer resources without waiting
+bool BeginResizeBuffersHook(IDXGISwapChain* swapChain) {
+    const bool tracked = BeginPresentResize(swapChain);
+    if (tracked) (void)TryReleasePresentRendererBeforeResize(swapChain);
+    return tracked;
+}
+
+// ResizeBuffers / ResizeBuffers1 调用后：按结果设置重绑/重试/空闲状态，再结束跟踪
+// After ResizeBuffers / ResizeBuffers1: set the rebind / retry / idle state from the result, then end tracking
+void FinishResizeBuffersHook(bool tracked, HRESULT result) {
+    if (tracked) {
+        g_presentRendererResizeState.store(
+            SUCCEEDED(result)
+                ? PresentRendererResizeState::RebindAfterSuccess
+                : (IsRetryableResizeFailure(result)
+                       ? PresentRendererResizeState::ReleaseForRetry
+                       : PresentRendererResizeState::Idle),
+            std::memory_order_release);
+    }
+    FinishPresentResize(tracked);
 }
 
 // ResizeBuffers1 成功后捕获逐缓冲 present 队列：逐个 QI 为 ID3D12CommandQueue、解包 Streamline、校验 DIRECT 类型与设备匹配
@@ -583,22 +606,12 @@ HRESULT STDMETHODCALLTYPE ResizeBuffersHook(IDXGISwapChain* swapChain,
                                             UINT height, DXGI_FORMAT format,
                                             UINT flags) {
     ScopedRuntimeHookCall hookCall;
-    const bool tracked = BeginPresentResize(swapChain);
-    if (tracked) (void)TryReleasePresentRendererBeforeResize(swapChain);
+    const bool tracked = BeginResizeBuffersHook(swapChain);
     const DxgiResizeBuffersFn original = g_originalResizeBuffers;
     const HRESULT result =
         original ? original(swapChain, bufferCount, width, height, format, flags)
                  : E_FAIL;
-    if (tracked) {
-        g_presentRendererResizeState.store(
-            SUCCEEDED(result)
-                ? PresentRendererResizeState::RebindAfterSuccess
-                : (IsRetryableResizeFailure(result)
-                       ? PresentRendererResizeState::ReleaseForRetry
-                       : PresentRendererResizeState::Idle),
-            std::memory_order_release);
-    }
-    FinishPresentResize(tracked);
+    FinishResizeBuffersHook(tracked, result);
     return result;
 }
 
@@ -609,8 +622,7 @@ HRESULT STDMETHODCALLTYPE ResizeBuffers1Hook(
     DXGI_FORMAT format, UINT flags, const UINT* nodeMasks,
     IUnknown* const* presentQueues) {
     ScopedRuntimeHookCall hookCall;
-    const bool tracked = BeginPresentResize(swapChain);
-    if (tracked) (void)TryReleasePresentRendererBeforeResize(swapChain);
+    const bool tracked = BeginResizeBuffersHook(swapChain);
     const DxgiResizeBuffers1Fn original = g_originalResizeBuffers1;
     const HRESULT result = original
         ? original(swapChain, bufferCount, width, height, format, flags,
@@ -619,16 +631,7 @@ HRESULT STDMETHODCALLTYPE ResizeBuffers1Hook(
     if (SUCCEEDED(result) && presentQueues && bufferCount != 0) {
         CaptureResizePresentQueues(swapChain, bufferCount, presentQueues);
     }
-    if (tracked) {
-        g_presentRendererResizeState.store(
-            SUCCEEDED(result)
-                ? PresentRendererResizeState::RebindAfterSuccess
-                : (IsRetryableResizeFailure(result)
-                       ? PresentRendererResizeState::ReleaseForRetry
-                       : PresentRendererResizeState::Idle),
-            std::memory_order_release);
-    }
-    FinishPresentResize(tracked);
+    FinishResizeBuffersHook(tracked, result);
     return result;
 }
 
@@ -999,88 +1002,38 @@ bool InstallReturnedFactoryHooks(IUnknown* createdFactory) {
 
 // ===== DXGI / Streamline Factory 导出钩子 =====
 // ===== DXGI / Streamline factory export hooks =====
-// CreateDXGIFactory 导出钩子：转发原始调用，并在系统 DXGI 路径（Streamline 掩码为 0）上安装 factory 方法钩子
-// CreateDXGIFactory export hook: forward to the original, and install factory method hooks on the system-DXGI path (when the Streamline mask is 0)
-HRESULT WINAPI CreateDxgiFactoryHook(REFIID iid, void** factory) {
-    ScopedRuntimeHookCall hookCall;
-    const HRESULT result = g_originalCreateDxgiFactory
-        ? g_originalCreateDxgiFactory(iid, factory)
-        : E_FAIL;
+// factory 导出钩子共用的后处理：创建成功后安装 factory 方法钩子。
+// 系统 DXGI 路径仅在 Streamline 掩码为 0 时安装；Streamline（sl.interposer.dll）路径转发后直接安装
+// Shared post-call step of the factory export hooks: install the factory method hooks once creation succeeded.
+// The system-DXGI path installs only when the Streamline mask is 0; the Streamline (sl.interposer.dll) path installs unconditionally after forwarding
+void InstallFactoryHooksAfterExport(HRESULT result, void** factory,
+                                    bool systemDxgiPath) {
     if (SUCCEEDED(result) && factory && *factory &&
-        g_streamlineDxgiExportHookStatusMask.load(std::memory_order_acquire) ==
-            0) {
+        (!systemDxgiPath ||
+         g_streamlineDxgiExportHookStatusMask.load(std::memory_order_acquire) ==
+             0)) {
         InstallReturnedFactoryHooks(reinterpret_cast<IUnknown*>(*factory));
     }
+}
+
+// CreateDXGIFactory / CreateDXGIFactory1 导出钩子（dxgi.dll 与 Streamline 各一份，按原函数指针实例化）
+// CreateDXGIFactory / CreateDXGIFactory1 export hook (one each for dxgi.dll and Streamline, instantiated per original pointer)
+template <CreateDxgiFactoryFn& Original, bool kSystemDxgiPath>
+HRESULT WINAPI CreateDxgiFactoryExportHook(REFIID iid, void** factory) {
+    ScopedRuntimeHookCall hookCall;
+    const HRESULT result = Original ? Original(iid, factory) : E_FAIL;
+    InstallFactoryHooksAfterExport(result, factory, kSystemDxgiPath);
     return result;
 }
 
-// CreateDXGIFactory1 导出钩子：同上
-// CreateDXGIFactory1 export hook: same as CreateDxgiFactoryHook
-HRESULT WINAPI CreateDxgiFactory1Hook(REFIID iid, void** factory) {
+// CreateDXGIFactory2 导出钩子：同上，多一个 flags 参数
+// CreateDXGIFactory2 export hook: same as above, with the extra flags argument
+template <CreateDxgiFactory2Fn& Original, bool kSystemDxgiPath>
+HRESULT WINAPI CreateDxgiFactory2ExportHook(UINT flags, REFIID iid,
+                                            void** factory) {
     ScopedRuntimeHookCall hookCall;
-    const HRESULT result = g_originalCreateDxgiFactory1
-        ? g_originalCreateDxgiFactory1(iid, factory)
-        : E_FAIL;
-    if (SUCCEEDED(result) && factory && *factory &&
-        g_streamlineDxgiExportHookStatusMask.load(std::memory_order_acquire) ==
-            0) {
-        InstallReturnedFactoryHooks(reinterpret_cast<IUnknown*>(*factory));
-    }
-    return result;
-}
-
-// CreateDXGIFactory2 导出钩子：同上
-// CreateDXGIFactory2 export hook: same as CreateDxgiFactoryHook
-HRESULT WINAPI CreateDxgiFactory2Hook(UINT flags, REFIID iid, void** factory) {
-    ScopedRuntimeHookCall hookCall;
-    const HRESULT result = g_originalCreateDxgiFactory2
-        ? g_originalCreateDxgiFactory2(flags, iid, factory)
-        : E_FAIL;
-    if (SUCCEEDED(result) && factory && *factory &&
-        g_streamlineDxgiExportHookStatusMask.load(std::memory_order_acquire) ==
-            0) {
-        InstallReturnedFactoryHooks(reinterpret_cast<IUnknown*>(*factory));
-    }
-    return result;
-}
-
-// Streamline（sl.interposer.dll）的 CreateDXGIFactory 导出钩子：转发后直接安装 factory 方法钩子
-// Streamline's (sl.interposer.dll) CreateDXGIFactory export hook: forward, then install factory method hooks unconditionally
-HRESULT WINAPI CreateStreamlineDxgiFactoryHook(REFIID iid, void** factory) {
-    ScopedRuntimeHookCall hookCall;
-    const HRESULT result = g_originalCreateStreamlineDxgiFactory
-        ? g_originalCreateStreamlineDxgiFactory(iid, factory)
-        : E_FAIL;
-    if (SUCCEEDED(result) && factory && *factory) {
-        InstallReturnedFactoryHooks(reinterpret_cast<IUnknown*>(*factory));
-    }
-    return result;
-}
-
-// Streamline 的 CreateDXGIFactory1 导出钩子
-// Streamline's CreateDXGIFactory1 export hook
-HRESULT WINAPI CreateStreamlineDxgiFactory1Hook(REFIID iid, void** factory) {
-    ScopedRuntimeHookCall hookCall;
-    const HRESULT result = g_originalCreateStreamlineDxgiFactory1
-        ? g_originalCreateStreamlineDxgiFactory1(iid, factory)
-        : E_FAIL;
-    if (SUCCEEDED(result) && factory && *factory) {
-        InstallReturnedFactoryHooks(reinterpret_cast<IUnknown*>(*factory));
-    }
-    return result;
-}
-
-// Streamline 的 CreateDXGIFactory2 导出钩子
-// Streamline's CreateDXGIFactory2 export hook
-HRESULT WINAPI CreateStreamlineDxgiFactory2Hook(UINT flags, REFIID iid,
-                                                void** factory) {
-    ScopedRuntimeHookCall hookCall;
-    const HRESULT result = g_originalCreateStreamlineDxgiFactory2
-        ? g_originalCreateStreamlineDxgiFactory2(flags, iid, factory)
-        : E_FAIL;
-    if (SUCCEEDED(result) && factory && *factory) {
-        InstallReturnedFactoryHooks(reinterpret_cast<IUnknown*>(*factory));
-    }
+    const HRESULT result = Original ? Original(flags, iid, factory) : E_FAIL;
+    InstallFactoryHooksAfterExport(result, factory, kSystemDxgiPath);
     return result;
 }
 
@@ -1107,15 +1060,18 @@ bool InstallDxgiFactoryExportHooks() {
 
     const bool create0Installed = install(
         &g_createDxgiFactoryExportHook, create0,
-        FunctionToPointer(&CreateDxgiFactoryHook),
+        FunctionToPointer(
+            &CreateDxgiFactoryExportHook<g_originalCreateDxgiFactory, true>),
         reinterpret_cast<PVOID*>(&g_originalCreateDxgiFactory));
     const bool create1Installed = install(
         &g_createDxgiFactory1ExportHook, create1,
-        FunctionToPointer(&CreateDxgiFactory1Hook),
+        FunctionToPointer(
+            &CreateDxgiFactoryExportHook<g_originalCreateDxgiFactory1, true>),
         reinterpret_cast<PVOID*>(&g_originalCreateDxgiFactory1));
     const bool create2Installed = install(
         &g_createDxgiFactory2ExportHook, create2,
-        FunctionToPointer(&CreateDxgiFactory2Hook),
+        FunctionToPointer(
+            &CreateDxgiFactory2ExportHook<g_originalCreateDxgiFactory2, true>),
         reinterpret_cast<PVOID*>(&g_originalCreateDxgiFactory2));
 
 // dxgi.dll 导出掩码：bit0=CreateDXGIFactory, bit1=CreateDXGIFactory1, bit2=CreateDXGIFactory2
@@ -1135,21 +1091,24 @@ bool InstallDxgiFactoryExportHooks() {
         const FARPROC sl2 = GetProcAddress(streamline, "CreateDXGIFactory2");
         if (install(
                 &g_createStreamlineDxgiFactoryExportHook, sl0,
-                FunctionToPointer(&CreateStreamlineDxgiFactoryHook),
+                FunctionToPointer(&CreateDxgiFactoryExportHook<
+                    g_originalCreateStreamlineDxgiFactory, false>),
                 reinterpret_cast<PVOID*>(
                     &g_originalCreateStreamlineDxgiFactory))) {
             streamlineExportMask |= 0x01u;
         }
         if (install(
                 &g_createStreamlineDxgiFactory1ExportHook, sl1,
-                FunctionToPointer(&CreateStreamlineDxgiFactory1Hook),
+                FunctionToPointer(&CreateDxgiFactoryExportHook<
+                    g_originalCreateStreamlineDxgiFactory1, false>),
                 reinterpret_cast<PVOID*>(
                     &g_originalCreateStreamlineDxgiFactory1))) {
             streamlineExportMask |= 0x02u;
         }
         if (install(
                 &g_createStreamlineDxgiFactory2ExportHook, sl2,
-                FunctionToPointer(&CreateStreamlineDxgiFactory2Hook),
+                FunctionToPointer(&CreateDxgiFactory2ExportHook<
+                    g_originalCreateStreamlineDxgiFactory2, false>),
                 reinterpret_cast<PVOID*>(
                     &g_originalCreateStreamlineDxgiFactory2))) {
             streamlineExportMask |= 0x04u;
