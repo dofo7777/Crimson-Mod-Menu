@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <atomic>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -40,6 +41,7 @@ public:
     // 原子复制当前已加载游戏字体并持有集合引用；不触发解包或系统回退。
     // Atomically copy the loaded game font and retain its collection without extraction or system fallback.
     bool CopyGameFont(wchar_t* family, uint32_t capacity, void** collection) const;
+    uint64_t GameFontRevision() const { return m_revision.load(std::memory_order_acquire); }
 
     // 获取当前活动语言的兜底系统字体族名
     // Get the fallback system font family name for the given language code
@@ -86,6 +88,7 @@ private:
     void RebuildDWriteFontCollection();
 
     mutable std::mutex                                     m_mutex;
+    std::atomic<uint64_t>                                  m_revision{1};
     // 游戏根目录
     // Game root directory
     std::filesystem::path                                  m_gameRoot;

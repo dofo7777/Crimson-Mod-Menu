@@ -352,8 +352,8 @@ bool FontLoader::CopyGameFont(wchar_t* family, uint32_t capacity, void** collect
     *collection = nullptr;
     if (!family || !capacity) return false;
     family[0] = 0;
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_fontCollection || m_currentFamily.empty() || m_currentFamily.size() >= capacity) return false;
+    std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || !m_fontCollection || m_currentFamily.empty() || m_currentFamily.size() >= capacity) return false;
     UINT32 index = 0;
     BOOL exists = FALSE;
     if (FAILED(m_fontCollection->FindFamilyName(m_currentFamily.c_str(), &index, &exists)) || !exists) return false;
@@ -860,6 +860,7 @@ std::wstring FontLoader::ResolveFontFamilyForLanguage(const std::string& langCod
     }
 
     m_currentLang = code;
+    m_revision.fetch_add(1, std::memory_order_release);
     return m_currentFamily;
 }
 

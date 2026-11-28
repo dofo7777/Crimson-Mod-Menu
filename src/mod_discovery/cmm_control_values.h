@@ -60,6 +60,8 @@ inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
     if (v.type!=CRIMSON_VALUE_STRING || text.size()>item.max_length || text.find('\0')!=text.npos) return false;
     switch (item.control_type) {
     case CRIMSON_CONTROL_FONT:
+        return !text.empty() && text.size() < 256 && text.find_first_of("\r\n")==text.npos &&
+            (text != "Game" || std::find(item.options.begin(), item.options.end(), "Game") != item.options.end());
     case CRIMSON_CONTROL_TEXT:
     case CRIMSON_CONTROL_KEYBIND:
     case CRIMSON_CONTROL_GAMEPAD_BIND:

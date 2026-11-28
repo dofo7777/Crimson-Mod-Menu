@@ -1613,7 +1613,7 @@ void SampleOnSaveConfig(const CrimsonModConfigEntry* entries, std::uint32_t coun
     g_saved_entries_count = static_cast<int>(count);
     for (uint32_t i = 0; entries && i < count; ++i) {
         const auto& entry = entries[i];
-        if (entry.key && std::strcmp(entry.key, "Visuals.Font") == 0 && entry.value.type == CRIMSON_VALUE_STRING) {
+        if (entry.item_key && std::strcmp(entry.item_key, "Visuals.Font") == 0 && entry.value.type == CRIMSON_VALUE_STRING) {
             std::lock_guard<std::mutex> lock(g_route_font_mutex);
             g_saved_route_font = entry.value.str_val ? entry.value.str_val : "";
         }
@@ -1700,6 +1700,24 @@ DWORD WINAPI RegisterWorker(void*) {
 
 extern "C" {
 
+// 显式卸载前在 DllMain 外停止线程并注销；宿主持有回调模块，不能依赖 DLL 分离通知触发注销。
+// Stop the worker and unregister outside DllMain before explicit unloading; host callback retention prevents relying on DLL detach to unregister.
+__declspec(dllexport) int SampleMod_Shutdown() {
+    if (g_stop_event) SetEvent(g_stop_event);
+    if (g_reg_thread) {
+        if (WaitForSingleObject(g_reg_thread, INFINITE) != WAIT_OBJECT_0) return 0;
+        CloseHandle(g_reg_thread);
+        g_reg_thread = nullptr;
+    }
+    if (g_stop_event) {
+        CloseHandle(g_stop_event);
+        g_stop_event = nullptr;
+    }
+    g_mod.Unregister();
+    g_dialog_demo.handle = 0;
+    return 1;
+}
+
 // 导出给测试进程：获取最近保存快照中的字体，返回当前线程持有的字符串副本。
 // Exported for the test harness: retrieve the last saved font as a string copy owned by the calling thread.
 __declspec(dllexport) const char* SampleMod_GetSavedFont() {
@@ -1741,8 +1759,8 @@ __declspec(dllexport) void SampleMod_GetLifecycleCounts(
 
 } // extern "C"
 
-// DLL 入口：附加时启动注册线程，分离时通知并等待其退出
-// DLL entry: start the registration thread on attach; signal and join it on detach
+// DLL 入口：附加时启动注册线程；显式卸载必须先调用 SampleMod_Shutdown，避免在加载器锁内等待线程或调用宿主。
+// DLL entry: start the registration worker on attach; explicit unloading must call SampleMod_Shutdown first to avoid waiting or calling the host under the loader lock.
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         // 本 DLL 不需要线程级通知，禁用以减少开销
@@ -1753,15 +1771,11 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             g_reg_thread = CreateThread(nullptr, 0, RegisterWorker, nullptr, 0, nullptr);
         }
     } else if (reason == DLL_PROCESS_DETACH && !reserved) {
-        // reserved 非空表示进程终止，此时跳过清理
-        // reserved != null means process termination; skip cleanup in that case
+        // 正常显式卸载已在 Shutdown 中清理，此处只释放初始化失败时可能遗留的句柄。
+        // Normal explicit unloading is cleaned up in Shutdown; only handles left by failed initialization are released here.
         if (g_stop_event) SetEvent(g_stop_event);
-        if (g_reg_thread) {
-            WaitForSingleObject(g_reg_thread, 2000);
-            CloseHandle(g_reg_thread);
-        }
+        if (g_reg_thread) CloseHandle(g_reg_thread);
         if (g_stop_event) CloseHandle(g_stop_event);
-        g_mod.Unregister();
     }
     return TRUE;
 }

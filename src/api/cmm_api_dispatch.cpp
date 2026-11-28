@@ -8,6 +8,9 @@
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_CopyGameFont(wchar_t* family, uint32_t capacity, void** collection) {
     return cmm::FontLoader::Instance().CopyGameFont(family, capacity, collection) ? 1 : 0;
 }
+extern "C" CRIMSON_HOST_API uint64_t CrimsonModMenu_GameFontRevision(void) {
+    return cmm::FontLoader::Instance().GameFontRevision();
+}
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_GetApi(uint32_t api_version, void* out_api, uint32_t out_size) {
     switch (api_version) {

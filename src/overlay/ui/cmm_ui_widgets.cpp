@@ -2129,24 +2129,26 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     const D2D1_RECT_F infoR = D2D1::RectF(dLeft, dTop + 68.0f, dRight, infoBottom);
     if (fb.fontPicker && fb.selectedEntry < fb.entries.size()) {
         const auto& selected = fb.entries[fb.selectedEntry];
-        std::wstring family = Utf8ToWide(selected.full_path_utf8);
-        void* copiedCollection = nullptr;
-        wchar_t gameFamily[256]{};
-        if (family == L"Game" || family == L"Auto") {
-            if (FontLoader::Instance().CopyGameFont(gameFamily, 256, &copiedCollection)) family = gameFamily;
-            else family = L"Segoe UI";
-        }
-        if (!fb.fontPreview || fb.previewFamily != family) {
-            fb.fontPreview.Reset(); fb.previewFamily = family;
+        const auto selectedFamily = Utf8ToWide(selected.full_path_utf8);
+        const auto revision = FontLoader::Instance().GameFontRevision();
+        if (!fb.fontPreview || fb.previewFamily != selectedFamily || fb.previewRevision != revision) {
+            auto family = selectedFamily;
+            void* copiedCollection = nullptr;
+            wchar_t gameFamily[256]{};
+            if (family == L"Game" || (family == L"Auto" && fb.allowGameFont)) {
+                if (FontLoader::Instance().CopyGameFont(gameFamily, 256, &copiedCollection)) family = gameFamily;
+                else family = FontLoader::Instance().GetFallbackFontFamily(I18nManager::Instance().GetActiveLanguage());
+            } else if (family == L"Auto") family = FontLoader::Instance().GetFallbackFontFamily(I18nManager::Instance().GetActiveLanguage());
+            fb.fontPreview.Reset(); fb.previewFamily = selectedFamily; fb.previewRevision = revision;
             // [GameCSS] cdcommon_font.css:10 .font-text-main：复用正文 24px 与现有阴影绘制，只有字体族改变。
             // [GameCSS] cdcommon_font.css:10 .font-text-main: retain body 24px and existing shadow rendering, changing only the family.
             ctx.dwrite->CreateTextFormat(family.c_str(), static_cast<IDWriteFontCollection*>(copiedCollection),
                 DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                 24.0f, L"", &fb.fontPreview);
+            if (copiedCollection) static_cast<IDWriteFontCollection*>(copiedCollection)->Release();
         }
-        if (copiedCollection) static_cast<IDWriteFontCollection*>(copiedCollection)->Release();
         const auto sample = Utf8ToWide(selected.name_utf8) + L"\n\nAa Bb Cc 0123456789\n" +
-            Utf8ToWide(I18nManager::Instance().GetText("cmm_font_preview")) + L"\n→ 250 m";
+            Utf8ToWide(I18nManager::Instance().GetText("cmm_font_preview"));
         ctx.theme->DrawTextShadowed(ctx.dc, sample, fb.fontPreview ? fb.fontPreview.Get() : ctx.theme->FormatDescBody(), infoR, ctx.theme->White());
     } else ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(detailInfo), ctx.theme->FormatDescBody(), infoR, ctx.theme->White());
 

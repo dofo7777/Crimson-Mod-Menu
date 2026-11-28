@@ -2440,7 +2440,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         const float dLeft = vp.DescLeft();
         const float dW = Layout::kDescWidth;
         const float dRight = dLeft + dW;
-        const bool showFileName = fb.mode != CRIMSON_FILE_SELECT_FOLDER;
+        const bool showFileName = !fb.fontPicker && fb.mode != CRIMSON_FILE_SELECT_FOLDER;
         const float btnW = std::floor((dW - 16.0f) * 0.5f);
         const float btnY = listBottom - Layout::kKeyguideBarH;
         fb.confirmBtnBounds = {dLeft, btnY, dLeft + btnW, listBottom};
@@ -2571,6 +2571,12 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         };
         if (m_model.fileBrowser.driveMenuOpen) {
             addGuide(VK_RETURN, 12, lblSelect, OverlayAction::Activate);
+            addGuide(VK_ESCAPE, 13, lblCancel, OverlayAction::BackOrClose);
+        } else if (m_model.fileBrowser.fontPicker) {
+            // [GameHTML] keyguide.thtml:48-63：字体选择器复用搜索、确认和返回按键提示。
+            // [GameHTML] keyguide.thtml:48-63: reuse search, confirm and back keyguides for fonts.
+            addGuide('V', 7, Utf8ToWide(I18nManager::Instance().GetText("cmm_font_search")), OverlayAction::Search);
+            addGuide(VK_SPACE, 4, lblConfirm, OverlayAction::SaveSettings);
             addGuide(VK_ESCAPE, 13, lblCancel, OverlayAction::BackOrClose);
         } else {
             addGuide('V', 7, Utf8ToWide(I18nManager::Instance().GetText("cmm_file_drives", "Drives")), OverlayAction::Search);
@@ -2930,6 +2936,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             else if (bot + itemStride > fb.targetScrollOffset + listH) fb.targetScrollOffset = std::min(maxFbScroll, bot + itemStride - listH);
         };
         auto openDriveMenu = [&]() {
+            if (fb.fontPicker) { BeginFileBrowserTextEdit(true); m_model.Editor().SelectAll(); return; }
             if (fb.drives.empty()) return;
             fb.driveMenuOpen = true;
             fb.highlightedDrive = std::min(fb.currentDriveIndex, fb.drives.size() - 1);

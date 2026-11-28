@@ -124,6 +124,13 @@ void DumpDibAsPng(const char* path, const void* bgra, int w, int h) {
 void DummyOverlayRender(const char* /*layer_id*/, const CrimsonOverlayRenderContext* /*ctx*/, void* /*user_data*/) {
 }
 
+// 当前 SDK 要求先停止模组工作并显式注销，再释放加载句柄；查询快照可以延长代码模块的实际存活期。
+// The current SDK requires stopping mod work and explicitly unregistering before releasing the load handle; query snapshots may extend the code module's lifetime.
+bool UnloadSampleMod(HMODULE module) {
+    const auto shutdown = reinterpret_cast<int (*)()>(GetProcAddress(module, "SampleMod_Shutdown"));
+    return shutdown && shutdown() && FreeLibrary(module);
+}
+
 // 测试模组发现、按需加载页签/内容、i18n 多语言切换与交互回调（加载 sample_mod.asi 驱动）
 // Tests mod discovery, on-demand tab/content loading, i18n language switching and interaction callbacks (driven by loading sample_mod.asi)
 int TestModDiscoveryUiAndCallbacks() {
@@ -394,6 +401,38 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(TestApi().draw_text_utf8(nullptr, "test", 0, 0, 100, 20, &textParams) == 0);
     CMM_EXPECT(TestApi().draw_text_wide(nullptr, L"test", 0, 0, 100, 20, &textParams) == 0);
 
+    // 通过实际示例 ASI 验证字体控件、设置回调、页签重建、保存快照与恢复默认。
+    // Verify font controls, setting callbacks, tab rebuilding, save snapshots and defaults through the actual sample ASI.
+    using GetSavedFontFn = const char* (*)();
+    auto get_saved_font = reinterpret_cast<GetSavedFontFn>(GetProcAddress(sample_mod, "SampleMod_GetSavedFont"));
+    CMM_EXPECT(get_saved_font != nullptr);
+    registry.EnsureTabContentLoaded(0, 2, "eng");
+    mods = registry.GetModsSnapshot();
+    std::size_t fontIndex = SIZE_MAX;
+    const auto& visualItems = mods[0].tabs[2].sections[0].items;
+    for (std::size_t i = 0; i < visualItems.size(); ++i) if (visualItems[i].key == "Visuals.Font") fontIndex = i;
+    CMM_EXPECT(fontIndex != SIZE_MAX);
+    CMM_EXPECT(visualItems[fontIndex].control_type == CRIMSON_CONTROL_FONT);
+    CMM_EXPECT(visualItems[fontIndex].current_value.str_val == "Auto");
+    CMM_EXPECT(visualItems[fontIndex].options.size() == 1 && visualItems[fontIndex].options[0] == "Game");
+    for (const char* font : {"Segoe UI", "微软雅黑", "Game", "Auto"}) {
+        CMM_EXPECT(registry.SetItemTextValue(0, 2, 0, fontIndex, font));
+        CMM_EXPECT(registry.RefreshTab("sample_nav_mod", "tab_visuals"));
+        registry.EnsureTabContentLoaded(0, 2, "eng");
+        const auto fontSnapshot = registry.GetModsSnapshot();
+        CMM_EXPECT(fontSnapshot[0].tabs[2].sections[0].items[fontIndex].current_value.str_val == font);
+        CMM_EXPECT(registry.SaveMod(0));
+        CMM_EXPECT(std::strcmp(get_saved_font(), font) == 0);
+    }
+    CMM_EXPECT(registry.SetItemTextValue(0, 2, 0, fontIndex, "Segoe UI"));
+    CMM_EXPECT(registry.ResetToDefaults(0, 2));
+    CMM_EXPECT(registry.RefreshTab("sample_nav_mod", "tab_visuals"));
+    registry.EnsureTabContentLoaded(0, 2, "zho-cn");
+    mods = registry.GetModsSnapshot();
+    CMM_EXPECT(mods[0].tabs[2].sections[0].items[fontIndex].current_value.str_val == "Auto");
+    CMM_EXPECT(registry.SaveMod(0));
+    CMM_EXPECT(std::strcmp(get_saved_font(), "Auto") == 0);
+
     // 通过实际示例 ASI 的独立按钮调用 v1 弹窗，验证单击、长按参数、关闭与结果回调更新。
     // Invoke v1 dialogs through real sample ASI buttons, checking click/hold options, closure and result-callback updates.
     auto sampleItemIndex = [&](const char* key) {
@@ -422,8 +461,15 @@ int TestModDiscoveryUiAndCallbacks() {
         CMM_EXPECT(!registry.GetActiveDialog());
     }
 
-    FreeLibrary(sample_mod);
+    CMM_EXPECT(registry.InteractWithItem(0, 1, 0, showDialog, 0));
+    CMM_EXPECT(registry.GetActiveDialog());
+    mods.clear();
+    initialSnap.clear();
+    snap.clear();
+    CMM_EXPECT(UnloadSampleMod(sample_mod));
     CMM_EXPECT(cmm::ModRegistry::Instance().GetModCount() == 0);
+    CMM_EXPECT(!registry.GetActiveDialog() && !registry.HasEnabledOverlayLayers());
+    CMM_EXPECT(GetModuleHandleW(sample_path.c_str()) == nullptr);
     std::printf("[PASS] TestModDiscoveryUiAndCallbacks\n");
     return 0;
 }
@@ -1504,7 +1550,7 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     SelectObject(memDc, prev);
     DeleteObject(dib);
     DeleteDC(memDc);
-    FreeLibrary(sample_mod);
+    CMM_EXPECT(UnloadSampleMod(sample_mod));
     CoUninitialize();
 
     std::printf("[PASS] TestOverlayTwoLevelNavigationAndMouseHitTest\n");
@@ -1713,7 +1759,7 @@ int TestReproGameFontRenderFrame() {
     SelectObject(memDc, prev);
     DeleteObject(dib);
     DeleteDC(memDc);
-    FreeLibrary(sample_mod);
+    CMM_EXPECT(UnloadSampleMod(sample_mod));
     CoUninitialize();
     std::printf("[PASS] TestReproGameFontRenderFrame\n");
     return 0;
@@ -1876,7 +1922,7 @@ int TestSavePromptModalHotkeysAndEscBack() {
     SelectObject(memDc, prev);
     DeleteObject(dib);
     DeleteDC(memDc);
-    FreeLibrary(sample_mod);
+    CMM_EXPECT(UnloadSampleMod(sample_mod));
     CoUninitialize();
     std::printf("[PASS] TestSavePromptModalHotkeysAndEscBack\n");
     return 0;

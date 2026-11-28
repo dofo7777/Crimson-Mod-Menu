@@ -426,6 +426,7 @@ struct FileBrowserModal {
     // [GameCSS] cdcommon_font.css:10 .font-text-main: cache preview formats per selected family instead of per frame.
     mutable Microsoft::WRL::ComPtr<IDWriteTextFormat> fontPreview;
     mutable std::wstring previewFamily;
+    mutable uint64_t previewRevision = 0;
     ProtectedConfirmation confirmation;
     bool                          active = false;
     std::uint8_t                  mode = CRIMSON_FILE_OPEN;
