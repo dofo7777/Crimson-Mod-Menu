@@ -1,3 +1,4 @@
+#include "overlay/cmm_system_fonts.h"
 // Crimson Mod Menu 的 DLL 入口源文件：把自身注册为宿主模组，并启动 DXGI 叠加层与后台工作线程
 // DLL entry source of Crimson Mod Menu: registers itself as the host mod, and starts the DXGI overlay plus the background worker thread
 #include "crimson_mod_menu_helpers.hpp"
@@ -307,21 +308,21 @@ const LangText kSelfLangTitle[] = {
 // "界面语言" 设置项描述的多语言表
 // Localized descriptions of the "UI Language" setting item
 const LangText kSelfLangDesc[] = {
-    { "eng", "Selects the display language for Mod Menu. Automatic mode follows the system or game language." },
-    { "zho-cn", "选择模组菜单的显示语言。自动模式将跟随系统或游戏当前语言。" },
-    { "zho-tw", "選擇模組選單的顯示語言。自動模式將跟隨系統或遊戲目前語言。" },
-    { "kor", "모드 메뉴 표시 언어를 선택합니다. 자동 모드는 시스템 또는 게임 언어를 따릅니다." },
-    { "jpn", "MODメニューの表示言語を選択します。自動モードはシステムまたはゲームの言語に追従します。" },
-    { "ger", "Wählt die Anzeigesprache für das Mod-Menü. Der automatische Modus folgt der System- oder Spielsprache." },
-    { "fre", "Sélectionne la langue d'affichage du menu des mods. Le mode automatique suit la langue du système ou du jeu." },
-    { "spa-es", "Selecciona el idioma del menú de mods. El modo automático sigue el idioma del sistema o del juego." },
-    { "spa-mx", "Selecciona el idioma del menú de mods. El modo automático sigue el idioma del sistema o del juego." },
-    { "por-br", "Seleciona o idioma de exibição do menu de mods. O modo automático segue o idioma do sistema ou do jogo." },
-    { "rus", "Выбирает язык отображения меню модов. Автоматический режим следует языку системы или игры." },
-    { "ita", "Seleziona la lingua del menu mod. La modalità automatica segue la lingua del sistema o del gioco." },
-    { "pol", "Wybiera język wyświetlania menu modów. Tryb automatyczny podąża za językiem systemu lub gry." },
-    { "tur", "Mod menüsü görüntüleme dilini seçer. Otomatik mod sistem veya oyun dilini takip eder." },
-    { "ara", "يختار لغة عرض قائمة التعديلات. يتبع الوضع التلقائي لغة النظام أو اللعبة." }
+    { "eng", "Selects the display language for Mod Menu. Automatic mode follows the game language and uses the system language if it cannot be detected." },
+    { "zho-cn", "选择模组菜单的显示语言。自动模式优先跟随游戏语言，无法读取时使用系统语言。" },
+    { "zho-tw", "選擇模組選單的顯示語言。自動模式優先跟隨遊戲語言，無法讀取時使用系統語言。" },
+    { "kor", "모드 메뉴 표시 언어를 선택합니다. 자동 모드는 게임 언어를 우선 사용하며, 감지할 수 없으면 시스템 언어를 사용합니다." },
+    { "jpn", "MODメニューの表示言語を選択します。自動モードはゲームの言語を優先し、取得できない場合はシステムの言語を使用します。" },
+    { "ger", "Wählt die Anzeigesprache für das Mod-Menü. Der automatische Modus verwendet vorrangig die Spielsprache. Kann diese nicht erkannt werden, wird die Systemsprache verwendet." },
+    { "fre", "Sélectionne la langue d'affichage du menu des mods. Le mode automatique utilise en priorité la langue du jeu, puis celle du système si elle ne peut pas être détectée." },
+    { "spa-es", "Selecciona el idioma del menú de mods. El modo automático usa primero el idioma del juego y, si no puede detectarlo, usa el idioma del sistema." },
+    { "spa-mx", "Selecciona el idioma del menú de mods. El modo automático usa primero el idioma del juego y, si no puede detectarlo, usa el idioma del sistema." },
+    { "por-br", "Seleciona o idioma de exibição do menu de mods. O modo automático prioriza o idioma do jogo e usa o idioma do sistema se não conseguir detectá-lo." },
+    { "rus", "Выбирает язык отображения меню модов. В автоматическом режиме используется язык игры, а если его не удаётся определить — язык системы." },
+    { "ita", "Seleziona la lingua del menu mod. La modalità automatica usa prima la lingua del gioco e, se non riesce a rilevarla, usa la lingua del sistema." },
+    { "pol", "Wybiera język wyświetlania menu modów. Tryb automatyczny używa w pierwszej kolejności języka gry, a jeśli nie można go wykryć, używa języka systemu." },
+    { "tur", "Mod menüsü görüntüleme dilini seçer. Otomatik mod öncelikle oyun dilini kullanır; algılanamazsa sistem dilini kullanır." },
+    { "ara", "يختار لغة عرض قائمة التعديلات. يستخدم الوضع التلقائي لغة اللعبة أولاً، وإذا تعذر اكتشافها يستخدم لغة النظام." }
 };
 
 // 键盘开关热键设置项标题的多语言表
@@ -362,6 +363,33 @@ const LangText kSelfPadToggleTitle[] = {
     { "fre", "Combinaison manette" }, { "spa-es", "Combinación de mando" }, { "spa-mx", "Combinación de control" },
     { "por-br", "Combinação no controle" }, { "rus", "Комбинация геймпада" }, { "ita", "Combinazione gamepad" },
     { "pol", "Kombinacja na padzie" }, { "tur", "Oyun Kolu Kombinasyonu" }, { "ara", "تركيبة ذراع التحكم" }
+};
+
+// 手柄图标风格设置项的多语言名称与说明。
+// Localized names and descriptions for the gamepad icon style setting.
+const LangText kSelfPadStyleTitle[] = {
+    {"eng", "Gamepad Icon Style"}, {"zho-cn", "手柄图标风格"}, {"zho-tw", "手把圖示風格"},
+    {"kor", "게임패드 아이콘 스타일"}, {"jpn", "コントローラーアイコン"}, {"ger", "Gamepad-Symbole"},
+    {"fre", "Style des icônes de manette"}, {"spa-es", "Iconos del mando"}, {"spa-mx", "Iconos del control"},
+    {"por-br", "Ícones do controle"}, {"rus", "Значки геймпада"}, {"ita", "Icone del controller"},
+    {"pol", "Ikony kontrolera"}, {"tur", "Oyun Kolu Simgeleri"}, {"ara", "نمط رموز وحدة التحكم"}
+};
+const LangText kSelfPadStyleDesc[] = {
+    {"eng", "Choose Xbox or PlayStation button icons for the mod menu. Button bindings stay the same."},
+    {"zho-cn", "选择模组菜单使用的 Xbox 或 PlayStation 按键图标，不改变按键绑定。"},
+    {"zho-tw", "選擇模組選單使用的 Xbox 或 PlayStation 按鍵圖示，不變更按鍵綁定。"},
+    {"kor", "모드 메뉴에서 Xbox 또는 PlayStation 버튼 아이콘을 선택합니다. 버튼 설정은 유지됩니다."},
+    {"jpn", "MODメニューのボタンアイコンを Xbox または PlayStation に切り替えます。割り当ては変わりません。"},
+    {"ger", "Xbox- oder PlayStation-Symbole im Mod-Menü anzeigen. Die Tastenbelegung bleibt gleich."},
+    {"fre", "Choisir les icônes Xbox ou PlayStation dans le menu des mods sans modifier les commandes."},
+    {"spa-es", "Elige iconos de Xbox o PlayStation para el menú de mods sin cambiar las asignaciones."},
+    {"spa-mx", "Elige iconos de Xbox o PlayStation para el menú de mods sin cambiar las asignaciones."},
+    {"por-br", "Escolha ícones Xbox ou PlayStation no menu de mods sem alterar os comandos."},
+    {"rus", "Выберите значки Xbox или PlayStation в меню модов. Назначения кнопок не меняются."},
+    {"ita", "Scegli le icone Xbox o PlayStation nel menu delle mod senza cambiare i comandi."},
+    {"pol", "Wybierz ikony Xbox lub PlayStation w menu modów bez zmiany przypisania przycisków."},
+    {"tur", "Mod menüsünde Xbox veya PlayStation simgelerini seçin. Tuş atamaları değişmez."},
+    {"ara", "اختر رموز أزرار Xbox أو PlayStation لقائمة التعديلات دون تغيير تعيينات الأزرار."}
 };
 
 // 手柄开关组合键设置项描述的多语言表
@@ -542,16 +570,16 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         static thread_local std::string s_toggle_key;
         static thread_local std::string s_pad_toggle;
         static thread_local CrimsonModSettingItem s_loc_items[1];
-        static thread_local CrimsonModSettingItem s_input_items[2];
+        static thread_local CrimsonModSettingItem s_input_items[3];
         static thread_local CrimsonModSettingItem s_persist_items[1];
         static thread_local CrimsonModSettingItem s_test_items[3];
         static thread_local CrimsonModSection s_sections[4];
 
         const auto& langs = cmm::I18nManager::GetSupportedLanguages();
-        // 下拉框第 0 项为“自动（系统 / 游戏）”
-        // Dropdown slot 0 is "Auto (System / Game)"
+        // 下拉框第 0 项为“自动”：优先跟随游戏语言，无法读取时使用系统语言
+        // Dropdown slot 0 is "Auto": follow the game language first, falling back to the system language if detection fails
         s_auto_label = cmm::I18nManager::Instance().GetTextForLanguage(
-            lang_code ? lang_code : "", "cmm_lang_auto", "Auto (System / Game)");
+            lang_code ? lang_code : "", "cmm_lang_auto", "Auto");
         s_lang_names[0] = s_auto_label.c_str();
         // 其余项依次为各支持语言的母语名称
         // The remaining slots are the native names of the supported languages, in order
@@ -595,6 +623,15 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             PickByLang(lang_code, kSelfPadToggleDesc, std::size(kSelfPadToggleDesc), kSelfPadToggleDesc[0].text));
         s_input_items[1].current_value = crimson::Value(s_pad_toggle.c_str());
 
+        // [GameHTML] settingsview.html:332-360 SettingEnumSlider；[GameCSS] cdcommon.css:148-188,262-296：独立枚举行选择原生图标风格。
+        // [GameHTML] settingsview.html:332-360 SettingEnumSlider; [GameCSS] cdcommon.css:148-188,262-296: a separate enum row selects native icon style.
+        static constexpr const char* kPadStyles[] = {"Xbox", "PlayStation"};
+        s_input_items[2] = crimson::Dropdown("General.GamepadIconStyle",
+            PickByLang(lang_code, kSelfPadStyleTitle, std::size(kSelfPadStyleTitle), kSelfPadStyleTitle[0].text),
+            0, kPadStyles,
+            PickByLang(lang_code, kSelfPadStyleDesc, std::size(kSelfPadStyleDesc), kSelfPadStyleDesc[0].text));
+        s_input_items[2].current_value = crimson::Value(cfg.gamepad_icon_style == cmm::GamepadIconStyle::PlayStation ? 1 : 0);
+
         // 自动保存开关（General.AutoSave）
         // Auto-save toggle (General.AutoSave)
         s_persist_items[0] = crimson::Toggle(
@@ -637,7 +674,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             "sec_self_input",
             PickByLang(lang_code, kSelfSecInput, std::size(kSelfSecInput), "Menu Hotkeys"),
             s_input_items,
-            2
+            3
         };
         s_sections[2] = {
             "sec_self_persistence",
@@ -842,6 +879,11 @@ void SelfOnSettingChanged(const char*, const char* key, const CrimsonSettingValu
     } else if (std::strcmp(key, "General.GamepadToggle") == 0 && val->type == CRIMSON_VALUE_STRING) {
         cmm::HostConfigStore::Instance().UpdateGamepadToggle(val->str_val ? val->str_val : "");
         SyncInputBindingsFromConfig(cmm::HostConfigStore::Instance().GetSnapshot());
+    // 图标风格立即更新绘制快照，保存仍遵循宿主的手动保存或自动保存设置。
+    // Icon style immediately updates the rendering snapshot; persistence follows the host's manual or automatic save setting.
+    } else if (std::strcmp(key, "General.GamepadIconStyle") == 0 && val->type == CRIMSON_VALUE_INT) {
+        cmm::HostConfigStore::Instance().UpdateGamepadIconStyle(
+            val->int_val == 1 ? cmm::GamepadIconStyle::PlayStation : cmm::GamepadIconStyle::Xbox);
     // 自动保存开关变化：写回配置
     // Auto-save toggle changed: persist it to the config
     } else if (std::strcmp(key, "General.AutoSave") == 0 && val->type == CRIMSON_VALUE_BOOL) {
@@ -948,6 +990,7 @@ void RegisterMenu() {
 DWORD WINAPI RunMenu(void* pinned_module) {
     cmm::InstallCrashHandler();
     cmm::InitLog(g_self_module);
+    cmm::InitializeSystemFonts();
     // 先等待 150ms 让宿主完成初始化再注册；超时则跳过，避免卡死宿主加载
     // Wait 150 ms for the host to finish initializing before registering; skip on timeout so the host load is never blocked
     if (WaitForSingleObject(g_stop_event, 150) == WAIT_TIMEOUT) {

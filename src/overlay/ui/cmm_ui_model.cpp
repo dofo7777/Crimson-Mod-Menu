@@ -144,10 +144,18 @@ std::string FormatKeybindDisplay(const std::string& raw, bool gamepad) {
             "↑", "↓", "←", "→", "Menu", "View", "LS", "RS",
             "LB", "RB", nullptr, nullptr, "A", "B", "X", "Y", "LT", "RT"
         };
+        // [GameCSS] cdcommon.css:262-296 .keyguide-ps5-*：文本回退与所选的原生 PlayStation 图标一致。
+        // [GameCSS] cdcommon.css:262-296 .keyguide-ps5-*: fallback labels match the selected native PlayStation icons.
+        static constexpr const char* kPsNames[] = {
+            "↑", "↓", "←", "→", "Options", "Create", "L3", "R3",
+            "L1", "R1", nullptr, nullptr, "×", "○", "□", "△", "L2", "R2"
+        };
+        const auto& names = HostConfigStore::Instance().GetGamepadIconStyle() == GamepadIconStyle::PlayStation
+            ? kPsNames : kPadNames;
         for (unsigned i = 0; i < std::size(kPadNames); ++i) {
-            if (kPadNames[i] && (b.code & (1u << i))) {
+            if (names[i] && (b.code & (1u << i))) {
                 if (!label.empty()) label += " + ";
-                label += kPadNames[i];
+                label += names[i];
             }
         }
     } else {
@@ -298,7 +306,8 @@ std::string FormatItemValueText(const RegisteredItem& item) {
             return !item.overlay_text.empty() ? item.overlay_text : item.current_value.str_val;
         // 文件路径：直接返回当前路径字符串
         // File path: return the current path string directly
-        case CRIMSON_CONTROL_FILE_PATH:
+        case CRIMSON_CONTROL_FONT:
+                case CRIMSON_CONTROL_FILE_PATH:
             return item.current_value.str_val;
     }
     // 未覆盖的控件类型交给注册表默认格式化
@@ -678,6 +687,7 @@ void UiModel::Rebuild(const std::string& langCode) {
                     row.row_height = std::clamp(titleH + headerH + static_cast<float>(dataRows) * 34.0f + 20.0f, 80.0f, 1200.0f);
                     break;
                 }
+                case CRIMSON_CONTROL_FONT:
                 case CRIMSON_CONTROL_FILE_PATH:
                     row.kind = RowKind::FilePath;
                     break;

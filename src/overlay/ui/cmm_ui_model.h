@@ -419,6 +419,13 @@ struct FileBrowserEntry {
 // 游戏设置风格全屏文件浏览 / 文件夹选择 / 文件保存状态（支持平滑滚动与原生可拖拽滚动条）
 // Full-screen game-settings-styled file browser / folder picker / save state (supports smooth scroll and native draggable scrollbar)
 struct FileBrowserModal {
+    bool fontPicker = false;
+    bool allowGameFont = false;
+    std::string fontSearch;
+    // [GameCSS] cdcommon_font.css:10 .font-text-main：预览格式按所选字体缓存，不逐帧创建。
+    // [GameCSS] cdcommon_font.css:10 .font-text-main: cache preview formats per selected family instead of per frame.
+    mutable Microsoft::WRL::ComPtr<IDWriteTextFormat> fontPreview;
+    mutable std::wstring previewFamily;
     ProtectedConfirmation confirmation;
     bool                          active = false;
     std::uint8_t                  mode = CRIMSON_FILE_OPEN;

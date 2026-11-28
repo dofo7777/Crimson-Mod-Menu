@@ -26,6 +26,7 @@ namespace {
 std::mutex        g_cfg_mutex;
 std::wstring      g_cfg_path;
 HostConfig        g_cfg{};
+std::atomic<GamepadIconStyle> g_gamepad_icon_style{GamepadIconStyle::Xbox};
 std::atomic<bool> g_cfg_dirty{false};
 HANDLE            g_wake_event = nullptr;
 
@@ -394,6 +395,10 @@ HostConfig HostConfigStore::Load() {
         if (doc.TryGet("Input", "GamepadToggle", &val)) {
             loaded.gamepad_toggle = SanitizeKeyBinding(val, true, "Back,LeftShoulder");
         }
+        if (doc.TryGet("Input", "GamepadIconStyle", &val)) {
+            loaded.gamepad_icon_style = AsciiCaseInsensitiveEquals(TrimUtf8(val), "PlayStation")
+                ? GamepadIconStyle::PlayStation : GamepadIconStyle::Xbox;
+        }
         if (doc.TryGet("Input", "ForceGamepadUI", &val)) {
             loaded.force_gamepad_ui = ParseBoolValue(val, false);
         }
@@ -415,6 +420,7 @@ HostConfig HostConfigStore::Load() {
     {
         std::lock_guard<std::mutex> lock(g_cfg_mutex);
         g_cfg = loaded;
+        g_gamepad_icon_style.store(loaded.gamepad_icon_style, std::memory_order_relaxed);
         g_cfg_dirty.store(false, std::memory_order_release);
     }
     return loaded;
@@ -439,6 +445,18 @@ void HostConfigStore::UpdateToggleKey(const std::string& binding_str) {
 void HostConfigStore::UpdateGamepadToggle(const std::string& binding_str) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg.gamepad_toggle = SanitizeKeyBinding(binding_str, true, "Back,LeftShoulder");
+}
+
+// 同步持久化配置与绘制快照；非法枚举值安全回退为 Xbox。
+// Synchronize persisted configuration and the rendering snapshot; invalid enum values fall back to Xbox.
+void HostConfigStore::UpdateGamepadIconStyle(GamepadIconStyle style) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.gamepad_icon_style = style == GamepadIconStyle::PlayStation ? style : GamepadIconStyle::Xbox;
+    g_gamepad_icon_style.store(g_cfg.gamepad_icon_style, std::memory_order_relaxed);
+}
+
+GamepadIconStyle HostConfigStore::GetGamepadIconStyle() const noexcept {
+    return g_gamepad_icon_style.load(std::memory_order_relaxed);
 }
 
 // 更新自动保存开关
@@ -472,6 +490,7 @@ void HostConfigStore::UpdateVirtualGamepadOverlay(bool enabled) {
 void HostConfigStore::ResetDefaults() {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg = HostConfig{};
+    g_gamepad_icon_style.store(g_cfg.gamepad_icon_style, std::memory_order_relaxed);
 }
 
 // 获取当前配置快照（加锁）
@@ -540,6 +559,7 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
     doc.Set("Input", "ToggleKey", cfg.toggle_key);
     doc.Set("Input", "GamepadToggle", cfg.gamepad_toggle);
     doc.Set("Input", "ForceGamepadUI", cfg.force_gamepad_ui ? "true" : "false");
+    doc.Set("Input", "GamepadIconStyle", cfg.gamepad_icon_style == GamepadIconStyle::PlayStation ? "PlayStation" : "Xbox");
     doc.Set("Input", "ForceVirtualKeyboard", cfg.force_virtual_keyboard ? "true" : "false");
     doc.Set("Input", "VirtualGamepadOverlay", cfg.virtual_gamepad_overlay ? "true" : "false");
     doc.Set("General", "AutoSave", cfg.auto_save ? "true" : "false");

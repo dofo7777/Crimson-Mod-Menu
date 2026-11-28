@@ -4,6 +4,7 @@
 // 本文件：按键图标子图映射表 —— 提供 VK 虚拟键码 / XInput 手柄掩码位到 Keyguide 图集子矩形的查询
 // This file: key-icon sub-rect mapping table — looks up Keyguide atlas sub-rects for VK codes and XInput gamepad mask bits.
 #include <cstdint>
+#include "core/cmm_config.h"
 
 namespace cmm {
 
@@ -319,7 +320,41 @@ inline KeyIconRect KeyIconRectForVK(unsigned vk) {
 
 // 手柄 XInput 掩码位 -> 图集子图（Keyguide00 图集）
 // Gamepad XInput mask bit -> atlas sub-rect (Keyguide00 atlas)
-inline KeyIconRect PadIconRectForBit(unsigned bit) {
+inline KeyIconRect PadIconRectForBit(unsigned bit,
+    GamepadIconStyle style = HostConfigStore::Instance().GetGamepadIconStyle()) {
+    // [GameCSS] cdcommon.css:262-296 .keyguide-ps5-*；[GameXML] cd_icon_keyguide_00.xml:50-75 GetRect：两种风格共用原生图集。
+    // [GameCSS] cdcommon.css:262-296 .keyguide-ps5-*; [GameXML] cd_icon_keyguide_00.xml:50-75 GetRect: both styles share the native atlas.
+    if (style == GamepadIconStyle::PlayStation) {
+        switch (bit) {
+            // [GameXML] cd_icon_keyguide_00.xml:50-53 PS_Padu、Padd、Padl、Padr：方向键。
+            // [GameXML] cd_icon_keyguide_00.xml:50-53 PS_Padu, Padd, Padl, Padr: directional buttons.
+            case 0: return {821, 83, 80, 80, true};
+            case 1: return {247, 83, 80, 80, true};
+            case 2: return {411, 83, 80, 80, true};
+            case 3: return {657, 83, 80, 80, true};
+            // [GameXML] cd_icon_keyguide_00.xml:62-63 PS_Start、PS_Select：选项与创建键。
+            // [GameXML] cd_icon_keyguide_00.xml:62-63 PS_Start, PS_Select: Options and Create buttons.
+            case 4: return {247, 165, 80, 80, true};
+            case 5: return {329, 165, 80, 80, true};
+            // [GameXML] cd_icon_keyguide_00.xml:58-61 PS_Buttonls、Buttonrs、Buttonlb、Buttonrb：摇杆按下与肩键。
+            // [GameXML] cd_icon_keyguide_00.xml:58-61 PS_Buttonls, Buttonrs, Buttonlb, Buttonrb: stick presses and shoulders.
+            case 6: return {165, 493, 80, 80, true};
+            case 7: return {657, 165, 80, 80, true};
+            case 8: return {165, 247, 80, 80, true};
+            case 9: return {411, 165, 80, 80, true};
+            // [GameXML] cd_icon_keyguide_00.xml:54-57 PS_Buttona、Buttonb、Buttonx、Buttony：叉、圆、方、三角。
+            // [GameXML] cd_icon_keyguide_00.xml:54-57 PS_Buttona, Buttonb, Buttonx, Buttony: cross, circle, square and triangle.
+            case 12: return {83, 657, 80, 80, true};
+            case 13: return {83, 821, 80, 80, true};
+            case 14: return {247, 657, 80, 80, true};
+            case 15: return {247, 821, 80, 80, true};
+            // [GameXML] cd_icon_keyguide_00.xml:74-75 PS_Buttonlt、Buttonrt：L2 与 R2。
+            // [GameXML] cd_icon_keyguide_00.xml:74-75 PS_Buttonlt, Buttonrt: L2 and R2.
+            case 16: return {165, 821, 80, 80, true};
+            case 17: return {247, 411, 80, 80, true};
+            default: return {0, 0, 0, 0, false};
+        }
+    }
 
     switch (bit) {
 

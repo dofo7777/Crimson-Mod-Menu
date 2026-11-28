@@ -57,8 +57,8 @@ public:
     // 由游戏界面自动检测设置当前语言（若用户已手动指定语言则忽略）
     // Set the current language from game-side auto detection (ignored if the user manually set a language)
     void SetActiveLanguage(std::string_view lang_code);
-    // 手动覆盖显示语言；传空或 "Auto" 时恢复自动跟随系统/游戏语言
-    // Manually override the display language; empty or "Auto" restores auto-follow of system/game language
+    // 手动覆盖显示语言；传空或 "Auto" 时恢复优先跟随游戏语言，无法读取时使用系统语言
+    // Manually override the display language; empty or "Auto" follows the game language first, falling back to the system language if detection fails
     void SetManualLanguageOverride(std::string_view lang_code);
     // 获取当前激活语言代码
     // Get the currently active language code

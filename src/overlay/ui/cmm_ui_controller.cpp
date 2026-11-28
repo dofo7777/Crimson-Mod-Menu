@@ -1,3 +1,4 @@
+#include "../cmm_system_fonts.h"
 // CMM 悬浮菜单 UI 控制器实现：输入处理、布局计算与逐帧渲染调度
 // CMM overlay menu UI controller implementation: input handling, layout computation and per-frame render orchestration
 #include "cmm_ui_controller.h"
@@ -244,6 +245,18 @@ void UiController::OpenFileBrowserForRow(const DisplayRow& row) {
     fb.error_utf8.clear();
 
     fb.drives.clear();
+    fb.fontPicker = row.item.control_type == CRIMSON_CONTROL_FONT;
+    fb.allowGameFont = std::find(row.item.options.begin(), row.item.options.end(), "Game") != row.item.options.end();
+    fb.fontSearch.clear();
+    fb.fontPreview.Reset();
+    fb.previewFamily.clear();
+    if (fb.fontPicker) {
+        fb.currentDir.clear();
+        fb.fileNameBuffer = row.item.current_value.str_val;
+        fb.mode = CRIMSON_FILE_OPEN;
+        RefreshFileBrowserEntries();
+        return;
+    }
     const DWORD mask = GetLogicalDrives();
     for (int i = 0; i < 26; ++i) {
         if ((mask & (1u << i)) != 0u) {
@@ -297,6 +310,23 @@ void UiController::RefreshFileBrowserEntries() {
     fb.scrollOffset = 0.0f;
     fb.targetScrollOffset = 0.0f;
     fb.isDraggingScrollbar = false;
+    if (fb.fontPicker) {
+        const auto add = [&](std::string name, std::string value) {
+            std::string lower = name, query = fb.fontSearch;
+            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            std::transform(query.begin(), query.end(), query.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!query.empty() && lower.find(query) == std::string::npos) return;
+            FileBrowserEntry entry{}; entry.name_utf8 = std::move(name); entry.full_path_utf8 = std::move(value);
+            fb.entries.push_back(std::move(entry));
+        };
+        add(I18nManager::Instance().GetText("cmm_font_auto"), "Auto");
+        if (fb.allowGameFont) add(I18nManager::Instance().GetText("cmm_font_game"), "Game");
+        if (cmm::g_systemFontsReady.load(std::memory_order_acquire))
+            for (const auto& family : cmm::g_systemFontFamilies) add(WideToUtf8(family.c_str()), WideToUtf8(family.c_str()));
+        for (std::size_t i = 0; i < fb.entries.size(); ++i)
+            if (fb.entries[i].full_path_utf8 == fb.fileNameBuffer) fb.selectedEntry = i;
+        return;
+    }
 
     std::vector<std::string> exts;
     if (!fb.filter_utf8.empty()) {
@@ -364,6 +394,10 @@ void UiController::CommitFileBrowserSelection() {
 
     if (!fb.confirmation.approved) { fb.confirmation.requested=true; return; }
     fb.confirmation.approved=false;
+    if (fb.fontPicker) {
+        if (fb.selectedEntry < fb.entries.size()) CommitFileBrowserPath(fb.entries[fb.selectedEntry].full_path_utf8);
+        return;
+    }
 
     if (fb.mode == CRIMSON_FILE_SELECT_FOLDER) {
         CommitFileBrowserPath(fb.currentDir);
@@ -434,6 +468,7 @@ void UiController::BeginFileNameEdit() {
 // Paths and filenames share editing sessions, selection, scrolling and IME; directory navigation never submits a file selection.
 void UiController::BeginFileBrowserTextEdit(bool path) {
     auto& fb = m_model.fileBrowser;
+    if (fb.fontPicker && !path) return;
     if (!fb.active || (!path && fb.mode == CRIMSON_FILE_SELECT_FOLDER)) return;
     fb.driveMenuOpen = false;
     fb.error_utf8.clear();
@@ -462,6 +497,11 @@ void UiController::BeginFileBrowserTextEdit(bool path) {
 
 void UiController::CommitFileBrowserDirectory() {
     auto& fb = m_model.fileBrowser;
+    if (fb.fontPicker) {
+        fb.fontSearch = m_model.Editor().text;
+        fb.currentDir = fb.fontSearch;
+        CancelTextEdit(); RefreshFileBrowserEntries(); return;
+    }
     auto text = Utf8ToWide(m_model.Editor().text);
     if (text.size() >= 2 && text.front() == L'"' && text.back() == L'"') text = text.substr(1, text.size() - 2);
     std::filesystem::path destination(text);
@@ -2353,6 +2393,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         fb.pathTextBounds = {fb.pathBounds.left + 14.0f, headerTop + 2.0f, fb.pathBounds.right - 14.0f, fb.pathBounds.bottom - 2.0f};
         const std::filesystem::path directory(Utf8ToWide(fb.currentDir));
         fb.canGoParent = directory.has_parent_path() && directory.parent_path() != directory;
+        if (fb.fontPicker) fb.canGoParent = false;
         // [GameCSS] settingsview.css:64 height:53px、margin:2px；盘符列表视口按可用高度自动裁定，并保持键盘焦点可见。
         // [GameCSS] settingsview.css:64 height:53px, margin:2px; available height limits the drive list and keeps keyboard focus visible.
         const float driveStride = Layout::kRowHeight + Layout::kRowGap;
@@ -2944,6 +2985,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             return true;
         }
         auto goParentDir = [&]() {
+            if (fb.fontPicker) { CloseFileBrowser(); return; }
             std::filesystem::path p(Utf8ToWide(fb.currentDir));
             if (p.has_parent_path() && p.parent_path() != p) {
                 fb.currentDir = WideToUtf8(p.parent_path().c_str());

@@ -33,6 +33,67 @@ struct NativeInputTestAccess {
 };
 }
 
+// [GameCSS] cdcommon.css:148-188,262-296：验证整套原生映射、运行时提示与弹窗统一切换，输入绑定保持原值。
+// [GameCSS] cdcommon.css:148-188,262-296: verify complete native mappings and live guide/modal switching while keeping input bindings unchanged.
+int TestGamepadIconStyles() {
+    using namespace cmm;
+    using namespace cmm::ui;
+#define STYLE_CHECK(x) do { if (!(x)) { std::fprintf(stderr, "Gamepad style failed at %d: %s\n", __LINE__, #x); return 1; } } while (false)
+    auto& store = HostConfigStore::Instance();
+    const auto saved = store.GetSnapshot();
+    struct Restore { GamepadIconStyle style; ~Restore() { HostConfigStore::Instance().UpdateGamepadIconStyle(style); } } restore{saved.gamepad_icon_style};
+    struct Expected { unsigned bit; float x, y; };
+    // [GameXML] cd_icon_keyguide_00.xml:50-75 GetRect：独立基准覆盖方向键、双摇杆按下、肩键、面键、扳机。
+    // [GameXML] cd_icon_keyguide_00.xml:50-75 GetRect: independent baselines cover directions, stick presses, shoulders, face buttons and triggers.
+    const Expected ps[] = {{0,821,83},{1,247,83},{2,411,83},{3,657,83},{4,247,165},{5,329,165},
+        {6,165,493},{7,657,165},{8,165,247},{9,411,165},{12,83,657},{13,83,821},{14,247,657},
+        {15,247,821},{16,165,821},{17,247,411}};
+    for (const auto& item : ps) {
+        const auto icon = PadIconRectForBit(item.bit, GamepadIconStyle::PlayStation);
+        STYLE_CHECK(icon.valid && icon.x == item.x && icon.y == item.y && icon.w == 80 && icon.h == 80);
+        const auto xbox = PadIconRectForBit(item.bit, GamepadIconStyle::Xbox);
+        STYLE_CHECK(xbox.valid && (xbox.x != icon.x || xbox.y != icon.y));
+    }
+    STYLE_CHECK(!PadIconRectForBit(10, GamepadIconStyle::PlayStation).valid);
+    STYLE_CHECK(!PadIconRectForBit(32, GamepadIconStyle::Xbox).valid);
+    const auto keyboardBefore = KeyIconRectForVK(VK_RETURN);
+    UiController controller;
+    auto& model = NativeInputTestAccess::Model(controller);
+    UiTheme theme;
+    for (const auto style : {GamepadIconStyle::Xbox, GamepadIconStyle::PlayStation, GamepadIconStyle::Xbox}) {
+        store.UpdateGamepadIconStyle(style);
+        NativeInputTestAccess::Layout(controller, InputDevice::Gamepad);
+        STYLE_CHECK(model.keyguides.size() >= 3);
+        const auto select = PadIconRectForBit(14, style);
+        const auto confirm = PadIconRectForBit(12, style);
+        const auto back = PadIconRectForBit(13, style);
+        STYLE_CHECK(model.keyguides.front().iconSrc.left == select.x && model.keyguides.front().iconSrc.top == select.y);
+        STYLE_CHECK(model.keyguides.back().iconSrc.left == back.x && model.keyguides.back().iconSrc.top == back.y);
+        const auto sprite = GetSpriteInfo(SpriteId::Pad_A);
+        STYLE_CHECK(sprite.rect.left == confirm.x && sprite.rect.top == confirm.y);
+        const bool playstation = style == GamepadIconStyle::PlayStation;
+        STYLE_CHECK(GetSpriteInfo(SpriteId::Pad_Dpad_LeftRight).rect.left == (playstation ? 493 : 329));
+        STYLE_CHECK(GetSpriteInfo(SpriteId::Pad_LeftStick).rect.left == (playstation ? 165 : 657));
+        STYLE_CHECK(GetSpriteInfo(SpriteId::Pad_RightStick).rect.left == (playstation ? 575 : 411));
+        ModalActionBar bar;
+        D2D1_RECT_F bounds{};
+        Widgets::LayoutMessageModal(theme, ComputeViewportMetrics(1920,1080), InputDevice::Gamepad,
+            bar, bounds, "Preview", {"Confirm", "Cancel"}, false);
+        STYLE_CHECK(bar.keyguides.size() == 2 && bar.keyguides[0].iconSrc.left == confirm.x && bar.keyguides[1].iconSrc.left == back.x);
+        NativeInputTestAccess::Layout(controller, InputDevice::KeyboardMouse);
+        STYLE_CHECK(model.keyguides.front().iconAtlas == AtlasId::Keyguide01);
+    }
+    const auto keyboardAfter = KeyIconRectForVK(VK_RETURN);
+    STYLE_CHECK(keyboardAfter.x == keyboardBefore.x && keyboardAfter.y == keyboardBefore.y);
+    const auto after = store.GetSnapshot();
+    STYLE_CHECK(after.toggle_key == saved.toggle_key && after.gamepad_toggle == saved.gamepad_toggle && after.force_gamepad_ui == saved.force_gamepad_ui);
+    store.UpdateGamepadIconStyle(static_cast<GamepadIconStyle>(99));
+    STYLE_CHECK(store.GetGamepadIconStyle() == GamepadIconStyle::Xbox);
+    std::printf("[PASS] TestGamepadIconStyles\n");
+#undef STYLE_CHECK
+    return 0;
+}
+
 // 验证长按动作的取消、单次提交、设备分离及原生图集的顺时针覆盖。
 // Verify hold cancellation, exactly-once submission, device separation and clockwise coverage of native atlas sprites.
 int TestNativeKeyguideAndTabs() {

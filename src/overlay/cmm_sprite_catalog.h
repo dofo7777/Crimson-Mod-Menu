@@ -4,6 +4,7 @@
 
 #include <d2d1.h>
 #include <cstdint>
+#include "cmm_key_icons.h"
 
 namespace cmm {
 
@@ -214,6 +215,12 @@ struct SpriteInfo {
 // 查询精灵的图集与 UV 矩形；未知 id 落到 default 返回空矩形
 // Look up a sprite's atlas and UV rect; unknown ids hit default and return an empty rect
 inline SpriteInfo GetSpriteInfo(SpriteId id) {
+    // [GameCSS] cdcommon.css:148-188,262-296 .keyguide-xbox-* 与 .keyguide-ps5-*：普通精灵与按键绑定共用风格映射。
+    // [GameCSS] cdcommon.css:148-188,262-296 .keyguide-xbox-* and .keyguide-ps5-*: sprites and bindings share the style mapping.
+    const auto padSprite = [](unsigned bit) {
+        const auto r = PadIconRectForBit(bit);
+        return SpriteInfo{AtlasId::Keyguide00, {r.x, r.y, r.x + r.w, r.y + r.h}};
+    };
     // [GameXML] cd_image_playguideimage.xml:283；用户要求的 SVG 拼图遮罩合成为独立 1024px 图像，使用完整 UV。
     // [GameXML] cd_image_playguideimage.xml:283; the requested SVG puzzle mask composes a standalone 1024px image using full UVs.
     if (id == SpriteId::AboutIcon) return {AtlasId::AboutIcon, {0, 0, 1024, 1024}};
@@ -270,41 +277,53 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
         // cd_icon_keyguide_00 (Gamepad)
         // cd_icon_keyguide_00 (gamepad icons)
         case SpriteId::Pad_A:
-            return { AtlasId::Keyguide00, { 493.0f, 247.0f, 493.0f + 80.0f, 247.0f + 80.0f } };
+            return padSprite(12);
         case SpriteId::Pad_B:
-            return { AtlasId::Keyguide00, { 657.0f, 247.0f, 657.0f + 80.0f, 247.0f + 80.0f } };
+            return padSprite(13);
         case SpriteId::Pad_X:
-            return { AtlasId::Keyguide00, { 493.0f, 903.0f, 493.0f + 80.0f, 903.0f + 80.0f } };
+            return padSprite(14);
         case SpriteId::Pad_Y:
-            return { AtlasId::Keyguide00, { 657.0f, 493.0f, 657.0f + 80.0f, 493.0f + 80.0f } };
+            return padSprite(15);
         case SpriteId::Pad_LB:
-            return { AtlasId::Keyguide00, { 493.0f, 329.0f, 493.0f + 80.0f, 329.0f + 80.0f } };
+            return padSprite(8);
         case SpriteId::Pad_RB:
-            return { AtlasId::Keyguide00, { 411.0f, 739.0f, 411.0f + 80.0f, 739.0f + 80.0f } };
+            return padSprite(9);
         case SpriteId::Pad_LT:
-            return { AtlasId::Keyguide00, { 411.0f, 575.0f, 411.0f + 80.0f, 575.0f + 80.0f } };
+            return padSprite(16);
         case SpriteId::Pad_RT:
-            return { AtlasId::Keyguide00, { 493.0f, 575.0f, 493.0f + 80.0f, 575.0f + 80.0f } };
+            return padSprite(17);
         case SpriteId::Pad_Dpad_Left:
-            return { AtlasId::Keyguide00, { 329.0f, 411.0f, 329.0f + 80.0f, 411.0f + 80.0f } };
+            return padSprite(2);
         case SpriteId::Pad_Dpad_Right:
-            return { AtlasId::Keyguide00, { 329.0f, 657.0f, 329.0f + 80.0f, 657.0f + 80.0f } };
+            return padSprite(3);
         case SpriteId::Pad_Dpad_Up:
-            return { AtlasId::Keyguide00, { 329.0f, 821.0f, 329.0f + 80.0f, 821.0f + 80.0f } };
+            return padSprite(0);
         case SpriteId::Pad_Dpad_Down:
-            return { AtlasId::Keyguide00, { 903.0f, 247.0f, 903.0f + 80.0f, 247.0f + 80.0f } };
+            return padSprite(1);
         // [GameXML] cd_icon_keyguide_00.xml:111 Common_Icon_Keyguide_XB_Padl_Padr (329, 493, 80, 80) 手柄左右方向组合图标
         // [GameXML] cd_icon_keyguide_00.xml:111 Common_Icon_Keyguide_XB_Padl_Padr (329, 493, 80, 80) gamepad left/right combined icon
         case SpriteId::Pad_Dpad_LeftRight:
+            // [GameCSS] cdcommon.css:273 .keyguide-ps5-padl-padr；[GameXML] cd_icon_keyguide_00.xml:112 PS_Padl_Padr。
+            // [GameCSS] cdcommon.css:273 .keyguide-ps5-padl-padr; [GameXML] cd_icon_keyguide_00.xml:112 PS_Padl_Padr.
+            if (HostConfigStore::Instance().GetGamepadIconStyle() == GamepadIconStyle::PlayStation)
+                return {AtlasId::Keyguide00, {493, 83, 573, 163}};
             return { AtlasId::Keyguide00, { 329.0f, 493.0f, 329.0f + 80.0f, 493.0f + 80.0f } };
         case SpriteId::Pad_LeftStick:
+            // [GameCSS] cdcommon.css:283 .keyguide-ps5-leftstick；[GameXML] cd_icon_keyguide_00.xml:64 PS_Leftstick。
+            // [GameCSS] cdcommon.css:283 .keyguide-ps5-leftstick; [GameXML] cd_icon_keyguide_00.xml:64 PS_Leftstick.
+            if (HostConfigStore::Instance().GetGamepadIconStyle() == GamepadIconStyle::PlayStation)
+                return {AtlasId::Keyguide00, {165, 411, 245, 491}};
             return { AtlasId::Keyguide00, { 657.0f, 329.0f, 657.0f + 80.0f, 329.0f + 80.0f } };
         case SpriteId::Pad_RightStick:
+            // [GameCSS] cdcommon.css:286 .keyguide-ps5-rightstick；[GameXML] cd_icon_keyguide_00.xml:69 PS_Rightstick。
+            // [GameCSS] cdcommon.css:286 .keyguide-ps5-rightstick; [GameXML] cd_icon_keyguide_00.xml:69 PS_Rightstick.
+            if (HostConfigStore::Instance().GetGamepadIconStyle() == GamepadIconStyle::PlayStation)
+                return {AtlasId::Keyguide00, {575, 165, 655, 245}};
             return { AtlasId::Keyguide00, { 411.0f, 903.0f, 411.0f + 80.0f, 903.0f + 80.0f } };
         case SpriteId::Pad_Start:
-            return { AtlasId::Keyguide00, { 493.0f, 821.0f, 493.0f + 80.0f, 821.0f + 80.0f } };
+            return padSprite(4);
         case SpriteId::Pad_Select:
-            return { AtlasId::Keyguide00, { 493.0f, 739.0f, 493.0f + 80.0f, 739.0f + 80.0f } };
+            return padSprite(5);
         case SpriteId::Pad_Plus:
             return { AtlasId::Keyguide00, { 83.0f, 411.0f, 83.0f + 80.0f, 411.0f + 80.0f } };
 

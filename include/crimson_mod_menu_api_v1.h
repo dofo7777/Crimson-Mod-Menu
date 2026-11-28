@@ -61,8 +61,11 @@ typedef enum CrimsonControlType {
                                        // Read-only status badge (green/yellow/red/neutral semantic tone and custom text, ideal for diagnostics)
     CRIMSON_CONTROL_TABLE          = 21, // 结构化只读表格控件（表头 + 多行多列单元格）
                                        // Structured read-only table control (headers + multi-row multi-column cells)
-    CRIMSON_CONTROL_FILE_PATH      = 22  // 文件浏览 / 文件夹选择 / 文件保存控件（游戏设置风格文件浏览器弹窗与覆盖确认）
+    CRIMSON_CONTROL_FILE_PATH      = 22, // 文件浏览 / 文件夹选择 / 文件保存控件（游戏设置风格文件浏览器弹窗与覆盖确认）
                                        // File browse / folder select / file save control (game-settings-styled browser modal with overwrite prompt)
+    // 全屏字体选择器；constraints.options 包含 Game 时提供游戏字体，值为 Auto、Game 或系统字体族名。
+    // Full-screen font picker; include Game in constraints.options to offer game fonts; values are Auto, Game or system family names.
+    CRIMSON_CONTROL_FONT          = 23
 } CrimsonControlType;
 
 // 状态徽章与进度条语义色调（对应游戏 cdcommon.css 语义色）

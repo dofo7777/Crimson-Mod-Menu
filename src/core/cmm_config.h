@@ -9,6 +9,10 @@
 
 namespace cmm {
 
+// 手柄图标外观独立于输入设备与按键绑定，默认沿用 Xbox。
+// Gamepad icon appearance is independent of the input device and bindings, defaulting to Xbox.
+enum class GamepadIconStyle { Xbox, PlayStation };
+
 // 宿主自身配置（通过后台线程异步读写 CrimsonModMenu.ini，绝不在游戏线程执行磁盘 I/O）
 // Host's own config (read/written asynchronously via a background thread; never do disk I/O on the game thread)
 struct HostConfig {
@@ -20,6 +24,7 @@ struct HostConfig {
     // 默认 LB + View，使用 CrimsonRoute 的逗号分隔名称。
     // Default LB + View, using CrimsonRoute's comma-separated names.
     std::string gamepad_toggle = "Back,LeftShoulder";
+    GamepadIconStyle gamepad_icon_style = GamepadIconStyle::Xbox;
     bool        auto_save         = false;       // 默认关闭“自动保存”：修改与保存分离，退出前弹窗询问是否保存
                                                  // Auto-save off by default: edits and saves are separated, prompt before exit
     bool        force_gamepad_ui  = false;       // 强制使用手柄风格 UI（键鼠用户也可预览手柄图标与虚拟键盘）
@@ -60,6 +65,10 @@ public:
     void UpdateLanguageOverride(const std::string& lang_code);
     void UpdateToggleKey(const std::string& binding_str);
     void UpdateGamepadToggle(const std::string& binding_str);
+    void UpdateGamepadIconStyle(GamepadIconStyle style);
+    // 图标绘制使用原子快照，避免逐图标锁定配置或访问磁盘。
+    // Icon rendering uses an atomic snapshot without per-icon configuration locks or disk access.
+    GamepadIconStyle GetGamepadIconStyle() const noexcept;
     void UpdateAutoSave(bool enabled);
     void UpdateForceGamepadUi(bool enabled);
     void UpdateForceVirtualKeyboard(bool enabled);

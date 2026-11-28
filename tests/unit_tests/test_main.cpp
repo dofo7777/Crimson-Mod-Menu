@@ -394,6 +394,34 @@ int TestModDiscoveryUiAndCallbacks() {
     CMM_EXPECT(TestApi().draw_text_utf8(nullptr, "test", 0, 0, 100, 20, &textParams) == 0);
     CMM_EXPECT(TestApi().draw_text_wide(nullptr, L"test", 0, 0, 100, 20, &textParams) == 0);
 
+    // 通过实际示例 ASI 的独立按钮调用 v1 弹窗，验证单击、长按参数、关闭与结果回调更新。
+    // Invoke v1 dialogs through real sample ASI buttons, checking click/hold options, closure and result-callback updates.
+    auto sampleItemIndex = [&](const char* key) {
+        const auto current = registry.GetModsSnapshot();
+        const auto& items = current[0].tabs[1].sections[0].items;
+        for (std::size_t i = 0; i < items.size(); ++i) if (items[i].key == key) return i;
+        return SIZE_MAX;
+    };
+    const auto showDialog = sampleItemIndex("General.ShowDialog");
+    const auto showHoldDialog = sampleItemIndex("General.ShowHoldDialog");
+    const auto dialogResult = sampleItemIndex("General.DialogResult");
+    CMM_EXPECT(showDialog != SIZE_MAX && showHoldDialog != SIZE_MAX && dialogResult != SIZE_MAX);
+    for (int mode = 0; mode < 3; ++mode) {
+        CMM_EXPECT(registry.InteractWithItem(0, 1, 0, mode == 1 ? showHoldDialog : showDialog, 0));
+        const auto request = registry.GetActiveDialog();
+        CMM_EXPECT(request && request->mod_id == "sample_nav_mod");
+        CMM_EXPECT(request->yes_hold_ms == (mode == 1 ? 1000u : 0u) && request->no_hold_ms == 0);
+        if (mode == 2) CMM_EXPECT(TestApi().close_dialog("sample_nav_mod", request->handle));
+        else CMM_EXPECT(registry.CompleteDialog(request->handle, mode == 0 ? CRIMSON_DIALOG_YES : CRIMSON_DIALOG_NO));
+        registry.DispatchDialogResults();
+        CMM_EXPECT(!registry.CompleteDialog(request->handle, CRIMSON_DIALOG_YES));
+        const auto result = registry.GetModsSnapshot()[0].tabs[1].sections[0].items[dialogResult].current_value.str_val;
+        if (mode == 0) CMM_EXPECT(result == "Confirmed" || result == "已确认");
+        if (mode == 1) CMM_EXPECT(result == "Declined" || result == "已取消");
+        if (mode == 2) CMM_EXPECT(result == "Dialog closed" || result == "弹窗已关闭");
+        CMM_EXPECT(!registry.GetActiveDialog());
+    }
+
     FreeLibrary(sample_mod);
     CMM_EXPECT(cmm::ModRegistry::Instance().GetModCount() == 0);
     std::printf("[PASS] TestModDiscoveryUiAndCallbacks\n");
@@ -465,11 +493,13 @@ int TestHostConfigPersistence() {
     auto& store = cmm::HostConfigStore::Instance();
     store.SetPath(ini_path.wstring());
     const auto defaults = store.Load();
+    CMM_EXPECT(defaults.gamepad_icon_style == cmm::GamepadIconStyle::Xbox);
     CMM_EXPECT(defaults.toggle_key == "F5" && defaults.gamepad_toggle == "Back,LeftShoulder");
     store.ResetDefaults();
     store.UpdateLanguageOverride("jpn");
     store.UpdateToggleKey("Ctrl+F6");
     store.UpdateGamepadToggle("LeftShoulder,RightShoulder");
+    store.UpdateGamepadIconStyle(cmm::GamepadIconStyle::PlayStation);
     store.UpdateAutoSave(false);
     store.UpdateForceVirtualKeyboard(true);
     CMM_EXPECT(store.SaveNow());
@@ -481,6 +511,8 @@ int TestHostConfigPersistence() {
     CMM_EXPECT(reloaded.language_override == "jpn");
     CMM_EXPECT(reloaded.toggle_key == "Ctrl+F6");
     CMM_EXPECT(reloaded.gamepad_toggle == "LeftShoulder,RightShoulder");
+    CMM_EXPECT(reloaded.gamepad_icon_style == cmm::GamepadIconStyle::PlayStation);
+    CMM_EXPECT(store.GetGamepadIconStyle() == cmm::GamepadIconStyle::PlayStation);
     CMM_EXPECT(reloaded.auto_save == false);
     CMM_EXPECT(reloaded.force_virtual_keyboard && !reloaded.force_gamepad_ui);
 
@@ -508,6 +540,7 @@ int TestHostConfigPersistence() {
         CMM_EXPECT(content.find("Language=zho-cn") != std::string::npos);
         CMM_EXPECT(content.find("ToggleKey=Ctrl+F6") != std::string::npos);
         CMM_EXPECT(content.find("GamepadToggle=LeftShoulder,RightShoulder") != std::string::npos);
+        CMM_EXPECT(content.find("GamepadIconStyle=PlayStation") != std::string::npos);
     }
 
     // 直接编辑 INI 后加载，验证大小写、空白、单个手柄 A、清空与非法格式回退。
@@ -536,6 +569,17 @@ int TestHostConfigPersistence() {
         CMM_EXPECT(content.find(std::string("ToggleKey=") + test.savedKeyboard + "\r\n") != std::string::npos);
         CMM_EXPECT(content.find(std::string("GamepadToggle=") + test.savedGamepad + "\r\n") != std::string::npos);
     }
+    // 图标风格支持大小写与空白；未知值和旧配置缺失键均回退为 Xbox，重置同时刷新绘制快照。
+    // Icon styles accept case and whitespace; unknown values and missing legacy keys fall back to Xbox, and reset refreshes the drawing snapshot.
+    for (const char* value : {" playstation ", "Xbox", "Unknown"}) {
+        { std::ofstream file(ini_path, std::ios::binary | std::ios::trunc); file << "[Input]\nGamepadIconStyle=" << value << '\n'; }
+        const auto loaded = store.Load();
+        const auto expected = std::strcmp(value, " playstation ") == 0 ? cmm::GamepadIconStyle::PlayStation : cmm::GamepadIconStyle::Xbox;
+        CMM_EXPECT(loaded.gamepad_icon_style == expected && store.GetGamepadIconStyle() == expected);
+    }
+    store.UpdateGamepadIconStyle(cmm::GamepadIconStyle::PlayStation);
+    store.ResetDefaults();
+    CMM_EXPECT(store.GetGamepadIconStyle() == cmm::GamepadIconStyle::Xbox);
     std::filesystem::remove(ini_path, ec);
     store.UpdateForceVirtualKeyboard(false);
     std::printf("[PASS] TestHostConfigPersistence\n");
@@ -2616,6 +2660,7 @@ int TestUnifiedTextEditor();
 int TestExternalTextEditorRendering();
 
 int TestNativeKeyguideAndTabs();
+int TestGamepadIconStyles();
 int TestModHomepage();
 int TestNativeRowMaterial();
 int TestEmbeddedTextureIntegrity();
@@ -2652,6 +2697,7 @@ int main() {
     if (TestCloseEscapeIsolation() != 0) return 1;
     if (TestVirtualInputQueue() != 0) return 1;
     if (TestNativeKeyguideAndTabs() != 0) return 1;
+    if (TestGamepadIconStyles() != 0) return 1;
     if (TestModHomepage() != 0) return 1;
     if (TestNativeRowMaterial() != 0) return 1;
     if (TestEmbeddedTextureIntegrity() != 0) return 1;

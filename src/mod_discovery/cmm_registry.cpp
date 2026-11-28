@@ -17,6 +17,16 @@
 #include <set>
 
 namespace cmm {
+// 回调离开注册表锁后仍持有代码所在模块；不等待渲染线程，也不永久固定模块。
+// Retain callback code beyond the registry lock without waiting on rendering or permanently pinning modules.
+template<class Function>
+std::shared_ptr<void> RetainCallbackModule(Function callback) {
+    HMODULE module = nullptr;
+    if (!callback || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        reinterpret_cast<LPCWSTR>(callback), &module)) return {};
+    return {module, [](void* value) { FreeLibrary(static_cast<HMODULE>(value)); }};
+}
+
 namespace {
 // 匿名命名空间：仅本翻译单元可见的内部辅助函数
 // Anonymous namespace: internal helpers local to this translation unit
@@ -47,7 +57,7 @@ std::string NormalizeHomepageUrl(const char* value) {
 // 校验控件类型是否落在合法枚举区间 [TOGGLE, FILE_PATH]
 // Check the control type is within the valid enum range [TOGGLE, FILE_PATH]
 bool ValidControlType(CrimsonControlType t) noexcept {
-    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_FILE_PATH;
+    return t >= CRIMSON_CONTROL_TOGGLE && t <= CRIMSON_CONTROL_FONT;
 }
 
 // 校验绑定字符串与控件类型是否匹配（键盘绑定不能含手柄键，手柄绑定反之）
@@ -498,6 +508,7 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
     mod.mod_author = SafeStr(reg->mod_author);
     mod.has_homepage = (reg->has_homepage != 0);
     mod.user_data = reg->user_data;
+    mod.callbackModule = RetainCallbackModule(reg->get_tab_content ? reinterpret_cast<void(*)()>(reg->get_tab_content) : reinterpret_cast<void(*)()>(reg->get_mod_info));
     mod.get_mod_info = reg->get_mod_info;
     mod.get_tabs = reg->get_tabs;
     mod.get_tab_content = reg->get_tab_content;
@@ -565,6 +576,7 @@ void ModRegistry::EnsureModListInfoLoaded(const std::string& lang_code) {
         std::string mod_id;
         CrimsonModGetInfoFn fn = nullptr;
         void* user_data = nullptr;
+    std::shared_ptr<void> callbackModule;
     };
     std::vector<Pending> todo;
     {
@@ -572,7 +584,7 @@ void ModRegistry::EnsureModListInfoLoaded(const std::string& lang_code) {
         for (const auto& m : m_mods) {
             if (!m.info_loaded || m.info_lang_code != lang_code) {
                 if (m.get_mod_info) {
-                    todo.push_back({ m.mod_id, m.get_mod_info, m.user_data });
+                    todo.push_back({ m.mod_id, m.get_mod_info, m.user_data, m.callbackModule });
                 }
             }
         }
@@ -632,6 +644,7 @@ void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& 
     CrimsonModGetTabsFn fn = nullptr;
     CrimsonModGetHomepageFn home_fn = nullptr;
     void* user_data = nullptr;
+    std::shared_ptr<void> callbackModule;
     bool need_tabs = false;
     bool need_home = false;
 
@@ -644,6 +657,7 @@ void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& 
         fn = m.get_tabs;
         home_fn = m.get_homepage;
         user_data = m.user_data;
+        callbackModule = m.callbackModule;
         need_tabs = (!m.tabs_loaded || m.tabs_lang_code != lang_code);
         need_home = has_homepage && home_fn && (!m.homepage.loaded || m.homepage.loaded_lang_code != lang_code);
     }
@@ -725,6 +739,7 @@ void ModRegistry::EnsureTabContentLoaded(std::size_t mod_index, std::size_t tab_
     std::string tab_key;
     CrimsonModGetTabContentFn fn = nullptr;
     void* user_data = nullptr;
+    std::shared_ptr<void> callbackModule;
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -738,6 +753,7 @@ void ModRegistry::EnsureTabContentLoaded(std::size_t mod_index, std::size_t tab_
         tab_key = t.key;
         fn = m.get_tab_content;
         user_data = m.user_data;
+        callbackModule = m.callbackModule;
     }
 
     CrimsonModTabContent c_content{};
@@ -904,6 +920,7 @@ bool ModRegistry::ApplySettingChange(const std::string& mod_id,
                                      const OwnedSettingValue& new_value) {
     CrimsonModOnSettingChangedFn fn = nullptr;
     void* user_data = nullptr;
+    std::shared_ptr<void> callbackModule;
     std::string resolved_tab;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -922,6 +939,7 @@ bool ModRegistry::ApplySettingChange(const std::string& mod_id,
                             ++m_revision;
                             fn = mod.on_setting_changed;
                             user_data = mod.user_data;
+        callbackModule = mod.callbackModule;
                             resolved_tab = tab.key;
                             // 找到目标条目，跳出多层循环
                             // Target item found; jump out of the nested loops
@@ -953,6 +971,7 @@ bool ModRegistry::NotifyItemActivated(std::size_t mod_index,
     CrimsonModOnItemActivatedFn act_fn = nullptr;
     ItemActivatedHandler item_act{};
     void* user_data = nullptr;
+    std::shared_ptr<void> callbackModule;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (mod_index >= m_mods.size()) return false;
@@ -967,6 +986,7 @@ bool ModRegistry::NotifyItemActivated(std::size_t mod_index,
         item_key = sec.items[item_index].key;
         act_fn = mod.on_item_activated;
         user_data = mod.user_data;
+        callbackModule = mod.callbackModule;
         if (auto it = mod.activated_handlers.find(item_key); it != mod.activated_handlers.end()) {
             item_act = it->second;
         }
@@ -991,6 +1011,7 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
     CrimsonModOnButtonClickedFn btn_fn = nullptr;
     ButtonHandler btn_handler{};
     void* user_data = nullptr;
+    std::shared_ptr<void> callbackModule;
     bool value_changed = false;
     bool trigger_button = false;
 
@@ -1016,6 +1037,7 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
         changed_fn = mod.on_setting_changed;
         btn_fn = mod.on_button_clicked;
         user_data = mod.user_data;
+        callbackModule = mod.callbackModule;
         if (auto it = mod.button_handlers.find(item_key); it != mod.button_handlers.end()) {
             btn_handler = it->second;
         }
@@ -1140,6 +1162,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
     OwnedSettingValue updated;
     CrimsonModOnSettingChangedFn fn = nullptr;
     void* user_data = nullptr;
+    std::shared_ptr<void> callbackModule;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (mod_index >= m_mods.size()) return false;
@@ -1169,6 +1192,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
         item_key = item.key;
         fn = mod.on_setting_changed;
         user_data = mod.user_data;
+        callbackModule = mod.callbackModule;
     }
     if (fn) {
         CrimsonSettingValue c_val = updated.ToC();
@@ -1183,6 +1207,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
     CrimsonModResetDefaultsFn reset_fn = nullptr;
     CrimsonModOnSettingChangedFn changed_fn = nullptr;
     void* user_data = nullptr;
+    std::shared_ptr<void> callbackModule;
     std::string tab_key;
     bool has_tab_key = false;
 
@@ -1201,6 +1226,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
         reset_fn = mod.reset_defaults;
         changed_fn = mod.on_setting_changed;
         user_data = mod.user_data;
+        callbackModule = mod.callbackModule;
 
         // tab_index >= 0 时只重置指定页签；主页页签没有可重置的设置项
         // When tab_index >= 0 only that tab is reset; the homepage tab has no resettable settings
@@ -1263,6 +1289,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
 bool ModRegistry::SaveMod(std::size_t mod_index) {
     CrimsonModSaveConfigFn save_cfg_fn = nullptr;
     void* user_data = nullptr;
+    std::shared_ptr<void> callbackModule;
 
     struct OwnedEntry {
         std::string       tab_key;
@@ -1277,6 +1304,7 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
         auto& mod = m_mods[mod_index];
         save_cfg_fn = mod.on_save_config;
         user_data = mod.user_data;
+        callbackModule = mod.callbackModule;
         // 先清掉未保存标记，即使回调失败也不再重复提示
         // Clear the unsaved flag first so it doesn't repeatedly prompt even on callback failure
         mod.has_unsaved_changes = false;
@@ -1661,6 +1689,7 @@ bool ModRegistry::SetOverlayLayer(const std::string& mod_id, const std::string& 
     }
     if (layer->fields & CRIMSON_OVERLAY_CONTENT) {
         it->display_name = layer->display_name ? layer->display_name : layer_id;
+        it->callbackModule = RetainCallbackModule(layer->on_render);
         it->render_fn = layer->on_render;
         it->user_data = layer->user_data;
     }

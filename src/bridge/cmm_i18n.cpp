@@ -67,6 +67,10 @@ struct BuiltinL10nRow {
 // 内置多语言文案总表：菜单 UI 用到的全部键
 // Master table of built-in localized strings for every key used by the menu UI
 constexpr BuiltinL10nRow kBuiltinRows[] = {
+    { "cmm_font_auto", { "Automatic", "自动", "自動", "자동", "自動", "Automatisch", "Automatique", "Automática", "Automática", "Automática", "Автоматически", "Automatico", "Automatycznie", "Otomatik", "تلقائي" } },
+    { "cmm_font_game", { "Game font", "游戏字体", "遊戲字型", "게임 글꼴", "ゲームのフォント", "Spielschrift", "Police du jeu", "Fuente del juego", "Fuente del juego", "Fonte do jogo", "Шрифт игры", "Carattere del gioco", "Czcionka gry", "Oyun yazı tipi", "خط اللعبة" } },
+    { "cmm_font_search", { "Search fonts", "搜索字体", "搜尋字型", "글꼴 검색", "フォントを検索", "Schriftarten suchen", "Rechercher une police", "Buscar fuentes", "Buscar fuentes", "Buscar fontes", "Поиск шрифтов", "Cerca caratteri", "Szukaj czcionek", "Yazı tipi ara", "البحث عن الخطوط" } },
+    { "cmm_font_preview", { "The quick brown fox jumps over the lazy dog.", "敏捷的棕色狐狸跃过懒狗。", "敏捷的棕色狐狸躍過懶狗。", "빠른 갈색 여우가 게으른 개를 뛰어넘습니다.", "すばしっこい茶色のキツネが怠け者の犬を飛び越える。", "Der flinke braune Fuchs springt über den faulen Hund.", "Le rapide renard brun saute par-dessus le chien paresseux.", "El veloz zorro marrón salta sobre el perro perezoso.", "El veloz zorro café salta sobre el perro perezoso.", "A rápida raposa marrom salta sobre o cão preguiçoso.", "Быстрая коричневая лиса перепрыгивает через ленивую собаку.", "La veloce volpe marrone salta sopra il cane pigro.", "Szybki brązowy lis przeskakuje nad leniwym psem.", "Hızlı kahverengi tilki tembel köpeğin üzerinden atlar.", "يقفز الثعلب البني السريع فوق الكلب الكسول." } },
     {
         "cmm_tab_mod_menu",
         {

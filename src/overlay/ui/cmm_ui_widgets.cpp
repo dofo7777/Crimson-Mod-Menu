@@ -1,3 +1,4 @@
+#include "../cmm_font_loader.h"
 // Crimson Mod Menu 覆盖层 UI 控件渲染实现：暗色背景、页签栏、设置列表/详情面板、键位提示条、鼠标光标等控件的 Direct2D 绘制
 // Crimson Mod Menu overlay UI widget rendering: Direct2D drawing of the dark backdrop, tab bar, setting list / details panel, keyguide bar, mouse cursor and other widgets
 #include "cmm_ui_widgets.h"
@@ -2024,11 +2025,11 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     const auto& db = fb.driveButtonBounds;
     // 用户指定仅保留方形磁盘图标；[GameCSS] keyguide.css:96 使用现有 27px 图标及悬停着色。
     // User-requested square drive icon only; [GameCSS] keyguide.css:96 keeps the existing 27px icon and hover tint.
-    DrawFunctionIcon(ctx, SpriteId::Function_Drive, db, driveHover || fb.driveMenuOpen, fb.drives.empty());
+    if (!fb.fontPicker) DrawFunctionIcon(ctx, SpriteId::Function_Drive, db, driveHover || fb.driveMenuOpen, fb.drives.empty());
     // [GameCSS] settingsview.css:40-44 #SettingControlArrowLeft：返回与磁盘图标共用白色常态、黄色悬停及灰色禁用态。
     // [GameCSS] settingsview.css:40-44 #SettingControlArrowLeft: back and drive icons share white normal, yellow hover and gray disabled states.
     const bool upHover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, fb.upBtnBounds);
-    DrawFunctionIcon(ctx, SpriteId::Function_Back, fb.upBtnBounds, upHover, !fb.canGoParent);
+    DrawFunctionIcon(ctx, SpriteId::Function_Back, fb.upBtnBounds, upHover, !fb.fontPicker && !fb.canGoParent);
 
     // [GameCSS] cdcommon.css:88-95 .builtin_editbox 与 .builtin_text_caret；路径输入复用全局编辑框绘制、横向滚动及 IME 锚点。
     // [GameCSS] cdcommon.css:88-95 .builtin_editbox and .builtin_text_caret; the path uses shared editing, horizontal scrolling and IME anchoring.
@@ -2037,7 +2038,8 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
         DrawUnifiedTextField(ctx, fb.pathTextBounds, ctx.model->Editor().text, ctx.model->Editor().caret, ctx.model->Editor().anchor, false, nullptr);
     } else {
         ctx.dc->PushAxisAlignedClip(fb.pathTextBounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.currentDir), ctx.theme->FormatValueLeft(), fb.pathTextBounds, ctx.theme->White());
+        const auto searchLabel = Utf8ToWide(I18nManager::Instance().GetText("cmm_font_search"));
+        ctx.theme->DrawTextShadowed(ctx.dc, fb.fontPicker && fb.currentDir.empty() ? searchLabel : Utf8ToWide(fb.currentDir), ctx.theme->FormatValueLeft(), fb.pathTextBounds, ctx.theme->White());
         ctx.dc->PopAxisAlignedClip();
     }
     ctx.theme->DrawHorizontalFadeLine(ctx.dc, Layout::kListLeft, fb.upBtnBounds.bottom + 10.0f, Layout::kListWidth, 1.0f,
@@ -2125,9 +2127,30 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     // [GameCSS] settingsview.css:35 uses 455px details; requested top:auto limits body text to available space above the input.
     const float infoBottom = fb.fileNameBounds.right > fb.fileNameBounds.left ? fb.fileNameBounds.top - 60.0f : fb.confirmBtnBounds.top - 30.0f;
     const D2D1_RECT_F infoR = D2D1::RectF(dLeft, dTop + 68.0f, dRight, infoBottom);
-    ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(detailInfo), ctx.theme->FormatDescBody(), infoR, ctx.theme->White());
+    if (fb.fontPicker && fb.selectedEntry < fb.entries.size()) {
+        const auto& selected = fb.entries[fb.selectedEntry];
+        std::wstring family = Utf8ToWide(selected.full_path_utf8);
+        void* copiedCollection = nullptr;
+        wchar_t gameFamily[256]{};
+        if (family == L"Game" || family == L"Auto") {
+            if (FontLoader::Instance().CopyGameFont(gameFamily, 256, &copiedCollection)) family = gameFamily;
+            else family = L"Segoe UI";
+        }
+        if (!fb.fontPreview || fb.previewFamily != family) {
+            fb.fontPreview.Reset(); fb.previewFamily = family;
+            // [GameCSS] cdcommon_font.css:10 .font-text-main：复用正文 24px 与现有阴影绘制，只有字体族改变。
+            // [GameCSS] cdcommon_font.css:10 .font-text-main: retain body 24px and existing shadow rendering, changing only the family.
+            ctx.dwrite->CreateTextFormat(family.c_str(), static_cast<IDWriteFontCollection*>(copiedCollection),
+                DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                24.0f, L"", &fb.fontPreview);
+        }
+        if (copiedCollection) static_cast<IDWriteFontCollection*>(copiedCollection)->Release();
+        const auto sample = Utf8ToWide(selected.name_utf8) + L"\n\nAa Bb Cc 0123456789\n" +
+            Utf8ToWide(I18nManager::Instance().GetText("cmm_font_preview")) + L"\n→ 250 m";
+        ctx.theme->DrawTextShadowed(ctx.dc, sample, fb.fontPreview ? fb.fontPreview.Get() : ctx.theme->FormatDescBody(), infoR, ctx.theme->White());
+    } else ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(detailInfo), ctx.theme->FormatDescBody(), infoR, ctx.theme->White());
 
-    if (fb.fileNameBounds.right > fb.fileNameBounds.left) {
+    if (!fb.fontPicker && fb.fileNameBounds.right > fb.fileNameBounds.left) {
         const D2D1_RECT_F& fnR = fb.fileNameBounds;
         const std::wstring fnLabel = Utf8ToWide(I18nManager::Instance().GetText("cmm_file_name", "File Name"));
         DrawNativeInputWell(ctx, fnR, fb.editingFileName);

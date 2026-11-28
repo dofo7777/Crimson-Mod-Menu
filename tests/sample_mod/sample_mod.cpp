@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -20,6 +21,50 @@ namespace {
 // Connect once and reuse the table through a mod object with a bound ID.
 crimson::Client g_client;
 crimson::Mod g_mod(g_client, "sample_nav_mod");
+
+// 独立弹窗使用 v1 的句柄与单次结果回调，不复用按钮确认属性。
+// Standalone dialogs use v1 handles and one-shot result callbacks independently of button confirmation properties.
+struct DialogDemoState {
+    CrimsonDialogHandle handle = 0;
+    CrimsonDialogResult result = CRIMSON_DIALOG_CANCELLED;
+    int callback_count = 0;
+    bool chinese = false;
+};
+DialogDemoState g_dialog_demo;
+
+CrimsonModSettingItem DialogResultItem(bool chinese) {
+    const char* message = chinese ? "尚未选择" : "No selection yet";
+    if (g_dialog_demo.callback_count) {
+        if (g_dialog_demo.result == CRIMSON_DIALOG_YES) message = chinese ? "已确认" : "Confirmed";
+        else if (g_dialog_demo.result == CRIMSON_DIALOG_NO) message = chinese ? "已取消" : "Declined";
+        else message = chinese ? "弹窗已关闭" : "Dialog closed";
+    }
+    return crimson::Item(CRIMSON_CONTROL_STATUS_BADGE, "General.DialogResult",
+        chinese ? "最近弹窗结果" : "Last Dialog Result", crimson::Value(message));
+}
+
+void SampleDialogResult(CrimsonDialogHandle handle, CrimsonDialogResult result, void*) {
+    if (g_dialog_demo.handle != handle) return;
+    g_dialog_demo.handle = 0;
+    g_dialog_demo.result = result;
+    ++g_dialog_demo.callback_count;
+    g_mod.UpdateItem("tab_general", DialogResultItem(g_dialog_demo.chinese));
+}
+
+void ShowSampleDialog(bool hold) {
+    if (g_dialog_demo.handle) return;
+    const bool zh = g_dialog_demo.chinese;
+    CrimsonDialogOptions options{};
+    options.title = zh ? "示例模组弹窗" : "Sample Mod Dialog";
+    options.message = hold
+        ? (zh ? "长按确认 1 秒，或取消返回。选择结果会显示在设置列表中。" : "Hold Confirm for one second, or cancel. Your choice appears in the settings list.")
+        : (zh ? "确认或取消后，选择结果会显示在设置列表中。" : "Confirm or cancel. Your choice appears in the settings list.");
+    options.yes_text = zh ? "确认" : "Confirm";
+    options.no_text = zh ? "取消" : "Cancel";
+    options.yes_hold_ms = hold ? 1000 : 0;
+    options.on_result = &SampleDialogResult;
+    g_dialog_demo.handle = g_mod.ShowDialog(options);
+}
 
 void SetRouteOverlayEnabled(bool enabled) {
     CrimsonOverlayLayer update{};
@@ -34,6 +79,36 @@ void SetRouteOverlayEnabled(bool enabled) {
 bool g_route_enabled = false;
 float g_route_opacity = 0.85f;
 int g_route_style = 1;
+struct RouteFontState {
+    std::string name = "Auto";
+    std::wstring family;
+};
+std::mutex g_route_font_mutex;
+RouteFontState g_route_font;
+std::string g_saved_route_font;
+
+// 仅在设置变化时转换 UTF-8 字体名；快照使渲染与配置回调安全共享字体状态。
+// Convert UTF-8 font names only when settings change; snapshots safely share font state between rendering and config callbacks.
+void SetRouteFont(const char* name) {
+    RouteFontState next;
+    if (name && *name) next.name = name;
+    if (next.name != "Auto" && next.name != "Game") {
+        const int length = static_cast<int>(next.name.size());
+        const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, next.name.data(), length, nullptr, 0);
+        if (count > 0) {
+            next.family.resize(count);
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, next.name.data(), length, next.family.data(), count);
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_route_font_mutex);
+    g_route_font = std::move(next);
+}
+
+RouteFontState GetRouteFont() {
+    std::lock_guard<std::mutex> lock(g_route_font_mutex);
+    return g_route_font;
+}
+
 int g_preset_mode = 0;
 int g_scale_num = 100;
 std::string g_label = "Crimson";
@@ -419,8 +494,8 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
             "General.DynamicTitle",
             intern(dynTitle),
             zh ? "刷新标题" : "Refresh",
-            zh ? "点击此按钮或切换上方开关时，将通过 CrimsonModMenu_UpdateItem 实时更新此项标题。"
-               : "Clicking this button or toggling above updates this title live via CrimsonModMenu_UpdateItem."));
+            zh ? "点击此按钮或切换上方开关时，会立即更新此项标题。"
+               : "Clicking this button or toggling above immediately updates this title."));
 
         // 第三层自绘页面启动按钮与自绘配置行示例
         // Third-level custom page open button and custom-row item demo
@@ -451,9 +526,17 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         s_items.push_back(crimson::Button("General.TransformItem",
                                           zh ? "彻底修改选项数据" : "Thoroughly Transform Item",
                                           zh ? "变形" : "Transform",
-                                          zh ? "调用 CrimsonModMenu_UpdateItem 实时修改类型、值、约束与标题等全量数据。"
-                                             : "Calls CrimsonModMenu_UpdateItem live to modify type, value, constraints, title, etc."));
+                                          zh ? "立即修改选项的控件类型、值、约束与标题。"
+                                             : "Immediately updates the item's type, value, constraints and title."));
 
+        // [GameHTML] settingsview.html:275-297 SettingButton；modalmessage.thtml:28-60：独立按钮示范当前 v1 弹窗接口。
+        // [GameHTML] settingsview.html:275-297 SettingButton; modalmessage.thtml:28-60: separate buttons demonstrate current v1 dialogs.
+        g_dialog_demo.chinese = zh;
+        s_items.push_back(crimson::Button("General.ShowDialog", zh ? "独立弹窗示例" : "Standalone Dialog",
+            zh ? "打开" : "Open", zh ? "显示确认弹窗，并通过回调更新下方结果。" : "Show a confirmation dialog and update the result through its callback."));
+        s_items.push_back(crimson::Button("General.ShowHoldDialog", zh ? "长按确认弹窗" : "Hold-to-Confirm Dialog",
+            zh ? "打开" : "Open", zh ? "长按确认 1 秒，取消按钮可直接点击。" : "Hold Confirm for one second; Cancel responds to a click."));
+        s_items.push_back(DialogResultItem(zh));
         const uint32_t coreCount = static_cast<uint32_t>(s_items.size());
 
         // 新增高级控件演示分组（支持折叠，涵盖确认按钮、多选复选、范围双滑块、进度条、状态徽章、表格与全屏文件浏览/保存）
@@ -629,8 +712,8 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         s_sections.push_back({ "sec_new_controls", zh ? "新控件与交互演示（可折叠）" : "New Controls Showcase (Collapsible)", s_items.data() + advStart, advCount, 1, 0, {0, 0} });
         s_sections.push_back({ "sec_gen_filler_a", zh ? "常规批量测试 (1-45)" : "General Batch A (1-45)", s_items.data() + fillerStart, 45, 1, 0, {0, 0} });
         s_sections.push_back({ "sec_gen_filler_b", zh ? "常规批量测试 (46-90，默认折叠)" : "General Batch B (46-90, Collapsed)", s_items.data() + fillerStart + 45, 45, 1, 1, {0, 0} });
-    // 视觉页签：透明度、颜色主题与自定义颜色
-    // Visuals tab: opacity, color theme and custom color
+    // 视觉页签：透明度、颜色主题、自定义颜色与叠加层字体
+    // Visuals tab: opacity, color theme, custom color and overlay font
     } else if (std::strcmp(tab_key, "tab_visuals") == 0) {
         auto v0 = crimson::Slider("Visuals.Opacity", zh ? "路线透明度" : "Line Opacity", 0.85f, 0.1f, 1.0f, 0.05f, "%.2f",
                                   zh ? "调整导航线的透明度 (0.1 - 1.0)。" : "Adjusts transparency of the rendered route line (0.1 - 1.0).");
@@ -643,15 +726,26 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         s_items.push_back(v1);
 
         auto v2 = crimson::Color("Visuals.Color", zh ? "路线颜色" : "Route Color", { 255, 210, 146, 255 },
-                                 zh ? "展开可调节 RGBA 通道与十六进制颜色。" : "Expands to R/G/B/A sliders and native Hex input.");
+                                 zh ? "展开可调节 RGBA 通道与十六进制颜色。" : "Expands to RGBA sliders and native Hex input.");
         v2.current_value = crimson::Value(g_route_color);
         s_items.push_back(v2);
 
+        // [GameHTML] settingsview.html:275-297 SettingButton：字体选择使用宿主提供的独立设置行与全屏选择页。
+        // [GameHTML] settingsview.html:275-297 SettingButton: font selection uses the host's separate setting row and full-screen picker.
+        static const char* kFontOptions[] = { "Game" };
+        auto font = crimson::Item(CRIMSON_CONTROL_FONT, "Visuals.Font", zh ? "叠加层字体" : "Overlay Font", crimson::Value("Auto"));
+        font.description = zh ? "选择游戏字体或系统字体，立即应用于路线叠加层。" : "Choose the game font or a system font for the route overlay.";
+        font.constraints.options = kFontOptions;
+        font.constraints.option_count = 1;
+        font.constraints.max_length = 256;
+        font.current_value = crimson::Value(intern(GetRouteFont().name));
+        s_items.push_back(font);
+        const uint32_t appearanceCount = static_cast<uint32_t>(s_items.size());
         AppendFillerItems(s_items, s_pool, "Visuals.Filler", "视觉测试项", "Visuals Filler", 100, zh);
 
-        s_sections.push_back({ "sec_appearance", zh ? "外观设置" : "Appearance", s_items.data(), 3 });
-        s_sections.push_back({ "sec_vis_filler_a", zh ? "着色与材质测试 (1-50)" : "Shader & Material Batch A", s_items.data() + 3, 50 });
-        s_sections.push_back({ "sec_vis_filler_b", zh ? "着色与材质测试 (51-100)" : "Shader & Material Batch B", s_items.data() + 53, 50 });
+        s_sections.push_back({ "sec_appearance", zh ? "外观设置" : "Appearance", s_items.data(), appearanceCount });
+        s_sections.push_back({ "sec_vis_filler_a", zh ? "着色与材质测试 (1-50)" : "Shader & Material Batch A", s_items.data() + appearanceCount, 50 });
+        s_sections.push_back({ "sec_vis_filler_b", zh ? "着色与材质测试 (51-100)" : "Shader & Material Batch B", s_items.data() + appearanceCount + 50, 50 });
     // 玩法与战斗页签：纯填充项
     // Gameplay tab: filler items only
     } else if (std::strcmp(tab_key, "tab_gameplay") == 0) {
@@ -740,6 +834,8 @@ void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingVa
         g_route_style = new_value->int_val;
     } else if (std::strcmp(key, "Visuals.Color") == 0 && new_value->type == CRIMSON_VALUE_COLOR) {
         g_route_color = new_value->color_val;
+    } else if (std::strcmp(key, "Visuals.Font") == 0 && new_value->type == CRIMSON_VALUE_STRING) {
+        SetRouteFont(new_value->str_val);
     } else {
         // 其余 key 都是填充项：按值类型写入状态缓存
         // Any other key is a filler item: store by value type into the state cache
@@ -838,7 +934,7 @@ void SampleCustomPageRender(const char*, const CrimsonCustomRenderContext* ctx, 
         IDWriteTextFormat* tfSub = nullptr;
         if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
                                                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 20.0f, L"", &tfTitle))) {
-            const wchar_t* titleStr = L"示例模组自绘三级全屏页面 / Sample Mod Custom 3rd-Level Page";
+            const wchar_t* titleStr = L"示例模组自绘三级全屏页面 & Sample Mod Custom 3rd-Level Page";
             rt->DrawTextW(titleStr, static_cast<UINT32>(wcslen(titleStr)), tfTitle,
                           D2D1::RectF(pageBounds.left + 24.0f, pageBounds.top + 16.0f, pageBounds.right - 24.0f, pageBounds.top + 42.0f), goldBrush);
             tfTitle->Release();
@@ -1382,7 +1478,11 @@ void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext* ctx, vo
         CrimsonColorRGBA white{ 242, 242, 242, 255 };
         CrimsonColorRGBA green{ 115, 217, 115, 255 };
 
-        CrimsonDrawTextParams textStyle{18.0f, &gold, 1, 0, 1, nullptr};
+        // [GameCSS] cdcommon_font.css:19 .font-text-sub-white font-family: Basefont；自动与游戏选项使用宿主字体，系统选项传入所选字体族。
+        // [GameCSS] cdcommon_font.css:19 .font-text-sub-white font-family: Basefont; Auto and Game use the host font, while system choices supply the selected family.
+        const auto routeFont = GetRouteFont();
+        const wchar_t* customFont = routeFont.family.empty() ? nullptr : routeFont.family.c_str();
+        CrimsonDrawTextParams textStyle{18.0f, &gold, 1, 0, 1, customFont};
         g_client.DrawText(ctx->d2d1_render_target, "[Sample Nav Mod] Route Overlay Active", 65.0f, 60.0f, 360.0f, 26.0f, &textStyle);
 
         // 显示 HDR 颜色模式信息（0=SDR, 1=scRGB, 2=HDR10 PQ）
@@ -1411,7 +1511,9 @@ void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext* ctx, vo
         // Turn off shadow
         noShadowParams.text_alignment = 0; // 左对齐
         // Left alignment
-        g_client.DrawText(ctx->d2d1_render_target, "Overlay Text Engine: Native Font (Shadow Disabled)", 65.0f, 148.0f, 360.0f, 20.0f, &noShadowParams);
+        noShadowParams.custom_font_family = customFont;
+        const std::string fontLabel = "Font: " + routeFont.name + " (Shadow Disabled)";
+        g_client.DrawText(ctx->d2d1_render_target, fontLabel.c_str(), 65.0f, 148.0f, 360.0f, 20.0f, &noShadowParams);
 
         // 绘制高亮路径示意线（验证 D2D 矢量图元在 HDR 全屏合成管线下的正确合成）
         // Draw highlighted route line (verifies correct compositing of D2D vector primitives under HDR fullscreen pipeline)
@@ -1425,7 +1527,11 @@ void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext* ctx, vo
 // Exported callback: count clicks, update dynamic title, open 3rd page, or thoroughly transform setting item
 void SampleOnButtonClicked(const char*, const char* key, void*) {
     if (!key) return;
-    if (std::strcmp(key, "General.ResetAll") == 0) {
+    if (std::strcmp(key, "General.ShowDialog") == 0) {
+        ShowSampleDialog(false);
+    } else if (std::strcmp(key, "General.ShowHoldDialog") == 0) {
+        ShowSampleDialog(true);
+    } else if (std::strcmp(key, "General.ResetAll") == 0) {
         ++g_reset_clicked_count;
     } else if (std::strcmp(key, "General.DynamicTitle") == 0) {
         ++g_dynamic_click_count;
@@ -1496,15 +1602,22 @@ void SampleResetDefaults(const char* tab_key, void*) {
         g_route_opacity = 0.85f;
         g_route_style = 1;
         g_route_color = { 255, 210, 146, 255 };
+        SetRouteFont("Auto");
     }
 }
 
-// 导出回调：批量接收全量配置项快照并落盘
-// Exported callback: receive bulk full config entries snapshot and persist
+// 导出回调：接收全量配置快照并记录字体值，供测试验证保存回调。
+// Exported callback: receive the full config snapshot and record the font value for save-callback verification.
 void SampleOnSaveConfig(const CrimsonModConfigEntry* entries, std::uint32_t count, void*) {
     ++g_save_called_count;
     g_saved_entries_count = static_cast<int>(count);
-    (void)entries;
+    for (uint32_t i = 0; entries && i < count; ++i) {
+        const auto& entry = entries[i];
+        if (entry.key && std::strcmp(entry.key, "Visuals.Font") == 0 && entry.value.type == CRIMSON_VALUE_STRING) {
+            std::lock_guard<std::mutex> lock(g_route_font_mutex);
+            g_saved_route_font = entry.value.str_val ? entry.value.str_val : "";
+        }
+    }
 }
 
 // 注册线程的停止事件与线程句柄
@@ -1516,11 +1629,8 @@ HANDLE g_reg_thread = nullptr;
 // Background worker thread: retry mod registration until success or stop event
 DWORD WINAPI RegisterWorker(void*) {
     CrimsonModRegistration reg{};
-    // ABI 版本协商：宿主据此判断回调结构是否兼容
-    // ABI version negotiation: the host checks callback-struct compatibility against this
-    reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
-    reg.struct_size = sizeof(reg);
-    reg.mod_id = "sample_nav_mod";
+    // 当前 SDK 的 Mod::Register 自动填写 ABI 版本、结构大小与构造时绑定的模组 ID。
+    // The current SDK's Mod::Register supplies the ABI version, structure size and ID bound at construction.
     reg.fallback_name = "Sample Navigation Mod";
     reg.mod_version = "1.0.0";
     reg.mod_author = "dofo7777";
@@ -1589,6 +1699,15 @@ DWORD WINAPI RegisterWorker(void*) {
 } // namespace
 
 extern "C" {
+
+// 导出给测试进程：获取最近保存快照中的字体，返回当前线程持有的字符串副本。
+// Exported for the test harness: retrieve the last saved font as a string copy owned by the calling thread.
+__declspec(dllexport) const char* SampleMod_GetSavedFont() {
+    static thread_local std::string saved;
+    std::lock_guard<std::mutex> lock(g_route_font_mutex);
+    saved = g_saved_route_font;
+    return saved.c_str();
+}
 
 // 导出给测试进程：读取模组内部状态，返回值为保存回调触发次数
 // Exported for the test harness: read internal mod state; the return value is the save-callback count

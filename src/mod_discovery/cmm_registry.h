@@ -238,6 +238,9 @@ struct ItemActivatedHandler {
 // 已注册模组的完整宿主侧状态（信息与页签均懒加载，回调原样保存）
 // Full host-side state of a registered mod (info and tabs are lazy-loaded, callbacks kept as-is)
 struct RegisteredMod {
+    // 查询与事件副本持有模块，注销后已取出的回调仍可安全返回。
+    // Query and event copies retain the module so extracted callbacks can safely return after unregister.
+    std::shared_ptr<void> callbackModule;
     std::unordered_map<std::string,BindingFilter> binding_filters;
     // 模组唯一 ID
     // Unique mod ID
@@ -407,6 +410,9 @@ struct RegisteredOverlayLayer {
     // 透传用户指针
     // Opaque user pointer passed through
     void*                     user_data = nullptr;
+    // 绘制快照持有回调模块直到本帧结束。
+    // Render snapshots retain the callback module through the end of the frame.
+    std::shared_ptr<void> callbackModule;
 };
 
 // 线程安全的模组注册与按需懒加载中心（单例）
