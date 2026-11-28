@@ -104,7 +104,7 @@ int TestImeTextStore() {
 
 int TestVirtualInputQueue() {
     const auto apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    std::printf("[IME] apartment=%08X thread=%lu\n", static_cast<unsigned>(apartment), GetCurrentThreadId());
+    IME_EXPECT(SUCCEEDED(apartment));
     WNDCLASSW windowClass{};
     windowClass.lpfnWndProc = DefWindowProcW;
     windowClass.hInstance = GetModuleHandleW(nullptr);
@@ -124,6 +124,33 @@ int TestVirtualInputQueue() {
         }
     };
     pump();
+
+    // 系统配置刷新不能改变已有选择的身份；切换验证读取系统确认的激活项。
+    // Refreshing system profiles must preserve selection identities; switching checks the active profile confirmed by Windows.
+    auto& ime = cmm::TsfImeManager::Instance();
+    const auto methods = ime.GetInputMethods();
+    IME_EXPECT(!methods.empty());
+    input.RefreshInputMethods(); pump();
+    const auto refreshed = ime.GetInputMethods();
+    IME_EXPECT(methods.size() == refreshed.size());
+    for (std::size_t i = 0; i < methods.size(); ++i) {
+        IME_EXPECT(!methods[i].name.empty() && methods[i].id == refreshed[i].id && methods[i].name == refreshed[i].name);
+        for (std::size_t j = 0; j < i; ++j) IME_EXPECT(methods[i].id != methods[j].id);
+    }
+    const auto original = std::find_if(methods.begin(), methods.end(), [](const auto& method) { return method.active; });
+    struct RestoreProfile {
+        cmm::TsfImeManager& manager;
+        std::uint32_t id;
+        ~RestoreProfile() { if (id != UINT_MAX) manager.ActivateInputMethodOnWindowThread(id); }
+    } restore{ime, original == methods.end() ? UINT_MAX : original->id};
+    for (const auto& method : methods) {
+        input.SelectInputMethod(method.id); pump();
+        const auto selected = ime.GetInputMethods();
+        IME_EXPECT(std::count_if(selected.begin(), selected.end(), [](const auto& item) { return item.active; }) == 1);
+        IME_EXPECT(std::any_of(selected.begin(), selected.end(), [&](const auto& item) { return item.active && item.id == method.id; }));
+        IME_EXPECT(input.VirtualImeEnabled() == method.ime);
+    }
+    if (restore.id != UINT_MAX) { input.SelectInputMethod(restore.id); pump(); }
     input.SetVirtualImeEnabled(false); pump();
     IME_EXPECT(input.QueueVirtualCharacter(L'a'));
     IME_EXPECT(input.QueueVirtualCharacter(L'b'));
@@ -146,12 +173,22 @@ int TestVirtualInputQueue() {
         const HWND previousWindow = GetForegroundWindow();
         ShowWindow(window, SW_SHOW);
         const DWORD previousThread = GetWindowThreadProcessId(previousWindow, nullptr);
-        AttachThreadInput(GetCurrentThreadId(), previousThread, TRUE);
+        struct RestoreFocus {
+            HWND test, previous;
+            DWORD attached;
+            ~RestoreFocus() {
+                if (attached) AttachThreadInput(GetCurrentThreadId(), attached, FALSE);
+                ShowWindow(test, SW_HIDE);
+                if (previous) SetForegroundWindow(previous);
+            }
+        } focus{window, previousWindow, AttachThreadInput(GetCurrentThreadId(), previousThread, TRUE) ? previousThread : 0};
         SetForegroundWindow(window); SetFocus(nullptr); SetFocus(window);
         pump();
         IME_EXPECT(GetForegroundWindow() == window);
         input.SetVirtualImeEnabled(true); pump();
         IME_EXPECT(input.VirtualImeEnabled());
+        const ULONGLONG ready = GetTickCount64() + 1000;
+        while (GetTickCount64() < ready) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT); pump(); }
         for (wchar_t ch : std::wstring(L"nihao")) { input.QueueVirtualCharacter(ch); pump(); }
         const ULONGLONG deadline = GetTickCount64() + 1500;
         while (!cmm::TsfImeManager::Instance().GetSnapshot().visible && GetTickCount64() < deadline) {
@@ -163,9 +200,6 @@ int TestVirtualInputQueue() {
         input.SelectImeCandidate(events.imeCandidates.pageStart); pump();
         events = input.ConsumeTextEditEvents();
         IME_EXPECT(!events.imeActive && !events.keyEvents.empty() && !events.keyEvents.back().text.empty());
-        AttachThreadInput(GetCurrentThreadId(), previousThread, FALSE);
-        ShowWindow(window, SW_HIDE);
-        if (previousWindow) SetForegroundWindow(previousWindow);
     }
     input.SetVirtualImeEnabled(false); pump();
     input.SetTextEditing(false); pump();

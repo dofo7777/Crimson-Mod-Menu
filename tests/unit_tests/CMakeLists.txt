@@ -3,6 +3,10 @@
 add_executable(cmm_unit_tests
     test_main.cpp
     test_native_keyguide.cpp
+    test_row_material.cpp
+    test_mouse_click_effect.cpp
+    test_render_performance.cpp
+    test_control_refinements.cpp
     test_close_escape.cpp
     test_text_editor.cpp
     test_ime_text_store.cpp
@@ -64,6 +68,8 @@ target_link_libraries(cmm_unit_tests PRIVATE
     imm32
     ole32
     oleaut32
+    advapi32
+    shlwapi
 )
 
 # 测试依赖示例模组先构建（用于模组发现相关测试）

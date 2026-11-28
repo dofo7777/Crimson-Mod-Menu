@@ -425,6 +425,14 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
+        "cmm_key_switch_thumb",
+        {
+            "Min & Max", "最小 & 最大", "最小 & 最大", "최소 & 최대", "最小 & 最大",
+            "Min & Max", "Min & Max", "Mín & Máx", "Mín & Máx", "Mín & Máx",
+            "Мин & Макс", "Min & Max", "Min & Maks", "Min & Maks", "الأدنى & الأقصى"
+        }
+    },
+    {
         "cmm_key_parent",
         {
             "Parent", "上级目录", "上層目錄", "상위 폴더", "上の階層",

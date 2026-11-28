@@ -14,6 +14,10 @@
 
 namespace cmm {
 
+// 系统输入配置变化由 TSF 通知窗口线程，再发布给渲染线程。
+// TSF notifies the window thread of input profile changes before publishing to the render thread.
+inline constexpr UINT kMsgSystemInputMethodChanged = WM_APP + 0x439;
+
 // 输入法候选词快照（由窗口线程写入，渲染线程只读消费）
 // IME candidate-list snapshot (written on the window thread, read-only on the render thread)
 struct ImeCandidateSnapshot {

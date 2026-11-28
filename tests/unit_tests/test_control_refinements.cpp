@@ -1,0 +1,130 @@
+#include "overlay/ui/cmm_ui_controller.h"
+#include "overlay/ui/cmm_ui_widgets.h"
+#include "overlay/cmm_overlay_assets.h"
+#include "bridge/cmm_i18n.h"
+
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+namespace cmm::ui {
+struct ControlRefinementTestAccess {
+    static void Layout(UiController& c, const ViewportMetrics& vp) { c.ComputeLayout(vp, InputDevice::KeyboardMouse, "eng"); }
+    static void Theme(UiController& c, ID2D1RenderTarget* dc, IDWriteFactory* dw) { c.m_theme.EnsureResources(dc, dw, GetModuleHandleW(nullptr), "eng"); }
+    static bool RightClick(UiController& c, const ViewportMetrics& vp, float x = 10, float y = 10) {
+        MouseState mouse;
+        mouse.valid = mouse.rightClicked = true;
+        mouse.x = x; mouse.y = y;
+        std::vector<OverlayAction> actions;
+        c.ProcessHoldInputs(actions, mouse, 1000);
+        return c.ProcessInputs(vp, actions, mouse, "eng");
+    }
+};
+}
+
+// 验证右键不再导航、三类滑块的统一布局、双游标不随活动端变暗及中英文提示。
+// Verify that right clicks never navigate, all three slider kinds align, thumbs retain opacity when the active end changes, and labels are localized.
+int TestControlRefinements() {
+    using namespace cmm;
+    using namespace cmm::ui;
+    using Microsoft::WRL::ComPtr;
+#define CONTROL_CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "Control refinement check failed at %d: %s\n", __LINE__, #condition); return 1; } } while (false)
+    auto& input = OverlayInput::Instance();
+    input.Reset();
+    input.SetTextEditing(false, false);
+    input.CancelKeybindCapture();
+    CONTROL_CHECK(I18nManager::Instance().GetTextForLanguage("zho-cn", "cmm_key_switch_thumb") == "最小 & 最大");
+    CONTROL_CHECK(I18nManager::Instance().GetTextForLanguage("eng", "cmm_key_switch_thumb") == "Min & Max");
+    CONTROL_CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
+    struct ComScope { ~ComScope() { CoUninitialize(); } } comScope;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmap> bitmap;
+    ComPtr<ID2D1Factory> factory;
+    ComPtr<ID2D1RenderTarget> target;
+    ComPtr<IDWriteFactory> dwrite;
+    CONTROL_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
+    CONTROL_CHECK(SUCCEEDED(wic->CreateBitmap(1200, 400, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
+    CONTROL_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())));
+    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+    CONTROL_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
+    CONTROL_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+        reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+    UiController controller;
+    CONTROL_CHECK(controller.Initialize(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr)));
+    ControlRefinementTestAccess::Theme(controller, target.Get(), dwrite.Get());
+    auto& model = controller.TestModel();
+    const auto vp = ComputeViewportMetrics(1920, 1080);
+    for (const auto kind : {RowKind::Slider, RowKind::RangeSlider, RowKind::ColorChannel}) {
+        DisplayRow row;
+        row.kind = kind;
+        row.row_height = Layout::kRowHeight;
+        row.item.min_value = 0; row.item.max_value = 100;
+        row.item.current_value.str_val = "25,75";
+        row.item.control_type = kind == RowKind::RangeSlider ? CRIMSON_CONTROL_RANGE_SLIDER : CRIMSON_CONTROL_SLIDER;
+        model.rows.push_back(row);
+    }
+    ControlRefinementTestAccess::Layout(controller, vp);
+    for (const auto& row : model.rows) {
+        CONTROL_CHECK(row.sliderTrackBounds.left == model.rows[0].sliderTrackBounds.left);
+        CONTROL_CHECK(row.sliderTrackBounds.right == model.rows[0].sliderTrackBounds.right);
+        CONTROL_CHECK(row.sliderTrackBounds.top - row.bounds.top == model.rows[0].sliderTrackBounds.top - model.rows[0].bounds.top);
+    }
+    CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp) && !model.inDetail);
+    model.inDetail = true;
+    CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp) && model.inDetail);
+    model.fileBrowser.active = true;
+    model.fileBrowser.currentDir = "C:\\";
+    model.fileBrowser.drives = {"C:", "D:"};
+    ControlRefinementTestAccess::Layout(controller, vp);
+    const auto driveBounds = model.fileBrowser.driveButtonBounds;
+    CONTROL_CHECK(driveBounds.right - driveBounds.left == driveBounds.bottom - driveBounds.top);
+    CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp) && model.fileBrowser.active);
+    model.fileBrowser.driveMenuOpen = true;
+    CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp) && model.fileBrowser.driveMenuOpen);
+    model.fileBrowser.active = false;
+    model.savePrompt.active = true;
+    ControlRefinementTestAccess::Layout(controller, vp);
+    CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp) && model.savePrompt.active);
+    model.savePrompt.active = false;
+    model.confirmModal.active = true;
+    ControlRefinementTestAccess::Layout(controller, vp);
+    CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp) && model.confirmModal.active);
+    model.confirmModal.active = false;
+    model.capturingRowIndex = 0;
+    ControlRefinementTestAccess::Layout(controller, vp);
+    CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp) && model.capturingRowIndex == 0);
+    for (const auto& guide : model.keyguides) {
+        if (guide.action != OverlayAction::BackOrClose) continue;
+        CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp,
+            (guide.bounds.left + guide.bounds.right) * .5f, (guide.bounds.top + guide.bounds.bottom) * .5f));
+        CONTROL_CHECK(model.capturingRowIndex == 0);
+    }
+    model.capturingRowIndex = SIZE_MAX;
+    model.selectedRowIndex = 1;
+    ControlRefinementTestAccess::Layout(controller, vp);
+    RenderContext ctx;
+    ctx.dc = target.Get(); ctx.theme = &controller.GetTheme(); ctx.model = &model; ctx.viewport = vp;
+    std::vector<BYTE> low(1200 * 400 * 4), high(low.size());
+    const auto draw = [&](unsigned thumb, auto& pixels) {
+        model.activeRangeThumb = static_cast<std::uint8_t>(thumb);
+        target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+        Widgets::RenderSettingList(ctx);
+        return SUCCEEDED(target->EndDraw()) && SUCCEEDED(bitmap->CopyPixels(nullptr, 1200 * 4, static_cast<UINT>(pixels.size()), pixels.data()));
+    };
+    CONTROL_CHECK(draw(0, low) && draw(1, high));
+    const auto& row = model.rows[1];
+    const int trackTop = static_cast<int>(std::floor(row.bounds.top + (row.row_height - Layout::kGaugeHeight) * .5f));
+    for (int y = trackTop - 7; y < trackTop + 12; ++y)
+        for (int x = static_cast<int>(row.sliderTrackBounds.left) - 6; x <= static_cast<int>(row.sliderTrackBounds.right) + 6; ++x)
+            for (int channel = 0; channel < 4; ++channel)
+                CONTROL_CHECK(low[(y * 1200 + x) * 4 + channel] == high[(y * 1200 + x) * 4 + channel]);
+    CONTROL_CHECK(low != high);
+    input.Reset();
+    std::printf("[PASS] TestControlRefinements\n");
+    return 0;
+#undef CONTROL_CHECK
+}

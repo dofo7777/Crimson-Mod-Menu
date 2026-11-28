@@ -202,6 +202,34 @@ typedef struct CrimsonSettingValue {
     };
 } CrimsonSettingValue;
 
+// 按键录制类别；KEYBOARD 默认排除鼠标，GAMEPAD_BIND 仍仅接受手柄。
+// Binding capture categories; KEYBOARD excludes mouse by default, and GAMEPAD_BIND remains gamepad-only.
+typedef enum CrimsonBindingCategory {
+    CRIMSON_BIND_LETTERS = 1u << 0,
+    CRIMSON_BIND_DIGITS = 1u << 1,
+    CRIMSON_BIND_FUNCTION = 1u << 2,
+    CRIMSON_BIND_NAVIGATION = 1u << 3,
+    CRIMSON_BIND_MODIFIERS = 1u << 4,
+    CRIMSON_BIND_OTHER_KEYS = 1u << 5,
+    CRIMSON_BIND_MOUSE = 1u << 6,
+    CRIMSON_BIND_GAMEPAD = 1u << 7,
+    CRIMSON_BIND_KEYBOARD = 0x3f,
+    CRIMSON_BIND_ALL = 0xff
+} CrimsonBindingCategory;
+
+// 独立扩展接口保持原设置项 ABI 布局；列表由宿主复制，黑名单优先，空白名单表示不限制。
+// A separate extension preserves the setting ABI layout; lists are copied, deny wins, and an empty allow list is unrestricted.
+// 键鼠列表使用 Win32 VK；手柄列表使用单个 XInput 位或扳机 bit16/17，组合键的每个成员必须允许。
+// Keyboard/mouse lists use Win32 VK; gamepad lists use individual XInput bits or trigger bits 16/17, and every chord member must pass.
+typedef struct CrimsonBindingFilter {
+    uint32_t struct_size;
+    uint32_t categories;
+    const uint32_t* allow_codes;
+    uint32_t allow_count;
+    const uint32_t* deny_codes;
+    uint32_t deny_count;
+} CrimsonBindingFilter;
+
 // 控件约束
 // Control constraints
 typedef struct CrimsonSettingConstraints {
@@ -788,6 +816,11 @@ CRIMSON_HOST_API int  CrimsonModMenu_Register(const CrimsonModRegistration* reg)
 CRIMSON_HOST_API int  CrimsonModMenu_Unregister(const char* mod_id);
 CRIMSON_HOST_API int  CrimsonModMenu_RefreshTab(const char* mod_id, const char* tab_key);
 CRIMSON_HOST_API void CrimsonModMenu_RefreshModList(void);
+// 注册后可在页签加载前配置；tab_key 为空匹配该 Mod 所有页签，filter 为空恢复默认过滤。
+// Configure after registration, even before tabs load; empty tab_key matches all mod tabs, and null filter restores defaults.
+CRIMSON_HOST_API int CrimsonModMenu_SetBindingFilter(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonBindingFilter* filter);
+typedef int (*CrimsonModMenuSetBindingFilterFn)(const char*, const char*, const char*, const CrimsonBindingFilter*);
+
 CRIMSON_HOST_API int  CrimsonModMenu_UpdateItem(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonModSettingItem* new_item);
 // 文本编辑器句柄与外观。使用默认初始化函数后可覆盖颜色、字号、字体族及内边距；空字体族跟随游戏当前语言。
 // Text editor handles and appearance. Initialize defaults then override colors, font size/family and padding; an empty family follows the current game language.

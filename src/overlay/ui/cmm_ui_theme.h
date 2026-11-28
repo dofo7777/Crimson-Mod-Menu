@@ -406,8 +406,6 @@ public:
     // 底部渐隐渐变画刷兼容重载（默认 145px 高渐变带）
     // Bottom-fade gradient brush compatibility overload (defaults to 145px height band)
     ID2D1LinearGradientBrush* BottomFadeBrush(float bottomY) const noexcept;
-    ID2D1LinearGradientBrush* RowDiagMaskBrush() const noexcept { return m_rowDiagMaskBrush; }
-    ID2D1LinearGradientBrush* FocusInkMaskBrush() const noexcept { return m_focusInkMaskBrush; }
 
     // 文本格式访问器
     // Text-format accessors
@@ -498,8 +496,6 @@ private:
     ID2D1SolidColorBrush* m_pureBlackBrush = nullptr;
 
     ID2D1LinearGradientBrush* m_bottomFadeBrush = nullptr;
-    ID2D1LinearGradientBrush* m_rowDiagMaskBrush = nullptr;
-    ID2D1LinearGradientBrush* m_focusInkMaskBrush = nullptr;
 
     IDWriteTextFormat*    m_formatTab = nullptr;
     IDWriteTextFormat*    m_formatSection = nullptr;

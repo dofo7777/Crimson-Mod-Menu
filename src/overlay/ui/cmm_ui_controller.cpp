@@ -8,6 +8,7 @@
 #include "../../bridge/cmm_i18n.h"
 #include "../../core/cmm_config.h"
 #include "crimson_mod_menu.hpp"
+#include "../../mod_discovery/cmm_numeric_step.h"
 
 #include <algorithm>
 #include <cctype>
@@ -30,6 +31,7 @@ bool UiController::Initialize(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFacto
 // 释放控制器持有的主题资源、贴图资源与 COM 引用
 // Release theme resources, sprite assets and COM references held by the controller
 void UiController::Release() {
+    m_clickEffect = {};
     m_theme.Release();
     OverlayAssets::Instance().ReleaseResources();
     m_dwriteFactory = nullptr;
@@ -38,6 +40,7 @@ void UiController::Release() {
 // 菜单打开时调用：记录打开动画起始时间并重置所有瞬时交互/弹窗/拖拽状态
 // Called when the menu opens: record the open-animation start tick and reset all transient modal/edit/drag states
 void UiController::NotifyOpened() {
+    m_clickEffect = {};
     m_model.saveHold = {};
     m_model.resetHold = {};
     m_model.holdScope.clear();
@@ -66,6 +69,7 @@ void UiController::NotifyOpened() {
     m_model.search.active = false;
     m_model.search.editing = false;
     m_model.multilineModal.active = false;
+    m_model.multilineModal.confirmation = {};
 }
 
 // 菜单关闭时调用：记录关闭淡出动画起始节拍（若已在淡出中则保持当前进度，避免重复触发导致闪烁）
@@ -187,6 +191,7 @@ void UiController::ExecuteConfirmModalChoice(int choice) {
 void UiController::OpenFileBrowserForRow(const DisplayRow& row) {
     auto& fb = m_model.fileBrowser;
     fb.active = true;
+    fb.confirmation = {};
     fb.mode = row.item.file_dialog_mode;
     fb.confirmOverwrite = (row.item.confirm_overwrite != 0);
     fb.title_utf8 = row.title_utf8;
@@ -324,6 +329,9 @@ void UiController::CommitFileBrowserSelection() {
     auto& fb = m_model.fileBrowser;
     if (!fb.active) return;
 
+    if (!fb.confirmation.approved) { fb.confirmation.requested=true; return; }
+    fb.confirmation.approved=false;
+
     if (fb.mode == CRIMSON_FILE_SELECT_FOLDER) {
         CommitFileBrowserPath(fb.currentDir);
         return;
@@ -391,6 +399,7 @@ void UiController::BeginFileNameEdit() {
     fb.driveMenuOpen = false;
     fb.error_utf8.clear();
     fb.editingFileName = true;
+    fb.confirmation = {};
     m_model.isEditingText = true;
     m_model.editingMultiline = false;
     m_model.editingNumeric = false;
@@ -532,6 +541,9 @@ bool UiController::RequestCloseMenu() {
 // Commit the active text edit: write the buffer back to the mod setting as hex color, number, or plain text depending on the edit mode
 void UiController::CommitTextEdit() {
     if (!m_model.isEditingText) return;
+    auto* confirmation=m_model.fileBrowser.editingFileName ? &m_model.fileBrowser.confirmation :
+        m_model.multilineModal.active ? &m_model.multilineModal.confirmation : nullptr;
+    if (confirmation && !confirmation->approved) { confirmation->requested=true; return; }
     if (m_model.externalEditor) {
         if (m_model.externalEditor->original != m_model.Editor().text) m_model.externalEditor->result |= CRIMSON_EDITOR_CHANGED;
         m_model.externalEditor->result |= CRIMSON_EDITOR_COMMITTED;
@@ -620,6 +632,7 @@ void UiController::CancelTextEdit() {
     m_model.imeActive = false;
     m_model.imeCandidates = {};
     m_model.multilineModal.active = false;
+    m_model.multilineModal.confirmation = {};
     m_model.fileBrowser.editingFileName = false;
     m_model.search.active = false;
     m_model.search.editing = false;
@@ -702,6 +715,8 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
         vk.panelBounds = {0, 0, 0, 0};
         vk.previewBounds = {0, 0, 0, 0};
         vk.rowCount = 0;
+        vk.choosingInputMethod = false;
+        vk.inputMethodPage = 0;
         return;
     }
 
@@ -834,12 +849,22 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
     const std::size_t candidateEnd = candidates.candidates.size();
     const auto inputMethods = TsfImeManager::Instance().GetInputMethods();
     const bool showInputMethods = vk.choosingInputMethod && !inputMethods.empty();
-    const int toolbarCount = showInputMethods ? static_cast<int>(inputMethods.size()) : hasCandidates ? static_cast<int>(candidateEnd - candidateStart) + 2 : 0;
+    // [GameCSS] settingsview.css:64-67 独立按钮；系统名称每页最多四项，复用原生翻页提示避免多语言名称挤在一起。
+    // [GameCSS] settingsview.css:64-67 independent buttons; show up to four system names per page with native paging hints to keep multilingual names readable.
+    constexpr int methodsPerPage = 4;
+    const int methodPages = (static_cast<int>(inputMethods.size()) + methodsPerPage - 1) / methodsPerPage;
+    vk.inputMethodPage = std::clamp(vk.inputMethodPage, 0, std::max(0, methodPages - 1));
+    const int methodStart = vk.inputMethodPage * methodsPerPage;
+    const int methodCount = std::min(methodsPerPage, static_cast<int>(inputMethods.size()) - methodStart);
+    const int toolbarCount = showInputMethods ? methodCount + (methodPages > 1 ? 2 : 0) : hasCandidates ? static_cast<int>(candidateEnd - candidateStart) + 2 : 0;
     if (showInputMethods) {
-        for (std::size_t i = 0; i < inputMethods.size(); ++i) {
-            addActionKey(rows, static_cast<float>(i), 1, VirtualKeyKind::InputMethod, inputMethods[i].name);
-            vk.keys.back().candidateIndex = inputMethods[i].id;
+        if (methodPages > 1) addActionKey(rows, 0, 1, VirtualKeyKind::PreviousInputMethodPage, L"");
+        for (int i = 0; i < methodCount; ++i) {
+            const auto& method = inputMethods[methodStart + i];
+            addActionKey(rows, static_cast<float>(i + (methodPages > 1 ? 1 : 0)), 1, VirtualKeyKind::InputMethod, method.name);
+            vk.keys.back().candidateIndex = method.id;
         }
+        if (methodPages > 1) addActionKey(rows, static_cast<float>(toolbarCount - 1), 1, VirtualKeyKind::NextInputMethodPage, L"");
     } else if (hasCandidates) {
         addActionKey(rows, 0, 1, VirtualKeyKind::PreviousCandidatePage, L"");
         for (std::size_t i = candidateStart; i < candidateEnd; ++i) {
@@ -934,6 +959,7 @@ void UiController::ActivateVirtualKey(const VirtualKeyCell& cell, std::size_t ma
             break;
         case VirtualKeyKind::ToggleIme:
             m_model.virtualKeyboard.choosingInputMethod = !m_model.virtualKeyboard.choosingInputMethod;
+            m_model.virtualKeyboard.inputMethodPage = 0;
             input.RefreshInputMethods();
             if (m_model.virtualKeyboard.choosingInputMethod) {
                 m_model.virtualKeyboard.selectedRow = 4;
@@ -945,6 +971,10 @@ void UiController::ActivateVirtualKey(const VirtualKeyCell& cell, std::size_t ma
             m_model.virtualKeyboard.choosingInputMethod = false;
             m_model.virtualKeyboard.selectedRow = 0;
             m_model.virtualKeyboard.selectedCol = 1;
+            break;
+        case VirtualKeyKind::PreviousInputMethodPage:
+        case VirtualKeyKind::NextInputMethodPage:
+            m_model.virtualKeyboard.inputMethodPage += cell.kind == VirtualKeyKind::PreviousInputMethodPage ? -1 : 1;
             break;
         case VirtualKeyKind::Candidate:
             input.SelectImeCandidate(cell.candidateIndex);
@@ -1204,7 +1234,8 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
             ActivateVirtualKey(key, maxLen);
         }
         if (act == OverlayAction::ImePreviousPage || act == OverlayAction::ImeNextPage) {
-            if (m_model.imeCandidates.visible) OverlayInput::Instance().QueueVirtualKey(act == OverlayAction::ImePreviousPage ? VK_PRIOR : VK_NEXT);
+            if (m_model.virtualKeyboard.choosingInputMethod) m_model.virtualKeyboard.inputMethodPage += act == OverlayAction::ImePreviousPage ? -1 : 1;
+            else if (m_model.imeCandidates.visible) OverlayInput::Instance().QueueVirtualKey(act == OverlayAction::ImePreviousPage ? VK_PRIOR : VK_NEXT);
             else m_model.virtualKeyboard.symbolsOn = !m_model.virtualKeyboard.symbolsOn;
             BuildVirtualKeyboardLayout(vp);
         }
@@ -1636,11 +1667,11 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
         float lo = row.item.min_value;
         float hi = row.item.max_value;
         crimson::ParseRangeValue(row.item.current_value.str_val, lo, hi);
-        const float step = (row.item.step > 0.0001f) ? row.item.step : 1.0f;
+        const float step = row.item.step;
         if (m_model.activeRangeThumb == 0) {
-            lo = std::clamp(lo + static_cast<float>(direction) * step, row.item.min_value, hi);
+            lo = std::clamp(AdvanceNumericStep(lo,row.item.min_value,row.item.max_value,step,direction), row.item.min_value, hi);
         } else {
-            hi = std::clamp(hi + static_cast<float>(direction) * step, lo, row.item.max_value);
+            hi = std::clamp(AdvanceNumericStep(hi,row.item.min_value,row.item.max_value,step,direction), lo, row.item.max_value);
         }
         const std::string formatted = crimson::FormatRangeValue(lo, hi, row.item.is_integer);
         ModRegistry::Instance().SetItemTextValue(row.mod_index, row.tab_index, row.sec_index, row.item_index, formatted);
@@ -1680,13 +1711,7 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
 
     if (row.kind == RowKind::Slider) {
         const float range = row.item.max_value - row.item.min_value;
-        float v = row.item.min_value + ratio * range;
-        if (row.item.step > 0.0001f) {
-            // 按 step 步长对齐数值
-            // Snap the value to the item's step increment
-            v = row.item.min_value + std::round((v - row.item.min_value) / row.item.step) * row.item.step;
-        }
-        v = std::clamp(v, row.item.min_value, row.item.max_value);
+        const float v=SnapNumericStep(row.item.min_value+ratio*range,row.item.min_value,row.item.max_value,row.item.step);
         auto newVal = row.item.current_value;
         if (row.item.is_integer || newVal.type == CRIMSON_VALUE_INT) {
             newVal.type = CRIMSON_VALUE_INT;
@@ -1705,10 +1730,7 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
         float hi = row.item.max_value;
         crimson::ParseRangeValue(row.item.current_value.str_val, lo, hi);
         const float range = row.item.max_value - row.item.min_value;
-        float v = row.item.min_value + ratio * range;
-        if (row.item.step > 0.0001f) {
-            v = row.item.min_value + std::round((v - row.item.min_value) / row.item.step) * row.item.step;
-        }
+        const float v=SnapNumericStep(row.item.min_value+ratio*range,row.item.min_value,row.item.max_value,row.item.step);
         if (m_model.draggedRangeThumb == 0) {
             lo = std::clamp(v, row.item.min_value, hi);
         } else {
@@ -1798,7 +1820,8 @@ void UiController::ActivateRow(DisplayRow& row) {
             // Keyboard binding: start capture in keyboard-only mode
             ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
             m_model.capturingRowIndex = m_model.selectedRowIndex;
-            OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::KeyboardOnly);
+            OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::KeyboardOnly,
+                ModRegistry::Instance().GetBindingFilter(row.mod_id,m_model.tabs[row.tab_index].tab_key,row.item.key));
             break;
 
         case RowKind::GamepadBind:
@@ -1806,7 +1829,8 @@ void UiController::ActivateRow(DisplayRow& row) {
             // Gamepad binding: start capture in gamepad-only mode
             ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
             m_model.capturingRowIndex = m_model.selectedRowIndex;
-            OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::GamepadOnly);
+            OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::GamepadOnly,
+                ModRegistry::Instance().GetBindingFilter(row.mod_id,m_model.tabs[row.tab_index].tab_key,row.item.key));
             break;
 
         case RowKind::CustomRow: {
@@ -2077,17 +2101,11 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             row.toggleBounds = {0, 0, 0, 0};
         }
 
-        if (row.kind == RowKind::Slider || row.kind == RowKind::ColorChannel) {
+        if (row.kind == RowKind::Slider || row.kind == RowKind::ColorChannel || row.kind == RowKind::RangeSlider) {
             constexpr float kTrackHitH = 22.0f;
-            // [GameCSS] selection.css #ReflectSliderSlideContainer：150px gauge + 10px + 数值在 400px 控件列居中
-            // [GameCSS] selection.css #ReflectSliderSlideContainer: 150px gauge + 10px + value centered in the 400px control column
+            // [GameCSS] selection.css:10,18,44 #ReflectSliderSlideContainer：普通及区间滑块共用 150px 轨道与数值前 10px 间距。
+            // [GameCSS] selection.css:10,18,44 #ReflectSliderSlideContainer: single and range sliders share the 150px track and 10px value gap.
             const float trackLeft = std::floor(ctrlLeft + 88.0f);
-            const float trackRight = trackLeft + Layout::kGaugeWidth;
-            const float trackTop = full.top + (h - kTrackHitH) * 0.5f;
-            row.sliderTrackBounds = D2D1::RectF(trackLeft, trackTop, trackRight, trackTop + kTrackHitH);
-        } else if (row.kind == RowKind::RangeSlider) {
-            constexpr float kTrackHitH = 22.0f;
-            const float trackLeft = std::floor(ctrlLeft + 24.0f);
             const float trackRight = trackLeft + Layout::kGaugeWidth;
             const float trackTop = full.top + (h - kTrackHitH) * 0.5f;
             row.sliderTrackBounds = D2D1::RectF(trackLeft, trackTop, trackRight, trackTop + kTrackHitH);
@@ -2248,7 +2266,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         // [GameCSS] settingsview.css:14,64 and keyguide.css:96 reference navigation sizing and independent rows; original V dropdown and < back are user-requested.
         const float headerTop = Layout::kTabbarTop;
         const float headerH = Layout::kTabbarHeight;
-        fb.driveButtonBounds = {Layout::kListLeft, headerTop, Layout::kListLeft + 160.0f, headerTop + headerH};
+        // 用户指定 1:1 磁盘图标入口；[GameCSS] settingsview.css:14 导航栏高度作为正方形边长。
+        // User-requested square drive icon entry; [GameCSS] settingsview.css:14 supplies the navigation height as its side length.
+        fb.driveButtonBounds = {Layout::kListLeft, headerTop, Layout::kListLeft + headerH, headerTop + headerH};
         fb.upBtnBounds = {fb.driveButtonBounds.right + 15.0f, headerTop, fb.driveButtonBounds.right + 55.0f, headerTop + headerH};
         const std::filesystem::path directory(Utf8ToWide(fb.currentDir));
         fb.canGoParent = directory.has_parent_path() && directory.parent_path() != directory;
@@ -2447,7 +2467,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         const std::wstring lblBrowse = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_browse", "Browse"));
         const std::wstring lblExpand = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_expand", "Expand"));
         const std::wstring lblRecord = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_record", "Record"));
-        const std::wstring lblSwitch = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_switch_thumb", "Min/Max"));
+        const std::wstring lblSwitch = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_switch_thumb", "Min & Max"));
 
         if (m_model.selectedRowIndex < m_model.rows.size()) {
             const auto& row = m_model.rows[m_model.selectedRowIndex];
@@ -2510,6 +2530,18 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
     }
 
+    // [GameHTML] keyguide.thtml:40-63,530：文件与编辑弹窗复用同一组件，确认半秒，空闲不绘制进度。
+    // [GameHTML] keyguide.thtml:40-63,530: file/editor modals reuse the component with a half-second confirmation and no idle progress.
+    auto layoutConfirmation=[&](ProtectedConfirmation& state,const D2D1_RECT_F& area,const std::wstring& label,bool editing) {
+        const auto icon=makeKey(editing ? VK_RETURN : VK_SPACE,4);
+        state.button={icon.first,icon.second,label,OverlayAction::SaveSettings,area};
+        state.button.holdMs=kSaveHoldMs;
+        state.button.holding=state.hold.running;state.button.holdProgress=state.hold.progress;
+    };
+    if (m_model.fileBrowser.active) layoutConfirmation(m_model.fileBrowser.confirmation,m_model.fileBrowser.confirmBtnBounds,
+        m_model.fileBrowser.mode==CRIMSON_FILE_SAVE ? lblSave : lblSelect,m_model.fileBrowser.editingFileName);
+    if (m_model.multilineModal.active) layoutConfirmation(m_model.multilineModal.confirmation,m_model.multilineModal.confirmBtnBounds,lblConfirm,true);
+
     float curRight = vp.KeyguideRight();
     const float barY = vp.KeyguideY();
     // [GameHTML] keyguide.thtml:49-63；[GameCSS] templatecommon.css:519,556：图标 margin、标签左右 5px、组右 10px 共同占位。
@@ -2527,6 +2559,11 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             it->holdProgress = hold.progress;
             it->holding = hold.running;
         }
+        const ProtectedConfirmation* confirmation=m_model.fileBrowser.editingFileName ? &m_model.fileBrowser.confirmation :
+            m_model.multilineModal.active ? &m_model.multilineModal.confirmation : nullptr;
+        if (confirmation && (it->action==OverlayAction::SaveSettings || (!m_model.editingMultiline && it->action==OverlayAction::Activate))) {
+            it->holdMs=kSaveHoldMs;it->holding=confirmation->hold.running;it->holdProgress=confirmation->hold.progress;
+        }
         const float itemW = Widgets::MeasureKeyguideButton(m_theme,*it);
         it->bounds = D2D1::RectF(curRight - itemW, barY, curRight, barY + Layout::kKeyguideBarH);
         curRight -= itemW;
@@ -2535,6 +2572,46 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
 
 // 处理一帧的全部输入：优先消费按键录制与文本编辑，再分发动作、滚轮与鼠标点击/拖拽；返回 false 表示请求关闭菜单
 // Process one frame of input: consume keybind capture and text editing first, then dispatch actions, wheel and mouse clicks/drags; returns false to request closing the menu
+// 输入已更新目标后再推进确认，文本或目录变化会清空旧进度，所有提交入口都需要批准位。
+// Advance confirmation after input updates the target; text/directory changes clear progress, and every commit entry requires approval.
+void UiController::ProcessProtectedConfirmation(const MouseState& mouse, ULONGLONG now) {
+    auto& fb=m_model.fileBrowser;
+    auto& mm=m_model.multilineModal;
+    auto* state=fb.active ? &fb.confirmation : mm.active && m_model.isEditingText ? &mm.confirmation : nullptr;
+    if (!state) return;
+    if (m_model.confirmModal.active || m_model.savePrompt.active || fb.driveMenuOpen || m_model.isClosing) { state->hold.Cancel();state->requested=false;return; }
+    const bool editing=m_model.isEditingText;
+    const auto scope=fb.active ? fb.currentDir+"\n"+fb.fileNameBuffer+"\n"+std::to_string(fb.selectedEntry)+(editing ? "\n"+m_model.Editor().text : "") : m_model.Editor().text;
+    const bool changed=state->scope!=scope;
+    state->scope=scope;
+    auto source=Widgets::ReadKeyguideInput(m_model,state->button,{},mouse);
+    source.pressed=state->requested;
+    state->requested=false;
+    if (editing) source.down=(source.down & ~3u)|OverlayInput::Instance().HeldTextConfirmSources();
+    bool over=source.hovered;
+    for (const auto& guide:m_model.keyguides) if (guide.holdMs && mouse.valid && PointInRect(mouse.x,mouse.y,guide.bounds)) over=true;
+    // 虚拟键盘确认键同样在按下时起计时，抬起提交路径仍被批准位保护。
+    // Virtual keyboard confirmation also starts on press, with release-time commits protected by the approval flag.
+    if (editing && m_model.virtualKeyboard.active && !m_model.imeActive && !m_model.imeCandidates.visible) {
+        int column=0;
+        for (const auto& key:m_model.virtualKeyboard.keys) {
+            const bool selected=key.row==m_model.virtualKeyboard.selectedRow && column++==m_model.virtualKeyboard.selectedCol;
+            if (key.row!=m_model.virtualKeyboard.selectedRow) column=0;
+            if (key.kind!=VirtualKeyKind::Confirm) continue;
+            if (mouse.valid && PointInRect(mouse.x,mouse.y,key.bounds)) { over=true;source.pressed=source.pressed||mouse.leftClicked; }
+            if (selected && OverlayInput::Instance().GetActiveDevice()==InputDevice::Gamepad)
+                source.down|=(OverlayInput::Instance().HeldActionSources(OverlayAction::Activate)&2u)<<4;
+        }
+    }
+    if (over && mouse.leftDown) source.down|=4;
+    const bool interrupted=(changed && state->hold.running) || mouse.wheelDelta!=0 || (mouse.leftClicked && !over);
+    if (interrupted) source.pressed=false;
+    if (Widgets::UpdateKeyguideHold(state->button,state->hold,source,interrupted,now)) {
+        state->approved=true;
+        if (editing) CommitTextEdit(); else CommitFileBrowserSelection();
+    }
+}
+
 void UiController::ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseState& mouse, ULONGLONG now) {
     if (m_model.savePrompt.active || m_model.confirmModal.active) {
         auto& bar=m_model.savePrompt.active ? static_cast<ModalActionBar&>(m_model.savePrompt) : static_cast<ModalActionBar&>(m_model.confirmModal);
@@ -2543,14 +2620,13 @@ void UiController::ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseS
         m_model.saveHold.Cancel();m_model.resetHold.Cancel();
         if (!count) return;
         const int previous=bar.selectedButton;
-        bool interrupted=mouse.rightClicked || mouse.wheelDelta!=0;
+        bool interrupted=mouse.wheelDelta!=0;
         for (auto action:actions) {
             if (action==OverlayAction::NavLeft || action==OverlayAction::NavRight) {
                 bar.selectedButton=(bar.selectedButton+(action==OverlayAction::NavLeft ? count-1 : 1))%count;
                 interrupted=true;
             } else if (action==OverlayAction::BackOrClose || action==OverlayAction::ToggleOpen) bar.pendingChoice=count-1;
         }
-        if (mouse.rightClicked) bar.pendingChoice=count-1;
         if (bar.pendingChoice>=0) {
             for (auto& hold:bar.holds) hold={};
             return;
@@ -2573,7 +2649,7 @@ void UiController::ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseS
     m_model.holdScope = scope;
     const bool interrupted = changed || std::any_of(actions.begin(), actions.end(), [](OverlayAction a) {
         return a != OverlayAction::SaveSettings && a != OverlayAction::ResetDefault && a != OverlayAction::None;
-    }) || mouse.rightClicked || mouse.wheelDelta != 0;
+    }) || mouse.wheelDelta != 0;
     for (const auto action : {OverlayAction::SaveSettings, OverlayAction::ResetDefault}) {
         auto& hold = action == OverlayAction::SaveSettings ? m_model.saveHold : m_model.resetHold;
         const auto guide = std::find_if(m_model.keyguides.begin(), m_model.keyguides.end(), [&](const auto& k) { return k.action == action && k.holdMs; });
@@ -2596,7 +2672,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             for (const auto& kg : m_model.keyguides) {
                 const bool hit = (mouse.x >= kg.bounds.left - 4.0f && mouse.x <= kg.bounds.right + 4.0f &&
                                   mouse.y >= kg.bounds.top - 8.0f && mouse.y <= kg.bounds.bottom + 12.0f);
-                if (hit) {
+                if (hit && mouse.leftClicked) {
                     if (kg.action == OverlayAction::BackOrClose) {
                         OverlayInput::Instance().CancelKeybindCapture();
                         m_model.capturingRowIndex = SIZE_MAX;
@@ -2629,6 +2705,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     b.gamepad = false;
                     b.modifiers = mod;
                     b.code = mouse.rightClicked ? VK_RBUTTON : VK_LBUTTON;
+                    if (!OverlayInput::Instance().AcceptsCapturedBinding(false,b.code)) return true;
                     ModRegistry::Instance().SetItemTextValue(
                         row.mod_index, row.tab_index, row.sec_index, row.item_index, crimson::SerializeBinding(b));
                     AutoSaveActiveMod();
@@ -2638,10 +2715,12 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 }
             }
 
-            // 点击外部且未命中按键提示栏：右键取消录制，左键点击外部亦取消
-            // Clicked outside without hitting keyguides: right-click cancels, left-click outside also cancels
-            OverlayInput::Instance().CancelKeybindCapture();
-            m_model.capturingRowIndex = SIZE_MAX;
+            // 仅左键点击外部取消录制；右键只在录制框内作为绑定输入。
+            // Only an outside left click cancels capture; right clicks are binding input inside the capture control only.
+            if (mouse.leftClicked) {
+                OverlayInput::Instance().CancelKeybindCapture();
+                m_model.capturingRowIndex = SIZE_MAX;
+            }
             return true;
         }
         // 录制热键中：完成或取消时把录制结果写回设置项
@@ -2724,7 +2803,6 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 else if (action == OverlayAction::BackOrClose || action == OverlayAction::ToggleOpen || action == OverlayAction::Search) { fb.driveMenuOpen = false; return true; }
             }
             if (mouse.valid) {
-                if (mouse.rightClicked) { fb.driveMenuOpen = false; return true; }
                 if (PointInRect(mouse.x, mouse.y, fb.driveMenuBounds) && std::fabs(mouse.wheelDelta) > 0.01f) moveDrive(mouse.wheelDelta > 0.0f ? -1 : 1);
                 for (std::size_t i = 0; i < fb.driveOptionBounds.size(); ++i) {
                     const auto& bounds = fb.driveOptionBounds[i];
@@ -2760,7 +2838,6 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 RefreshFileBrowserEntries();
             } else {
                 fb.fileNameBuffer = entry.name_utf8;
-                CommitFileBrowserSelection();
             }
         };
 
@@ -2792,8 +2869,6 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 case OverlayAction::Activate:
                     if (fb.selectedEntry < fb.entries.size()) {
                         activateEntry(fb.selectedEntry);
-                    } else {
-                        CommitFileBrowserSelection();
                     }
                     return true;
                 case OverlayAction::SaveSettings:
@@ -2826,10 +2901,6 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     }
                 }
             }
-            if (mouse.rightClicked) {
-                fb.active = false;
-                return true;
-            }
             if (mouse.leftClicked) {
                 if (fb.scrollbarTrackBounds.right > fb.scrollbarTrackBounds.left && PointInRect(mouse.x, mouse.y, fb.scrollbarTrackBounds)) {
                     fb.isDraggingScrollbar = true;
@@ -2858,14 +2929,15 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 }
                 if (fb.fileNameBounds.right > fb.fileNameBounds.left && PointInRect(mouse.x, mouse.y, fb.fileNameBounds)) {
                     BeginFileNameEdit();
+                    // 初次点击直接交给共用选区逻辑，避免首段拖拽只有聚焦而没有锚点。
+                    // Route the first click through shared selection logic so the initial drag has an anchor as well as focus.
+                    ProcessTextEditInput(vp,{},mouse);
                     return true;
                 }
                 if (PointInRect(mouse.x, mouse.y, fb.listBounds)) {
                     for (std::size_t i = 0; i < fb.entries.size(); ++i) {
                         if (PointInRect(mouse.x, mouse.y, fb.entries[i].bounds)) {
                             if (fb.entries[i].is_dir) {
-                                activateEntry(i);
-                            } else if (fb.selectedEntry == i && fb.fileNameBuffer == fb.entries[i].name_utf8) {
                                 activateEntry(i);
                             } else {
                                 fb.selectedEntry = i;
@@ -2924,10 +2996,6 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                         return true;
                     }
                 }
-            }
-            if (mouse.rightClicked) {
-                ModRegistry::Instance().CloseCustomPage();
-                return true;
             }
             CrimsonCustomInputEvent ev{};
             ev.mouse_x = mouse.x;
@@ -3081,14 +3149,6 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             default:
                 break;
         }
-    }
-
-    if (mouse.rightClicked) {
-        if (m_model.inDetail) {
-            ReturnToModList();
-            return true;
-        }
-        return false;
     }
 
     const float listHeight = vp.ListHeight();
@@ -3375,6 +3435,11 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     const auto hostCfg = HostConfigStore::Instance().GetSnapshot();
     const InputDevice dev = hostCfg.force_gamepad_ui ? InputDevice::Gamepad : OverlayInput::Instance().GetActiveDevice();
     MouseState mouse = OverlayInput::Instance().GetMouseStateAndClearEvents();
+    // [GameHTML] clickeffectpanel.html:70,73 #ClickEffect 使用点击事件位置；控件随后消费点击也不影响动画。
+    // [GameHTML] clickeffectpanel.html:70,73 #ClickEffect uses the press position; later consumption by widgets does not affect animation.
+    if (!m_model.isClosing && mouse.clickEffect.pending) {
+        m_clickEffect.Start(mouse.clickEffect.x, mouse.clickEffect.y, mouse.clickEffect.tick);
+    }
     // 屏幕坐标转换到虚拟坐标系，供布局命中测试使用
     // Convert screen coordinates into the virtual coordinate space used by layout hit-testing
     ++m_frameNumber;
@@ -3430,6 +3495,8 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
             m_model.closeAnimStartTick = nowTick;
             closeRequested = true;
         }
+
+        ProcessProtectedConfirmation(virtualMouse,nowTick);
 
         // 输入可能改变了模型（选中行、页签等），重新构建并再次计算布局
         // Input may have changed the model (selection, tab, ...), so rebuild and recompute the layout again
@@ -3631,6 +3698,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     ctx.forceShowCursor = hostCfg.force_gamepad_ui || hostCfg.virtual_gamepad_overlay;
     ctx.openAlpha = openAlpha;
     ctx.frameTick = nowTick;
+    ctx.clickEffect = &m_clickEffect;
     ctx.focusPulse = focusPulse;
     ctx.focusLineAlpha = focusLineAlpha;
     ctx.hoverAlpha = hoverAlpha;
@@ -3747,8 +3815,9 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         Widgets::RenderVirtualGamepad(ctx);
     }
 
-    // 鼠标光标始终在全界面最顶层统一绘制一次（确保位于 IME 候选窗、所有弹窗与虚拟键盘之上）
-    // Always draw the mouse cursor once as the absolute topmost layer (above IME candidate popup, all modals, and virtual keyboard)
+    // [GameHTML] clickeffectpanel.html:69-73 的独立点击层覆盖控件；gamecursorscreenwidget.css:1 的 z-index:100 光标最后绘制。
+    // [GameHTML] clickeffectpanel.html:69-73 places clicks above controls; gamecursorscreenwidget.css:1 z-index:100 keeps the cursor last.
+    Widgets::RenderMouseClickEffect(ctx);
     Widgets::RenderCursor(ctx);
 
     if (m_model.externalEditor && (!m_model.externalEditor->alive || m_model.externalEditor->lastDrawFrame != m_frameNumber)) CancelTextEdit();

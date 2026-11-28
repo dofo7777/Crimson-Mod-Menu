@@ -165,30 +165,13 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
 
     auto& assets = OverlayAssets::Instance();
 
-    // [GameCSS] settingsview.html:55,66,68,69：
-    // 1) #SliderBackBg: cd_ink_bg_setting_list_mask × #252423 (opacity 0.6)
-    // 2) .setting-slider-list-back-color-wrap: 60px diagonal_03_1 × #3f3b36，经 RowDiagMaskBrush (start:100px 1.0 -> width:600px 0.3) 向右渐隐
-    // [GameCSS] settingsview.html:55,66,68,69:
-    // 1) #SliderBackBg: cd_ink_bg_setting_list_mask x #252423 (opacity 0.6)
-    // 2) .setting-slider-list-back-color-wrap: 60px diagonal_03_1 x #3f3b36 masked by RowDiagMaskBrush (start:100px 1.0 -> width:600px 0.3)
-    assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, row.bounds, 0.78f);
-    if (ctx.theme->RowDiagMaskBrush()) {
-        D2D1_LAYER_PARAMETERS dlp{};
-        dlp.contentBounds = row.bounds;
-        dlp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_ALIASED;
-        dlp.opacity = 1.0f;
-        dlp.opacityBrush = ctx.theme->RowDiagMaskBrush();
-        ctx.dc->PushLayer(dlp, nullptr);
-        // 轻量暖灰底色提亮未选中行至实机 RGB(50,49,45)，同时保留斜纹带质感
-        // Subtle warm-grey lift bringing unfocused rows to live RGB(50,49,45) while preserving diagonal bands
-        if (auto* rowLift = ctx.theme->BrushByColor(D2D1::ColorF(62.0f / 255.0f, 60.0f / 255.0f, 56.0f / 255.0f, 0.34f))) {
-            ctx.dc->FillRectangle(row.bounds, rowLift);
-        }
-        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.95f);
-        ctx.dc->PopLayer();
-    } else {
-        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.75f);
-    }
+    // [GameHTML] settingsview.html:55,59,66,68-69,277-281,318-322：按钮与设置行使用同一真实墨纹和被墨纹遮罩的 60px 斜纹。
+    // [GameHTML] settingsview.html:55,59,66,68-69,277-281,318-322: buttons and settings rows share real ink and ink-masked 60px diagonal tiles.
+    // [GameEXE] detail-opacity-compose-body.txt:209-240：父 opacity=.6 与子 opacity=1 先相乘，再编码；不添加矩形提亮层。
+    // [GameEXE] detail-opacity-compose-body.txt:209-240: multiply parent opacity=.6 and child opacity=1 before encoding; do not add a rectangular lift.
+    const float rowOpacity=shader::NativeTextureOpacity(.6f);
+    assets.DrawNativeGlow(ctx.dc,OverlayAssets::NativeGlow::RowBase,row.bounds,rowOpacity);
+    assets.DrawNativeGlow(ctx.dc,OverlayAssets::NativeGlow::RowDiagonal,row.bounds,rowOpacity);
 
     // 3. 悬停态斜纹叠加（itemlist.css @keyframes hover-list-item-bg 0.15s:
     // 3. Hover-state diagonal overlay (itemlist.css @keyframes hover-list-item-bg 0.15s:
@@ -239,35 +222,17 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
         }
     }
 
-    // 4. 聚焦态（对齐 settingsview.html + itemlist.css:37 .color-long-bg：#eed6a6 向右 635.6px 渐隐 + settingsview.css:36-39 #f9d598 4px 实线圆角外框 + preset-list-item-focus-line 颗粒纹理）
-    // 4. Focused state (aligned with settingsview.html + itemlist.css:37 .color-long-bg: #eed6a6 fading right over 635.6px + settingsview.css:36-39 #f9d598 4px frame + preset-list-item-focus-line grain)
+    // [GameHTML] itemlist.thtml:4-8；[GameCSS] templatecommon.css:1514,1535：聚焦墨纹与四向边框是独立节点，内部不叠加噪声矩形。
+    // [GameHTML] itemlist.thtml:4-8; [GameCSS] templatecommon.css:1514,1535: focus ink and the four-way border are separate nodes, without an extra noise rectangle inside.
     if (focused) {
         const float borderIn = std::max(0.45f, ctx.focusLineAlpha);
-        const D2D1_RECT_F inner = D2D1::RectF(std::floor(row.bounds.left) + 1.5f, std::floor(row.bounds.top) + 1.5f,
-                                              std::floor(row.bounds.right) - 1.5f, std::floor(row.bounds.bottom) - 1.5f);
+        // [GameCSS] templatecommon.css:1535 opacity:.1、#eed6a6 与墨纹渐变；进入进度暂沿用现有调度，完整 sequencer 另行核对。
+        // [GameCSS] templatecommon.css:1535 opacity:.1, #eed6a6 and ink gradient; retain the current entry scheduler pending full sequencer verification.
+        assets.DrawNativeGlow(ctx.dc,OverlayAssets::NativeGlow::RowFocus,row.bounds,
+                              shader::NativeTextureOpacity(.1f)*borderIn);
 
-        if (ctx.theme->FocusInkMaskBrush()) {
-            const float prevOp = ctx.theme->FocusInkMaskBrush()->GetOpacity();
-            ctx.theme->FocusInkMaskBrush()->SetOpacity(borderIn);
-            ctx.dc->FillRectangle(inner, ctx.theme->FocusInkMaskBrush());
-            ctx.theme->FocusInkMaskBrush()->SetOpacity(prevOp);
-        } else if (ctx.theme->FocusWash()) {
-            ctx.dc->FillRectangle(inner, ctx.theme->FocusWash());
-        }
-        // 聚焦行内部叠加轻量绿通道噪点颗粒（0.035f 避免过度斑驳，贴近实机平滑暖金）
-        // Subtle green-channel noise grain inside the focused row (0.035f avoids heavy mottling, matching live smooth warm gold)
-        if (auto* grain = assets.GetNoiseGrainBrush()) {
-            const float prevOp = grain->GetOpacity();
-            grain->SetOpacity(0.035f * borderIn);
-            ctx.dc->FillRectangle(inner, grain);
-            grain->SetOpacity(prevOp);
-        } else {
-            assets.DrawTiled(ctx.dc, SpriteId::Pattern_Noise01, inner, 0.035f * borderIn);
-        }
-
-        // [GameCSS] settingsview.css:36-39 & itemlist.css:311 (.material-list-item-focus-line, preset-list-item-focus-line):
-        // 单层 4px 圆角 3px 边框 + 4-way 噪点调制，消除双线空隙伪影
-        // Single unified 4px rounded-3px border + 4-way noise modulation, eliminating the double-border gap artifact
+        // [GameCSS] templatecommon.css:1514,1685；gamecommon.css:949-960：保留 4px/圆角 3px，先算原生边界覆盖率再扣四向噪声。
+        // [GameCSS] templatecommon.css:1514,1685; gamecommon.css:949-960: retain 4px/radius 3px, compute native boundary coverage, then subtract four-way noise.
         shader::FourWayMaskParams borderParams{};
         borderParams.originalMaskRatio = 1.0f;
         borderParams.fourWayMaskRatio = 0.5f;
@@ -1067,30 +1032,19 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             const float r1 = std::clamp((hi - row.item.min_value) / span, r0, 1.0f);
 
             const D2D1_RECT_F& tr = row.sliderTrackBounds;
-            const float cy = std::floor((tr.top + tr.bottom) * 0.5f);
-            const float trackTop = std::floor(cy - Layout::kGaugeHeight * 0.5f);
+            // [GameCSS] gauge.css:15-17、selection.css:42：复用普通滑块的轨道、材质和整数游标定位。
+            // [GameCSS] gauge.css:15-17, selection.css:42: share the single slider's track, material and integer thumb positioning.
+            const float trackTop = std::floor(row.bounds.top + (row.row_height - Layout::kGaugeHeight) * 0.5f);
             const D2D1_RECT_F bgTrack = D2D1::RectF(tr.left, trackTop, tr.right, trackTop + Layout::kGaugeHeight);
-            if (ctx.theme->GaugeBack()) ctx.dc->FillRectangle(bgTrack, ctx.theme->GaugeBack());
-            if (ctx.theme->GaugeBorder()) ctx.dc->DrawRectangle(bgTrack, ctx.theme->GaugeBorder(), 1.0f);
+            assets.DrawGauge(ctx.dc, bgTrack, r1, ctx.theme->GaugeFill(), ctx.theme->GaugeBorder(), ctx.theme->GaugeBack(), r0, true);
 
             const float x0 = std::floor(tr.left + (tr.right - tr.left) * r0);
             const float x1 = std::floor(tr.left + (tr.right - tr.left) * r1);
-            const D2D1_RECT_F fillTrack = D2D1::RectF(x0, trackTop, std::max(x0 + 2.0f, x1), trackTop + Layout::kGaugeHeight);
-            if (ctx.theme->GaugeFill()) {
-                ctx.dc->FillRectangle(fillTrack, ctx.theme->GaugeFill());
-            }
-
-            // 严格按 11x19 原比例绘制双 cd_common_slider_cursor00 游标；聚焦时仅在当前活动游标下方点亮一颗 4px 细腻金点
-            // Draw dual cd_common_slider_cursor00 cursors at exact 11x19 aspect; when focused, show a subtle 4px gold dot beneath the active thumb only
-            const float xs[2] = { x0, x1 };
-            for (int t = 0; t < 2; ++t) {
-                const bool activeThumb = focused && (ctx.model->activeRangeThumb == static_cast<std::uint8_t>(t));
-                const float thumbOp = row.item.read_only ? 0.45f : (focused ? (activeThumb ? 1.0f : 0.68f) : 0.92f);
-                const D2D1_RECT_F knob = D2D1::RectF(xs[t] - 5.5f, cy - 9.5f, xs[t] + 5.5f, cy + 9.5f);
-                assets.DrawSprite(ctx.dc, SpriteId::Common00_SliderCursor, knob, thumbOp);
-                if (activeThumb && ctx.theme->Gold()) {
-                    ctx.dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(xs[t], cy + 14.0f), 2.2f, 2.2f), ctx.theme->Gold());
-                }
+            // 用户指定双游标保持全不透明，仅保留活动端提示点；[GameCSS] selection.css:42 游标 11×19，cdcommon_font.css:11 暖金色。
+            // User-requested fully opaque thumbs with only the existing active-end dot; [GameCSS] selection.css:42 specifies 11x19 thumbs, cdcommon_font.css:11 the warm gold.
+            if (focused && ctx.theme->Gold()) {
+                const float activeX = ctx.model->activeRangeThumb == 0 ? x0 : x1;
+                ctx.dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(activeX, trackTop + 16.0f), 2.2f, 2.2f), ctx.theme->Gold());
             }
 
             const std::wstring valW = Utf8ToWide(FormatItemValueText(row.item));
@@ -1672,6 +1626,7 @@ void RenderExternalTextEditor(const RenderContext& ctx, const ExternalTextEditor
 void RenderVirtualKeyboard(const RenderContext& ctx) {
     const auto& vk = ctx.model->virtualKeyboard;
     if (!vk.active || !ctx.model->isEditingText) return;
+    const auto inputMethods = TsfImeManager::Instance().GetInputMethods();
     // [GameCSS] cdcommon.css:86-92 .builtin_editbox：深灰底、边线与聚焦橙色；几何遵循用户要求的全宽贴底键盘。
     // [GameCSS] cdcommon.css:86-92 .builtin_editbox: dark gray fill, border and orange focus; geometry follows the requested full-width dock.
     ctx.dc->FillRectangle(vk.panelBounds, ctx.theme->Backdrop());
@@ -1684,6 +1639,8 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
         const bool hover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, key.bounds);
         const bool active = (key.kind == VirtualKeyKind::Shift && vk.shiftOn) || (key.kind == VirtualKeyKind::Control && vk.controlOn) ||
             (key.kind == VirtualKeyKind::ToggleIme && vk.choosingInputMethod) ||
+            (key.kind == VirtualKeyKind::InputMethod && std::any_of(inputMethods.begin(), inputMethods.end(),
+                [&](const auto& method) { return method.id == key.candidateIndex && method.active; })) ||
             (key.kind == VirtualKeyKind::Candidate && key.candidateIndex == ctx.model->imeCandidates.pageStart + ctx.model->imeCandidates.selectedInPage);
         // [GameCSS] settingsview.css:64-67 独立按键采用水墨按钮底与金色焦点框；功能符号为用户要求的原创贴图。
         // [GameCSS] settingsview.css:64-67 individual keys use ink button backgrounds and gold focus borders; function symbols are original requested textures.
@@ -1694,7 +1651,8 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
         // [GameCSS] cdcommon_font.css:40 .font-text-caption-white; place user-reference digit legends in each letter key's top-left corner.
         if (!key.alternateText.empty() && key.alternateText != " ") {
             const D2D1_RECT_F label{key.bounds.left + 8, key.bounds.top + 2, key.bounds.left + 32, key.bounds.top + 24};
-            ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(key.alternateText), ctx.theme->FormatVersion(), label, ctx.theme->TextDim());
+            ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(key.alternateText), ctx.theme->FormatVersion(), label,
+                focused || active || hover ? ctx.theme->Gold() : ctx.theme->TextDim());
         }
         // [GameCSS] settingsview.css:40-45：聚焦与悬停文字使用与功能图标相同的金色。
         // [GameCSS] settingsview.css:40-45: focused and hovered labels use the same gold as function icons.
@@ -1708,10 +1666,11 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
             case VirtualKeyKind::Clear: icon = SpriteId::Function_Clear; break;
             default: break;
         }
-        if (key.kind == VirtualKeyKind::PreviousCandidatePage || key.kind == VirtualKeyKind::NextCandidatePage) {
+        if (key.kind == VirtualKeyKind::PreviousCandidatePage || key.kind == VirtualKeyKind::NextCandidatePage ||
+            key.kind == VirtualKeyKind::PreviousInputMethodPage || key.kind == VirtualKeyKind::NextInputMethodPage) {
             // [GameHTML] keyguide.thtml:49-63；[GameCSS] keyguide.css:96：翻页提示使用真实设备图集，禁止用字符模拟按键。
             // [GameHTML] keyguide.thtml:49-63; [GameCSS] keyguide.css:96: paging hints use the active device's atlas rather than text imitating keys.
-            const bool previous = key.kind == VirtualKeyKind::PreviousCandidatePage;
+            const bool previous = key.kind == VirtualKeyKind::PreviousCandidatePage || key.kind == VirtualKeyKind::PreviousInputMethodPage;
             const bool gamepad = ctx.device == InputDevice::Gamepad;
             const auto source = gamepad ? PadIconRectForBit(previous ? 8 : 9) : KeyIconRectForVK(previous ? VK_PRIOR : VK_NEXT);
             const float height = 27.0f;
@@ -1730,15 +1689,21 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
             ctx.dc->DrawLine({centerX - direction * 11, centerY}, {centerX + direction * 11, centerY}, brush, 1.5f);
             ctx.dc->DrawLine({centerX + direction * 11, centerY}, {centerX + direction * 4, centerY - 7}, brush, 1.5f);
             ctx.dc->DrawLine({centerX + direction * 11, centerY}, {centerX + direction * 4, centerY + 7}, brush, 1.5f);
-        } else if (key.kind == VirtualKeyKind::ToggleIme && key.label.empty()) {
-            // [GameCSS] keyguide.css:96 的 27px 图标尺度；系统名称尚未返回时以自绘地球表示输入法选择。
-            // [GameCSS] keyguide.css:96 uses 27px icons; a drawn globe identifies input selection until its system name arrives.
+        } else if (key.kind == VirtualKeyKind::ToggleIme) {
+            // [GameCSS] keyguide.css:96 的 27px 图标尺度；用户要求多语言入口，地球键展开系统输入法名称列表。
+            // [GameCSS] keyguide.css:96 uses 27px icons; the requested multilingual globe key opens the list of system input method names.
             const auto center = D2D1::Point2F((key.bounds.left + key.bounds.right) * 0.5f, (key.bounds.top + key.bounds.bottom) * 0.5f);
             ctx.dc->DrawEllipse(D2D1::Ellipse(center, 12, 12), keyText, 1.5f);
             ctx.dc->DrawEllipse(D2D1::Ellipse(center, 5, 12), keyText, 1.5f);
             ctx.dc->DrawLine({center.x - 12, center.y}, {center.x + 12, center.y}, keyText, 1.5f);
         } else if (icon == SpriteId::None) {
-            ctx.theme->DrawTextShadowed(ctx.dc, key.label, key.kind == VirtualKeyKind::ToggleIme ? ctx.theme->FormatKeyguide() : ctx.theme->FormatValue(), key.bounds, keyText);
+            // [GameCSS] settingsview.css:68 .setting-button-item-name 保留文字留白；系统名称使用原生按键提示字号并限制在自己的按钮内。
+            // [GameCSS] settingsview.css:68 .setting-button-item-name retains label spacing; system names use native keyguide type and stay inside their button.
+            auto textBounds = key.bounds;
+            if (key.kind == VirtualKeyKind::InputMethod) { textBounds.left += 10; textBounds.right -= 10; }
+            ctx.dc->PushAxisAlignedClip(key.bounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            ctx.theme->DrawTextShadowed(ctx.dc, key.label, key.kind == VirtualKeyKind::InputMethod ? ctx.theme->FormatKeyguide() : ctx.theme->FormatValue(), textBounds, keyText);
+            ctx.dc->PopAxisAlignedClip();
         } else {
             // [GameCSS] keyguide.css:96,393 参考 27px 图标及 5px 间距，功能名与图标整体居中。
             // [GameCSS] keyguide.css:96,393 references 27px icons and a 5px gap, centering symbol and function name together.
@@ -1977,7 +1942,8 @@ void RenderMultilineEditModal(const RenderContext& ctx) {
     };
     for (int i = 0; i < 2; ++i) {
         const bool hov = PointInRect(ctx.mouseX, ctx.mouseY, btnRects[i]);
-        DrawNativeModalKeyguideButton(ctx, btnRects[i], btnLabels[i], pad, icons[i], hov);
+        if (i==0) RenderKeyguideButton(ctx,mm.confirmation.button,hov);
+        else DrawNativeModalKeyguideButton(ctx,btnRects[i],btnLabels[i],pad,icons[i],hov);
     }
 }
 
@@ -2011,12 +1977,9 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     // Original navigation icons; [GameCSS] keyguide.css:96 and settingsview.css:40-45 reference size and color; requested drive dropdown and left-facing back.
     const bool driveHover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, fb.driveButtonBounds);
     const auto& db = fb.driveButtonBounds;
-    DrawFunctionIcon(ctx, SpriteId::Function_Drive, {db.left, db.top, db.left + 36.0f, db.bottom}, driveHover || fb.driveMenuOpen);
-    const std::string curDrive = fb.currentDriveIndex < fb.drives.size() ? fb.drives[fb.currentDriveIndex] : "";
-    ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(curDrive), ctx.theme->FormatValue(),
-        {db.left + 36.0f, db.top, db.right - 36.0f, db.bottom}, ctx.theme->White());
-    DrawFunctionIcon(ctx, fb.driveMenuOpen ? SpriteId::Function_Collapse : SpriteId::Function_Expand,
-        {db.right - 36.0f, db.top, db.right, db.bottom}, driveHover || fb.driveMenuOpen, fb.drives.empty());
+    // 用户指定仅保留方形磁盘图标；[GameCSS] keyguide.css:96 使用现有 27px 图标及悬停着色。
+    // User-requested square drive icon only; [GameCSS] keyguide.css:96 keeps the existing 27px icon and hover tint.
+    DrawFunctionIcon(ctx, SpriteId::Function_Drive, db, driveHover || fb.driveMenuOpen, fb.drives.empty());
     const bool upHover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, fb.upBtnBounds);
     DrawFunctionIcon(ctx, SpriteId::Function_Back, fb.upBtnBounds, upHover, !fb.canGoParent);
 
@@ -2145,7 +2108,8 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     };
     for (int i = 0; i < 2; ++i) {
         const bool hov = PointInRect(ctx.mouseX, ctx.mouseY, btnRects[i]);
-        DrawNativeModalKeyguideButton(ctx, btnRects[i], btnLabels[i], pad, btnIcons[i], hov);
+        if (i==0) RenderKeyguideButton(ctx,fb.confirmation.button,hov);
+        else DrawNativeModalKeyguideButton(ctx,btnRects[i],btnLabels[i],pad,btnIcons[i],hov);
     }
     if (!fb.error_utf8.empty()) {
         // [GameCSS] cdcommon_font.css:24 .font-text-sub-red-negative：文件错误在输入区上方显示。
@@ -2174,6 +2138,28 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
         }
     }
 
+}
+
+// [GameCSS] clickeffectpanel.html:8-9,28-35 .mouse-click-effect2：抗锯齿白色圆环，复用画刷且不创建图层。
+// [GameCSS] clickeffectpanel.html:8-9,28-35 .mouse-click-effect2: antialiased white ring, reusing a brush without creating layers.
+void RenderMouseClickEffect(const RenderContext& ctx) {
+    if (!ctx.dc || !ctx.theme || !ctx.clickEffect ||
+        (!ctx.forceShowCursor && ctx.device != InputDevice::KeyboardMouse)) return;
+    const auto frame = ctx.clickEffect->Sample(ctx.frameTick);
+    if (frame.opacity <= 0) return;
+    auto* brush = ctx.theme->PureWhite();
+    if (!brush) return;
+    const float previousOpacity = brush->GetOpacity();
+    const auto previousAntialias = ctx.dc->GetAntialiasMode();
+    brush->SetOpacity(frame.opacity);
+    ctx.dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    // [GameCSS] gamecommon.css:78 .reference-size：沿用光标的视口变换，客户区点击位置只转换一次。
+    // [GameCSS] gamecommon.css:78 .reference-size: reuse the cursor viewport transform and convert the client press position once.
+    const auto center = D2D1::Point2F(ctx.viewport.ScreenToVirtualX(ctx.clickEffect->clientX) + frame.centerOffset,
+                                    ctx.viewport.ScreenToVirtualY(ctx.clickEffect->clientY) + frame.centerOffset);
+    ctx.dc->DrawEllipse(D2D1::Ellipse(center, frame.radius, frame.radius), brush, frame.strokeWidth);
+    brush->SetOpacity(previousOpacity);
+    ctx.dc->SetAntialiasMode(previousAntialias);
 }
 
 // 渲染鼠标光标（键鼠模式或强制显示光标时且鼠标位置有效），绘制 32x32 覆盖层光标图标

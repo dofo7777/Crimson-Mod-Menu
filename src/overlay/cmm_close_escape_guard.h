@@ -24,7 +24,7 @@ public:
         m_newPhysicalPress = false;
         m_windowNextPress = false;
         m_rawNextPress = false;
-        m_rawReleased = !physicalDown;
+        m_rawReleased = false;
     }
 
     void Reset() {
@@ -131,7 +131,7 @@ private:
                     m_rawReleased = true;
                     ReleaseLocked(now);
                     suppress = true;
-                } else if (m_rawReleased && (m_physicalDown || m_windowNextPress || m_newPhysicalPress)) {
+                } else if (m_rawReleased || m_windowNextPress || m_newPhysicalPress) {
                     m_rawNextPress = true;
                 } else {
                     suppress = true;

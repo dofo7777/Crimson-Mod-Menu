@@ -7,6 +7,7 @@
 #include "../cmm_overlay_assets.h"
 
 #include <algorithm>
+#include <array>
 #include <new>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -55,6 +56,8 @@ struct UiTheme::TextShadowCache {
     Microsoft::WRL::ComPtr<ID2D1RenderTarget> scratchTarget;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> coverageBrush;
     UINT scratchWidth = 0, scratchHeight = 0;
+    TextShadowFilterScratch filterScratch;
+    std::vector<uint8_t> coverage, filtered, pixels;
 };
 
 // 字体、语言或目标改变时释放设备相关缓存，避免旧字形或跨目标位图复用。
@@ -176,13 +179,19 @@ bool UiTheme::DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text
     }
     cache.scratchTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     cache.scratchTarget->SetTextRenderingParams(m_textRenderingParams);
+    cache.scratchTarget->BeginDraw();
+    // [GameCSS] cdcommon_font.css:6：阴影核只读取当前字形边界；较大暂存表面的其余像素无需清空或重绘。
+    // [GameCSS] cdcommon_font.css:6: the shadow kernel reads only the current glyph bounds; the rest of a larger scratch surface needs no clearing or redraw.
+    cache.scratchTarget->SetTransform(D2D1::Matrix3x2F::Identity());
+    cache.scratchTarget->PushAxisAlignedClip(D2D1::RectF(0, 0, static_cast<float>(pw), static_cast<float>(ph)), D2D1_ANTIALIAS_MODE_ALIASED);
     cache.scratchTarget->SetTransform(D2D1::Matrix3x2F(scaleX, 0.0f, 0.0f, scaleY,
                                                     phaseX - pixelLeft, phaseY - pixelTop));
-    cache.scratchTarget->BeginDraw();
     cache.scratchTarget->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     cache.scratchTarget->DrawTextLayout(D2D1::Point2F(0.0f, 0.0f), layout.Get(), cache.coverageBrush.Get());
+    cache.scratchTarget->PopAxisAlignedClip();
     if (FAILED(cache.scratchTarget->EndDraw())) return false;
-    std::vector<uint8_t> coverage(static_cast<size_t>(pw) * ph);
+    auto& coverage = cache.coverage;
+    coverage.resize(static_cast<size_t>(pw) * ph);
     {
         ComPtr<IWICBitmapLock> lock;
         const WICRect bounds{0, 0, static_cast<INT>(pw), static_cast<INT>(ph)};
@@ -195,20 +204,27 @@ bool UiTheme::DrawCachedTextMask(ID2D1RenderTarget* dc, const std::wstring& text
             for (UINT x = 0; x < pw; ++x)
                 coverage[static_cast<size_t>(y) * pw + x] = data[static_cast<size_t>(y) * stride + x * 4 + 3];
     }
-    std::vector<uint8_t> filtered;
+    auto& filtered = cache.filtered;
     if (stroke ? !DilateGameTextStrokeCoverage(coverage, pw, ph, filtered)
-               : !FilterGameTextShadowCoverage(coverage, pw, ph, scaleX, scaleY, filtered)) return false;
-    std::vector<uint8_t> pixels(filtered.size() * 4);
-    for (size_t i = 0; i < filtered.size(); ++i) {
-        // [GameDXIL] font.dxil.txt:886-899、954-956：正文覆盖描边；仅描边区域还乘正文颜色 alpha。
-        // [GameDXIL] font.dxil.txt:886-899,954-956: foreground covers the stroke; stroke-only pixels also multiply the fill color alpha.
-        const float fillFactor = stroke && coverage[i] == 0 ? fillColorAlpha : 1.0f;
+               : !FilterGameTextShadowCoverage(coverage, pw, ph, scaleX, scaleY, filtered, &cache.filterScratch)) return false;
+    auto& pixels = cache.pixels;
+    pixels.resize(filtered.size() * 4);
+    // [GameDXIL] font.dxil.txt:886-899、954-956：预先计算 256 档覆盖率的预乘颜色，逐像素直接查表，保留相同的舍入规则。
+    // [GameDXIL] font.dxil.txt:886-899,954-956: precompute premultiplied colors for 256 coverage levels and look them up per pixel with identical rounding.
+    std::array<std::array<uint8_t, 4>, 256> colors, strokeColors;
+    const auto makeColors = [&](auto& table, float fillFactor) {
         const auto byte = [](float v) { return static_cast<uint8_t>(std::clamp(std::lround(v), 0L, 255L)); };
-        const uint8_t alpha = byte(filtered[i] * maskColor.a * fillFactor);
-        pixels[i * 4] = byte(alpha * maskColor.b);
-        pixels[i * 4 + 1] = byte(alpha * maskColor.g);
-        pixels[i * 4 + 2] = byte(alpha * maskColor.r);
-        pixels[i * 4 + 3] = alpha;
+        for (size_t value = 0; value < table.size(); ++value) {
+            const uint8_t alpha = byte(static_cast<float>(value) * maskColor.a * fillFactor);
+            table[value] = {byte(alpha * maskColor.b), byte(alpha * maskColor.g), byte(alpha * maskColor.r), alpha};
+        }
+    };
+    makeColors(colors, 1.0f);
+    const bool separateStroke = stroke && fillColorAlpha != 1.0f;
+    if (separateStroke) makeColors(strokeColors, fillColorAlpha);
+    for (size_t i = 0; i < filtered.size(); ++i) {
+        const auto& color = separateStroke && coverage[i] == 0 ? strokeColors[filtered[i]] : colors[filtered[i]];
+        std::copy(color.begin(), color.end(), pixels.begin() + i * 4);
     }
     TextShadowCache::Entry entry;
     const auto props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -279,8 +295,6 @@ void UiTheme::ReleaseBrushes() {
     SafeRelease(&m_pureBlackBrush);
     SafeRelease(&m_lineBrush);
     SafeRelease(&m_bottomFadeBrush);
-    SafeRelease(&m_rowDiagMaskBrush);
-    SafeRelease(&m_focusInkMaskBrush);
 }
 
 // 释放全部文本格式
@@ -443,45 +457,6 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
         }
     }
 
-    // 对齐 SettingsView.css .setting-slider-list-back-color-wrap：start-point: 100px (1.0) -> width: 600px (0.30)
-    // Match SettingsView.css .setting-slider-list-back-color-wrap: start-point 100px (alpha 1.0) -> width 600px (alpha 0.30)
-    {
-        // 白色 1.0 -> 0.30 的行内斜纹遮罩断点
-        // White alpha 1.0 -> 0.30 stops for the in-row diagonal mask
-        D2D1_GRADIENT_STOP stops[2] = {
-            { 0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) },
-            { 1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.30f) }
-        };
-        ID2D1GradientStopCollection* col = nullptr;
-        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &col)) && col) {
-            dc->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(Layout::kListLeft + 100.0f, 0.0f),
-                                                    D2D1::Point2F(Layout::kListLeft + 700.0f, 0.0f)),
-                col, &m_rowDiagMaskBrush);
-            col->Release();
-        }
-    }
-
-    // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg + 实机截图像素实测：
-    // 左侧 RGB(115,103,83) 平滑渐隐至右侧 RGB(65,59,50)，精准还原暖金聚焦行底光
-    // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg + live screenshot pixel match:
-    // Smooth warm-gold wash fading from RGB(115,103,83) on the left to RGB(65,59,50) on the right
-    {
-        // 暖金聚焦遮罩断点：0.34 -> 0.08（实机截图左缘 RGB(117,106,84) -> 中部 RGB(89,82,66) -> 右缘 RGB(64,60,51)）
-        // Warm-gold focus mask stops: alpha 0.34 -> 0.08 (matches live left RGB(117,106,84) -> mid RGB(89,82,66) -> right RGB(64,60,51))
-        D2D1_GRADIENT_STOP stops[2] = {
-            { 0.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.34f) },
-            { 1.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.08f) }
-        };
-        ID2D1GradientStopCollection* col = nullptr;
-        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &col)) && col) {
-            dc->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(Layout::kListLeft + 1.0f, 0.0f),
-                                                    D2D1::Point2F(Layout::kListLeft + 636.0f, 0.0f)),
-                col, &m_focusInkMaskBrush);
-            col->Release();
-        }
-    }
 }
 
 // 按起止 Y 动态调整底部渐变画刷的起止点
@@ -675,28 +650,30 @@ void UiTheme::DrawTextStroked(ID2D1RenderTarget* dc, const std::wstring& text,
                               IDWriteTextFormat* fmt, const D2D1_RECT_F& rect,
                               ID2D1Brush* fg, bool shadow3) const {
     if (!dc || !fmt || !fg || text.empty()) return;
-    const auto len = static_cast<UINT32>(text.size());
+    // [GameCSS] templatecommon.css:366：阴影、描边、正文复用同一次排版，保持字体、换行和对齐完全一致。
+    // [GameCSS] templatecommon.css:366: shadow, stroke and foreground reuse one layout with identical font, wrapping and alignment.
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    layout.Attach(AcquireTextLayout(text, fmt, rect.right - rect.left, rect.bottom - rect.top));
+    if (!layout) return;
     // [GameEXE] PE 6B07E5E9 RVA 0x4401DF0/0x4401EB3 先提交阴影，再提交正文与描边；保留已验证的阴影核。
     // [GameEXE] PE 6B07E5E9 RVA 0x4401DF0/0x4401EB3 submit shadow before fill and stroke; preserve the verified shadow kernel.
     (void)shadow3;
-    DrawTextShadowOnly(dc, text, fmt, rect);
+    DrawTextShadowOnly(dc, text, fmt, rect, layout.Get());
     float fillColorAlpha = 1.0f;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fillBrush;
     if (SUCCEEDED(fg->QueryInterface(IID_PPV_ARGS(fillBrush.GetAddressOf()))))
         fillColorAlpha = fillBrush->GetColor().a;
     // [GameDXIL] font.dxil.txt:886-899：单次描边层在正文下方，使贡献自然成为 (1-fillAlpha)*maxCoverage*strokeAlpha。
     // [GameDXIL] font.dxil.txt:886-899: one stroke layer below the fill yields (1-fillAlpha)*maxCoverage*strokeAlpha.
-    if (!DrawCachedTextMask(dc, text, fmt, rect, nullptr, true, fillColorAlpha) && m_strokeBrush) {
+    if (!DrawCachedTextMask(dc, text, fmt, rect, layout.Get(), true, fillColorAlpha) && m_strokeBrush) {
         // 设备资源创建失败或非轴对齐变换才保留旧绘制回退，正常路径不会重复叠加四份描边。
         // Retain the old drawing fallback only for resource failures or non-axis-aligned transforms; the normal path does not alpha-over four stroke copies.
         static constexpr float kDirs[4][2] = { { -1.0f, 0.0f }, { 1.0f, 0.0f }, { 0.0f, -1.0f }, { 0.0f, 1.0f } };
         for (const auto& d : kDirs) {
-            dc->DrawText(text.c_str(), len, fmt,
-                         D2D1::RectF(rect.left + d[0], rect.top + d[1], rect.right + d[0], rect.bottom + d[1]),
-                         m_strokeBrush);
+            dc->DrawTextLayout(D2D1::Point2F(rect.left + d[0], rect.top + d[1]), layout.Get(), m_strokeBrush);
         }
     }
-    dc->DrawText(text.c_str(), len, fmt, rect, fg);
+    dc->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), fg);
 }
 
 // 用 DWrite 布局测量文本宽度；创建布局失败时按每字符 16px 估算

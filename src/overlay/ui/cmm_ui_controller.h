@@ -2,6 +2,7 @@
 
 #include "cmm_ui_model.h"
 #include "cmm_ui_theme.h"
+#include "cmm_ui_click_effect.h"
 
 #include <d2d1_1.h>
 #include <dwrite.h>
@@ -56,6 +57,8 @@ public:
 
 #ifdef CMM_UNIT_TESTS
     friend struct NativeInputTestAccess;
+    friend struct NativeClickEffectTestAccess;
+    friend struct ControlRefinementTestAccess;
     // 测试只读视图，用于验证输入路由、模态状态与响应式布局。
     // Read-only test view for input routing, modal state and responsive-layout assertions.
     const UiModel& GetModelForTests() const noexcept { return m_model; }
@@ -99,6 +102,7 @@ private:
     bool HandleVirtualGamepadClick(const MouseState& mouse, std::vector<OverlayAction>& actions);
     // [GameHTML] keyguide.thtml:530、modalmessage.thtml:126：过滤长按动作，并让鼠标与手柄测试面板走同一计时器。
     // [GameHTML] keyguide.thtml:530, modalmessage.thtml:126: gate hold actions and share timers with mouse and virtual gamepad input.
+    void ProcessProtectedConfirmation(const MouseState& mouse, ULONGLONG now);
     void ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseState& mouse, ULONGLONG now);
 
     // 删除当前选区文本
@@ -185,6 +189,7 @@ private:
     UiModel         m_model;
     const struct RenderContext* m_currentContext = nullptr;
     MouseState m_frameMouse{};
+    MouseClickEffect m_clickEffect;
     std::uint64_t m_frameNumber = 0;
     std::string m_customPageKey;
     float m_frameSeconds = 0;

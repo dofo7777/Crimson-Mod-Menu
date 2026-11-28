@@ -2,6 +2,7 @@
 
 #include "cmm_ui_model.h"
 #include "cmm_ui_theme.h"
+#include "cmm_ui_click_effect.h"
 #include "../cmm_overlay_input.h"
 
 #include <d2d1_1.h>
@@ -34,6 +35,7 @@ struct RenderContext {
     // Open-animation alpha
     float              openAlpha = 1.0f;
     ULONGLONG          frameTick = 0;
+    const MouseClickEffect* clickEffect = nullptr;
     const CrimsonTextEditorStyle* editStyle = nullptr;
     IDWriteTextFormat* editFormat = nullptr;
     // 焦点脉冲与焦点线透明度
@@ -119,6 +121,9 @@ float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& keyguide
     // 绘制可点击的虚拟手柄测试面板
     // Draw the clickable virtual gamepad test overlay
     void RenderVirtualGamepad(const RenderContext& ctx);
+    // [GameHTML] clickeffectpanel.html:73 #ClickEffect：在控件上方、光标下方绘制不可拾取的点击动画。
+    // [GameHTML] clickeffectpanel.html:73 #ClickEffect: draw the non-pickable click animation above controls and below the cursor.
+    void RenderMouseClickEffect(const RenderContext& ctx);
     // 绘制鼠标光标（菜单打开时）
     // Draw the mouse cursor (while the menu is open)
     void RenderCursor(const RenderContext& ctx);

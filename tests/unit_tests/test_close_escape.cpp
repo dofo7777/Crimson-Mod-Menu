@@ -128,6 +128,26 @@ int TestCloseEscapeIsolation() {
     ESC_EXPECT(reinterpret_cast<RAWINPUT*>(buffer.data() + upOffset)->data.keyboard.VKey == 0);
     ESC_EXPECT(reinterpret_cast<RAWINPUT*>(buffer.data() + newOffset)->data.keyboard.VKey == VK_ESCAPE);
 
+    // 快速新按键可能已在读取批次前松开；raw break 后的 make 仍属于新周期。
+    // A quick new tap may already be released before the batch is read; a make after raw break still starts a new cycle.
+    used = 0;
+    append(Keyboard(VK_ESCAPE));
+    append(Keyboard(VK_ESCAPE, true));
+    const auto quickOffset = append(Keyboard(VK_ESCAPE));
+    const auto quickUpOffset = append(Keyboard(VK_ESCAPE, true));
+    guard.Arm(42000, true);
+    ESC_EXPECT(guard.FilterRawBuffer(buffer.data(), used, 4, false, 43000, false) == 4);
+    ESC_EXPECT(reinterpret_cast<RAWINPUT*>(buffer.data() + quickOffset)->data.keyboard.VKey == VK_ESCAPE);
+    ESC_EXPECT(reinterpret_cast<RAWINPUT*>(buffer.data() + quickUpOffset)->data.keyboard.VKey == VK_ESCAPE);
+
+    // 只观察到物理释放后，新按下也可先由 raw 入口抵达，不依赖窗口消息顺序。
+    // After physical release, the next press may reach raw input first without depending on window-message ordering.
+    guard.Arm(44000, true);
+    guard.ObservePhysical(45000, false);
+    auto rawFirst = Keyboard(VK_ESCAPE);
+    guard.FilterRawPacket(&rawFirst, rawFirst.header.dwSize, false, 45001, true);
+    ESC_EXPECT(rawFirst.data.keyboard.VKey == VK_ESCAPE);
+
     // 无按住键关闭时只有有界尾窗；卸载重置必须立即放行。
     // Closing without a held key creates only a bounded tail; teardown reset must immediately pass input.
     guard.Arm(50000, false);

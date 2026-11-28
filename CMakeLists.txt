@@ -102,6 +102,8 @@ target_link_libraries(CrimsonModMenu PRIVATE
     imm32
     ole32
     oleaut32
+    advapi32
+    shlwapi
 )
 
 # 输出文件名为 CrimsonModMenu.asi（无 lib 前缀、.asi 后缀）

@@ -1523,6 +1523,11 @@ DWORD WINAPI RegisterWorker(void*) {
     bool registered = false;
     for (int i = 0; i < 100; ++i) {
         if (crimson::Register(&reg)) {
+            // 示例：键盘快捷键接受功能键，保留菜单开关键 F5；宿主复制名单，可使用局部数组。
+            // Example: accept function keys for the shortcut but reserve menu-toggle F5; the host copies local lists.
+            const uint32_t reservedKeys[]={VK_F5};
+            CrimsonBindingFilter filter{sizeof(CrimsonBindingFilter),CRIMSON_BIND_FUNCTION,nullptr,0,reservedKeys,1};
+            crimson::SetBindingFilter("sample_nav_mod","","General.RouteHotkey",&filter);
             crimson::RegisterButton("sample_nav_mod", "General.ResetAll", &SampleRegisteredButtonCb);
             crimson::RegisterItemActivated("sample_nav_mod", "General.Enabled", &SampleRegisteredActivatedCb);
             crimson::RegisterOverlayLayer("sample_nav_mod", "sample_route_overlay", "Route Overlay", 10, &SampleOverlayRender, nullptr);

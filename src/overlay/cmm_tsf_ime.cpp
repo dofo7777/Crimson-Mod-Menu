@@ -7,6 +7,7 @@
 #include <msctf.h>
 #include <objbase.h>
 #include <oleauto.h>
+#include <shlwapi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +22,42 @@ constexpr std::uint32_t kMaxCandidatesPerPage = 16u;
 // 默认每页候选词数（当输入法未实现 GetPageIndex 时回退使用）
 // Default page size when an IME does not implement GetPageIndex
 constexpr std::uint32_t kDefaultPageSize = 9u;
+
+bool SameInputProfile(const TF_INPUTPROCESSORPROFILE& left, const TF_INPUTPROCESSORPROFILE& right) {
+    return left.dwProfileType == right.dwProfileType && left.langid == right.langid &&
+        (left.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR
+            ? left.clsid == right.clsid && left.guidProfile == right.guidProfile : left.hkl == right.hkl);
+}
+
+// 键盘变体名称来自 Windows 布局注册信息和本地化资源，与同一语言的其他键盘保持可区分。
+// Keyboard variant names come from Windows layout registration and localized resources, distinguishing layouts in the same language.
+std::wstring KeyboardLayoutName(HKL layout) {
+    constexpr auto root = L"SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts";
+    const auto device = HIWORD(reinterpret_cast<ULONG_PTR>(layout));
+    wchar_t key[16]{};
+    swprintf_s(key, L"%08X", device);
+    if ((device & 0xF000) == 0xF000) {
+        HKEY layouts = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, root, 0, KEY_READ, &layouts) != ERROR_SUCCESS) return {};
+        bool found = false;
+        for (DWORD index = 0; !found; ++index) {
+            DWORD length = 16;
+            if (RegEnumKeyExW(layouts, index, key, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+            wchar_t id[16]{}; DWORD bytes = sizeof(id);
+            found = RegGetValueW(layouts, key, L"Layout Id", RRF_RT_REG_SZ, nullptr, id, &bytes) == ERROR_SUCCESS &&
+                wcstoul(id, nullptr, 16) == (device & 0x0FFF);
+        }
+        RegCloseKey(layouts);
+        if (!found) return {};
+    }
+    const std::wstring path = std::wstring(root) + L"\\" + key;
+    wchar_t value[512]{}, localized[512]{}; DWORD bytes = sizeof(value);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, path.c_str(), L"Layout Display Name", RRF_RT_REG_SZ, nullptr, value, &bytes) == ERROR_SUCCESS &&
+        SUCCEEDED(SHLoadIndirectString(value, localized, 512, nullptr))) return localized;
+    bytes = sizeof(value);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, path.c_str(), L"Layout Text", RRF_RT_REG_SZ, nullptr, value, &bytes) == ERROR_SUCCESS) return value;
+    return {};
+}
 
 // 宽字符串转 UTF-8
 // Convert wide string to UTF-8
@@ -116,7 +153,7 @@ bool ExtractCandidateSnapshot(ITfCandidateListUIElement* candElem, ImeCandidateS
 
 // TSF 内部 COM 状态与 ITfUIElementSink 接收器
 // Internal COM state and ITfUIElementSink receiver for TSF
-struct TsfImeManager::Impl final : public ITfUIElementSink {
+struct TsfImeManager::Impl final : public ITfUIElementSink, public ITfInputProcessorProfileActivationSink {
     TsfImeManager*       owner = nullptr;
     std::atomic<LONG>    refCount{1};
     bool                 comInitializedByUs = false;
@@ -127,6 +164,8 @@ struct TsfImeManager::Impl final : public ITfUIElementSink {
     ITfUIElementMgr*     uiElemMgr = nullptr;
     ITfSource*           source = nullptr;
     DWORD                sinkCookie = TF_INVALID_COOKIE;
+    DWORD                profileSinkCookie = TF_INVALID_COOKIE;
+    HWND                 hostWindow = nullptr;
     DWORD                activeCandidateId = TF_INVALID_UIELEMENTID;
     DWORD                activeReadingId = TF_INVALID_UIELEMENTID;
     ITfDocumentMgr*       virtualDocument = nullptr;
@@ -136,6 +175,8 @@ struct TsfImeManager::Impl final : public ITfUIElementSink {
     ITfDocumentMgr*       previousAssociation = nullptr;
     HWND                 virtualWindow = nullptr;
     std::vector<TF_INPUTPROCESSORPROFILE> inputProfiles;
+    std::vector<std::uint32_t> profileIds;
+    std::uint32_t nextProfileId = 0;
 
     explicit Impl(TsfImeManager* o) : owner(o) {}
 
@@ -148,6 +189,10 @@ struct TsfImeManager::Impl final : public ITfUIElementSink {
             *ppvObj = static_cast<ITfUIElementSink*>(this);
             AddRef();
             return S_OK;
+        }
+        if (riid == __uuidof(ITfInputProcessorProfileActivationSink)) {
+            *ppvObj = static_cast<ITfInputProcessorProfileActivationSink*>(this);
+            AddRef(); return S_OK;
         }
         return E_NOINTERFACE;
     }
@@ -234,6 +279,12 @@ struct TsfImeManager::Impl final : public ITfUIElementSink {
         return S_OK;
     }
 
+    HRESULT STDMETHODCALLTYPE OnActivated(DWORD, LANGID, REFCLSID, REFGUID category, REFGUID, HKL, DWORD flags) override {
+        if (category == GUID_TFCAT_TIP_KEYBOARD && (flags & TF_IPSINK_FLAG_ACTIVE))
+            PostMessageW(hostWindow, kMsgSystemInputMethodChanged, 0, 0);
+        return S_OK;
+    }
+
     // ITfUIElementSink::UpdateUIElement — 候选词翻页、云候选更新或拼音变化时同步刷新
     // ITfUIElementSink::UpdateUIElement — sync refresh on page change, cloud candidates or composition updates
     HRESULT STDMETHODCALLTYPE UpdateUIElement(DWORD dwUIElementId) override {
@@ -287,6 +338,7 @@ void TsfImeManager::EnsureAttachedOnWindowThread(HWND hwnd) {
     const DWORD tid = GetCurrentThreadId();
     auto* impl = new Impl(this);
     impl->windowThreadId = tid;
+    impl->hostWindow = hwnd;
 
     const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (hrCo == S_OK || hrCo == S_FALSE) {
@@ -318,7 +370,7 @@ void TsfImeManager::EnsureAttachedOnWindowThread(HWND hwnd) {
         return;
     }
 
-    hr = impl->threadMgrEx->ActivateEx(&impl->clientId, 0);
+    hr = impl->threadMgrEx->ActivateEx(&impl->clientId, TF_TMAE_UIELEMENTENABLEDONLY);
     if (FAILED(hr)) {
         LogWarn("TSF IME: ActivateEx(TF_TMAE_UIELEMENTENABLEDONLY) failed (hr=0x%08X)", static_cast<unsigned>(hr));
         impl->threadMgrEx->Release();
@@ -362,6 +414,8 @@ void TsfImeManager::EnsureAttachedOnWindowThread(HWND hwnd) {
         return;
     }
 
+    impl->source->AdviseSink(__uuidof(ITfInputProcessorProfileActivationSink),
+        static_cast<ITfInputProcessorProfileActivationSink*>(impl), &impl->profileSinkCookie);
     m_impl = impl;
     LogInfo("TSF IME: UI-Less sink attached on window thread %lu (cookie=%lu)", tid, impl->sinkCookie);
 }
@@ -372,6 +426,9 @@ void TsfImeManager::DetachOnWindowThread() {
     Impl* impl = m_impl;
     m_impl = nullptr;
     if (!impl) return;
+
+    if (impl->source && impl->profileSinkCookie != TF_INVALID_COOKIE)
+        impl->source->UnadviseSink(impl->profileSinkCookie);
 
     if (impl->source && impl->sinkCookie != TF_INVALID_COOKIE) {
         impl->source->UnadviseSink(impl->sinkCookie);
@@ -418,6 +475,7 @@ void TsfImeManager::RefreshInputMethodsOnWindowThread() {
     TF_INPUTPROCESSORPROFILE active{};
     manager->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &active);
     std::vector<TF_INPUTPROCESSORPROFILE> nativeProfiles;
+    std::vector<std::uint32_t> profileIds;
     std::vector<InputMethodChoice> choices;
     LANGID* languages = nullptr; ULONG count = 0;
     if (SUCCEEDED(profiles->GetLanguageList(&languages, &count))) {
@@ -441,12 +499,17 @@ void TsfImeManager::RefreshInputMethodsOnWindowThread() {
                     wchar_t description[256]{};
                     GetLocaleInfoEx(language, LOCALE_SLOCALIZEDDISPLAYNAME, description, 256);
                     name = description;
+                    const auto layoutName = KeyboardLayoutName(profile.hkl);
+                    if (!layoutName.empty()) name += L" · " + layoutName;
                 }
                 if (name.empty()) continue;
-                const bool selected = profile.dwProfileType == active.dwProfileType && profile.langid == active.langid &&
-                    (ime ? profile.clsid == active.clsid && profile.guidProfile == active.guidProfile : profile.hkl == active.hkl);
-                choices.push_back({static_cast<std::uint32_t>(nativeProfiles.size()), std::move(name), ime, selected});
+                const auto existing = std::find_if(m_impl->inputProfiles.begin(), m_impl->inputProfiles.end(),
+                    [&](const auto& previous) { return SameInputProfile(previous, profile); });
+                const auto id = existing == m_impl->inputProfiles.end() ? m_impl->nextProfileId++
+                    : m_impl->profileIds[existing - m_impl->inputProfiles.begin()];
+                choices.push_back({id, std::move(name), ime, SameInputProfile(profile, active)});
                 nativeProfiles.push_back(profile);
+                profileIds.push_back(id);
             }
             entries->Release();
         }
@@ -454,22 +517,38 @@ void TsfImeManager::RefreshInputMethodsOnWindowThread() {
     }
     manager->Release(); profiles->Release();
     m_impl->inputProfiles = std::move(nativeProfiles);
+    m_impl->profileIds = std::move(profileIds);
     std::lock_guard<std::mutex> lock(m_snapshotMutex);
     m_inputMethods = std::move(choices);
 }
 
 bool TsfImeManager::ActivateInputMethodOnWindowThread(std::uint32_t id) {
-    if (!m_impl || id >= m_impl->inputProfiles.size()) return false;
-    const auto profile = m_impl->inputProfiles[id];
-    ITfInputProcessorProfileMgr* manager = nullptr;
+    if (!m_impl) return false;
+    const auto entry = std::find(m_impl->profileIds.begin(), m_impl->profileIds.end(), id);
+    if (entry == m_impl->profileIds.end()) return false;
+    const auto profile = m_impl->inputProfiles[entry - m_impl->profileIds.begin()];
+    ITfInputProcessorProfiles* profiles = nullptr;
     if (FAILED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
-        __uuidof(ITfInputProcessorProfileMgr), reinterpret_cast<void**>(&manager)))) return false;
+        __uuidof(ITfInputProcessorProfiles), reinterpret_cast<void**>(&profiles)))) return false;
+    ITfInputProcessorProfileMgr* manager = nullptr;
+    if (FAILED(profiles->QueryInterface(__uuidof(ITfInputProcessorProfileMgr), reinterpret_cast<void**>(&manager)))) {
+        profiles->Release(); return false;
+    }
     EndVirtualInputOnWindowThread();
-    const HRESULT result = manager->ActivateProfile(profile.dwProfileType, profile.langid, profile.clsid,
-        profile.guidProfile, profile.hkl, 0);
-    manager->Release();
+    // ActivateProfile 要求当前输入语言匹配；先用系统接口切换语言，再激活具体配置。
+    // ActivateProfile requires a matching input language; switch it through the system API before activating the specific profile.
+    LANGID previousLanguage = 0;
+    profiles->GetCurrentLanguage(&previousLanguage);
+    if (previousLanguage != profile.langid && profiles->ChangeCurrentLanguage(profile.langid) != S_OK) {
+        manager->Release(); profiles->Release(); return false;
+    }
+    const bool processor = profile.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR;
+    const HRESULT result = manager->ActivateProfile(profile.dwProfileType, profile.langid, processor ? profile.clsid : CLSID_NULL,
+        processor ? profile.guidProfile : GUID_NULL, processor ? nullptr : profile.hkl, 0);
+    if (result != S_OK && previousLanguage != profile.langid) profiles->ChangeCurrentLanguage(previousLanguage);
+    manager->Release(); profiles->Release();
     RefreshInputMethodsOnWindowThread();
-    return SUCCEEDED(result);
+    return result == S_OK;
 }
 
 bool TsfImeManager::ActivateInstalledImeOnWindowThread() {
@@ -515,6 +594,7 @@ bool TsfImeManager::ProcessVirtualKey(HWND window, UINT key, bool shift,
             modes->Release();
         }
     }
+    if (!key) return true;
     ITfKeystrokeMgr* keys = nullptr;
     if (FAILED(impl.threadMgrEx->QueryInterface(__uuidof(ITfKeystrokeMgr), reinterpret_cast<void**>(&keys)))) return false;
     // 只修改当前窗口线程的键盘状态，不向游戏或系统全局注入输入。
@@ -529,16 +609,17 @@ bool TsfImeManager::ProcessVirtualKey(HWND window, UINT key, bool shift,
     BOOL consumed = FALSE;
     BOOL tested = FALSE;
     const HRESULT testResult = keys->TestKeyDown(key, scan | 1, &tested);
-    HRESULT keyResult = S_FALSE;
-    if (SUCCEEDED(testResult) && tested) keyResult = keys->KeyDown(key, scan | 1, &consumed);
+    if (SUCCEEDED(testResult) && tested) keys->KeyDown(key, scan | 1, &consumed);
 #ifdef CMM_UNIT_TESTS
-    if (GetEnvironmentVariableW(L"CMM_TEST_REAL_IME", nullptr, 0))
-    {
-        BOOL threadFocus = FALSE; impl.threadMgrEx->IsThreadFocus(&threadFocus);
-        LogInfo("TSF virtual key=%u test=%08X eaten=%d key=%08X consumed=%d focus=%d", key, static_cast<unsigned>(testResult), tested, static_cast<unsigned>(keyResult), consumed, threadFocus);
-        LogInfo("TSF window=%p focus=%p foreground=%p tid=%lu active=%d", window, GetFocus(), GetForegroundWindow(), GetWindowThreadProcessId(GetForegroundWindow(), nullptr), GetActiveWindow() == window);
+    if (GetEnvironmentVariableW(L"CMM_TEST_REAL_IME", nullptr, 0)) {
+        BOOL focused = FALSE; impl.threadMgrEx->IsThreadFocus(&focused);
+        ITfDocumentMgr* document = nullptr; impl.threadMgrEx->GetFocus(&document);
+        LogInfo("IME key=%u threadFocus=%d document=%d hwndFocus=%d tested=%d consumed=%d", key, focused,
+            document == impl.virtualDocument, GetFocus() == window, tested, consumed);
+        if (document) document->Release();
     }
 #endif
+
     state[key] = 0;
     SetKeyboardState(state);
     if (SUCCEEDED(keys->TestKeyUp(key, scan | 0xC0000001LL, &tested)) && tested) {

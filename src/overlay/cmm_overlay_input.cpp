@@ -277,9 +277,12 @@ UINT WINAPI HookGetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHea
 // Read real state to consume the old press bit, then apply menu suppression and the closing-key release guard.
 SHORT WINAPI HookGetAsyncKeyState(int vKey) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
+    // 先读全局屏蔽再读守卫；关闭发布 false 前已 Arm，不能在两者之间漏掉一次查询。
+    // Read global suppression before the guard; closure arms before publishing false, leaving no query gap between the two.
+    const bool suppressAll = g_suppressGameInput.load(std::memory_order_acquire);
     const SHORT state = g_origGetAsyncKeyState ? g_origGetAsyncKeyState(vKey) : ::GetAsyncKeyState(vKey);
     const bool escape = vKey == VK_ESCAPE && g_closeEscapeGuard.SuppressState(GetTickCount64(), (state & 0x8000) != 0);
-    if (g_suppressGameInput.load(std::memory_order_acquire)) return 0;
+    if (suppressAll) return 0;
     return escape ? 0 : state;
 }
 
@@ -699,8 +702,10 @@ void OverlayInput::SetMenuOpen(bool open) {
 void OverlayInput::Reset() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_holdKeys.store(0);
+    m_editModifiers.store(0);
     m_holdPad.store(0);
     m_pendingActions.clear();
+    m_mouseState.clickEffect = {};
     m_mouseState.leftClicked = false;
     m_mouseState.leftReleased = false;
     m_lastTextClickTick = 0;
@@ -724,6 +729,12 @@ void OverlayInput::Reset() {
 
 // 压入一个菜单动作（队列上限 32，防止未消费时无限增长）
 // Push a menu action (queue capped at 32 to avoid unbounded growth when unconsumed)
+// 编辑确认只认 Enter/Tab 与 Start，避免文本中的空格或 F 延续确认计时。
+// Text confirmation accepts Enter/Tab and Start only, preventing typed spaces or F from continuing a hold.
+unsigned OverlayInput::HeldTextConfirmSources() const noexcept {
+    return ((m_holdKeys.load() & 20u) ? 1u : 0u) | ((m_holdPad.load() & XINPUT_GAMEPAD_START) ? 2u : 0u);
+}
+
 unsigned OverlayInput::HeldActionSources(OverlayAction action) const noexcept {
     const unsigned key = action == OverlayAction::SaveSettings ? 1u : action == OverlayAction::ResetDefault ? 2u : action == OverlayAction::Activate ? 12u : 0u;
     const unsigned pad = action == OverlayAction::SaveSettings ? XINPUT_GAMEPAD_START : action == OverlayAction::ResetDefault ? XINPUT_GAMEPAD_Y : action == OverlayAction::Activate ? XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X : 0u;
@@ -764,6 +775,7 @@ OverlayAction OverlayInput::ConsumePendingAction() {
 MouseState OverlayInput::GetMouseStateAndClearEvents() {
     std::lock_guard<std::mutex> lock(m_mutex);
     MouseState copy = m_mouseState;
+    m_mouseState.clickEffect = {};
     m_mouseState.moved = false;
     m_mouseState.leftClicked = false;
     m_mouseState.leftReleased = false;
@@ -873,7 +885,7 @@ void OverlayInput::ProcessVirtualKeyOnWindowThread(HWND window, UINT key, wchar_
         }
     }
     const UINT imeKey = key == VK_TAB && composing ? VK_RETURN : key;
-    if (VirtualImeEnabled() && imeKey && TsfImeManager::Instance().ProcessVirtualKey(window, imeKey, shift, update)) return;
+    if (VirtualImeEnabled() && TsfImeManager::Instance().ProcessVirtualKey(window, imeKey, shift, update)) return;
     if (fallback) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_textEvents.keyEvents.push_back({TextKeyAction::InsertText, false, false, WideCharToUtf8(fallback)});
@@ -1130,8 +1142,9 @@ OverlayInput::TextEditEvents OverlayInput::ConsumeTextEditEvents() {
 
 // 开始按键录制（键盘或手柄模式），清空旧结果
 // Start keybind capture (keyboard or gamepad mode) and clear the previous result
-void OverlayInput::StartKeybindCapture(KeybindCaptureMode mode) {
+void OverlayInput::StartKeybindCapture(KeybindCaptureMode mode,const BindingFilter& filter) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_captureFilter=filter;
     m_keybindResult = {};
     m_capturePadPeakMask = 0;
     m_captureStartTick = GetTickCount64();
@@ -1142,6 +1155,11 @@ void OverlayInput::StartKeybindCapture(KeybindCaptureMode mode) {
 
 // 取消按键录制
 // Cancel keybind capture
+bool OverlayInput::AcceptsCapturedBinding(bool gamepad,std::uint32_t code) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return (gamepad==(m_captureMode.load()==KeybindCaptureMode::GamepadOnly)) && m_captureFilter.Allows(gamepad,code);
+}
+
 void OverlayInput::CancelKeybindCapture() {
     m_pendingModifierVk.store(0, std::memory_order_release);
     m_capturingKeybind.store(false, std::memory_order_release);
@@ -1193,25 +1211,36 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         auto& ime = TsfImeManager::Instance();
         ime.EnsureAttachedOnWindowThread(hwnd);
         if (wParam == UINT_MAX) ime.RefreshInputMethodsOnWindowThread();
-        else if (ime.ActivateInputMethodOnWindowThread(static_cast<std::uint32_t>(wParam))) {
-            for (const auto& profile : ime.GetInputMethods()) if (profile.active) self.m_virtualImeEnabled.store(profile.ime);
-        }
+        else ime.ActivateInputMethodOnWindowThread(static_cast<std::uint32_t>(wParam));
+        for (const auto& profile : ime.GetInputMethods()) if (profile.active) self.m_virtualImeEnabled.store(profile.ime);
+        if (wParam != UINT_MAX && self.VirtualImeEnabled()) self.ProcessVirtualKeyOnWindowThread(hwnd, 0, 0, false);
         return 0;
     }
-    if (msg == WM_INPUTLANGCHANGE) TsfImeManager::Instance().RefreshInputMethodsOnWindowThread();
+    if (msg == WM_INPUTLANGCHANGE || msg == kMsgSystemInputMethodChanged) {
+        auto& ime = TsfImeManager::Instance();
+        ime.RefreshInputMethodsOnWindowThread();
+        for (const auto& profile : ime.GetInputMethods()) if (profile.active) self.m_virtualImeEnabled.store(profile.ime);
+        if (msg == kMsgSystemInputMethodChanged) return 0;
+    }
     if (msg == kMsgVirtualIme) {
         if (!self.IsTextEditing() || static_cast<unsigned>(lParam) != self.m_editSession.load()) return 0;
         if (!wParam) TsfImeManager::Instance().EndVirtualInputOnWindowThread();
         else {
             TsfImeManager::Instance().EnsureAttachedOnWindowThread(hwnd);
             self.m_virtualImeEnabled.store(TsfImeManager::Instance().ActivateInstalledImeOnWindowThread());
+            if (self.VirtualImeEnabled()) self.ProcessVirtualKeyOnWindowThread(hwnd, 0, 0, false);
         }
         return 0;
     }
     if (msg == kMsgSyncImeState) {
         TsfImeManager::Instance().EndVirtualInputOnWindowThread();
         self.SyncImeOnWindowThread(hwnd);
-        if (self.IsTextEditing()) TsfImeManager::Instance().RefreshInputMethodsOnWindowThread();
+        if (self.IsTextEditing()) {
+            auto& ime = TsfImeManager::Instance();
+            ime.RefreshInputMethodsOnWindowThread();
+            for (const auto& profile : ime.GetInputMethods()) if (profile.active) self.m_virtualImeEnabled.store(profile.ime);
+            if (self.VirtualImeEnabled()) self.ProcessVirtualKeyOnWindowThread(hwnd, 0, 0, false);
+        }
         return 0;
     }
     if (msg == kMsgDetachTsf) {
@@ -1339,17 +1368,33 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
 // Message handler while the menu is open; returns true when the message was consumed
 bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     (void)hwnd;
+    // [GameHTML] clickeffectpanel.html:69-73 #ClickEffect 独立于控件拾取；在编辑、录制和弹窗消费之前记录按下。
+    // [GameHTML] clickeffectpanel.html:69-73 #ClickEffect is independent of picking; capture presses before editors, binding capture and modals consume them.
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK ||
+        msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_mouseState.clickEffect = {static_cast<float>(GET_X_LPARAM(lParam)),
+                                   static_cast<float>(GET_Y_LPARAM(lParam)), GetTickCount64(), true};
+    }
     // 松开、失焦即时撤销计时；事件队列仍只接收首次按下。
     // Release or focus loss immediately cancels holds; the action queue still accepts only initial presses.
     if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATEAPP && !wParam)) {
         m_holdKeys.store(0);
+    m_editModifiers.store(0);
         m_holdPad.store(0);
         std::lock_guard<std::mutex> lock(m_mutex);
         m_mouseState.leftDown = false;
         m_pendingActions.clear();
+        m_mouseState.clickEffect = {};
     }
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) {
-        const unsigned bit = wParam == VK_SPACE ? 1u : wParam == 'R' ? 2u : wParam == VK_RETURN ? 4u : wParam == 'F' ? 8u : 0u;
+        // 记录窗口消息顺序中的修饰键；渲染帧处理时不能依赖已经松开的异步状态。
+        // Record modifiers in window-message order instead of depending on asynchronous state after release.
+        const unsigned modifier=(wParam==VK_CONTROL || wParam==VK_LCONTROL || wParam==VK_RCONTROL) ? 1u :
+            (wParam==VK_SHIFT || wParam==VK_LSHIFT || wParam==VK_RSHIFT) ? 2u : 0u;
+        if (msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) m_editModifiers.fetch_or(modifier);
+        else m_editModifiers.fetch_and(~modifier);
+        const unsigned bit = wParam == VK_SPACE ? 1u : wParam == 'R' ? 2u : wParam == VK_RETURN ? 4u : wParam == 'F' ? 8u : wParam == VK_TAB ? 16u : 0u;
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) m_holdKeys.fetch_or(bit);
         else m_holdKeys.fetch_and(~bit);
     }
@@ -1411,6 +1456,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
             if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
             if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
+            if (!AcceptsCapturedBinding(b.gamepad,b.code)) return true;
             std::lock_guard<std::mutex> lock(m_mutex);
             m_keybindResult = { true, false, SerializeBinding(b) };
             m_capturingKeybind.store(false, std::memory_order_release);
@@ -1428,6 +1474,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
             if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
             if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
+            if (!AcceptsCapturedBinding(b.gamepad,b.code)) return true;
             std::lock_guard<std::mutex> lock(m_mutex);
             m_keybindResult = { true, false, SerializeBinding(b) };
             m_capturingKeybind.store(false, std::memory_order_release);
@@ -1446,6 +1493,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
             if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
             if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
+            if (!AcceptsCapturedBinding(b.gamepad,b.code)) return true;
             std::lock_guard<std::mutex> lock(m_mutex);
             m_keybindResult = { true, false, SerializeBinding(b) };
             m_capturingKeybind.store(false, std::memory_order_release);
@@ -1462,6 +1510,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 b.gamepad = false;
                 b.code = pending;
                 b.modifiers = 0;
+                if (!AcceptsCapturedBinding(b.gamepad,b.code)) return true;
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_keybindResult = { true, false, SerializeBinding(b) };
                 m_capturingKeybind.store(false, std::memory_order_release);
@@ -1528,9 +1577,12 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
             const UINT vk = static_cast<UINT>(wParam);
-            const bool ctrl = (::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-            const bool shift = (::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            const bool ctrl = (m_editModifiers.load()&1u) || ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_CONTROL) : ::GetAsyncKeyState(VK_CONTROL))&0x8000);
+            const bool shift = (m_editModifiers.load()&2u) || ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_SHIFT) : ::GetAsyncKeyState(VK_SHIFT))&0x8000);
             const bool multiline = m_textMultiline.load(std::memory_order_acquire);
+            // 确认只接收首次按下，取消后不能由系统按键重复重新起计时。
+            // Confirmation accepts initial presses only; key repeat cannot restart a canceled hold.
+            if ((lParam & (1LL<<30)) && (vk==VK_TAB || (vk==VK_RETURN && (ctrl || !multiline)))) return true;
 
             std::unique_lock<std::mutex> lock(m_mutex);
             // Ctrl 组合键：全选、复制、剪切、粘贴、确认
@@ -1918,6 +1970,7 @@ void OverlayInput::UpdateGamepad() {
                     crimson::Binding b{};
                     b.gamepad = true;
                     b.code = m_capturePadPeakMask;
+                    if (!AcceptsCapturedBinding(true,b.code)) { m_capturePadPeakMask=0;return; }
                     std::lock_guard<std::mutex> lock(m_mutex);
                     m_keybindResult = { true, false, SerializeBinding(b) };
                     m_capturePadPeakMask = 0;

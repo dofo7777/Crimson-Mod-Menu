@@ -1,6 +1,7 @@
 // Crimson Mod Menu 模组注册中心实现：Mod 注册/注销、页签与设置项的按需懒加载、设置变更分发、自定义页面/自绘行/叠加层生命周期，以及导出给 Mod 的 C API
 // Crimson Mod Menu mod-registry implementation: mod registration, lazy loading of tabs/items, setting-change dispatch, custom page/row/overlay lifecycles, and the C API exported to mods
 #include "cmm_control_values.h"
+#include "cmm_numeric_step.h"
 #include "cmm_registry.h"
 #include "crimson_mod_menu.hpp"
 #include "../bridge/cmm_i18n.h"
@@ -48,6 +49,20 @@ bool IsCompatibleBindingValue(CrimsonControlType type, const std::string& val) {
     // 手柄绑定控件要求解析结果含手柄键，键盘绑定则要求不含
     // Gamepad-bind controls require a gamepad key; keyboard-bind controls require none
     return (type == CRIMSON_CONTROL_GAMEPAD_BIND) ? b.gamepad : !b.gamepad;
+}
+
+BindingFilter FindBindingFilter(const RegisteredMod& mod,const std::string& tab,const std::string& item) {
+    auto found=mod.binding_filters.find(tab+"\n"+item);
+    if (found==mod.binding_filters.end()) found=mod.binding_filters.find("\n"+item);
+    return found==mod.binding_filters.end() ? BindingFilter{} : found->second;
+}
+
+bool AllowedBinding(const RegisteredMod& mod,const std::string& tab,const RegisteredItem& item,const std::string& text) {
+    if (item.control_type!=CRIMSON_CONTROL_KEYBIND && item.control_type!=CRIMSON_CONTROL_GAMEPAD_BIND) return true;
+    if (text.empty()) return true;
+    crimson::Binding binding{};
+    return IsCompatibleBindingValue(item.control_type,text) && crimson::ParseBinding(text,binding) &&
+        FindBindingFilter(mod,tab,item.key).Allows(binding.gamepad,binding.code);
 }
 
 // 以下 SafeInvoke* 都用 __try/__except（SEH）包裹 Mod 回调：异常时记录日志并返回安全值，防止崩溃宿主
@@ -270,7 +285,7 @@ bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) 
 
     item.min_value = c_item.constraints.min_value;
     item.max_value = c_item.constraints.max_value;
-    item.step = (c_item.constraints.step > 0.0f) ? c_item.constraints.step : 1.0f;
+    item.step = (std::isfinite(c_item.constraints.step) && c_item.constraints.step > 0.0f) ? c_item.constraints.step : 1.0f;
     item.is_integer = (c_item.constraints.is_integer != 0);
     item.value_format = SafeStr(c_item.constraints.value_format);
     item.options.clear();
@@ -745,6 +760,26 @@ void ModRegistry::RefreshModList() {
 
 // 运行时彻底更新条目完整数据（类型、约束、值、标题、说明、可见性等）
 // Update an item's complete data at runtime (type, constraints, value, title, description, visibility, etc.)
+bool ModRegistry::SetBindingFilter(const std::string& mod_id,const std::string& tab_key,const std::string& item_key,const CrimsonBindingFilter* filter) {
+    if (mod_id.empty() || item_key.empty()) return false;
+    BindingFilter owned;
+    if (filter && !BindingFilter::Copy(*filter,owned)) return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& mod:m_mods) if (mod.mod_id==mod_id) {
+        const auto key=tab_key+"\n"+item_key;
+        if (filter) mod.binding_filters[key]=std::move(owned); else mod.binding_filters.erase(key);
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
+BindingFilter ModRegistry::GetBindingFilter(const std::string& mod_id,const std::string& tab_key,const std::string& item_key) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& mod:m_mods) if (mod.mod_id==mod_id) return FindBindingFilter(mod,tab_key,item_key);
+    return {};
+}
+
 bool ModRegistry::UpdateItem(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonModSettingItem& new_item) {
     if (mod_id.empty() || item_key.empty()) return false;
 
@@ -846,7 +881,7 @@ bool ModRegistry::ApplySettingChange(const std::string& mod_id,
                         if (item.key == item_key) {
                             // 只读项或非法值直接拒绝
                             // Reject read-only items or invalid values
-                            if (item.read_only || !ValidValue(item, new_value)) return false;
+                            if (item.read_only || !ValidValue(item, new_value) || !AllowedBinding(mod,tab.key,item,new_value.str_val)) return false;
                             item.current_value = new_value;
                             mod.has_unsaved_changes = true;
                             ++m_revision;
@@ -967,10 +1002,10 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
                 float cur = item.is_integer
                     ? static_cast<float>(item.current_value.int_val)
                     : item.current_value.float_val;
-                float next = cur + static_cast<float>(dir) * item.step;
+                float next = AdvanceNumericStep(cur,item.min_value,item.max_value,item.step,dir);
                 // delta==0 时越上界回绕到最小值，否则钳制到最大值
                 // delta==0 wraps to min_value on overflow, otherwise clamps to max_value
-                if (next > item.max_value) next = (delta_direction == 0) ? item.min_value : item.max_value;
+                if (delta_direction==0 && cur>=item.max_value) next=item.min_value;
                 else if (next < item.min_value) next = item.min_value;
                 if (item.is_integer) {
                     item.current_value.type = CRIMSON_VALUE_INT;
@@ -1085,7 +1120,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
         if (item.read_only) return false;
         // 绑定类控件要校验键盘/手柄兼容性
         // Binding controls validate keyboard/gamepad compatibility
-        if (!IsCompatibleBindingValue(item.control_type, new_text)) return false;
+        if (!AllowedBinding(mod,tab.key,item,new_text)) return false;
         // 文件路径超长时拒绝提交，不得静默截断或切开 UTF-8 文件名。
         // Reject overlong file paths instead of silently truncating them or splitting a UTF-8 filename.
         if (item.control_type == CRIMSON_CONTROL_FILE_PATH && new_text.size() > item.max_length) return false;
@@ -1860,6 +1895,11 @@ CRIMSON_HOST_API void CrimsonModMenu_RefreshModList(void) {
 
 // C API：运行时彻底修改设置项的全部属性与数据（合并更新类型、值、约束、标题、说明等）
 // C API: thoroughly update all properties and data of a setting item at runtime (merged update of type, value, constraints, title, description, etc.)
+CRIMSON_HOST_API int CrimsonModMenu_SetBindingFilter(const char* mod_id,const char* tab_key,const char* item_key,const CrimsonBindingFilter* filter) {
+    if (!mod_id || !item_key) return 0;
+    return cmm::ModRegistry::Instance().SetBindingFilter(mod_id,tab_key ? tab_key : "",item_key,filter) ? 1 : 0;
+}
+
 CRIMSON_HOST_API int CrimsonModMenu_UpdateItem(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonModSettingItem* new_item) {
     if (!mod_id || !item_key || !new_item) return 0;
     return cmm::ModRegistry::Instance().UpdateItem(mod_id, tab_key ? tab_key : "", item_key, *new_item) ? 1 : 0;

@@ -310,10 +310,15 @@ std::string FormatItemValueText(const RegisteredItem& item) {
 // Rebuild the tab and row snapshots of the two-level navigation; langCode drives lazy localized loading
 void UiModel::Rebuild(const std::string& langCode) {
     auto& registry = ModRegistry::Instance();
-    const BuildKey key{registry.GetRevision(), langCode, activeModId, search.query, activeTabIndex,
-                       inDetail, search.active, expandedColors, expandedMultiSelects, toggledSections};
-    if (key == lastBuild) return;
-    lastBuild = key;
+    // 滚动只改变位置；先原位比较版本及展开状态，命中时不复制字符串和三个哈希集合。
+    // Scrolling changes positions only; compare revision and expanded state in place so cache hits copy no strings or hash sets.
+    const auto revision = registry.GetRevision();
+    if (lastBuild.revision == revision && lastBuild.language == langCode && lastBuild.mod == activeModId &&
+        lastBuild.query == search.query && lastBuild.tab == activeTabIndex && lastBuild.detail == inDetail &&
+        lastBuild.searching == search.active && lastBuild.colors == expandedColors &&
+        lastBuild.multi == expandedMultiSelects && lastBuild.sections == toggledSections) return;
+    lastBuild = {revision, langCode, activeModId, search.query, activeTabIndex,
+                 inDetail, search.active, expandedColors, expandedMultiSelects, toggledSections};
     tabs.clear();
     rows.clear();
     if (!inDetail) {

@@ -247,6 +247,8 @@ enum class VirtualKeyKind : std::uint8_t {
     MoveRight,
     ToggleIme,
     InputMethod,
+    PreviousInputMethodPage,
+    NextInputMethodPage,
     Candidate,
     PreviousCandidatePage,
     NextCandidatePage
@@ -275,6 +277,7 @@ struct VirtualKeyboardState {
     bool                        controlOn = false;
     bool                        candidatesVisible = false;
     bool                        choosingInputMethod = false;
+    int                         inputMethodPage = 0;
     int                         pressedKey = -1;
     ULONGLONG                   pressedTick = 0;
     int                         selectedRow = 0;
@@ -339,7 +342,18 @@ struct SavePromptModal : ModalActionBar {
 
 // 多行文本编辑模态框状态（点击单行 "..." 预览行弹出）
 // Multiline text editor modal state (opened when activating a single-line "..." preview row)
+// [GameHTML] keyguide.thtml:530、modalmessage.thtml:207：编辑与文件操作复用半秒确认及单次提交状态。
+// [GameHTML] keyguide.thtml:530, modalmessage.thtml:207: editor and file actions share half-second confirmation and once-per-press state.
+struct ProtectedConfirmation {
+    KeyguideButton button;
+    HoldGesture hold;
+    bool requested = false;
+    bool approved = false;
+    std::string scope;
+};
+
 struct MultilineEditModal {
+    ProtectedConfirmation confirmation;
     bool        active = false;
     std::string title_utf8;
     D2D1_RECT_F panelBounds{0, 0, 0, 0};
@@ -391,6 +405,7 @@ struct FileBrowserEntry {
 // 游戏设置风格全屏文件浏览 / 文件夹选择 / 文件保存状态（支持平滑滚动与原生可拖拽滚动条）
 // Full-screen game-settings-styled file browser / folder picker / save state (supports smooth scroll and native draggable scrollbar)
 struct FileBrowserModal {
+    ProtectedConfirmation confirmation;
     bool                          active = false;
     std::uint8_t                  mode = CRIMSON_FILE_OPEN;
     bool                          confirmOverwrite = true;

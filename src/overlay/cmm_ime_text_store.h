@@ -4,9 +4,12 @@
 #include <olectl.h>
 #include <msctf.h>
 #include <textstor.h>
+#include <tsattrs.h>
+#include <inputscope.h>
 #include <algorithm>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace cmm {
 
@@ -148,7 +151,7 @@ public:
     HRESULT STDMETHODCALLTYPE InsertTextAtSelection(DWORD flags, const WCHAR* text, ULONG count, LONG* start, LONG* end, TS_TEXTCHANGE* change) override {
         if (!(lock_ & TS_LF_READ)) return TS_E_NOLOCK;
         if (start) *start = selection_.acpStart;
-        if (end) *end = selection_.acpEnd;
+        if (end) *end = selection_.acpStart + static_cast<LONG>(count);
         if (flags & TS_IAS_QUERYONLY) return S_OK;
         const LONG insertion = selection_.acpStart;
         const HRESULT hr = SetText(0, selection_.acpStart, selection_.acpEnd, text, count, change);
@@ -156,16 +159,19 @@ public:
         return hr;
     }
     HRESULT STDMETHODCALLTYPE InsertEmbeddedAtSelection(DWORD, IDataObject*, LONG*, LONG*, TS_TEXTCHANGE*) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE RequestSupportedAttrs(DWORD, ULONG, const TS_ATTRID*) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE RequestAttrsAtPosition(LONG, ULONG, const TS_ATTRID*, DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE RequestSupportedAttrs(DWORD, ULONG count, const TS_ATTRID* ids) override { return RequestAttributes(count, ids); }
+    HRESULT STDMETHODCALLTYPE RequestAttrsAtPosition(LONG, ULONG count, const TS_ATTRID* ids, DWORD) override { return RequestAttributes(count, ids); }
     HRESULT STDMETHODCALLTYPE RequestAttrsTransitioningAtPosition(LONG, ULONG, const TS_ATTRID*, DWORD) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE FindNextAttrTransition(LONG, LONG halt, ULONG, const TS_ATTRID*, DWORD, LONG* next, BOOL* found, LONG* offset) override {
         if (!next || !found || !offset) return E_POINTER;
         *next = halt; *found = FALSE; *offset = 0; return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE RetrieveRequestedAttrs(ULONG, TS_ATTRVAL*, ULONG* count) override {
-        if (!count) return E_POINTER;
-        *count = 0; return S_OK;
+    HRESULT STDMETHODCALLTYPE RetrieveRequestedAttrs(ULONG capacity, TS_ATTRVAL* values, ULONG* count) override {
+        if (!count || (capacity && !values)) return E_POINTER;
+        *count = std::min(capacity, static_cast<ULONG>(attributes_.size()));
+        std::copy_n(attributes_.begin(), *count, values);
+        attributes_.erase(attributes_.begin(), attributes_.begin() + *count);
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetEndACP(LONG* end) override {
         if (!(lock_ & TS_LF_READ)) return TS_E_NOLOCK;
@@ -209,6 +215,20 @@ public:
     }
 
 private:
+    // 明确告知系统这是可编辑的普通横排文本，输入范围沿用默认值。
+    // Tell the system that this is editable horizontal text with the default input scope.
+    HRESULT RequestAttributes(ULONG count, const TS_ATTRID* ids) {
+        if (count && !ids) return E_POINTER;
+        attributes_.clear();
+        for (const auto& id : {TSATTRID_Text_ReadOnly, TSATTRID_Text_VerticalWriting, TSATTRID_Text_Orientation, GUID_PROP_INPUTSCOPE}) {
+            if (count && std::find(ids, ids + count, id) == ids + count) continue;
+            TS_ATTRVAL value{};
+            value.idAttr = id;
+            value.varValue.vt = id == GUID_PROP_INPUTSCOPE ? VT_UNKNOWN : id == TSATTRID_Text_Orientation ? VT_I4 : VT_BOOL;
+            attributes_.push_back(value);
+        }
+        return S_OK;
+    }
     ~ImeTextStore() { if (sink_) sink_->Release(); }
     bool Range(LONG start, LONG end) const { return start >= 0 && end >= start && end <= static_cast<LONG>(text_.size()); }
     bool Writable() const { return (lock_ & TS_LF_READWRITE) == TS_LF_READWRITE; }
@@ -237,6 +257,7 @@ private:
     DWORD sinkMask_ = 0, lock_ = 0, pendingLock_ = 0;
     bool composing_ = false, dirty_ = false, publishing_ = false;
     std::wstring text_;
+    std::vector<TS_ATTRVAL> attributes_;
     TS_SELECTION_ACP selection_{0, 0, {TS_AE_END, FALSE}};
     RECT caret_{0, 0, 1, 20};
 };

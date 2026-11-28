@@ -671,25 +671,48 @@ int TestOverlayInputStateMachine() {
     const auto numRes = input.ConsumeKeybindCaptureResult();
     CMM_EXPECT(numRes.completed && numRes.bindingStr == "Key:0+49");
 
+    // 默认拒绝鼠标；作者显式放行后，中键和侧键仍可录制。
+    // Reject mouse by default; middle and side buttons remain available after explicit author opt-in.
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    for (UINT message:{WM_LBUTTONDOWN,WM_RBUTTONDOWN,WM_MBUTTONDOWN,WM_XBUTTONDOWN}) {
+        input.HandleWin32Message(nullptr,message,MAKEWPARAM(0,XBUTTON1),0);
+        CMM_EXPECT(input.IsCapturingKeybind());
+    }
+    cmm::BindingFilter mouseAllowed;
+    mouseAllowed.categories=CRIMSON_BIND_KEYBOARD|CRIMSON_BIND_MOUSE;
     // 验证鼠标中键与侧键录制
     // Verify mouse middle and side buttons capture
-    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly,mouseAllowed);
     input.HandleWin32Message(nullptr, WM_MBUTTONDOWN, 0, 0);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto mbtnRes = input.ConsumeKeybindCaptureResult();
     CMM_EXPECT(mbtnRes.completed && mbtnRes.bindingStr == "Key:0+4");
 
-    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly,mouseAllowed);
     input.HandleWin32Message(nullptr, WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON1), 0);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto x1Res = input.ConsumeKeybindCaptureResult();
     CMM_EXPECT(x1Res.completed && x1Res.bindingStr == "Key:0+5");
 
-    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly,mouseAllowed);
     input.HandleWin32Message(nullptr, WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON2), 0);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto x2Res = input.ConsumeKeybindCaptureResult();
     CMM_EXPECT(x2Res.completed && x2Res.bindingStr == "Key:0+6");
+
+    cmm::BindingFilter restricted;
+    restricted.categories=CRIMSON_BIND_FUNCTION;
+    restricted.allow={VK_F1,VK_F2};restricted.deny={VK_F2};
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly,restricted);
+    for (unsigned key:{unsigned('A'),unsigned(VK_F2),unsigned(VK_F3)}) {
+        input.HandleWin32Message(nullptr,WM_KEYDOWN,key,0);
+        CMM_EXPECT(input.IsCapturingKeybind());
+    }
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_F1,0);
+    CMM_EXPECT(input.ConsumeKeybindCaptureResult().bindingStr=="Key:0+112");
+    restricted.categories=CRIMSON_BIND_GAMEPAD;restricted.allow={XINPUT_GAMEPAD_A,XINPUT_GAMEPAD_B};restricted.deny={XINPUT_GAMEPAD_B};
+    CMM_EXPECT(restricted.Allows(true,XINPUT_GAMEPAD_A));
+    CMM_EXPECT(!restricted.Allows(true,XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_B));
 
     // 验证鼠标按键绑定字符串解析
     // Verify mouse button binding string parsing
@@ -1216,8 +1239,8 @@ int TestOverlayAtlasResourceLoading() {
     return 0;
 }
 
-// 测试覆盖层两级导航与鼠标命中：模组列表 -> 详情 -> 页签切换 -> 返回 -> 鼠标点击进入详情 -> 右键返回 -> Esc 关闭
-// Tests two-level overlay navigation and mouse hit-testing: mod list -> detail -> tab switch -> back -> mouse click into detail -> right-click back -> Esc closes
+// 测试两级导航与鼠标命中：鼠标点击进入详情，右键保持当前页面，Esc 返回或关闭。
+// Test two-level navigation and mouse hit testing: left clicks enter details, right clicks keep the current page, and Escape returns or closes.
 int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
@@ -1308,11 +1331,16 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == true);
 
-    // 右键返回列表
-    // Right-click returns to the list
+    // 右键不能返回详情或关闭菜单，Esc 仍可正常返回。
+    // Right clicks cannot leave details or close the menu; Escape still navigates back.
     input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
     CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(renderer.IsInDetail() == true);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
+    CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(renderer.IsInDetail() == false);
+    input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
+    CMM_EXPECT(renderOnce() == true);
 
     // Esc 直接关闭菜单
     // Esc closes the menu directly
@@ -2110,6 +2138,26 @@ int TestNewControlsAndFileBrowser() {
         return renderOnce();
     };
     const auto& model = ctrl.GetModelForTests();
+    auto holdFileKey=[&](unsigned key) {
+        input.HandleWin32Message(nullptr,WM_KEYUP,key,0);
+        if (!press(key) || !model.fileBrowser.active || !model.fileBrowser.confirmation.hold.running) return false;
+        ctrl.TestModel().fileBrowser.confirmation.hold.started=GetTickCount64()-cmm::ui::kSaveHoldMs;
+        const bool keep=renderOnce();
+        input.HandleWin32Message(nullptr,WM_KEYUP,key,0);
+        return keep;
+    };
+    auto holdFileMouse=[&]() {
+        const auto vp=cmm::ui::ComputeViewportMetrics(1920,1200);
+        const auto bounds=model.fileBrowser.confirmBtnBounds;
+        const LPARAM point=MAKELPARAM(vp.VirtualToClientX((bounds.left+bounds.right)*.5f),vp.VirtualToClientY((bounds.top+bounds.bottom)*.5f));
+        input.HandleWin32Message(nullptr,WM_MOUSEMOVE,0,point);
+        input.HandleWin32Message(nullptr,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        if (!renderOnce() || !model.fileBrowser.confirmation.hold.running) return false;
+        ctrl.TestModel().fileBrowser.confirmation.hold.started=GetTickCount64()-cmm::ui::kSaveHoldMs;
+        const bool keep=renderOnce();
+        input.HandleWin32Message(nullptr,WM_LBUTTONUP,0,point);
+        return keep;
+    };
     auto dump = [&](const char* name) {
         if (!std::getenv("CMM_DUMP_FRAMES")) return;
         Sleep(180);
@@ -2122,10 +2170,16 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(model.fileBrowser.active);
     CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
     CMM_EXPECT(model.fileBrowser.fileNameBounds.bottom < model.fileBrowser.confirmBtnBounds.top);
+    CMM_EXPECT(model.fileBrowser.driveButtonBounds.right - model.fileBrowser.driveButtonBounds.left ==
+               model.fileBrowser.driveButtonBounds.bottom - model.fileBrowser.driveButtonBounds.top);
+    input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
+    CMM_EXPECT(renderOnce() && model.fileBrowser.active);
     CMM_EXPECT(model.fileBrowser.confirmBtnBounds.bottom == model.fileBrowser.listBounds.bottom);
     dump("file-browser-preview.png");
     CMM_EXPECT(press('V'));
     CMM_EXPECT(model.fileBrowser.driveMenuOpen);
+    input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
+    CMM_EXPECT(renderOnce() && model.fileBrowser.driveMenuOpen);
     CMM_EXPECT(press(VK_DOWN));
     CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
     CMM_EXPECT(press(VK_ESCAPE));
@@ -2147,22 +2201,55 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(click(model.fileBrowser.cancelBtnBounds));
     CMM_EXPECT(model.fileBrowser.active && !model.fileBrowser.driveMenuOpen);
     CMM_EXPECT(s_st.fileChanges == 0);
+    // 重复点击和双击仅选择文件，不打开覆盖框或提交路径。
+    // Repeated clicks and double-clicks select a file without opening overwrite or submitting a path.
+    const auto fileIndex=std::find_if(model.fileBrowser.entries.begin(),model.fileBrowser.entries.end(),[](const auto& entry){return !entry.is_dir;})-model.fileBrowser.entries.begin();
+    CMM_EXPECT(fileIndex<model.fileBrowser.entries.size());
+    CMM_EXPECT(click(model.fileBrowser.entries[fileIndex].bounds));
+    CMM_EXPECT(click(model.fileBrowser.entries[fileIndex].bounds));
+    CMM_EXPECT(model.fileBrowser.active && !model.confirmModal.active && s_st.fileChanges==0);
+    ctrl.TestModel().fileBrowser.fileNameBuffer.clear();
     CMM_EXPECT(press('R'));
     CMM_EXPECT(input.IsTextEditing());
     for (wchar_t ch : std::wstring(L"已有文件.txt")) input.HandleWin32Message(nullptr, WM_CHAR, ch, 0);
     CMM_EXPECT(renderOnce());
+    // 文件名复用共用编辑器：Shift 选区、Ctrl+A 和鼠标首次聚焦拖选。
+    // Filename uses the shared editor: Shift selection, Ctrl+A and dragging on initial focus.
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_SHIFT,0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_LEFT,0);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_SHIFT,0);
+    CMM_EXPECT(renderOnce() && model.Editor().HasSelection());
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_CONTROL,0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,'A',0);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_CONTROL,0);
+    CMM_EXPECT(renderOnce() && model.Editor().SelectedText()==model.Editor().text);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_END,0);
+    CMM_EXPECT(renderOnce());
+    const auto textRect=model.fileBrowser.fileNameTextBounds;
+    const auto editVp=cmm::ui::ComputeViewportMetrics(1920,1200);
+    const auto editPoint=[&](float x){return MAKELPARAM(editVp.VirtualToClientX(x),editVp.VirtualToClientY((textRect.top+textRect.bottom)*.5f));};
+    input.HandleWin32Message(nullptr,WM_LBUTTONDOWN,MK_LBUTTON,editPoint(textRect.left+2));
+    CMM_EXPECT(renderOnce());
+    input.HandleWin32Message(nullptr,WM_MOUSEMOVE,MK_LBUTTON,editPoint(textRect.right-2));
+    CMM_EXPECT(renderOnce() && model.Editor().HasSelection());
+    input.HandleWin32Message(nullptr,WM_LBUTTONUP,0,editPoint(textRect.right-2));
+    CMM_EXPECT(renderOnce());
     CMM_EXPECT(click(model.fileBrowser.confirmBtnBounds));
+    CMM_EXPECT(!model.confirmModal.active && input.IsTextEditing() && s_st.fileChanges==0);
+    CMM_EXPECT(holdFileMouse());
     CMM_EXPECT(model.confirmModal.active && !input.IsTextEditing());
     CMM_EXPECT(model.confirmModal.selectedButton == 1 && s_st.fileChanges == 0);
+    input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
+    CMM_EXPECT(renderOnce() && model.confirmModal.active && s_st.fileChanges == 0);
     dump("file-overwrite-preview.png");
     CMM_EXPECT(press(VK_ESCAPE));
     CMM_EXPECT(!model.confirmModal.active && model.fileBrowser.active);
     CMM_EXPECT(model.fileBrowser.fileNameBuffer == cmm::ui::WideToUtf8(L"已有文件.txt"));
-    CMM_EXPECT(press(VK_SPACE));
+    CMM_EXPECT(holdFileKey(VK_SPACE));
     CMM_EXPECT(model.confirmModal.active);
     CMM_EXPECT(press(VK_RETURN));
     CMM_EXPECT(model.fileBrowser.active && !model.confirmModal.active && s_st.fileChanges == 0);
-    CMM_EXPECT(press(VK_SPACE));
+    CMM_EXPECT(holdFileKey(VK_SPACE));
     CMM_EXPECT(press(VK_LEFT));
     CMM_EXPECT(press(VK_RETURN));
     CMM_EXPECT(model.confirmModal.active && s_st.fileChanges == 0);
@@ -2176,8 +2263,8 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(retained == "preserve until confirmed");
     saved.close();
 
-    // 新文件可直接提交；进入子文件夹并用 < 返回，空文件名不会执行保存。
-    // New files submit directly; enter a subfolder and return with <; empty names never save.
+    // 新文件也必须长按确认；进入目录和返回不提交路径，空文件名不会保存。
+    // New files also require a hold; directory navigation never submits a path, and empty names never save.
     s_st.filePath.clear();
     CMM_EXPECT(press('F'));
     CMM_EXPECT(click(model.fileBrowser.entries[0].bounds));
@@ -2187,14 +2274,14 @@ int TestNewControlsAndFileBrowser() {
     const auto oldNameLength = model.Editor().text.size();
     for (std::size_t i = 0; i < oldNameLength; ++i) input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_DELETE, 0);
     CMM_EXPECT(renderOnce());
-    CMM_EXPECT(press(VK_RETURN));
+    CMM_EXPECT(holdFileKey(VK_RETURN));
     CMM_EXPECT(s_st.fileChanges == 1 && !model.fileBrowser.error_utf8.empty());
     CMM_EXPECT(click(model.fileBrowser.upBtnBounds));
     CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
     CMM_EXPECT(press('R'));
     for (wchar_t ch : std::wstring(L"new-file.txt")) input.HandleWin32Message(nullptr, WM_CHAR, ch, 0);
     CMM_EXPECT(renderOnce());
-    CMM_EXPECT(press(VK_RETURN));
+    CMM_EXPECT(holdFileKey(VK_RETURN));
     CMM_EXPECT(!model.confirmModal.active && !model.fileBrowser.active && s_st.fileChanges == 2);
 
     // 手柄键盘占位后输入框和操作栏仍在可用内容区域，取消编辑不触发保存。
@@ -2286,12 +2373,26 @@ int TestUnifiedTextEditor();
 int TestExternalTextEditorRendering();
 
 int TestNativeKeyguideAndTabs();
+int TestNativeRowMaterial();
+int TestNativeMouseClickEffect();
+int TestScrollingTextRendering();
+int TestControlRefinements();
 int TestCloseEscapeIsolation();
 
 int main() {
+    if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
+    if (std::getenv("CMM_TEST_CONTROLS_ONLY")) {
+        if (TestControlRefinements() != 0) return 1;
+        if (TestScrollingTextRendering() != 0) return 1;
+        return TestOverlayTwoLevelNavigationAndMouseHitTest();
+    }
     if (TestCloseEscapeIsolation() != 0) return 1;
     if (TestVirtualInputQueue() != 0) return 1;
     if (TestNativeKeyguideAndTabs() != 0) return 1;
+    if (TestNativeRowMaterial() != 0) return 1;
+    if (TestNativeMouseClickEffect() != 0) return 1;
+    if (TestScrollingTextRendering() != 0) return 1;
+    if (TestControlRefinements() != 0) return 1;
     if (std::getenv("CMM_TEST_NATIVE_ONLY")) return 0;
     if (TestImeTextStore() != 0) return 1;
     if (TestUnifiedTextEditor() != 0) return 1;

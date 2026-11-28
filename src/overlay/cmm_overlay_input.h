@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cmm_tsf_ime.h"
+#include "cmm_binding_filter.h"
 
 #include <windows.h>
 #include <xinput.h>
@@ -78,6 +79,14 @@ enum class OverlayAction : std::uint16_t {
 // 鼠标状态快照（由窗口消息采集，供 UI 每帧消费并清空事件位）
 // Mouse state snapshot (collected from window messages, consumed and event-cleared by the UI each frame)
 struct MouseState {
+    // 点击位置独立于本帧末尾的鼠标位置，单个原生特效只需保留最新一次按下。
+    // Keep the click position separate from the final pointer position; the single native effect needs only the latest press.
+    struct ClickEffectEvent {
+        float x = 0;
+        float y = 0;
+        ULONGLONG tick = 0;
+        bool pending = false;
+    } clickEffect;
     float x = 0.0f;
     float y = 0.0f;
     bool  valid = false;
@@ -225,7 +234,8 @@ public:
 
     // 开始按键绑定捕获（键盘或手柄）
     // Start keybind capture (keyboard or gamepad)
-    void StartKeybindCapture(KeybindCaptureMode mode = KeybindCaptureMode::KeyboardOnly);
+    void StartKeybindCapture(KeybindCaptureMode mode = KeybindCaptureMode::KeyboardOnly, const BindingFilter& filter = {});
+    bool AcceptsCapturedBinding(bool gamepad,std::uint32_t code) const;
     // 取消按键绑定捕获
     // Cancel keybind capture
     void CancelKeybindCapture();
@@ -240,6 +250,7 @@ public:
     InputDevice GetActiveDevice() const noexcept { return m_activeDevice.load(std::memory_order_acquire); }
     // 长按确认读取真实持续状态；位 0 为键盘，位 1 为手柄，不依赖强制显示的设备类型。
     // Hold confirmation reads sustained physical state: bit 0 is keyboard and bit 1 is gamepad, independent of forced UI device.
+    unsigned HeldTextConfirmSources() const noexcept;
     unsigned HeldActionSources(OverlayAction action) const noexcept;
     void SetActiveDevice(InputDevice dev) noexcept { m_activeDevice.store(dev, std::memory_order_release); }
 
@@ -296,6 +307,7 @@ private:
     std::atomic<bool>            m_virtualImeEnabled{false};
     std::atomic<unsigned>        m_editSession{0};
     std::atomic<bool>            m_textMultiline{false};
+    std::atomic<unsigned> m_editModifiers{0};
     std::atomic<bool>            m_capturingKeybind{false};
     std::atomic<KeybindCaptureMode> m_captureMode{KeybindCaptureMode::KeyboardOnly};
     std::atomic<InputDevice>     m_activeDevice{InputDevice::KeyboardMouse};
@@ -326,6 +338,7 @@ private:
     ULONGLONG                   m_lastTextClickTick = 0;
     POINT                       m_lastTextClickPos{};
     unsigned                    m_textClickCount = 0;
+    BindingFilter m_captureFilter;
     KeybindCaptureResult         m_keybindResult{};
 
     // IME 持续组合串（在两次 WM_IME_COMPOSITION 之间保持）

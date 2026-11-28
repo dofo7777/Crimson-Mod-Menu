@@ -425,6 +425,12 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
     // [GameXML] cd_common_pattern_00.xml:5,38; [GameCSS] templatecommon.css:2856, cdcommon.css:54: original noise and circle-dot textures.
     ui::ReadUiTextureCrop(m_wicFactory,mod,IDR_TEX_PATTERN_00,{1,1,256,256},m_nativeGlowPixels[7]);
     ui::ReadUiTextureCrop(m_wicFactory,mod,IDR_TEX_PATTERN_00,{105,1016,36,6},m_nativeGlowPixels[8]);
+    // [GameHTML] settingsview.html:55,59,66,69；[GameCSS] templatecommon.css:1535：三层共用真实墨纹，斜纹保留源 RGB。
+    // [GameHTML] settingsview.html:55,59,66,69; [GameCSS] templatecommon.css:1535: all three layers use the real ink texture, retaining diagonal source RGB.
+    // [GameTexture] texture/cd_itemslot_00.xml:2 为 1,162,1000,102；texture/cd_common_pattern_00.xml:17 为 818,379,60,60。
+    // [GameTexture] texture/cd_itemslot_00.xml:2 is 1,162,1000,102; texture/cd_common_pattern_00.xml:17 is 818,379,60,60.
+    ui::ReadUiTextureCrop(m_wicFactory,mod,IDR_TEX_ITEMSLOT_00,{1,162,1000,102},m_nativeGlowPixels[9]);
+    ui::ReadUiTextureCrop(m_wicFactory,mod,IDR_TEX_PATTERN_00,{818,379,60,60},m_nativeGlowPixels[10]);
     const auto nativeProps = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
     // [GameCSS] keyguide.css:336：一次预乘，绘制图标时复用，不影响计时器的白色进度纹理。
     // [GameCSS] keyguide.css:336: precompute multiply once for icons without affecting the timer's white progress texture.
@@ -620,8 +626,24 @@ void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const
         // [GameCSS] templatecommon.css:2856,2962-2967: modal edges fade over 100px, top dots over 250px and other rules over 200px.
         const float fadeWidth = kind==NativeGlow::ModalBackground ? 100.0f : kind==NativeGlow::ModalDotsTop ? 250.0f :
             kind>=NativeGlow::ModalLine ? 200.0f : kind==NativeGlow::TabLine ? 20.0f : kind==NativeGlow::TabFocusLine ? 30.0f : 60.0f;
-        const auto gradient = ui::shader::QuantizeMaskGradient(ui::shader::MaskGradientDirection::Vertical,
+        auto gradient = ui::shader::QuantizeMaskGradient(ui::shader::MaskGradientDirection::Vertical,
             float(width), float(height), 1.0f, fadeWidth);
+        // [GameHTML] settingsview.html:66,68；[GameCSS] templatecommon.css:1535：按节点自身宽度量化渐变，不复用全局坐标画刷。
+        // [GameHTML] settingsview.html:66,68; [GameCSS] templatecommon.css:1535: quantize gradients against each node's width instead of a global-coordinate brush.
+        if (kind==NativeGlow::RowBase)
+            gradient=ui::shader::QuantizeMaskGradient(ui::shader::MaskGradientDirection::Left,float(width),float(height),1,{}, {},1,.6f);
+        else if (kind==NativeGlow::RowDiagonal)
+            gradient=ui::shader::QuantizeMaskGradient(ui::shader::MaskGradientDirection::Right,float(width),float(height),1,600,100,1,.3f);
+        else if (kind==NativeGlow::RowFocus)
+            gradient=ui::shader::QuantizeMaskGradient(ui::shader::MaskGradientDirection::Right,float(width),float(height),1,635.625366f,1,.5f,.1f);
+        // [GameHTML] settingsview.html:35 的原生行宽为 1000；窄虚拟键是项目扩展，复用该模板归一化渐变。
+        // [GameHTML] settingsview.html:35 sets native rows to 1000; compact virtual keys are a project extension reusing that template's normalized gradient.
+        // 原生有符号宽度打包的溢出行为未确认；不得把不支持的宽度变成全透明按钮。
+        // Native signed-width packing overflow is unverified; unsupported widths must not turn buttons fully transparent.
+        if (!gradient && kind==NativeGlow::RowDiagonal)
+            gradient=ui::shader::QuantizeMaskGradient(ui::shader::MaskGradientDirection::Right,1000,float(height),1,600,100,1,.3f);
+        else if (!gradient && kind==NativeGlow::RowFocus)
+            gradient=ui::shader::QuantizeMaskGradient(ui::shader::MaskGradientDirection::Right,1000,float(height),1,635.625366f,1,.5f,.1f);
         for (UINT y=0; y<height; ++y) for (UINT x=0; x<width; ++x) {
             const float px=x+.5f, py=y+.5f;
             std::array<float,4> color{};
@@ -638,6 +660,16 @@ void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const
             } else if (kind == NativeGlow::TabLight) {
                 color = sample(m_nativeGlowPixels[5],px/240,(py-80)/160,false);
                 color[0] *= 175.0f/255; color[1] *= 229.0f/255;
+            } else if (kind>=NativeGlow::RowBase) {
+                // [GameHTML] settingsview.html:66,69；[GameCSS] templatecommon.css:1535：背景使用墨纹 RGBA，斜纹使用墨纹 alpha 作遮罩。
+                // [GameHTML] settingsview.html:66,69; [GameCSS] templatecommon.css:1535: backgrounds use ink RGBA, while the diagonal uses ink alpha as its mask.
+                const auto ink=sample(m_nativeGlowPixels[9],px/width,py/height,false);
+                const bool diagonal=kind==NativeGlow::RowDiagonal, focus=kind==NativeGlow::RowFocus;
+                color=diagonal ? sample(m_nativeGlowPixels[10],px/60,py/60,true) : ink;
+                color[0]*=(diagonal ? 54.0f : focus ? 166.0f : 35.0f)/255;
+                color[1]*=(diagonal ? 59.0f : focus ? 214.0f : 36.0f)/255;
+                color[2]*=(diagonal ? 63.0f : focus ? 238.0f : 37.0f)/255;
+                mask=(diagonal ? ink[3] : 1.0f)*(gradient ? ui::shader::SampleMaskGradient(*gradient,px/width,py/height) : 0);
             } else if (kind>=NativeGlow::ModalBackground) {
                 // [GameCSS] cdcommon.css:46,54,116：噪声 256px、装饰噪声 128px、圆点 18×3px；保留 multiply。
                 // [GameCSS] cdcommon.css:46,54,116: 256px noise, 128px rule noise and 18x3px dots, preserving multiply.
@@ -751,7 +783,9 @@ void OverlayAssets::DrawGauge(
     float progress,
     ID2D1SolidColorBrush* fillBrush,
     ID2D1SolidColorBrush* borderBrush,
-    ID2D1SolidColorBrush* backBrush
+    ID2D1SolidColorBrush* backBrush,
+    float rangeStart,
+    bool dualThumb
 ) {
     if (!dc) return;
     (void)fillBrush;
@@ -759,6 +793,7 @@ void OverlayAssets::DrawGauge(
     // 进度收敛到 [0,1]
     // Clamp progress into [0, 1]
     progress = std::clamp(progress, 0.0f, 1.0f);
+    rangeStart = std::clamp(rangeStart, 0.0f, progress);
 
     const float w = dest.right - dest.left;
     if (w <= 0.0f) return;
@@ -778,12 +813,15 @@ void OverlayAssets::DrawGauge(
 
     // .common-gauge-bar-front：#f3f0e1 噪点填充
     // [GameCSS] gauge.css: .common-gauge-bar-front fill #f3f0e1 with noise overlay
-    if (progress > 0.0f) {
+    if (progress > rangeStart) {
         // 填充宽度按进度取整，避免半像素边缘
         // Floor the fill width by progress to avoid half-pixel edges
-        const float fillW = std::floor((inner.right - inner.left) * progress);
-        if (fillW > 0.0f) {
-            const D2D1_RECT_F front = D2D1::RectF(inner.left, inner.top, inner.left + fillW, inner.bottom);
+        // [GameCSS] gauge.css:15-17：区间端点复用普通滑块填充规则，零宽区间保持为空。
+        // [GameCSS] gauge.css:15-17: range endpoints share the single-slider fill rule; an empty interval stays empty.
+        const float fillStart = std::floor((inner.right - inner.left) * rangeStart);
+        const float fillEnd = std::floor((inner.right - inner.left) * progress);
+        if (fillEnd > fillStart) {
+            const D2D1_RECT_F front = D2D1::RectF(inner.left + fillStart, inner.top, inner.left + fillEnd, inner.bottom);
             if (fillBrush) dc->FillRectangle(front, fillBrush);
             DrawTiled(dc, SpriteId::Pattern_Noise01, front, 0.16f);
         }
@@ -795,6 +833,11 @@ void OverlayAssets::DrawGauge(
     // Cursor x follows progress; shifted up 7px to center on the 5px track
     const float cx = std::floor(left + (right - left) * progress);
     const float cursorTop = std::floor(top - 7.0f);
+    // [GameCSS] selection.css:42 .common-slider-gauge-bar-sub-tip：两个端点均以 11×19 原尺寸、全不透明绘制。
+    // [GameCSS] selection.css:42 .common-slider-gauge-bar-sub-tip: draw both endpoints at the native 11x19 size and full opacity.
+    const float startX = std::floor(left + (right - left) * rangeStart);
+    if (dualThumb && startX != cx)
+        DrawSprite(dc, SpriteId::Common00_SliderCursor, D2D1::RectF(startX - 5.0f, cursorTop, startX + 6.0f, cursorTop + 19.0f), 1.0f);
     DrawSprite(dc, SpriteId::Common00_SliderCursor, D2D1::RectF(cx - 5.0f, cursorTop, cx + 6.0f, cursorTop + 19.0f), 1.0f);
 }
 

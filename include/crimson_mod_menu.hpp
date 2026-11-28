@@ -458,6 +458,14 @@ inline bool SetOverlayLayerEnabled(const char* mod_id, const char* layer_id, boo
     return fn ? (fn(mod_id, layer_id, enabled ? 1 : 0) != 0) : false;
 }
 
+// 配置按键类别与黑白名单；独立接口不会改变已发布设置项的二进制布局。
+// Configure binding categories and allow/deny lists without changing the published setting-item binary layout.
+inline bool SetBindingFilter(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonBindingFilter* filter) {
+    HMODULE host=detail::HostModule();
+    auto fn=host ? reinterpret_cast<CrimsonModMenuSetBindingFilterFn>(GetProcAddress(host,"CrimsonModMenu_SetBindingFilter")) : nullptr;
+    return fn && fn(mod_id,tab_key,item_key,filter)!=0;
+}
+
 // 实时彻底更新设置项的完整数据（类型、值、约束、标题、说明、可见性与只读等）
 // Thoroughly update a setting item's complete data at runtime (type, value, constraints, title, description, visibility, etc.)
 inline bool UpdateItem(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonModSettingItem& new_item) {
@@ -527,7 +535,7 @@ inline std::string FormatRangeValue(float low, float high, bool is_integer = fal
     if (is_integer) {
         std::snprintf(buf, sizeof(buf), "%d,%d", static_cast<int>(std::lround(low)), static_cast<int>(std::lround(high)));
     } else {
-        std::snprintf(buf, sizeof(buf), "%.2f,%.2f", low, high);
+        std::snprintf(buf, sizeof(buf), "%.9g,%.9g", low, high);
     }
     return buf;
 }

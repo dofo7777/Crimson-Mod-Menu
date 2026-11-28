@@ -3,6 +3,7 @@
 #pragma once
 
 #include "crimson_mod_menu_api.h"
+#include "../overlay/cmm_binding_filter.h"
 
 #include <cstdint>
 #include <mutex>
@@ -222,6 +223,7 @@ struct ItemActivatedHandler {
 // 已注册模组的完整宿主侧状态（信息与页签均懒加载，回调原样保存）
 // Full host-side state of a registered mod (info and tabs are lazy-loaded, callbacks kept as-is)
 struct RegisteredMod {
+    std::unordered_map<std::string,BindingFilter> binding_filters;
     // 模组唯一 ID
     // Unique mod ID
     std::string                  mod_id;
@@ -436,6 +438,8 @@ public:
     void RefreshModList();
     // 实时彻底更新设置项的完整数据（类型、值、约束、标题、说明、可见性与只读态等）
     // Thoroughly update a setting item's complete data at runtime (type, value, constraints, title, description, visibility, etc.)
+    bool SetBindingFilter(const std::string& mod_id,const std::string& tab_key,const std::string& item_key,const CrimsonBindingFilter* filter);
+    BindingFilter GetBindingFilter(const std::string& mod_id,const std::string& tab_key,const std::string& item_key) const;
     bool UpdateItem(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonModSettingItem& new_item);
     // 为按钮项注册回调
     // Register a callback for a button item

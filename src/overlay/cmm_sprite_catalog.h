@@ -393,10 +393,10 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
         case SpriteId::Tile_Band_Diag:
             return { AtlasId::DiagPremultBand, { 0.0f, 0.0f, 60.0f, 60.0f } };
 
-        // cd_ink_bg_setting_list_mask 实际材质（图集 y0..158 实心+噪点洗边）× #252423 + 左渐隐预乘
-        // cd_ink_bg_setting_list_mask actual texture (atlas y0..158 solid area + noise edges) × #252423 + left-fade premultiplied
+        // [GameTexture] texture/cd_itemslot_00.xml:2 cd_ink_bg_setting_list_mask：真实墨纹裁片，着色与渐变由绘制节点负责。
+        // [GameTexture] texture/cd_itemslot_00.xml:2 cd_ink_bg_setting_list_mask: the real ink crop; drawing nodes own tint and gradient.
         case SpriteId::InkRow_Sheet:
-            return { AtlasId::InkRowPremult, { 0.0f, 0.0f, 1000.0f, 158.0f } };
+            return { AtlasId::ItemSlot00, { 1.0f, 162.0f, 1001.0f, 264.0f } };
 
         // cd_inventory_button_bg_00（游戏原生独立按钮材质）
         // cd_inventory_button_bg_00 (game native standalone button texture)
