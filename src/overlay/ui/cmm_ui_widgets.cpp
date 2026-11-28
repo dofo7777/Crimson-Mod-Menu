@@ -2025,8 +2025,8 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     // 用户指定仅保留方形磁盘图标；[GameCSS] keyguide.css:96 使用现有 27px 图标及悬停着色。
     // User-requested square drive icon only; [GameCSS] keyguide.css:96 keeps the existing 27px icon and hover tint.
     DrawFunctionIcon(ctx, SpriteId::Function_Drive, db, driveHover || fb.driveMenuOpen, fb.drives.empty());
-    // [GameCSS] settingsview.css:40 #SettingControlArrowLeft 的 #f6f0f0；用户指定返回常态与悬停均用白色，保留原贴图笔触。
-    // [GameCSS] settingsview.css:40 #SettingControlArrowLeft supplies #f6f0f0; requested normal and hovered back icons both stay white and retain the texture grain.
+    // [GameCSS] settingsview.css:40-44 #SettingControlArrowLeft：返回与磁盘图标共用白色常态、黄色悬停及灰色禁用态。
+    // [GameCSS] settingsview.css:40-44 #SettingControlArrowLeft: back and drive icons share white normal, yellow hover and gray disabled states.
     const bool upHover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, fb.upBtnBounds);
     DrawFunctionIcon(ctx, SpriteId::Function_Back, fb.upBtnBounds, upHover, !fb.canGoParent);
 

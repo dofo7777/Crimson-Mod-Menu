@@ -2,6 +2,12 @@
 // Keep version dispatch separate from version adapters; new versions require distinct types and adapters, never reinterpret v1 data.
 #include "crimson_mod_menu_api_query.h"
 #include "cmm_api_versions.h"
+#include "crimson_mod_menu_font_api.h"
+#include "overlay/cmm_font_loader.h"
+
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_CopyGameFont(wchar_t* family, uint32_t capacity, void** collection) {
+    return cmm::FontLoader::Instance().CopyGameFont(family, capacity, collection) ? 1 : 0;
+}
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_GetApi(uint32_t api_version, void* out_api, uint32_t out_size) {
     switch (api_version) {

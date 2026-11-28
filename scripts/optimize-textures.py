@@ -116,6 +116,10 @@ def main():
                 with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as output:
                     temporary = Path(output.name)
                     output.write(candidate)
+                # 图片可能由另一个编辑任务重新生成；发现变化时停止，避免覆盖新版素材。
+                # Another editing task may regenerate an image; stop on a change to avoid overwriting newer artwork.
+                if path.read_bytes() != original:
+                    raise ValueError(f"Source changed during compression; rerun for the new image: {path.name}")
                 os.replace(temporary, path)
             finally:
                 if temporary is not None:

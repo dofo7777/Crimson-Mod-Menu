@@ -400,6 +400,59 @@ int TestModDiscoveryUiAndCallbacks() {
     return 0;
 }
 
+// 验证可读名称、设备歧义、修饰键位与完整录制范围的无损往返。
+// Verify readable names, device ambiguity, modifier bits and lossless round trips across the capture range.
+int TestReadableBindings() {
+    struct Case { const char* text; bool gamepad; unsigned code, modifiers; const char* canonical; };
+    const Case cases[] = {
+        {"ctrl + a", false, 'A', 1, "Ctrl+A"},
+        {" Shift + Alt + Control + f24 ", false, VK_F24, 7, "Ctrl+Alt+Shift+F24"},
+        {"A", false, 'A', 0, "A"},
+        {"A", true, XINPUT_GAMEPAD_A, 0, "A"},
+        {" b, a ", true, XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B, 0, "A,B"},
+        {"LeftStick,RightStick,X", true, 0x40c0, 0, "LeftStick,RightStick,X"},
+        {"LeftShoulder,Back", true, 0x120, 0, "Back,LeftShoulder"},
+        {"LeftTrigger,RightTrigger", true, 0x30000, 0, "LeftTrigger,RightTrigger"},
+        {"DPadUp,Start,Y", true, 0x8011, 0, "DPadUp,Start,Y"},
+        {"Shift", false, VK_SHIFT, 0, "Shift"},
+        {"Ctrl", false, VK_CONTROL, 0, "Ctrl"},
+        {"Alt", false, VK_MENU, 0, "Alt"},
+        {"Ctrl+Shift", false, VK_SHIFT, 1, "Ctrl+Shift"},
+        {"Numpad9", false, VK_NUMPAD9, 0, "Numpad9"},
+        {"NumpadDivide", false, VK_DIVIDE, 0, "NumpadDivide"},
+        {"Ctrl+Plus", false, VK_OEM_PLUS, 1, "Ctrl+Plus"},
+        {"Alt+MouseX1", false, VK_XBUTTON1, 2, "Alt+MouseX1"},
+    };
+    for (const auto& test : cases) {
+        crimson::Binding binding{};
+        CMM_EXPECT(crimson::ParseBinding(test.text, binding, test.gamepad));
+        CMM_EXPECT(binding.gamepad == test.gamepad && binding.code == test.code && binding.modifiers == test.modifiers);
+        CMM_EXPECT(crimson::SerializeBinding(binding) == test.canonical);
+        CMM_EXPECT(crimson::Matches(binding, test.modifiers, test.code, true, test.code));
+    }
+    crimson::Binding binding{};
+    for (const auto text : {"", "Ctrl+", "+A", "Ctrl++A", "Ctrl+Ctrl+A", "A+B", "A,B",
+                            "F0", "F25", "Numpad10", "VK_255", "Key:0+116", "Pad:288"}) {
+        CMM_EXPECT(!crimson::ParseBinding(text, binding));
+        CMM_EXPECT(binding.code == 0 && binding.modifiers == 0);
+    }
+    for (const auto text : {"", "A,", ",A", "A,,B", "A,a", "A+B", "Ctrl+A", "F5", "Pad:4096", "Key:0+65"}) {
+        CMM_EXPECT(!crimson::ParseBinding(text, binding, true));
+        CMM_EXPECT(binding.code == 0);
+    }
+    for (unsigned code = 1; code <= 254; ++code) {
+        for (unsigned modifiers = 0; modifiers < 8; ++modifiers) {
+            CMM_EXPECT(crimson::ParseBinding(crimson::SerializeBinding({false, code, modifiers}), binding));
+            CMM_EXPECT(!binding.gamepad && binding.code == code && binding.modifiers == modifiers);
+        }
+    }
+    CMM_EXPECT(crimson::ParseBinding(crimson::SerializeBinding({true, 0x3f3ff}), binding, true));
+    CMM_EXPECT(binding.gamepad && binding.code == 0x3f3ff);
+    CMM_EXPECT(crimson::SerializeBinding({}).empty());
+    std::printf("[PASS] TestReadableBindings\n");
+    return 0;
+}
+
 // 测试宿主配置（INI）的保存/重载：语言覆盖、快捷键、自动保存等字段落盘且保留用户自定义注释与第三方节
 // Tests host config (INI) save/reload: language override, hotkeys, auto-save fields persisted, preserving user comments and third-party sections
 int TestHostConfigPersistence() {
@@ -411,6 +464,8 @@ int TestHostConfigPersistence() {
 
     auto& store = cmm::HostConfigStore::Instance();
     store.SetPath(ini_path.wstring());
+    const auto defaults = store.Load();
+    CMM_EXPECT(defaults.toggle_key == "F5" && defaults.gamepad_toggle == "Back,LeftShoulder");
     store.ResetDefaults();
     store.UpdateLanguageOverride("jpn");
     store.UpdateToggleKey("Ctrl+F6");
@@ -451,8 +506,36 @@ int TestHostConfigPersistence() {
         CMM_EXPECT(content.find("[CustomSection]") != std::string::npos);
         CMM_EXPECT(content.find("CustomKey=42") != std::string::npos);
         CMM_EXPECT(content.find("Language=zho-cn") != std::string::npos);
+        CMM_EXPECT(content.find("ToggleKey=Ctrl+F6") != std::string::npos);
+        CMM_EXPECT(content.find("GamepadToggle=LeftShoulder,RightShoulder") != std::string::npos);
     }
 
+    // 直接编辑 INI 后加载，验证大小写、空白、单个手柄 A、清空与非法格式回退。
+    // Load hand-edited INI values to verify case, whitespace, a single gamepad A, unbinding and invalid-format fallback.
+    struct BindingConfigCase { const char* keyboard; const char* gamepad; const char* savedKeyboard; const char* savedGamepad; };
+    const BindingConfigCase bindings[] = {
+        {" ctrl + a ", " b, a ", "Ctrl+A", "A,B"},
+        {"A", "A", "A", "A"},
+        {" ", " ", "", ""},
+        {"Key:1+65", "Pad:4096", "F5", "Back,LeftShoulder"},
+        {"Ctrl++A", "A,A", "F5", "Back,LeftShoulder"},
+    };
+    for (const auto& test : bindings) {
+        {
+            std::ofstream file(ini_path, std::ios::binary | std::ios::trunc);
+            file << "[Input]\nToggleKey=" << test.keyboard << "\nGamepadToggle=" << test.gamepad << '\n';
+            CMM_EXPECT(file.good());
+        }
+        const auto loaded = store.Load();
+        CMM_EXPECT(loaded.toggle_key == test.savedKeyboard && loaded.gamepad_toggle == test.savedGamepad);
+        cmm::OverlayInput::Instance().SetToggleBindings(loaded.toggle_key, loaded.gamepad_toggle);
+        if (loaded.toggle_key == "A") CMM_EXPECT(cmm::OverlayInput::Instance().MatchesToggleKey('A'));
+        CMM_EXPECT(store.SaveNow());
+        std::ifstream file(ini_path, std::ios::binary);
+        const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        CMM_EXPECT(content.find(std::string("ToggleKey=") + test.savedKeyboard + "\r\n") != std::string::npos);
+        CMM_EXPECT(content.find(std::string("GamepadToggle=") + test.savedGamepad + "\r\n") != std::string::npos);
+    }
     std::filesystem::remove(ini_path, ec);
     store.UpdateForceVirtualKeyboard(false);
     std::printf("[PASS] TestHostConfigPersistence\n");
@@ -2200,6 +2283,44 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(model.fileBrowser.fileNameBounds.bottom < model.fileBrowser.confirmBtnBounds.top);
     CMM_EXPECT(model.fileBrowser.driveButtonBounds.right - model.fileBrowser.driveButtonBounds.left ==
                model.fileBrowser.driveButtonBounds.bottom - model.fileBrowser.driveButtonBounds.top);
+    CMM_EXPECT(model.fileBrowser.upBtnBounds.right < model.fileBrowser.driveButtonBounds.left);
+    CMM_EXPECT((model.fileBrowser.upBtnBounds.left+model.fileBrowser.upBtnBounds.right)*0.5f == model.fileBrowser.listBounds.left+38.5f);
+    CMM_EXPECT(model.fileBrowser.pathBounds.left > model.fileBrowser.driveButtonBounds.right && model.fileBrowser.pathBounds.right == model.fileBrowser.listBounds.right);
+    // 路径编辑支持粘贴长 Unicode 路径、相对目录、取消和无效目录，不提交文件选择。
+    // Path editing supports pasted long Unicode paths, relative directories, cancellation and invalid directories without submitting a file selection.
+    auto replacePath=[&](const std::wstring& path) {
+        if (!cmm::OverlayInput::WriteClipboardUtf8(nullptr,cmm::ui::WideToUtf8(path.c_str()))) return false;
+        input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_CONTROL,0);
+        input.HandleWin32Message(nullptr,WM_KEYDOWN,'A',0);
+        input.HandleWin32Message(nullptr,WM_KEYDOWN,'V',0);
+        input.HandleWin32Message(nullptr,WM_KEYUP,VK_CONTROL,0);
+        return renderOnce();
+    };
+    CMM_EXPECT(click(model.fileBrowser.pathBounds) && input.IsTextEditing() && model.fileBrowser.editingPath);
+    CMM_EXPECT(replacePath(L"folder") && press(VK_RETURN));
+    CMM_EXPECT(!input.IsTextEditing() && std::filesystem::path(cmm::ui::Utf8ToWide(model.fileBrowser.currentDir)) == fixture.directory/L"folder");
+    CMM_EXPECT(s_st.fileChanges==0 && model.fileBrowser.active);
+    CMM_EXPECT(press(VK_F2) && model.fileBrowser.editingPath && model.Editor().SelectedText()==model.fileBrowser.currentDir);
+    CMM_EXPECT(replacePath(L"..") && press(VK_RETURN));
+    CMM_EXPECT(model.fileBrowser.currentDir==s_st.initialDirectory);
+    const auto longDirectory=fixture.directory/(std::wstring(75,L'界')+L"路径");
+    std::filesystem::create_directory(longDirectory);
+    CMM_EXPECT(press(VK_F2) && replacePath(L"\""+longDirectory.wstring()+L"\"") && press(VK_RETURN));
+    CMM_EXPECT(!input.IsTextEditing() && std::filesystem::path(cmm::ui::Utf8ToWide(model.fileBrowser.currentDir))==longDirectory);
+    CMM_EXPECT(click(model.fileBrowser.upBtnBounds) && model.fileBrowser.currentDir==s_st.initialDirectory);
+    std::filesystem::remove(longDirectory);
+    CMM_EXPECT(press(VK_F2) && replacePath(L"missing-directory") && press(VK_RETURN));
+    CMM_EXPECT(model.fileBrowser.editingPath && input.IsTextEditing() && !model.fileBrowser.error_utf8.empty());
+    CMM_EXPECT(model.fileBrowser.currentDir==s_st.initialDirectory && s_st.fileChanges==0);
+    CMM_EXPECT(press(VK_ESCAPE) && !input.IsTextEditing() && model.fileBrowser.active);
+    XINPUT_STATE pathPad{};pathPad.Gamepad.wButtons=XINPUT_GAMEPAD_LEFT_THUMB;
+    input.SetVirtualGamepadState(pathPad.Gamepad);
+    CMM_EXPECT(renderOnce() && model.fileBrowser.editingPath && model.virtualKeyboard.active);
+    input.SetVirtualGamepadState({});
+    CMM_EXPECT(renderOnce());
+    CMM_EXPECT(model.fileBrowser.pathBounds.bottom < model.virtualKeyboard.panelBounds.top);
+    CMM_EXPECT(press(VK_ESCAPE) && !model.fileBrowser.editingPath && model.fileBrowser.currentDir==s_st.initialDirectory);
+    CMM_EXPECT(press(VK_F2) && press(VK_ESCAPE));
     input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
     CMM_EXPECT(renderOnce() && model.fileBrowser.active);
     CMM_EXPECT(model.fileBrowser.confirmBtnBounds.bottom == model.fileBrowser.listBounds.bottom);
@@ -2495,6 +2616,7 @@ int TestUnifiedTextEditor();
 int TestExternalTextEditorRendering();
 
 int TestNativeKeyguideAndTabs();
+int TestModHomepage();
 int TestNativeRowMaterial();
 int TestEmbeddedTextureIntegrity();
 int TestNativeMouseClickEffect();
@@ -2511,6 +2633,12 @@ int TestModDialogs();
 int main() {
     if (std::getenv("CMM_BENCH_MENU")) return BenchmarkMenuScrolling();
     if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
+    if (std::getenv("CMM_TEST_BINDINGS_ONLY")) {
+        if (TestReadableBindings() != 0) return 1;
+        if (TestHostConfigPersistence() != 0) return 1;
+        if (TestBindingFiltersAndNumericSteps() != 0) return 1;
+        return TestOverlayInputStateMachine();
+    }
     if (TestApiVersionNegotiation() != 0) return 1;
     if (TestApiClientNegotiation() != 0) return 1;
     if (TestApiOperations() != 0) return 1;
@@ -2524,6 +2652,7 @@ int main() {
     if (TestCloseEscapeIsolation() != 0) return 1;
     if (TestVirtualInputQueue() != 0) return 1;
     if (TestNativeKeyguideAndTabs() != 0) return 1;
+    if (TestModHomepage() != 0) return 1;
     if (TestNativeRowMaterial() != 0) return 1;
     if (TestEmbeddedTextureIntegrity() != 0) return 1;
     if (TestNativeMouseClickEffect() != 0) return 1;
@@ -2538,6 +2667,7 @@ int main() {
     if (TestModSettingsAbiVersionAndRegistrationContract() != 0) return 1;
     if (TestBindingFiltersAndNumericSteps() != 0) return 1;
     if (TestModDiscoveryUiAndCallbacks() != 0) return 1;
+    if (TestReadableBindings() != 0) return 1;
     if (TestHostConfigPersistence() != 0) return 1;
     if (TestHostSessionLog() != 0) return 1;
     if (TestOverlaySpriteCatalog() != 0) return 1;

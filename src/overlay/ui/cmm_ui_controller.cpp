@@ -7,6 +7,7 @@
 #include "../cmm_overlay_assets.h"
 #include "../../bridge/cmm_i18n.h"
 #include "../../core/cmm_config.h"
+#include "../../core/cmm_log.h"
 #include "crimson_mod_menu.hpp"
 #include "../../mod_discovery/cmm_numeric_step.h"
 
@@ -15,8 +16,35 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <shellapi.h>
 
 namespace cmm::ui {
+
+std::string UiController::CurrentModHomepageUrl(const std::string& langCode) const {
+    if (m_model.inDetail) return ModRegistry::Instance().GetModHomepageUrl(m_model.activeModId, langCode);
+    if (m_model.selectedRowIndex >= m_model.rows.size()) return {};
+    const auto& row = m_model.rows[m_model.selectedRowIndex];
+    if (row.kind != RowKind::ModHeader) return {};
+    return ModRegistry::Instance().GetModHomepageUrl(row.mod_id, langCode);
+}
+
+void UiController::OpenCurrentModHomepage(const std::string& langCode) {
+    const auto url = Utf8ToWide(CurrentModHomepageUrl(langCode));
+    if (url.empty()) return;
+#ifdef CMM_UNIT_TESTS
+    if (m_openHomepageForTests) { m_openHomepageForTests(url); return; }
+#endif
+    // 使用系统默认网页关联打开网址，并关闭系统错误弹框以免阻断游戏渲染线程。
+    // Open the URL through the default web association and suppress shell error dialogs on the game render thread.
+    SHELLEXECUTEINFOW request{};
+    request.cbSize = sizeof(request);
+    request.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI;
+    request.hwnd = OverlayInput::Instance().GetAttachedWindow();
+    request.lpVerb = L"open";
+    request.lpFile = url.c_str();
+    request.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&request)) LogWarn("Could not open mod homepage (Windows error %lu)", GetLastError());
+}
 
 // 初始化控制器：保存 DirectWrite 工厂与模块句柄，并加载字体与贴图资源
 // Initialize the controller: store the DirectWrite factory and module handle, then load fonts and sprite assets
@@ -807,6 +835,7 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
     const std::wstring lblBksp    = Utf8ToWide(I18nManager::Instance().GetText("cmm_vk_backspace", "Backspace"));
     const std::wstring lblClear   = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_clear", "Clear"));
     const std::wstring lblNewline = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_newline", "Newline"));
+
     const std::wstring lblConfirm = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_confirm", "Confirm"));
     const std::wstring lblCancel  = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_cancel", "Cancel"));
 
@@ -2432,6 +2461,15 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     const std::wstring lblConfirm = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_confirm", "Confirm"));
     const std::wstring lblNewline = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_newline", "Newline"));
 
+    // [GameHTML] settingsview.html:196 #KeyMapKeyGuide、keyguide.thtml:49-63 #KeyGuideButtonIcon 与 #KeyGuideButtonText：按主页网址动态加入独立原生提示，H 与 L3 为模组扩展映射。
+    // [GameHTML] settingsview.html:196 #KeyMapKeyGuide, keyguide.thtml:49-63 #KeyGuideButtonIcon and #KeyGuideButtonText: add a native guide when a homepage URL exists; H and L3 are mod-specific mappings.
+    auto addHomepageGuide = [&] {
+        if (CurrentModHomepageUrl(langCode).empty()) return;
+        const auto icon = makeKey('H', 6);
+        const auto label = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_open_homepage", "Open in Browser"));
+        m_model.keyguides.push_back({icon.first, icon.second, label, OverlayAction::OpenModHomepage, {}});
+    };
+
     if (m_model.savePrompt.active || m_model.confirmModal.active) {
         // 保存询问弹窗激活时，快捷键直接呈现在弹窗各按钮内，底部不再重复显示主页面提示
         // While the save-prompt modal is active, hotkeys are shown directly on modal buttons; suppress main-page keyguides
@@ -2519,6 +2557,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         const std::wstring lblSearch = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_search", "Search"));
         m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
         m_model.keyguides.push_back({ kSch.first, kSch.second, lblSearch, OverlayAction::Search, {} });
+        addHomepageGuide();
         m_model.keyguides.push_back({ kCls.first, kCls.second, lblClose, OverlayAction::BackOrClose, {} });
     } else {
         // [GameHTML] settingsview.html：动态显示当前焦点控件专属操作提示 + 搜索 (V / RS) + 恢复 (R / Y) + 保存 (Space / Start) + 返回 (Esc / B)
@@ -2594,6 +2633,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             }
         }
         m_model.keyguides.push_back({ kSch.first, kSch.second, lblSearch, OverlayAction::Search, {} });
+        addHomepageGuide();
         m_model.keyguides.push_back({ kRes.first, kRes.second, lblRestore, OverlayAction::ResetDefault, {} });
         m_model.keyguides.push_back({ kSav.first, kSav.second, lblSave, OverlayAction::SaveSettings, {} });
         m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
@@ -2946,6 +2986,11 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 case OverlayAction::ResetDefault:
                     BeginFileNameEdit();
                     return true;
+                // L3 在文件浏览器仍编辑路径；H 不触发文件操作。
+                // L3 still edits the path in the file browser; H does not trigger a file action.
+                case OverlayAction::OpenModHomepage:
+                    if (OverlayInput::Instance().GetActiveDevice() != InputDevice::Gamepad) break;
+                    [[fallthrough]];
                 case OverlayAction::EditPath:
                     BeginFileBrowserTextEdit(true);
                     m_model.Editor().SelectAll();
@@ -3130,6 +3175,10 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                     return true;
                 }
                 return false;
+
+            case OverlayAction::OpenModHomepage:
+                OpenCurrentModHomepage(langCode);
+                return true;
 
             case OverlayAction::Search:
                 // 打开居中弹窗式设置搜索
@@ -3331,6 +3380,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 }
                 if (kg.action == OverlayAction::ResetDefault) { ResetCurrentPageDefaults(langCode); return true; }
                 if (kg.action == OverlayAction::SaveSettings) { SaveCurrentMod(langCode); return true; }
+                if (kg.action == OverlayAction::OpenModHomepage) { OpenCurrentModHomepage(langCode); return true; }
                 if (kg.action == OverlayAction::Search) {
                     OpenSearchModal();
                     return true;

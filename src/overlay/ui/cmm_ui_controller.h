@@ -66,6 +66,7 @@ public:
     friend struct BindingStepTestAccess;
     friend struct NativeClickEffectTestAccess;
     friend struct ControlRefinementTestAccess;
+    friend struct ModHomepageTestAccess;
     // 测试只读视图，用于验证输入路由、模态状态与响应式布局。
     // Read-only test view for input routing, modal state and responsive-layout assertions.
     const UiModel& GetModelForTests() const noexcept { return m_model; }
@@ -86,6 +87,15 @@ public:
 #endif
 
 private:
+    // 按当前列表焦点或详情页模组解析网址，统一键盘、手柄与鼠标入口。
+    // Resolve the focused list entry or detail-page mod URL for keyboard, gamepad and mouse actions.
+    std::string CurrentModHomepageUrl(const std::string& langCode) const;
+    void OpenCurrentModHomepage(const std::string& langCode);
+#ifdef CMM_UNIT_TESTS
+    // 测试替换系统启动入口，避免单元测试实际启动浏览器。
+    // Tests replace shell dispatch so unit tests never launch a real browser.
+    void (*m_openHomepageForTests)(const std::wstring&) = nullptr;
+#endif
     // 按视口度量与设备计算本帧布局（1920x1080 设计坐标）
     // Compute this frame's layout from the viewport metrics and device (1920x1080 design coordinates)
     void ComputeLayout(const ViewportMetrics& vp, InputDevice dev, const std::string& langCode);

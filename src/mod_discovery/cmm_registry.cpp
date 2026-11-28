@@ -27,6 +27,23 @@ std::string SafeStr(const char* s) {
     return s ? std::string(s) : std::string();
 }
 
+// 浏览器入口只接受有主机名的网页地址，不把文件路径或自定义协议交给系统执行。
+// The browser action accepts web addresses with a host, keeping file paths and custom protocols out of shell dispatch.
+std::string NormalizeHomepageUrl(const char* value) {
+    auto url = SafeStr(value);
+    const auto first = url.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    url = url.substr(first, url.find_last_not_of(" \t\r\n") - first + 1);
+    const std::size_t hostStart = _strnicmp(url.c_str(), "https://", 8) == 0 ? 8 :
+        _strnicmp(url.c_str(), "http://", 7) == 0 ? 7 : 0;
+    if (!hostStart || hostStart == url.size()) return {};
+    if (url.find_first_of("/?#", hostStart) == hostStart) return {};
+    for (const unsigned char ch : url) {
+        if (ch <= 0x20 || ch == 0x7f || ch == '\\') return {};
+    }
+    return url;
+}
+
 // 校验控件类型是否落在合法枚举区间 [TOGGLE, FILE_PATH]
 // Check the control type is within the valid enum range [TOGGLE, FILE_PATH]
 bool ValidControlType(CrimsonControlType t) noexcept {
@@ -583,6 +600,30 @@ void ModRegistry::EnsureModListInfoLoaded(const std::string& lang_code) {
     }
 }
 
+// 列表选中项只预加载主页与页签描述，不加载各页签的设置内容。
+// Selecting a list entry preloads only homepage and tab descriptors, leaving tab settings lazy.
+std::string ModRegistry::GetModHomepageUrl(const std::string& mod_id, const std::string& lang_code) {
+    std::size_t index = SIZE_MAX;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (std::size_t i = 0; i < m_mods.size(); ++i) {
+            const auto& mod = m_mods[i];
+            if (mod.mod_id != mod_id) continue;
+            if (!mod.has_homepage || !mod.get_homepage) return {};
+            if (mod.homepage.loaded && mod.homepage.loaded_lang_code == lang_code) return mod.homepage.url;
+            index = i;
+            break;
+        }
+    }
+    if (index == SIZE_MAX) return {};
+    EnsureModTabsLoaded(index, lang_code);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& mod : m_mods) {
+        if (mod.mod_id == mod_id && mod.homepage.loaded_lang_code == lang_code) return mod.homepage.url;
+    }
+    return {};
+}
+
 // 按需加载某个 Mod 的页签列表与主页信息（按语言缓存）
 // Lazily load a mod's tab list and homepage info per language
 void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& lang_code) {
@@ -613,14 +654,17 @@ void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& 
     bool hp_ok = false;
     if (need_home && home_fn) {
         CrimsonModHomepage c_hp{};
+        // 失败也缓存空主页，避免浏览器提示每帧重复调用失败的模组回调。
+        // Cache an empty homepage on failure too, avoiding a failed callback on every keyguide frame.
+        hp.loaded = true;
+        hp.loaded_lang_code = lang_code;
+        hp_ok = true;
         if (SafeInvokeGetHomepage(home_fn, lang_code.c_str(), &c_hp, user_data)) {
-            hp.loaded = true;
-            hp.loaded_lang_code = lang_code;
             hp.title = SafeStr(c_hp.title);
             hp.summary = SafeStr(c_hp.summary);
             hp.author = SafeStr(c_hp.author);
             hp.version = SafeStr(c_hp.version);
-            hp_ok = true;
+            hp.url = NormalizeHomepageUrl(c_hp.url);
         }
     }
 

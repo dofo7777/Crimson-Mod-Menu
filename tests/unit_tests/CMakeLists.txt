@@ -17,6 +17,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/api/cmm_api_v1.cpp
     test_binding_step.cpp
     test_native_keyguide.cpp
+    test_mod_homepage.cpp
     test_row_material.cpp
     test_texture_integrity.cpp
     test_mouse_click_effect.cpp
@@ -87,6 +88,7 @@ target_link_libraries(cmm_unit_tests PRIVATE
     oleaut32
     advapi32
     shlwapi
+    shell32
 )
 
 # 测试依赖示例模组先构建（用于模组发现相关测试）

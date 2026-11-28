@@ -40,8 +40,9 @@ std::string g_label = "Crimson";
 std::string g_notes = "Line 1\nLine 2";
 std::string g_date = "2026-11-21";
 std::string g_time = "11:30:00";
-std::string g_hotkey = "LeftTrigger,RightTrigger"; // LT (65536) | RT (131072) 组合键示例
-// gamepad LT+RT combo example: 65536 | 131072 = 196608
+// 手柄 LT + RT 组合键示例，使用可读的逗号分隔名称。
+// Gamepad LT + RT combo example using readable comma-separated names.
+std::string g_hotkey = "LeftTrigger,RightTrigger";
 std::string g_route_hotkey = "F2"; // 默认 F2（虚拟键码 113 = VK_F2）
 // default F2 (virtual-key code 113 = VK_F2)
 int g_multi_flags = 5; // 二进制 0101：默认选中第 1、3 项
@@ -155,6 +156,9 @@ int SampleGetModInfo(const char* lang_code, CrimsonModInfo* out_info, void*) {
 // Exported callback: returns the localized homepage title and summary
 int SampleGetHomepage(const char* lang_code, CrimsonModHomepage* out_hp, void*) {
     if (!out_hp) return 0;
+    // 示例使用保留示例域名；实际模组应填写自己的完整主页网址。
+    // The sample uses the reserved example domain; real mods should provide their full homepage URL.
+    out_hp->url = "https://example.com/";
     if (IsZhCn(lang_code)) {
         out_hp->title = "主页";
         out_hp->summary = "欢迎使用示例导航模组 v1.0.0。\n\n本模组包含 6 个页签与 500+ 填充设置项，覆盖全部原生控件类型与动态标题更新。";

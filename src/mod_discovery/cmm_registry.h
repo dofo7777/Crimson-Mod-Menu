@@ -208,6 +208,9 @@ struct RegisteredHomepage {
     // 版本覆盖
     // Version override
     std::string version;
+    // 已校验的外部主页网址；空串表示没有可打开的网址。
+    // Validated external homepage URL; empty means no URL can be opened.
+    std::string url;
 };
 
 // 按钮回调句柄（模组通过 API 独立注册）
@@ -459,6 +462,9 @@ public:
     // 获取模组列表快照（加锁拷贝）
     // Get a snapshot copy of the mod list (taken under lock)
     std::vector<RegisteredMod> GetModsSnapshot() const;
+    // 按稳定 ID 查询并懒加载主页网址，避免选择变化或注销后打开另一模组的页面。
+    // Query and lazily load a homepage URL by stable ID so selection changes or removal cannot open another mod's page.
+    std::string GetModHomepageUrl(const std::string& mod_id, const std::string& lang_code);
     // 模组数量
     // Mod count
     std::size_t GetModCount() const;

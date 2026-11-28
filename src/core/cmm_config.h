@@ -14,10 +14,12 @@ namespace cmm {
 struct HostConfig {
     std::string language_override = "Auto";      // 语言覆盖（"Auto" 表示跟随游戏/系统语言）
                                                  // Language override ("Auto" follows the game/system language)
-    std::string toggle_key        = "F5"; // 默认 F5（虚拟键码 116 = VK_F5）
-                                                 // Default F5 (virtual-key code 116 = VK_F5)
-    std::string gamepad_toggle    = "Back,LeftShoulder";   // 默认 LB + View（XInput 手柄组合键）
-                                                 // Default LB + View (XInput button combo)
+    // 默认 F5，以可读按键名称存储。
+    // Default F5, stored as a readable key name.
+    std::string toggle_key = "F5";
+    // 默认 LB + View，使用 CrimsonRoute 的逗号分隔名称。
+    // Default LB + View, using CrimsonRoute's comma-separated names.
+    std::string gamepad_toggle = "Back,LeftShoulder";
     bool        auto_save         = false;       // 默认关闭“自动保存”：修改与保存分离，退出前弹窗询问是否保存
                                                  // Auto-save off by default: edits and saves are separated, prompt before exit
     bool        force_gamepad_ui  = false;       // 强制使用手柄风格 UI（键鼠用户也可预览手柄图标与虚拟键盘）

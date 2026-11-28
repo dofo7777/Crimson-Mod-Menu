@@ -577,8 +577,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         s_loc_items[0].constraints.option_count = static_cast<uint32_t>(s_lang_names.size());
         s_loc_items[0].current_value = crimson::Value(g_self_lang_index);
 
-        // 键盘开关热键绑定项；默认值 "F5" 表示 0 号修饰键 + 虚拟键码 116（VK_F5）
-        // Keyboard toggle keybind item; the default "F5" means modifier 0 + virtual-key code 116 (VK_F5)
+        // 键盘开关热键使用可读名称，默认为 F5。
+        // The keyboard toggle binding uses a readable name and defaults to F5.
         s_input_items[0] = crimson::Keybind(
             "General.ToggleKey",
             PickByLang(lang_code, kSelfToggleKeyTitle, std::size(kSelfToggleKeyTitle), "Keyboard Toggle Key"),
@@ -586,8 +586,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             PickByLang(lang_code, kSelfToggleKeyDesc, std::size(kSelfToggleKeyDesc), kSelfToggleKeyDesc[0].text));
         s_input_items[0].current_value = crimson::Value(s_toggle_key.c_str());
 
-        // 手柄开关组合键绑定项；默认值 "Back,LeftShoulder" 为手柄组合编码 288
-        // Gamepad toggle combo item; the default "Back,LeftShoulder" is gamepad combo code 288
+        // 手柄开关组合键使用逗号分隔名称，默认为 View + LB。
+        // The gamepad toggle uses comma-separated names and defaults to View + LB.
         s_input_items[1] = crimson::GamepadBind(
             "General.GamepadToggle",
             PickByLang(lang_code, kSelfPadToggleTitle, std::size(kSelfPadToggleTitle), "Gamepad Toggle Combo"),

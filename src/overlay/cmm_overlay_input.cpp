@@ -1746,6 +1746,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     return true;
                 case VK_RETURN: if (!isRepeat) PushAction(OverlayAction::Activate); return true;
                 case VK_F2:     if (!isRepeat) PushAction(OverlayAction::EditPath); return true;
+                case 'H':       if (!isRepeat) PushAction(OverlayAction::OpenModHomepage); return true;
                 case VK_SPACE:  if (!isRepeat) PushAction(OverlayAction::SaveSettings); return true;
                 // 搜索快捷键：V 键或 Ctrl+F（单键无冲突，底部按键提示栏直接展示）
                 // Search hotkey: V or Ctrl+F (conflict-free single key shown directly in the bottom keyguide bar)
@@ -2075,7 +2076,7 @@ void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
     // 右摇杆按下（RS / R3）打开设置搜索
     // Right stick click (RS / R3) opens settings search
     if (pressed & XINPUT_GAMEPAD_RIGHT_THUMB)    PushAction(OverlayAction::Search);
-    if (pressed & XINPUT_GAMEPAD_LEFT_THUMB)     PushAction(OverlayAction::EditPath);
+    if (pressed & XINPUT_GAMEPAD_LEFT_THUMB)     PushAction(OverlayAction::OpenModHomepage);
     // 对齐游戏 SubMenuMoveLeft2/Right2 (LT/RT) 并兼容 LB/RB
     // Aligned with the game's SubMenuMoveLeft2/Right2 (LT/RT), with LB/RB as fallback
     // 扳机上升沿（阈值 120）

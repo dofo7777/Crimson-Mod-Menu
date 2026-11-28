@@ -385,6 +385,9 @@ typedef struct CrimsonModHomepage {
                                             // Optional author override
     const char* version;                    // 可选覆盖版本
                                             // Optional version override
+    // 可选外部主页网址；填写完整 HTTP 或 HTTPS 地址，空指针或空串不显示浏览器入口。
+    // Optional external homepage URL; use a full HTTP or HTTPS address, or leave null or empty to hide the browser action.
+    const char* url;
 } CrimsonModHomepage;
 
 // 完整配置保存快照条目（用户请求保存时一次性下发全量配置项）

@@ -37,6 +37,9 @@ public:
     // 返回已注册内存字体的 DirectWrite 自定义字体集（未加载到游戏字体时返回 nullptr，回退系统字体集）
     // Return the DirectWrite custom font collection of registered in-memory fonts (nullptr when no game font is loaded, falls back to the system font collection)
     IDWriteFontCollection* GetFontCollection() const;
+    // 原子复制当前已加载游戏字体并持有集合引用；不触发解包或系统回退。
+    // Atomically copy the loaded game font and retain its collection without extraction or system fallback.
+    bool CopyGameFont(wchar_t* family, uint32_t capacity, void** collection) const;
 
     // 获取当前活动语言的兜底系统字体族名
     // Get the fallback system font family name for the given language code

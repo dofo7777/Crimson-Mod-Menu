@@ -76,7 +76,10 @@ enum class OverlayAction : std::uint16_t {
     VirtualAlternate,
     // 编辑文件浏览器目录路径。
     // Edit the file browser directory path.
-    EditPath
+    EditPath,
+    // 在默认浏览器打开当前模组的外部主页。
+    // Open the current mod's external homepage in the default browser.
+    OpenModHomepage
 };
 
 // 鼠标状态快照（由窗口消息采集，供 UI 每帧消费并清空事件位）

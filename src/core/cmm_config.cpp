@@ -427,8 +427,8 @@ void HostConfigStore::UpdateLanguageOverride(const std::string& lang_code) {
     g_cfg.language_override = I18nManager::CanonicalizeLanguageCode(lang_code);
 }
 
-// 更新键盘开关菜单按键（非法绑定回退为 F5，即 F5）
-// Update the keyboard menu-toggle binding (invalid input falls back to F5, i.e. F5)
+// 更新键盘开关菜单按键（非法绑定回退为 F5）。
+// Update the keyboard menu-toggle binding (invalid input falls back to F5).
 void HostConfigStore::UpdateToggleKey(const std::string& binding_str) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg.toggle_key = SanitizeKeyBinding(binding_str, false, "F5");

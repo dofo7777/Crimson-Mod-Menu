@@ -347,6 +347,23 @@ void SafeRelease(T** pp) {
 
 // 单例访问
 // Singleton access
+bool FontLoader::CopyGameFont(wchar_t* family, uint32_t capacity, void** collection) const {
+    if (!collection) return false;
+    *collection = nullptr;
+    if (!family || !capacity) return false;
+    family[0] = 0;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_fontCollection || m_currentFamily.empty() || m_currentFamily.size() >= capacity) return false;
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    if (FAILED(m_fontCollection->FindFamilyName(m_currentFamily.c_str(), &index, &exists)) || !exists) return false;
+    std::copy(m_currentFamily.begin(), m_currentFamily.end(), family);
+    family[m_currentFamily.size()] = 0;
+    m_fontCollection->AddRef();
+    *collection = static_cast<IDWriteFontCollection*>(m_fontCollection);
+    return true;
+}
+
 FontLoader& FontLoader::Instance() {
     static FontLoader s_instance;
     return s_instance;

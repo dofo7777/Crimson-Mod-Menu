@@ -51,7 +51,7 @@ int TestBindingFiltersAndNumericSteps() {
     STEP_CHECK(registry.SetItemTextValue(0,0,0,0,"F1"));
     STEP_CHECK(!registry.SetItemTextValue(0,0,0,0,"F2"));
     STEP_CHECK(!registry.SetItemTextValue(0,0,0,0,"F3"));
-    STEP_CHECK(!registry.SetItemTextValue(0,0,0,0,"MouseX25"));
+    STEP_CHECK(!registry.SetItemTextValue(0,0,0,0,"A"));
     STEP_CHECK(!registry.SetItemTextValue(0,0,0,0,"MouseLeft"));
     STEP_CHECK(registry.RefreshTab(registration.mod_id,"settings"));
     registry.EnsureTabContentLoaded(0,0,"eng");
@@ -64,7 +64,7 @@ int TestBindingFiltersAndNumericSteps() {
     STEP_CHECK(TestApi().set_binding_filter(registration.mod_id,"settings","key",nullptr));
     STEP_CHECK(!registry.SetItemTextValue(0,0,0,0,"MouseLeft"));
     STEP_CHECK(TestApi().set_binding_filter(registration.mod_id,"","key",nullptr));
-    STEP_CHECK(registry.SetItemTextValue(0,0,0,0,"MouseX25"));
+    STEP_CHECK(registry.SetItemTextValue(0,0,0,0,"A"));
     STEP_CHECK(!registry.SetItemTextValue(0,0,0,0,"MouseLeft"));
     STEP_CHECK(registry.SetItemTextValue(0,0,0,0,""));
     mouse.struct_size=0;
@@ -81,7 +81,7 @@ int TestBindingFiltersAndNumericSteps() {
     value.str_val="A,B";
     STEP_CHECK(!registry.ApplySettingChange(registration.mod_id,"settings","pad",value));
     STEP_CHECK(!registry.SetItemTextValue(0,0,0,1,value.str_val));
-    value.str_val="MouseX25";
+    value.str_val="Ctrl+A";
     STEP_CHECK(!registry.ApplySettingChange(registration.mod_id,"settings","pad",value));
     value.str_val="MouseLeft";
     STEP_CHECK(!registry.ApplySettingChange(registration.mod_id,"settings","key",value));

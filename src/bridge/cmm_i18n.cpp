@@ -393,6 +393,14 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
+        "cmm_key_open_homepage",
+        {
+            "Open in Browser", "浏览器打开", "瀏覽器開啟", "브라우저에서 열기", "ブラウザーで開く",
+            "Im Browser öffnen", "Ouvrir dans le navigateur", "Abrir en el navegador", "Abrir en el navegador", "Abrir no navegador",
+            "Открыть в браузере", "Apri nel browser", "Otwórz w przeglądarce", "Tarayıcıda aç", "فتح في المتصفح"
+        }
+    },
+    {
         "cmm_key_browse",
         {
             "Browse", "浏览", "瀏覽", "찾아보기", "参照",
