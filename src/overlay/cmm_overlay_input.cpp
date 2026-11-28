@@ -1058,9 +1058,15 @@ bool OverlayInput::HandleImeMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 // Final result string: append it to the pending-commit buffer
                 if (lParam & GCS_RESULTSTR) {
                     const LONG bytes = ImmGetCompositionStringW(imc, GCS_RESULTSTR, nullptr, 0);
-                    if (bytes > 0 && bytes < 4096) {
+                    // 超长结果串不再整段丢弃：读完整串后在码点边界截断到 2047 个 UTF-16 单元
+                    // Overlong results are no longer dropped: read the full string, then truncate to 2047 UTF-16 units at a code-point boundary
+                    if (bytes > 0 && bytes <= (1 << 20)) {
                         std::wstring w(static_cast<std::size_t>(bytes) / sizeof(wchar_t), L'\0');
                         ImmGetCompositionStringW(imc, GCS_RESULTSTR, w.data(), static_cast<DWORD>(bytes));
+                        if (w.size() > 2047) {
+                            w.resize(2047);
+                            if (w.back() >= 0xd800 && w.back() <= 0xdbff) w.pop_back();
+                        }
                         const auto committed = WideToUtf8Slice(w.data(), static_cast<int>(w.size()));
                         m_imePendingCommit += committed;
                         m_textEvents.keyEvents.push_back({TextKeyAction::InsertText, false, false, committed});
@@ -1120,8 +1126,12 @@ bool OverlayInput::HandleImeMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                             const std::uint32_t pageSize = cl->dwPageSize > 0 ? cl->dwPageSize : 9u;
                             const std::uint32_t pageStart = std::min(static_cast<std::uint32_t>(cl->dwPageStart),
                                                                      static_cast<std::uint32_t>(cl->dwCount));
-                            const std::uint32_t pageEnd = std::min(static_cast<std::uint32_t>(cl->dwCount),
-                                                                   pageStart + std::min(pageSize, 16u));
+                            // dwOffset 数组只读取缓冲区内实际存在的项，防止异常 dwCount 越界读取
+                            // Only read dwOffset entries that actually lie inside the buffer, so a bogus dwCount cannot read out of bounds
+                            const std::uint32_t offsetSlots = static_cast<std::uint32_t>(
+                                (bytes - offsetof(CANDIDATELIST, dwOffset)) / sizeof(DWORD));
+                            const std::uint32_t pageEnd = std::min({static_cast<std::uint32_t>(cl->dwCount),
+                                                                   pageStart + std::min(pageSize, 16u), offsetSlots});
                             for (std::uint32_t i = pageStart; i < pageEnd; ++i) {
                                 const DWORD off = cl->dwOffset[i];
                                 if (off < bytes) {
@@ -1178,6 +1188,7 @@ void OverlayInput::StartKeybindCapture(KeybindCaptureMode mode,const BindingFilt
     m_captureFilter=filter;
     m_keybindResult = {};
     m_capturePadPeakMask = 0;
+    m_capturePadArmed = false;
     m_captureStartTick = GetTickCount64();
     m_pendingModifierVk.store(0, std::memory_order_release);
     m_captureMode.store(mode, std::memory_order_release);
@@ -1330,7 +1341,9 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     if (!virtualTextKey && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && self.MatchesToggleKey(static_cast<UINT>(wParam))) {
         // bit 30 表示按键重复，忽略重复按下
         // bit 30 marks key auto-repeat; ignore repeats
-        if ((lParam & (1LL << 30)) == 0 && !self.IsCapturingKeybind()) {
+        // 文本编辑时，会输入字符的开关键（如 M）交给输入框，不关闭菜单。
+        // While editing text, a toggle key that types a character (such as M) goes to the text field and does not close the menu.
+        if ((lParam & (1LL << 30)) == 0 && !self.IsCapturingKeybind() && !self.ToggleBindingTypesText()) {
             const ULONGLONG now = GetTickCount64();
             self.m_lastWndProcToggleTick.store(now, std::memory_order_release);
             // 若 120ms 内已由轮询兜底派发过 ToggleOpen，则避免重复触发
@@ -1439,8 +1452,12 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         // Record modifiers in window-message order instead of depending on asynchronous state after release.
         const bool rightControl=wParam==VK_RCONTROL || (wParam==VK_CONTROL && (lParam&(1LL<<24)));
         const bool rightShift=wParam==VK_RSHIFT || (wParam==VK_SHIFT && MapVirtualKeyW((lParam>>16)&0xff,MAPVK_VSC_TO_VK_EX)==VK_RSHIFT);
+        // Alt 单独记录（16=左，32=右），AltGr 会附带伪造的左 Ctrl，不能当作 Ctrl 快捷键。
+        // Alt is tracked separately (16=left, 32=right); AltGr adds a fake left Ctrl and must not act as a Ctrl shortcut.
+        const bool rightAlt=wParam==VK_RMENU || (wParam==VK_MENU && (lParam&(1LL<<24)));
         const unsigned modifier=(wParam==VK_CONTROL || wParam==VK_LCONTROL || wParam==VK_RCONTROL) ? (rightControl ? 2u : 1u) :
-            (wParam==VK_SHIFT || wParam==VK_LSHIFT || wParam==VK_RSHIFT) ? (rightShift ? 8u : 4u) : 0u;
+            (wParam==VK_SHIFT || wParam==VK_LSHIFT || wParam==VK_RSHIFT) ? (rightShift ? 8u : 4u) :
+            (wParam==VK_MENU || wParam==VK_LMENU || wParam==VK_RMENU) ? (rightAlt ? 32u : 16u) : 0u;
         if (msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) m_editModifiers.fetch_or(modifier);
         else m_editModifiers.fetch_and(~modifier);
         const unsigned bit = wParam == VK_SPACE ? 1u : wParam == 'R' ? 2u : wParam == VK_RETURN ? 4u : wParam == 'F' ? 8u : wParam == VK_TAB ? 16u : wParam == VK_ESCAPE ? 32u : 0u;
@@ -1470,6 +1487,10 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (mode == KeybindCaptureMode::GamepadOnly) {
                 return true;
             }
+
+            // 忽略自动重复：按住启动录制的 Enter/F 不能被录成新绑定，只接受新的按下。
+            // Ignore auto-repeat: the held Enter/F that started capture must not be recorded; only fresh presses count.
+            if ((lParam & (1LL << 30)) != 0) return true;
 
             // Delete/Back 清除当前绑定
             // Delete/Back clears the current binding
@@ -1626,7 +1647,10 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
             const UINT vk = static_cast<UINT>(wParam);
-            const bool ctrl = (m_editModifiers.load()&3u) || ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_CONTROL) : ::GetAsyncKeyState(VK_CONTROL))&0x8000);
+            // Ctrl+Alt（含 AltGr）用于输入字符（如波兰语 AltGr+A = ą），不作为编辑快捷键。
+            // Ctrl+Alt (including AltGr) types characters (e.g. Polish AltGr+A = ą) and is not an editing shortcut.
+            const bool alt = (m_editModifiers.load()&48u) || ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_MENU) : ::GetAsyncKeyState(VK_MENU))&0x8000);
+            const bool ctrl = !alt && ((m_editModifiers.load()&3u) || ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_CONTROL) : ::GetAsyncKeyState(VK_CONTROL))&0x8000));
             const bool shift = (m_editModifiers.load()&12u) || ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_SHIFT) : ::GetAsyncKeyState(VK_SHIFT))&0x8000);
             const bool multiline = m_textMultiline.load(std::memory_order_acquire);
             // 确认只接收首次按下，取消后不能由系统按键重复重新起计时。
@@ -1743,7 +1767,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             const bool isRepeat = (lParam & (1LL << 30)) != 0;
             // 单次按下进入有界队列，编辑和录制分支已经提前返回。
             // Queue single presses with a fixed bound; editing and binding capture already returned above.
-            if (!isRepeat && !MatchesToggleKey(vk) && !m_editModifiers.load()) {
+            if (!isRepeat && !MatchesToggleKey(vk) && !(m_editModifiers.load()&15u)) {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 if (m_shortcutPressCount < m_shortcutPresses.size()) m_shortcutPresses[m_shortcutPressCount++] = {vk, false};
             }
@@ -2026,9 +2050,11 @@ void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
             if (state.Gamepad.bLeftTrigger > 120)  curMask |= (1u << 16);
             if (state.Gamepad.bRightTrigger > 120) curMask |= (1u << 17);
 
-            // 150ms 防抖窗口，等待组合键稳定
-            // 150ms debounce window, waiting for the combo to settle
-            if (now - m_captureStartTick >= 150) {
+            // 先等待全部按键松开一次，避免把启动录制时仍按住的按键录进去；之后 150ms 防抖窗口，等待组合键稳定
+            // First wait until every button is released once, so the button still held from starting capture is not recorded; then a 150ms debounce window lets the combo settle
+            if (!m_capturePadArmed) {
+                if (curMask == 0) m_capturePadArmed = true;
+            } else if (now - m_captureStartTick >= 150) {
                 if (curMask != 0) {
                     // 记录按下过的峰值掩码（支持组合键）
                     // Accumulate the peak mask of pressed buttons (supports combos)
@@ -2194,6 +2220,16 @@ void OverlayInput::SetToggleBindings(std::string_view keyBinding, std::string_vi
     }
 }
 
+// 无 Ctrl/Alt 的字符键开关绑定在文本编辑时会输入字符（功能键、修饰键组合仍可开关菜单）
+// A toggle binding on a character key without Ctrl/Alt types into the text field while editing (function keys and modifier combos still toggle)
+bool OverlayInput::ToggleBindingTypesText() const noexcept {
+    if (!IsTextEditing() || (m_toggleKeyMods.load(std::memory_order_acquire) & 3u) != 0u) return false;
+    const std::uint32_t code = m_toggleKeyCode.load(std::memory_order_acquire);
+    return code == VK_SPACE || (code >= '0' && code <= '9') || (code >= 'A' && code <= 'Z') ||
+        (code >= VK_NUMPAD0 && code <= VK_DIVIDE) || (code >= VK_OEM_1 && code <= VK_OEM_3) ||
+        (code >= VK_OEM_4 && code <= VK_OEM_8) || code == VK_OEM_102;
+}
+
 // 判断按键是否匹配当前开关热键（键码与修饰键掩码须完全一致）
 // Check whether vk matches the toggle hotkey (key code and modifier mask must match exactly)
 bool OverlayInput::MatchesToggleKey(UINT vk) const noexcept {
@@ -2238,9 +2274,12 @@ void OverlayInput::UpdateFrame() {
     const bool toggleKeyDown = code != 0u && (readKey(static_cast<int>(code)) & 0x8000) != 0 &&
         mods == m_toggleKeyMods.load(std::memory_order_acquire);
 
-    // 录制快捷键期间不响应开关热键
-    // Ignore the toggle hotkey while capturing a keybind
-    if (!m_capturingKeybind.load(std::memory_order_acquire)) {
+    // 录制快捷键期间不响应开关热键；文本编辑时会输入字符的开关键也不兜底触发，且按住到编辑结束也不补发。
+    // Ignore the toggle hotkey while capturing a keybind; a character-typing toggle key is not polled while editing text, nor fired later if still held when editing ends.
+    if (ToggleBindingTypesText()) {
+        m_prevF5Down = toggleKeyDown;
+        m_toggleFallbackFired = toggleKeyDown;
+    } else if (!m_capturingKeybind.load(std::memory_order_acquire)) {
         const bool keyDown = toggleKeyDown;
         if (keyDown && !m_prevF5Down) {
             m_toggleRisingTick = now;

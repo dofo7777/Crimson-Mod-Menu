@@ -195,6 +195,24 @@ int TestVirtualInputQueue() {
     };
     pump();
 
+    // 字母开关键在文本编辑时输入字符而不关闭菜单；功能键开关键仍然生效。
+    // A letter toggle key types while editing text instead of closing the menu; a function-key toggle still works.
+    input.ConsumePendingActions(); input.ConsumeTextEditEvents();
+    input.SetToggleBindings("M", "Back,LeftShoulder");
+    SendMessageW(window, WM_KEYDOWN, 'M', 0);
+    SendMessageW(window, WM_CHAR, L'm', 0);
+    SendMessageW(window, WM_KEYUP, 'M', 0);
+    const auto typedActions = input.ConsumePendingActions();
+    IME_EXPECT(std::find(typedActions.begin(), typedActions.end(), cmm::OverlayAction::ToggleOpen) == typedActions.end());
+    const auto typed = input.ConsumeTextEditEvents();
+    IME_EXPECT(typed.keyEvents.size() == 1 && typed.keyEvents[0].text == "m");
+    input.SetToggleBindings("F5", "Back,LeftShoulder");
+    SendMessageW(window, WM_KEYDOWN, VK_F5, 0);
+    SendMessageW(window, WM_KEYUP, VK_F5, 0);
+    const auto functionActions = input.ConsumePendingActions();
+    IME_EXPECT(std::find(functionActions.begin(), functionActions.end(), cmm::OverlayAction::ToggleOpen) != functionActions.end());
+    input.ConsumeTextEditEvents();
+
     // 系统配置刷新不能改变已有选择的身份；切换验证读取系统确认的激活项。
     // Refreshing system profiles must preserve selection identities; switching checks the active profile confirmed by Windows.
     auto& ime = cmm::TsfImeManager::Instance();

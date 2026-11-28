@@ -824,10 +824,31 @@ int TestOverlayInputStateMachine() {
     CMM_EXPECT(input.ConsumeKeybindCaptureResult().cancelled);
 
     input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
+    // 按住启动录制的 Enter 产生的自动重复不能被录制
+    // Auto-repeat of the Enter held to start capture must not be recorded
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_RETURN, LPARAM(1) << 30);
+    CMM_EXPECT(input.IsCapturingKeybind());
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F6, 0);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto kbRes = input.ConsumeKeybindCaptureResult();
     CMM_EXPECT(kbRes.completed && kbRes.bindingStr == "F6");
+
+    // 手柄录制须先观察到全部松开：启动时按住的 X 即使超过 150ms 也不能被录制
+    // Gamepad capture must first see every button released: an X held from start is not recorded even after 150 ms
+    XINPUT_GAMEPAD heldX{}; heldX.wButtons = XINPUT_GAMEPAD_X;
+    XINPUT_GAMEPAD pressY{}; pressY.wButtons = XINPUT_GAMEPAD_Y;
+    input.SetVirtualGamepadState(heldX);
+    input.StartKeybindCapture(cmm::KeybindCaptureMode::GamepadOnly);
+    Sleep(170);
+    input.SetVirtualGamepadState(heldX);
+    input.SetVirtualGamepadState({});
+    CMM_EXPECT(input.IsCapturingKeybind());
+    input.SetVirtualGamepadState(pressY);
+    input.SetVirtualGamepadState({});
+    CMM_EXPECT(!input.IsCapturingKeybind());
+    const auto padRes = input.ConsumeKeybindCaptureResult();
+    CMM_EXPECT(padRes.completed && padRes.bindingStr == "Y");
+    input.ConsumePendingActions();
 
     // 验证单独 Shift 键能作为独立按键录制与识别
     // Verify that standalone Shift can be captured as an independent keybind and matched
@@ -1058,6 +1079,24 @@ int TestTextEditMultilineAndViewportScaling() {
     CMM_EXPECT(!input.ConsumeTextEditEvents().confirm);
     input.HandleWin32Message(nullptr,WM_KEYUP,VK_TAB,0);
     CMM_EXPECT(input.HeldTextConfirmSources()==0);
+
+    // AltGr（伪造左 Ctrl + 右 Alt）输入字符，不能触发全选；普通 Ctrl+A 仍然全选。
+    // AltGr (fake left Ctrl + right Alt) types characters and must not select all; plain Ctrl+A still selects all.
+    input.SetTextEditing(true, false);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_CONTROL,0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_MENU,LPARAM(1)<<24);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,'A',0);
+    input.HandleWin32Message(nullptr,WM_CHAR,0x0105,0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,'C',0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,'Z',0);
+    const auto altGr=input.ConsumeTextEditEvents();
+    CMM_EXPECT(altGr.keyEvents.size()==1 && altGr.keyEvents[0].action==cmm::TextKeyAction::InsertText &&
+               altGr.keyEvents[0].text=="\xC4\x85");
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_MENU,LPARAM(1)<<24);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,'A',0);
+    const auto ctrlA=input.ConsumeTextEditEvents();
+    CMM_EXPECT(ctrlA.keyEvents.size()==1 && ctrlA.keyEvents[0].action==cmm::TextKeyAction::SelectAll);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_CONTROL,0);
     input.SetTextEditing(false, false);
 
     std::printf("[PASS] TestTextEditMultilineAndViewportScaling\n");

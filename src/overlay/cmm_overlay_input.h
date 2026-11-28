@@ -283,6 +283,9 @@ public:
     // 判断虚拟键码是否匹配开关绑定
     // Whether the virtual key matches the toggle binding
     bool MatchesToggleKey(UINT vk) const noexcept;
+    // 文本编辑时开关绑定是否为会输入字符的按键（此时不关闭菜单）
+    // Whether the toggle binding is a character-typing key while text is being edited (the menu then stays open)
+    bool ToggleBindingTypesText() const noexcept;
     std::uint32_t GetTogglePadMask() const noexcept { return m_togglePadMask.load(std::memory_order_acquire); }
 
 private:
@@ -406,6 +409,9 @@ private:
     // 手柄绑定捕获期间记录到的峰值掩码与捕获起始节拍
     // Peak mask recorded during gamepad bind capture and capture start tick
     std::uint32_t                m_capturePadPeakMask = 0;
+    // 录制开始后是否已观察到手柄全部松开
+    // Whether all gamepad buttons were seen released after capture started
+    bool                         m_capturePadArmed = false;
     ULONGLONG                    m_captureStartTick = 0;
     // 待确认的单键修饰键按下状态（用于支持单独 Shift / Ctrl / Alt 绑定录制）
     // Pending modifier key pressed state (supports capturing standalone Shift / Ctrl / Alt)
