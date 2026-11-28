@@ -2204,8 +2204,16 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                     measure(line);
                 }
                 if (updated) {
+                    const float oldAnchor = first < count ? row.table_offsets[first] : 0.0f;
                     row.table_offsets[0] = 0;
                     for (std::size_t i = 0; i < count; ++i) row.table_offsets[i + 1] = row.table_offsets[i] + row.table_heights[i];
+                    // [GameCSS] settingsview.html:261 focus-scroll-mode="follow"：补齐上方行高时保持当前可见内容的位置。
+                    // [GameCSS] settingsview.html:261 focus-scroll-mode="follow": keep visible content anchored while measuring preceding rows.
+                    if (localTop > 0 && first < count) {
+                        const float shift = row.table_offsets[first] - oldAnchor;
+                        m_model.scrollOffset += shift;
+                        m_model.targetScrollOffset += shift;
+                    }
                 }
             }
             row.row_height = std::max(Layout::kTableRowHeight, row.table_offsets.back());

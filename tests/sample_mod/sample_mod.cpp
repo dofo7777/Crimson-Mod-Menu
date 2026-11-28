@@ -666,6 +666,31 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
             tbl.read_only = 1;
             s_items.push_back(tbl);
 
+            // 大表演示保留 600 行，并覆盖显式换行和长文本自动折行；回调返回后存储仍有效。
+            // The large-table example retains 600 rows with explicit newlines and wrapped text; storage survives the callback.
+            static std::vector<std::string> largeTableText;
+            static std::vector<const char*> largeTableCells;
+            largeTableText.clear();
+            largeTableCells.clear();
+            largeTableText.reserve(1800);
+            for (unsigned r = 0; r < 600; ++r) {
+                largeTableText.push_back(std::to_string(r + 1));
+                largeTableText.push_back(zh ? "首行\n第二行" : "First line\nSecond line");
+                largeTableText.push_back(zh ? "这一列展示较长的文本，应该按照列宽自动换行，并且完整显示在同一个单元格中。"
+                    : "This longer cell wraps to the column width and remains fully readable within the same table row.");
+            }
+            for (const auto& text : largeTableText) largeTableCells.push_back(text.c_str());
+            CrimsonModSettingItem largeTable = tbl;
+            largeTable.key = "General.LargeTable";
+            largeTable.title = zh ? "600 行表格" : "600 row table";
+            largeTable.description = zh ? "滚动浏览全部 600 行，列内换行与行高自动适配。" : "Scroll through all 600 rows with wrapping cells and automatic row heights.";
+            static const char* largeHeadersZh[]{"序号", "换行", "说明"};
+            static const char* largeHeadersEn[]{"Number", "Newlines", "Description"};
+            largeTable.constraints.table_headers = zh ? largeHeadersZh : largeHeadersEn;
+            largeTable.constraints.table_cells = largeTableCells.data();
+            largeTable.constraints.table_row_count = 600;
+            s_items.push_back(largeTable);
+
             // 7. 全屏游戏设置风格文件浏览 / 文件夹选择 / 文件保存（含覆盖确认）
             // 7. Full-screen game-settings-styled file open / folder select / file save (with overwrite confirm)
             CrimsonModSettingItem fpOpen{};

@@ -25,8 +25,6 @@ The host passes lang_code to content query callbacks. Return titles, description
 
 Auto is a configuration choice. Content queries receive the resolved active language. The host recognizes common aliases such as en and en-US, while the canonical code for English is eng.
 
-## Stable identifiers
-
 ## Read the current menu language
 
 CrimsonModMenu_CopyActiveLanguage is an optional export that preserves the v1 function table. Resolve it as CrimsonModMenuCopyActiveLanguageFn after connecting to the host. It lets a mod's separate settings window and overlays follow the menu language even before its settings page is opened.
