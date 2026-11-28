@@ -421,6 +421,10 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
     // [GameCSS] cdcommon.css:46 common-decoline-noise；[GameXML] cd_common_pattern_00.xml:40：noise_02_alpha 按原始 128px 平铺。
     // [GameCSS] cdcommon.css:46 common-decoline-noise; [GameXML] cd_common_pattern_00.xml:40: tile noise_02_alpha at its native 128px size.
     ui::ReadUiTextureCrop(m_wicFactory, mod, IDR_TEX_PATTERN_00, {756, 1, 128, 128}, m_nativeGlowPixels[6]);
+    // [GameXML] cd_common_pattern_00.xml:5,38；[GameCSS] templatecommon.css:2856、cdcommon.css:54：原始噪声与圆点纹理。
+    // [GameXML] cd_common_pattern_00.xml:5,38; [GameCSS] templatecommon.css:2856, cdcommon.css:54: original noise and circle-dot textures.
+    ui::ReadUiTextureCrop(m_wicFactory,mod,IDR_TEX_PATTERN_00,{1,1,256,256},m_nativeGlowPixels[7]);
+    ui::ReadUiTextureCrop(m_wicFactory,mod,IDR_TEX_PATTERN_00,{105,1016,36,6},m_nativeGlowPixels[8]);
     const auto nativeProps = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
     // [GameCSS] keyguide.css:336：一次预乘，绘制图标时复用，不影响计时器的白色进度纹理。
     // [GameCSS] keyguide.css:336: precompute multiply once for icons without affecting the timer's white progress texture.
@@ -432,7 +436,7 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
             dc->CreateBitmap(D2D1::SizeU(1024,1024),pixels.data(),4096,nativeProps,&m_keyIconAtlases[i]);
         }
     }
-    for (auto& cache : m_nativeGlowCache) dc->CreateBitmap(D2D1::SizeU(1024, 160), nullptr, 0, nativeProps, &cache.bitmap);
+
     m_nativeGlowScratch.reserve(1024 * 160 * 4);
     dc->CreateLayer(&m_progressLayer);
     ID2D1Factory* factory = nullptr;
@@ -511,7 +515,8 @@ ID2D1Bitmap* OverlayAssets::CreateTileBitmap(ID2D1RenderTarget* dc, AtlasId atla
 // 释放全部图集位图、平铺画刷与 WIC 工厂，并复位初始化标志
 // Release all atlas bitmaps, tile brushes and the WIC factory, and reset the initialized flag
 void OverlayAssets::ReleaseResources() {
-    for (auto& cache : m_nativeGlowCache) { SafeRelease(&cache.bitmap); cache.width = cache.height = 0; }
+    for (auto& cache : m_nativeGlowCache) { SafeRelease(&cache.bitmap); cache = {}; }
+    m_nativeSurfaceBuilds = m_nextGlowCache = 0;
     for (auto& pixels : m_nativeGlowPixels) pixels = {};
     for (auto*& wedge : m_progressWedges) SafeRelease(&wedge);
     SafeRelease(&m_progressLayer);
@@ -575,13 +580,24 @@ void OverlayAssets::DrawKeyProgress(ID2D1RenderTarget* dc, const D2D1_RECT_F& ic
 
 void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const D2D1_RECT_F& bounds, float opacity, float maskOffsetX) {
     if (!dc || opacity <= 0 || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
-    const UINT width = std::clamp(UINT(std::ceil(bounds.right-bounds.left)), 1u, 1024u);
-    const UINT height = std::clamp(UINT(std::ceil(bounds.bottom-bounds.top)), 1u, 160u);
+    const UINT width = std::clamp(UINT(std::ceil(bounds.right-bounds.left)), 1u, dc->GetMaximumBitmapSize());
+    const UINT height = std::clamp(UINT(std::ceil(bounds.bottom-bounds.top)), 1u, dc->GetMaximumBitmapSize());
     GlowCache* cache = nullptr;
     for (auto& c : m_nativeGlowCache) if (c.width == width && c.height == height && c.kind == kind && c.maskOffsetX == maskOffsetX) { cache = &c; break; }
     if (!cache) {
-        cache = &m_nativeGlowCache[m_nextGlowCache++ % m_nativeGlowCache.size()];
-        if (!cache->bitmap) return;
+        // 动画仅改变自身缓存；LRU 保留本帧仍在使用的静态材质，避免 8 槽轮换造成全帧反复合成。
+        // Animation replaces only cold entries; LRU retains static materials used this frame instead of thrashing an eight-slot ring.
+        cache = &*std::min_element(m_nativeGlowCache.begin(),m_nativeGlowCache.end(),
+            [](const auto& a,const auto& b) { return a.used<b.used; });
+        if (!cache->bitmap || width>cache->capacityWidth || height>cache->capacityHeight) {
+            const UINT capacityWidth=std::max(cache->capacityWidth,(width+63u)&~63u);
+            const UINT capacityHeight=std::max(cache->capacityHeight,(height+31u)&~31u);
+            SafeRelease(&cache->bitmap);
+            const auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
+            if (FAILED(dc->CreateBitmap(D2D1::SizeU(capacityWidth,capacityHeight),nullptr,0,props,&cache->bitmap))) { cache->width=0; return; }
+            cache->capacityWidth=capacityWidth;cache->capacityHeight=capacityHeight;
+        }
+        ++m_nativeSurfaceBuilds;
         // [GameCSS] keyguide.css:319、tabbar.css:68,77,80：线性采样预乘 RGBA，遮罩只乘覆盖率，颜色仅做指定的 multiply。
         // [GameCSS] keyguide.css:319, tabbar.css:68,77,80: sample premultiplied RGBA linearly, multiply coverage by masks and color only by the specified tint.
         auto sample = [](const ui::UiTexturePixels& p, float u, float v, bool wrap) {
@@ -600,7 +616,10 @@ void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const
             return out;
         };
         m_nativeGlowScratch.resize(std::size_t(width)*height*4);
-        const float fadeWidth = kind == NativeGlow::TabLine ? 20.0f : kind == NativeGlow::TabFocusLine ? 30.0f : 60.0f;
+        // [GameCSS] templatecommon.css:2856,2962-2967：弹窗背景 100px、顶点线 250px，其余装饰线 200px 渐隐。
+        // [GameCSS] templatecommon.css:2856,2962-2967: modal edges fade over 100px, top dots over 250px and other rules over 200px.
+        const float fadeWidth = kind==NativeGlow::ModalBackground ? 100.0f : kind==NativeGlow::ModalDotsTop ? 250.0f :
+            kind>=NativeGlow::ModalLine ? 200.0f : kind==NativeGlow::TabLine ? 20.0f : kind==NativeGlow::TabFocusLine ? 30.0f : 60.0f;
         const auto gradient = ui::shader::QuantizeMaskGradient(ui::shader::MaskGradientDirection::Vertical,
             float(width), float(height), 1.0f, fadeWidth);
         for (UINT y=0; y<height; ++y) for (UINT x=0; x<width; ++x) {
@@ -619,6 +638,16 @@ void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const
             } else if (kind == NativeGlow::TabLight) {
                 color = sample(m_nativeGlowPixels[5],px/240,(py-80)/160,false);
                 color[0] *= 175.0f/255; color[1] *= 229.0f/255;
+            } else if (kind>=NativeGlow::ModalBackground) {
+                // [GameCSS] cdcommon.css:46,54,116：噪声 256px、装饰噪声 128px、圆点 18×3px；保留 multiply。
+                // [GameCSS] cdcommon.css:46,54,116: 256px noise, 128px rule noise and 18x3px dots, preserving multiply.
+                const bool background=kind==NativeGlow::ModalBackground;
+                const bool dots=kind==NativeGlow::ModalDotsTop || kind==NativeGlow::ModalDotsBottom;
+                color=sample(m_nativeGlowPixels[background ? 7 : dots ? 8 : 6],px/(background ? 256 : dots ? 18 : 128),py/(dots ? 3 : background ? 256 : 128),true);
+                color[0]*=(background ? 44.0f : 240.0f)/255;
+                color[1]*=(background ? 42.0f : 240.0f)/255;
+                color[2]*=(background ? 41.0f : 246.0f)/255;
+                mask=gradient ? ui::shader::SampleMaskGradient(*gradient,px/width,py/height) : 0;
             } else {
                 // [GameCSS] tabbar.css:66,73：装饰线沿两端分别以 60px、20px 渐隐。
                 // [GameCSS] tabbar.css:66,73: fade decoration-line ends over 60px and 20px respectively.
@@ -634,6 +663,7 @@ void OverlayAssets::DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const
         if (FAILED(cache->bitmap->CopyFromMemory(&upload,m_nativeGlowScratch.data(),width*4))) return;
         cache->kind=kind; cache->width=width; cache->height=height; cache->maskOffsetX=maskOffsetX;
     }
+    cache->used=++m_nextGlowCache;
     const D2D1_RECT_F source{0,0,float(width),float(height)};
     dc->DrawBitmap(cache->bitmap,bounds,std::clamp(opacity,0.0f,1.0f),D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,&source);
 }

@@ -213,6 +213,8 @@ public:
     bool QueueVirtualCharacter(wchar_t character);
     void SelectImeCandidate(std::uint32_t absoluteIndex);
     void SetVirtualImeEnabled(bool enabled);
+    void SelectInputMethod(std::uint32_t id);
+    void RefreshInputMethods();
     bool VirtualImeEnabled() const { return m_virtualImeEnabled.load(std::memory_order_acquire); }
 
 

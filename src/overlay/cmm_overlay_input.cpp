@@ -1,6 +1,7 @@
 // cmm_overlay_input.cpp — 覆盖层输入子系统：游戏窗口子类化、IAT/XInput 输入屏蔽、剪贴板与 IME 文本输入
 // cmm_overlay_input.cpp — Overlay input subsystem: game window subclassing, IAT/XInput input suppression, clipboard & IME text input
 #include "cmm_overlay_input.h"
+#include "cmm_close_escape_guard.h"
 #include "hook/cmm_function_hooks.h"
 #include "../core/cmm_log.h"
 #include "crimson_mod_menu.hpp"
@@ -29,6 +30,7 @@ constexpr UINT kMsgDetachTsf     = WM_APP + 0x434;
 constexpr UINT kMsgVirtualKey    = WM_APP + 0x435;
 constexpr UINT kMsgImeCandidate  = WM_APP + 0x436;
 constexpr UINT kMsgVirtualIme    = WM_APP + 0x437;
+constexpr UINT kMsgInputMethod = WM_APP + 0x438;
 
 // 把定长宽字符串切片转成 UTF-8（自动去掉结尾 NUL）
 // Convert a fixed-length wide-char slice to UTF-8 (trailing NULs stripped)
@@ -83,6 +85,7 @@ using GetRawInputDataFn   = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
 using GetRawInputBufferFn = UINT(WINAPI*)(PRAWINPUT, PUINT, UINT);
 using GetAsyncKeyStateFn  = SHORT(WINAPI*)(int);
 using GetKeyStateFn       = SHORT(WINAPI*)(int);
+using GetKeyboardStateFn  = BOOL(WINAPI*)(PBYTE);
 using SetCursorPosFn      = BOOL(WINAPI*)(int, int);
 using ClipCursorFn        = BOOL(WINAPI*)(const RECT*);
 using XInputGetStateFn    = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
@@ -93,6 +96,7 @@ GetRawInputDataFn   g_origGetRawInputData = nullptr;
 GetRawInputBufferFn g_origGetRawInputBuffer = nullptr;
 GetAsyncKeyStateFn  g_origGetAsyncKeyState = nullptr;
 GetKeyStateFn       g_origGetKeyState = nullptr;
+GetKeyboardStateFn  g_origGetKeyboardState = nullptr;
 SetCursorPosFn      g_origSetCursorPos = nullptr;
 ClipCursorFn        g_origClipCursor = nullptr;
 XInputGetStateFn    g_origXInputGetState = nullptr;
@@ -100,9 +104,14 @@ XInputGetStateFn    g_origXInputGetState = nullptr;
 // 菜单打开时置位：所有 Hook 在此时吞掉、清零游戏收到的输入
 // Set while the menu is open: all hooks swallow/zero the input the game would receive
 std::atomic<bool>         g_suppressGameInput{false};
-// 关闭菜单后短暂屏蔽 ESC 键（250ms），避免抬起/原始输入泄漏给游戏触发系统暂停菜单
-// Short post-close grace window (250ms) suppressing ESC raw/async/key state so key-up does not leak to the game
-std::atomic<ULONGLONG>    g_postCloseKeyGraceUntilTick{0};
+// 所有关闭后键盘入口共享释放守卫；原始状态读取绕过本模块的游戏 IAT 屏蔽。
+// All post-close keyboard paths share a release guard; physical reads bypass this module's game IAT suppression.
+CloseEscapeGuard g_closeEscapeGuard;
+
+bool ReadPhysicalEscapeDown() {
+    const auto read = g_origGetAsyncKeyState ? g_origGetAsyncKeyState : &::GetAsyncKeyState;
+    return (read(VK_ESCAPE) & 0x8000) != 0;
+}
 
 // 内联 XInput 钩子（拦截所有 xinput1_4 / xinput1_3 / xinput9_1_0 动态调用与 XInputGetStateEx）
 // Inline XInput hooks (intercept dynamic calls to xinput1_4 / xinput1_3 / xinput9_1_0 and XInputGetStateEx)
@@ -247,70 +256,50 @@ UINT WINAPI HookGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pDat
     cmm::hook::ScopedRuntimeHookCall hookCall;
     if (!g_origGetRawInputData) return static_cast<UINT>(-1);
     const UINT res = g_origGetRawInputData(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
-    if (res != static_cast<UINT>(-1) && uiCommand == RID_INPUT && pData &&
-        res >= sizeof(RAWINPUTHEADER) && g_suppressGameInput.load(std::memory_order_acquire)) {
-        auto* raw = static_cast<RAWINPUT*>(pData);
-        // 鼠标：清零相对移动量与按键标志
-        // Mouse: zero relative movement and button flags
-        if (raw->header.dwType == RIM_TYPEMOUSE) {
-            raw->data.mouse.lLastX = 0;
-            raw->data.mouse.lLastY = 0;
-            raw->data.mouse.usButtonFlags = 0;
-            raw->data.mouse.usButtonData = 0;
-        } else if (raw->header.dwType == RIM_TYPEKEYBOARD) {
-            // 键盘：清零虚拟键码、扫描码与消息
-            // Keyboard: zero vkey, scan code and message
-            raw->data.keyboard.VKey = 0;
-            raw->data.keyboard.MakeCode = 0;
-            raw->data.keyboard.Message = 0;
-        } else if (raw->header.dwType == RIM_TYPEHID && res > sizeof(RAWINPUTHEADER)) {
-            // HID：清零原始数据区
-            // HID: zero the raw data area
-            std::memset(raw->data.hid.bRawData, 0, res - offsetof(RAWINPUT, data.hid.bRawData));
-        }
-    } else if (res != static_cast<UINT>(-1) && uiCommand == RID_INPUT && pData &&
-               res >= sizeof(RAWINPUTHEADER) &&
-               GetTickCount64() < g_postCloseKeyGraceUntilTick.load(std::memory_order_acquire)) {
-        auto* raw = static_cast<RAWINPUT*>(pData);
-        if (raw->header.dwType == RIM_TYPEKEYBOARD && raw->data.keyboard.VKey == VK_ESCAPE) {
-            raw->data.keyboard.VKey = 0;
-            raw->data.keyboard.MakeCode = 0;
-            raw->data.keyboard.Message = 0;
-        }
-    }
+    if (res != static_cast<UINT>(-1) && uiCommand == RID_INPUT && pData)
+        g_closeEscapeGuard.FilterRawPacket(pData, res, g_suppressGameInput.load(std::memory_order_acquire),
+                                           GetTickCount64(), ReadPhysicalEscapeDown());
     return res;
 }
 
-// GetRawInputBuffer 的 IAT Hook：菜单打开时假装缓冲区为空
-// IAT hook of GetRawInputBuffer: pretend the buffer is empty while the menu is open
+// 缓冲读取保持混合鼠标、键盘和 HID 记录；关闭后只中和关闭用的 Esc 周期。
+// Buffered reads preserve mixed mouse, keyboard and HID records; after closing only the closing Esc cycle is neutralized.
 UINT WINAPI HookGetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHeader) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     if (!g_origGetRawInputBuffer) return static_cast<UINT>(-1);
+    const UINT capacity = pcbSize ? *pcbSize : 0;
     const UINT res = g_origGetRawInputBuffer(pData, pcbSize, cbSizeHeader);
-    if (res != static_cast<UINT>(-1) && res > 0 && pData && g_suppressGameInput.load(std::memory_order_acquire)) {
-        // 返回 0 表示没有积压的原始输入
-        // Return 0: no pending raw input
-        return 0;
-    }
-    return res;
+    return g_closeEscapeGuard.FilterRawBuffer(pData, capacity, res, g_suppressGameInput.load(std::memory_order_acquire),
+                                              GetTickCount64(), ReadPhysicalEscapeDown());
 }
 
-// 菜单打开时让 GetAsyncKeyState 永远返回 0（未按下）；关闭后短时间内继续屏蔽 ESC
-// Make GetAsyncKeyState always report "not pressed" while open; keep ESC suppressed briefly after closing
+// 读取真实状态以消耗旧按下位，再应用菜单屏蔽和关闭键释放守卫。
+// Read real state to consume the old press bit, then apply menu suppression and the closing-key release guard.
 SHORT WINAPI HookGetAsyncKeyState(int vKey) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
+    const SHORT state = g_origGetAsyncKeyState ? g_origGetAsyncKeyState(vKey) : ::GetAsyncKeyState(vKey);
+    const bool escape = vKey == VK_ESCAPE && g_closeEscapeGuard.SuppressState(GetTickCount64(), (state & 0x8000) != 0);
     if (g_suppressGameInput.load(std::memory_order_acquire)) return 0;
-    if (vKey == VK_ESCAPE && GetTickCount64() < g_postCloseKeyGraceUntilTick.load(std::memory_order_acquire)) return 0;
-    return g_origGetAsyncKeyState ? g_origGetAsyncKeyState(vKey) : ::GetAsyncKeyState(vKey);
+    return escape ? 0 : state;
 }
 
-// 菜单打开时让 GetKeyState 永远返回 0；关闭后短时间内继续屏蔽 ESC
-// Make GetKeyState always return 0 while open; keep ESC suppressed briefly after closing
+// GetKeyState 的队列状态不能用于判定物理释放，必须另外读取绕过 Hook 的异步状态。
+// GetKeyState reports queued state, so physical release requires a separate asynchronous read that bypasses the hook.
 SHORT WINAPI HookGetKeyState(int nVirtKey) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     if (g_suppressGameInput.load(std::memory_order_acquire)) return 0;
-    if (nVirtKey == VK_ESCAPE && GetTickCount64() < g_postCloseKeyGraceUntilTick.load(std::memory_order_acquire)) return 0;
+    if (nVirtKey == VK_ESCAPE && g_closeEscapeGuard.SuppressState(GetTickCount64(), ReadPhysicalEscapeDown())) return 0;
     return g_origGetKeyState ? g_origGetKeyState(nVirtKey) : ::GetKeyState(nVirtKey);
+}
+
+// 整张键盘状态表与逐键查询使用同一个隔离状态，防止绕过关闭 Esc 的屏蔽。
+// The full keyboard-state table shares the per-key isolation state so it cannot bypass closing-Esc suppression.
+BOOL WINAPI HookGetKeyboardState(PBYTE keys) {
+    cmm::hook::ScopedRuntimeHookCall hookCall;
+    const BOOL result = g_origGetKeyboardState ? g_origGetKeyboardState(keys) : ::GetKeyboardState(keys);
+    if (result) g_closeEscapeGuard.FilterKeyboardState(keys, g_suppressGameInput.load(std::memory_order_acquire),
+                                                       GetTickCount64(), ReadPhysicalEscapeDown());
+    return result;
 }
 
 // 菜单打开时吞掉游戏对光标位置的设置并假装成功
@@ -552,6 +541,11 @@ void OverlayInput::InstallGameInputSuppression() {
                     std::memcpy(&g_origGetKeyState, slot, sizeof(void*));
                 if (g_origGetKeyState)
                     PatchIatSlot(slot, reinterpret_cast<void*>(&HookGetKeyState), reinterpret_cast<void*>(g_origGetKeyState));
+            } else if (std::strcmp(fnName, "GetKeyboardState") == 0) {
+                if (!g_origGetKeyboardState && *slot != reinterpret_cast<void*>(&HookGetKeyboardState))
+                    std::memcpy(&g_origGetKeyboardState, slot, sizeof(void*));
+                if (g_origGetKeyboardState)
+                    PatchIatSlot(slot, reinterpret_cast<void*>(&HookGetKeyboardState), reinterpret_cast<void*>(g_origGetKeyboardState));
             } else if (std::strcmp(fnName, "SetCursorPos") == 0) {
                 if (!g_origSetCursorPos && *slot != reinterpret_cast<void*>(&HookSetCursorPos))
                     std::memcpy(&g_origSetCursorPos, slot, sizeof(void*));
@@ -582,6 +576,7 @@ void OverlayInput::UninstallGameInputSuppression() {
     // 先停止吞输入
     // Stop swallowing input first
     g_suppressGameInput.store(false, std::memory_order_release);
+    g_closeEscapeGuard.Reset();
     UninstallXInputInlineHooks();
     std::lock_guard<std::mutex> lock(g_iatMutex);
     std::vector<IatPatchSlot> remaining;
@@ -672,6 +667,11 @@ void OverlayInput::DetachFromWindow() {
 // 打开/关闭菜单：同步全局屏蔽标志并处理光标与内部状态
 // Open/close the menu: sync the global suppression flag and handle cursor & internal state
 void OverlayInput::SetMenuOpen(bool open) {
+    // 先建立关闭守卫，再发布菜单关闭和游戏输入放行，消除转换期间的泄漏窗口。
+    // Arm the closing guard before publishing menu closure and releasing game input, eliminating the transition leak window.
+    if (!open && m_menuOpen.load(std::memory_order_acquire))
+        g_closeEscapeGuard.Arm(GetTickCount64(), ReadPhysicalEscapeDown());
+    if (open) g_suppressGameInput.store(true, std::memory_order_release);
     const bool prev = m_menuOpen.exchange(open, std::memory_order_acq_rel);
     // 菜单打开期间游戏收不到输入
     // The game receives no input while the menu is open
@@ -683,9 +683,8 @@ void OverlayInput::SetMenuOpen(bool open) {
         Reset();
         ::ClipCursor(nullptr);
     } else if (!open && prev) {
-        // 刚关闭：设置 250ms ESC 防泄漏窗口、退出文本编辑与按键录制，并通知窗口线程恢复光标
-        // Just closed: arm 250ms ESC leak-prevention grace window, leave text editing/keybind capture, and restore cursor on window thread
-        g_postCloseKeyGraceUntilTick.store(GetTickCount64() + 250ull, std::memory_order_release);
+        // 刚关闭：释放守卫已经生效；退出编辑与录制，并通知窗口线程恢复光标。
+        // Just closed: the release guard is already active; leave editing/capture and ask the window thread to restore the cursor.
         SetTextEditing(false, false);
         m_capturingKeybind.store(false, std::memory_order_release);
         Reset();
@@ -820,6 +819,14 @@ bool OverlayInput::QueueVirtualCharacter(wchar_t character) {
 
 void OverlayInput::SelectImeCandidate(std::uint32_t absoluteIndex) {
     PostMessageW(GetAttachedWindow(), kMsgImeCandidate, absoluteIndex, m_editSession.load());
+}
+
+void OverlayInput::SelectInputMethod(std::uint32_t id) {
+    PostMessageW(GetAttachedWindow(), kMsgInputMethod, id, m_editSession.load());
+}
+
+void OverlayInput::RefreshInputMethods() {
+    PostMessageW(GetAttachedWindow(), kMsgInputMethod, UINT_MAX, m_editSession.load());
 }
 
 void OverlayInput::SetVirtualImeEnabled(bool enabled) {
@@ -1167,15 +1174,31 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     }
     if (msg == kMsgImeCandidate) {
         if (self.IsTextEditing() && static_cast<unsigned>(lParam) == self.m_editSession.load()) {
-            if (!TsfImeManager::Instance().SelectCandidateOnWindowThread(static_cast<std::uint32_t>(wParam))) {
+            const auto candidates=TsfImeManager::Instance().GetSnapshot();
+            if (!candidates.visible || wParam<candidates.pageStart || wParam-candidates.pageStart>=candidates.candidates.size()) return 0;
+            if (!TsfImeManager::Instance().SelectCandidateOnWindowThread(static_cast<std::uint32_t>(wParam)) && !candidates.fromTsf) {
                 if (HIMC imc = ImmGetContext(hwnd)) {
-                    ImmNotifyIME(imc, NI_SELECTCANDIDATESTR, 0, static_cast<DWORD>(wParam));
+                    // IMM32 的选择与提交是两个步骤；完成组合后由正常 WM_IME_COMPOSITION 交付文本。
+                    // IMM32 selection and commit are separate; normal WM_IME_COMPOSITION delivers the completed text.
+                    if (ImmNotifyIME(imc,NI_SELECTCANDIDATESTR,0,static_cast<DWORD>(wParam)))
+                        ImmNotifyIME(imc,NI_COMPOSITIONSTR,CPS_COMPLETE,0);
                     ImmReleaseContext(hwnd, imc);
                 }
             }
         }
         return 0;
     }
+    if (msg == kMsgInputMethod) {
+        if (!self.IsTextEditing() || static_cast<unsigned>(lParam) != self.m_editSession.load()) return 0;
+        auto& ime = TsfImeManager::Instance();
+        ime.EnsureAttachedOnWindowThread(hwnd);
+        if (wParam == UINT_MAX) ime.RefreshInputMethodsOnWindowThread();
+        else if (ime.ActivateInputMethodOnWindowThread(static_cast<std::uint32_t>(wParam))) {
+            for (const auto& profile : ime.GetInputMethods()) if (profile.active) self.m_virtualImeEnabled.store(profile.ime);
+        }
+        return 0;
+    }
+    if (msg == WM_INPUTLANGCHANGE) TsfImeManager::Instance().RefreshInputMethodsOnWindowThread();
     if (msg == kMsgVirtualIme) {
         if (!self.IsTextEditing() || static_cast<unsigned>(lParam) != self.m_editSession.load()) return 0;
         if (!wParam) TsfImeManager::Instance().EndVirtualInputOnWindowThread();
@@ -1188,6 +1211,7 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     if (msg == kMsgSyncImeState) {
         TsfImeManager::Instance().EndVirtualInputOnWindowThread();
         self.SyncImeOnWindowThread(hwnd);
+        if (self.IsTextEditing()) TsfImeManager::Instance().RefreshInputMethodsOnWindowThread();
         return 0;
     }
     if (msg == kMsgDetachTsf) {
@@ -1219,6 +1243,13 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         return 0;
     }
 
+    // 关闭用的 Esc 必须先经过守卫，即使用户把 Esc 本身配置成菜单开关键。
+    // Closing Esc must reach the guard first, even when Esc itself is configured as the menu toggle.
+    if (!self.IsMenuOpen() && wParam == VK_ESCAPE &&
+        g_closeEscapeGuard.SuppressMessage(msg, wParam, lParam, GetTickCount64(), ReadPhysicalEscapeDown())) {
+        return 0;
+    }
+
     // 可配置开关热键随时可开关模组菜单（默认 F5）
     // The configurable toggle hotkey can open/close the mod menu at any time (default F5)
     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && self.MatchesToggleKey(static_cast<UINT>(wParam))) {
@@ -1235,13 +1266,6 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
             }
             return 0;
         }
-    }
-
-    if (!self.IsMenuOpen() &&
-        (msg == WM_KEYUP || msg == WM_SYSKEYUP || msg == WM_CHAR) &&
-        static_cast<UINT>(wParam) == VK_ESCAPE &&
-        GetTickCount64() < g_postCloseKeyGraceUntilTick.load(std::memory_order_acquire)) {
-        return 0;
     }
 
     if (self.IsMenuOpen()) {
@@ -2071,6 +2095,7 @@ bool OverlayInput::MatchesToggleKey(UINT vk) const noexcept {
 // Per-frame update: global hotkey detection (works even without WndProc or if another ASI intercepts it), delayed ESC fallback, cursor fallback and gamepad polling
 void OverlayInput::UpdateFrame() {
     const ULONGLONG now = GetTickCount64();
+    g_closeEscapeGuard.ObservePhysical(now, ReadPhysicalEscapeDown());
     HWND attached = m_attachedHwnd.load(std::memory_order_acquire);
     HWND fg = GetForegroundWindow();
     const bool fgMatches = (!attached && fg != nullptr) || (attached && fg == attached);

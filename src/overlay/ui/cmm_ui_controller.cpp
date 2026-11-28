@@ -112,7 +112,7 @@ void UiController::ReturnToModList() {
         if (!HostConfigStore::Instance().GetSnapshot().auto_save &&
             ModRegistry::Instance().HasUnsavedChanges(m_model.activeModIndex)) {
             m_model.savePrompt = {};
-        m_model.savePrompt.active = true;
+            m_model.savePrompt.active = true;
             m_model.savePrompt.exitTarget = SavePromptExitTarget::ReturnToModList;
             m_model.savePrompt.selectedButton = 0;
             return;
@@ -368,6 +368,7 @@ void UiController::CommitFileBrowserSelection() {
     if (fb.mode == CRIMSON_FILE_SAVE && fb.confirmOverwrite) {
         if (exists) {
             auto& cm = m_model.confirmModal;
+            cm = {};
             cm.active = true;
             cm.purpose = ConfirmModalPurpose::FileOverwrite;
             cm.title_utf8 = I18nManager::Instance().GetText("cmm_file_overwrite_title", "Overwrite File?");
@@ -816,7 +817,9 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
         addActionKey(2, 11, 2, VirtualKeyKind::Shift, lblShift);
         addActionKey(3, 0, 1.5f, VirtualKeyKind::Symbols, vk.symbolsOn ? L"ABC" : L"&123");
         addActionKey(3, 1.5f, 1.5f, VirtualKeyKind::Control, L"Ctrl");
-        addActionKey(3, 3, 1.5f, VirtualKeyKind::ToggleIme, OverlayInput::Instance().VirtualImeEnabled() ? L"中" : L"英");
+        std::wstring inputMethodName;
+        for (const auto& profile : TsfImeManager::Instance().GetInputMethods()) if (profile.active) inputMethodName = profile.name;
+        addActionKey(3, 3, 1.5f, VirtualKeyKind::ToggleIme, inputMethodName);
         addActionKey(3, 4.5f, 5.5f, VirtualKeyKind::Space, lblSpace);
         addActionKey(3, 10, 1, VirtualKeyKind::MoveLeft, L"←");
         addActionKey(3, 11, 1, VirtualKeyKind::MoveRight, L"→");
@@ -829,8 +832,15 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
     // [GameCSS] cdcommon.css:88-92 editbox single border; embed candidates in the keyboard toolbar following the user's Microsoft reference.
     const std::size_t candidateStart = 0;
     const std::size_t candidateEnd = candidates.candidates.size();
-    const int toolbarCount = hasCandidates ? static_cast<int>(candidateEnd - candidateStart) + 2 : 6;
-    if (hasCandidates) {
+    const auto inputMethods = TsfImeManager::Instance().GetInputMethods();
+    const bool showInputMethods = vk.choosingInputMethod && !inputMethods.empty();
+    const int toolbarCount = showInputMethods ? static_cast<int>(inputMethods.size()) : hasCandidates ? static_cast<int>(candidateEnd - candidateStart) + 2 : 0;
+    if (showInputMethods) {
+        for (std::size_t i = 0; i < inputMethods.size(); ++i) {
+            addActionKey(rows, static_cast<float>(i), 1, VirtualKeyKind::InputMethod, inputMethods[i].name);
+            vk.keys.back().candidateIndex = inputMethods[i].id;
+        }
+    } else if (hasCandidates) {
         addActionKey(rows, 0, 1, VirtualKeyKind::PreviousCandidatePage, L"");
         for (std::size_t i = candidateStart; i < candidateEnd; ++i) {
             addActionKey(rows, static_cast<float>(i - candidateStart + 1), 1, VirtualKeyKind::Candidate, Utf8ToWide(candidates.candidates[i]));
@@ -838,8 +848,8 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
         }
         addActionKey(rows, static_cast<float>(toolbarCount - 1), 1, VirtualKeyKind::NextCandidatePage, L"");
     }
-    vk.candidatesVisible = hasCandidates;
-    vk.rowCount = rows + (hasCandidates ? 1 : 0);
+    vk.candidatesVisible = hasCandidates || showInputMethods;
+    vk.rowCount = rows + (vk.candidatesVisible ? 1 : 0);
     vk.selectedRow = std::clamp(vk.selectedRow, 0, std::max(0, vk.rowCount - 1));
     // 统计选中行的按键数并夹紧 selectedCol
     // Count keys on the selected row and clamp selectedCol
@@ -923,7 +933,18 @@ void UiController::ActivateVirtualKey(const VirtualKeyCell& cell, std::size_t ma
             InsertTextAtCaret(cell.insertText, maxLen);
             break;
         case VirtualKeyKind::ToggleIme:
-            input.SetVirtualImeEnabled(!input.VirtualImeEnabled());
+            m_model.virtualKeyboard.choosingInputMethod = !m_model.virtualKeyboard.choosingInputMethod;
+            input.RefreshInputMethods();
+            if (m_model.virtualKeyboard.choosingInputMethod) {
+                m_model.virtualKeyboard.selectedRow = 4;
+                m_model.virtualKeyboard.selectedCol = 0;
+            }
+            break;
+        case VirtualKeyKind::InputMethod:
+            input.SelectInputMethod(cell.candidateIndex);
+            m_model.virtualKeyboard.choosingInputMethod = false;
+            m_model.virtualKeyboard.selectedRow = 0;
+            m_model.virtualKeyboard.selectedCol = 1;
             break;
         case VirtualKeyKind::Candidate:
             input.SelectImeCandidate(cell.candidateIndex);
@@ -1083,6 +1104,13 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
                                    ? m_model.rows[m_model.editingRowIndex].item.max_length
                                    : (m_model.editingMultiline ? 1024u : 128u);
 
+    // 候选命中来自上一张已显示的帧；先记录它，再读取 IME 更新，避免点击落入底层编辑框。
+    // Candidate bounds belong to the displayed frame; capture the hit before reading IME updates so clicks cannot reach the editor below.
+    std::uint32_t clickedCandidate=UINT32_MAX;
+    if (mouse.valid && mouse.leftClicked && m_model.imeCandidates.visible && !m_model.virtualKeyboard.active)
+        for (const auto& [bounds,index]:m_model.imeCandidateHits)
+            if (PointInRect(mouse.x,mouse.y,bounds)) { clickedCandidate=index; break; }
+    const auto previousCandidates=clickedCandidate!=UINT32_MAX ? m_model.imeCandidates : ImeCandidateSnapshot{};
     const auto ev = OverlayInput::Instance().ConsumeTextEditEvents();
     const std::string beforeEdit = m_model.Editor().text;
 
@@ -1140,11 +1168,11 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
     m_model.imeActive = ev.imeActive;
     m_model.imeCandidates = ev.imeCandidates;
 
-    if (mouse.leftClicked && m_model.imeCandidates.visible && !m_model.virtualKeyboard.active) {
-        for (const auto& [bounds, candidate] : m_model.imeCandidateHits) if (PointInRect(mouse.x, mouse.y, bounds)) {
-            OverlayInput::Instance().SelectImeCandidate(candidate);
-            return;
-        }
+    if (clickedCandidate!=UINT32_MAX) {
+        if (m_model.imeCandidates.visible && previousCandidates.pageStart==m_model.imeCandidates.pageStart &&
+            previousCandidates.candidates==m_model.imeCandidates.candidates)
+            OverlayInput::Instance().SelectImeCandidate(clickedCandidate);
+        return;
     }
 
     // 手柄驱动虚拟键盘（若在编辑态下收到手柄方向键/A键且虚拟键盘未打开，自动唤出）
@@ -1157,6 +1185,11 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
             m_model.virtualKeyboard.active = true;
             m_model.virtualKeyboard.selectedRow = 0;
             m_model.virtualKeyboard.selectedCol = m_model.editingNumeric || m_model.editingIsHexColor ? 0 : 1;
+            BuildVirtualKeyboardLayout(vp);
+            continue;
+        }
+        if (act == OverlayAction::BackOrClose && m_model.virtualKeyboard.choosingInputMethod) {
+            m_model.virtualKeyboard.choosingInputMethod = false;
             BuildVirtualKeyboardLayout(vp);
             continue;
         }
@@ -1721,6 +1754,7 @@ void UiController::ActivateRow(DisplayRow& row) {
                 // 按钮配置了确认弹窗属性：弹出原生风格自定义确认框，用户确认后再执行回调
                 // Button has confirm_message configured: open native custom confirm modal before firing callbacks
                 auto& cm = m_model.confirmModal;
+                cm = {};
                 cm.active = true;
                 cm.purpose = ConfirmModalPurpose::ButtonAction;
                 cm.title_utf8 = row.item.confirm_title.empty() ? row.title_utf8 : row.item.confirm_title;
@@ -2526,29 +2560,8 @@ void UiController::ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseS
         interrupted=interrupted || previous!=bar.selectedButton;
         for (int i=0;i<count;++i) {
             auto& key=bar.keyguides[i];auto& hold=bar.holds[i];
-            const bool over=mouse.valid && PointInRect(mouse.x,mouse.y,key.bounds);
-            const bool selected=i==bar.selectedButton;
-            bool pressed=false;
-            for (auto action:actions) {
-                const bool direct=action==key.action && action!=OverlayAction::Activate;
-                const bool activate=selected && (action==OverlayAction::Activate || (!m_model.savePrompt.active && action==OverlayAction::SaveSettings));
-                pressed=pressed || direct || activate;
-            }
-            pressed=pressed || (over && mouse.leftClicked);
-            unsigned down=key.action==OverlayAction::Activate ? 0 : OverlayInput::Instance().HeldActionSources(key.action);
-            if (selected) down|=OverlayInput::Instance().HeldActionSources(OverlayAction::Activate)<<4;
-            if (selected && !m_model.savePrompt.active) down|=OverlayInput::Instance().HeldActionSources(OverlayAction::SaveSettings);
-            if (over && mouse.leftDown) down|=4;
-            if (m_model.virtualGamepad.active && mouse.valid && mouse.leftDown) for (const auto& button:m_model.virtualGamepad.buttons) {
-                const bool matches=(selected && (button.id==VirtualPadButtonId::A || button.id==VirtualPadButtonId::X)) ||
-                    (key.action==OverlayAction::SaveSettings && button.id==VirtualPadButtonId::Start) ||
-                    (key.action==OverlayAction::ResetDefault && button.id==VirtualPadButtonId::Y);
-                if (matches && PointInRect(mouse.x,mouse.y,button.bounds)) down|=8;
-            }
-            if (interrupted || (mouse.leftClicked && !over)) hold.Cancel();
-            if (!key.holdMs) { if (pressed) bar.pendingChoice=i; }
-            else if (hold.Update(down,pressed,now,key.holdMs)) bar.pendingChoice=i;
-            key.holding=hold.running;key.holdProgress=hold.progress;
+            const auto state=Widgets::ReadKeyguideInput(m_model,key,actions,mouse,i==bar.selectedButton,!m_model.savePrompt.active);
+            if (Widgets::UpdateKeyguideHold(key,hold,state,interrupted || (mouse.leftClicked && !state.hovered),now)) bar.pendingChoice=i;
         }
         return;
     }
@@ -2565,20 +2578,12 @@ void UiController::ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseS
         auto& hold = action == OverlayAction::SaveSettings ? m_model.saveHold : m_model.resetHold;
         const auto guide = std::find_if(m_model.keyguides.begin(), m_model.keyguides.end(), [&](const auto& k) { return k.action == action && k.holdMs; });
         if (guide == m_model.keyguides.end()) { hold.Cancel(); continue; }
-        bool pressed = std::find(actions.begin(), actions.end(), action) != actions.end();
-        actions.erase(std::remove(actions.begin(), actions.end(), action), actions.end());
-        unsigned down = OverlayInput::Instance().HeldActionSources(action);
-        const bool over = mouse.valid && PointInRect(mouse.x, mouse.y, guide->bounds);
-        if (over && mouse.leftDown) down |= 4;
-        if (over && mouse.leftClicked) { pressed = true; mouse.leftClicked = false; }
-        if (m_model.virtualGamepad.active && mouse.valid) {
-            for (const auto& b : m_model.virtualGamepad.buttons) {
-                const bool matches = action == OverlayAction::SaveSettings ? b.id == VirtualPadButtonId::Start : b.id == VirtualPadButtonId::Y;
-                if (matches && PointInRect(mouse.x, mouse.y, b.bounds) && mouse.leftDown) down |= 8;
-            }
-        }
-        if (interrupted || (mouse.leftClicked && !over)) { hold.Cancel(); continue; }
-        if (hold.Update(down, pressed, now, guide->holdMs)) actions.push_back(action);
+        auto state=Widgets::ReadKeyguideInput(m_model,*guide,actions,mouse);
+        actions.erase(std::remove(actions.begin(),actions.end(),action),actions.end());
+        const bool clickedElsewhere=mouse.leftClicked && !state.hovered;
+        if (state.hovered && mouse.leftClicked) mouse.leftClicked=false;
+        if (interrupted || clickedElsewhere) state.pressed=false;
+        if (Widgets::UpdateKeyguideHold(*guide,hold,state,interrupted || clickedElsewhere,now)) actions.push_back(action);
     }
 }
 
@@ -3555,9 +3560,9 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     auto getModalAlpha = [&](int id) -> float {
         const ULONGLONG st = (id >= 1 && id <= 5) ? m_model.animModalStartTicks[id] : 0;
         if (st == 0) return 1.0f;
-        const float t = std::clamp(static_cast<float>(nowTick - st) / 160.0f, 0.0f, 1.0f);
-        const float inv = 1.0f - t;
-        return 1.0f - inv * inv * inv;
+        // [GameSeq] cd_seq_ui_modalmessage_appear.paseq ModalMessageWrap _opacity：0→1@600，默认线性，每秒 3600 time pieces。
+        // [GameSeq] cd_seq_ui_modalmessage_appear.paseq ModalMessageWrap _opacity: 0→1 at 600, default linear, 3600 time pieces per second.
+        return std::clamp(static_cast<float>(nowTick-st)/(600.0f*1000/3600),0.0f,1.0f);
     };
 
     int curModalId = 0;

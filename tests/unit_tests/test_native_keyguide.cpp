@@ -3,15 +3,18 @@
 #include "overlay/ui/cmm_ui_native_opacity.h"
 #include "overlay/cmm_overlay_assets.h"
 #include "overlay/cmm_font_loader.h"
+#include "overlay/cmm_key_icons.h"
 #include "overlay/ui/cmm_ui_widgets.h"
 
 #include <wrl/client.h>
 #include <cstdio>
 #include <cmath>
 #include <filesystem>
+#include <chrono>
 
 namespace cmm::ui {
 struct NativeInputTestAccess {
+    static void Edit(UiController& c, const MouseState& mouse) { c.ProcessTextEditInput(ComputeViewportMetrics(320,200),{},mouse); }
     static UiModel& Model(UiController& c) { return c.m_model; }
     static void Process(UiController& c, std::vector<OverlayAction>& a, MouseState& m, ULONGLONG t) { c.ProcessHoldInputs(a,m,t); }
 };
@@ -84,6 +87,49 @@ int TestNativeKeyguideAndTabs() {
     NATIVE_CHECK(actions.empty() && !model.saveHold.running);
     input.Reset();
 
+    // 新弹窗不继承已按住的键；鼠标首次点另一项即可起计时，移出/取消立即清零。
+    // New modals never inherit held keys; a first click on another action starts its timer, and leaving/canceling clears it.
+    model.savePrompt.active=true;
+    auto& modal=model.savePrompt;
+    for (int i=0;i<3;++i) {
+        KeyguideButton key;
+        key.action=i==0 ? OverlayAction::SaveSettings : i==1 ? OverlayAction::ResetDefault : OverlayAction::BackOrClose;
+        key.holdMs=i==0 ? kSaveHoldMs : i==1 ? kResetHoldMs : 0;
+        key.bounds={10.0f+i*100,10,100.0f+i*100,50};
+        modal.keyguides.push_back(key);modal.buttonBounds[i]=key.bounds;
+    }
+    mouse={};actions.clear();
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_SPACE,0);
+    NativeInputTestAccess::Process(controller,actions,mouse,4000);
+    NATIVE_CHECK(!modal.holds[0].running && modal.pendingChoice<0);
+    input.Reset();
+    mouse.valid=true;mouse.x=120;mouse.y=20;mouse.leftClicked=mouse.leftDown=true;
+    NativeInputTestAccess::Process(controller,actions,mouse,4100);
+    NATIVE_CHECK(modal.selectedButton==1 && modal.keyguides[1].holding && modal.pendingChoice<0);
+    mouse.leftClicked=false;
+    NativeInputTestAccess::Process(controller,actions,mouse,4600);
+    NATIVE_CHECK(modal.keyguides[1].holdProgress==.5f && modal.pendingChoice<0);
+    mouse.x=400;
+    NativeInputTestAccess::Process(controller,actions,mouse,4700);
+    mouse.x=120;
+    NativeInputTestAccess::Process(controller,actions,mouse,5200);
+    NATIVE_CHECK(!modal.holds[1].running && modal.pendingChoice<0);
+    mouse.leftClicked=true;
+    NativeInputTestAccess::Process(controller,actions,mouse,5300);
+    mouse.leftClicked=false;
+    NativeInputTestAccess::Process(controller,actions,mouse,6300);
+    NATIVE_CHECK(modal.pendingChoice==1);
+    NativeInputTestAccess::Process(controller,actions,mouse,7300);
+    NATIVE_CHECK(modal.pendingChoice<0);
+    mouse.leftDown=false;
+    NativeInputTestAccess::Process(controller,actions,mouse,7301);
+    mouse.leftClicked=mouse.leftDown=true;
+    NativeInputTestAccess::Process(controller,actions,mouse,7400);
+    mouse.leftClicked=false;actions={OverlayAction::BackOrClose};
+    NativeInputTestAccess::Process(controller,actions,mouse,8400);
+    NATIVE_CHECK(modal.pendingChoice==2 && !modal.holds[1].running);
+    model.savePrompt={};input.Reset();
+
     CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmap> bitmap;
@@ -96,6 +142,43 @@ int TestNativeKeyguideAndTabs() {
     NATIVE_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(),props,&target)));
     auto& assets=OverlayAssets::Instance();
     NATIVE_CHECK(assets.LoadResources(target.Get(),GetModuleHandleW(nullptr)));
+    using Surface=OverlayAssets::NativeGlow;
+    const Surface kinds[]{Surface::TabFocus,Surface::TabLight,Surface::TabLine,Surface::TabHoverLine,Surface::TabFocusLine,
+        Surface::ModalBackground,Surface::ModalLine,Surface::ModalLine,Surface::ModalDotsTop,Surface::ModalDotsBottom};
+    const D2D1_RECT_F rects[]{{0,0,160,40},{0,0,240,160},{0,0,160,1},{0,0,160,1},{0,0,160,1},
+        {0,0,1100,170},{0,0,1100,1},{0,0,1050,1},{0,0,700,2},{0,0,450,2}};
+    // 稳定组件第二次绘制不应重建材质，缓存命中前后的真实像素必须一致。
+    // Stable components must not recompose on the second draw, and cache hits must preserve actual pixels.
+    std::vector<BYTE> coldPixels(320*200*4),warmPixels(coldPixels.size());
+    std::uint64_t warmBuilds=0;
+    for (int pass=0;pass<2;++pass) {
+        target->BeginDraw();target->Clear(D2D1::ColorF(0,0,0,0));
+        for (int i=0;i<10;++i) assets.DrawNativeGlow(target.Get(),kinds[i],rects[i],.5f);
+        NATIVE_CHECK(SUCCEEDED(target->EndDraw()));
+        auto& pixels=pass ? warmPixels : coldPixels;
+        NATIVE_CHECK(SUCCEEDED(bitmap->CopyPixels(nullptr,320*4,UINT(pixels.size()),pixels.data())));
+        if (!pass) warmBuilds=assets.NativeSurfaceBuildCount();
+        else NATIVE_CHECK(assets.NativeSurfaceBuildCount()==warmBuilds && warmPixels==coldPixels);
+    }
+    if (std::getenv("CMM_BENCH_NATIVE_SURFACES")) {
+        // 测量页签、弹窗、动态按键并存时的 CPU 合成；不把离线软件目标用时当作游戏帧率。
+        // Measure CPU composition with tabs, a modal and animated keyguide together; offline software timings are not game frame rates.
+        assets.ReleaseResources();
+        NATIVE_CHECK(assets.LoadResources(target.Get(),GetModuleHandleW(nullptr)));
+        const auto before=assets.NativeSurfaceBuildCount();
+        double cpuMs=0;
+        for (int frame=0;frame<120;++frame) {
+            target->BeginDraw();
+            const auto start=std::chrono::steady_clock::now();
+            for (int i=0;i<10;++i) assets.DrawNativeGlow(target.Get(),kinds[i],rects[i],.5f);
+            assets.DrawNativeGlow(target.Get(),Surface::Keyguide,{0,0,50.0f+frame,40},.8f,frame*.5f);
+            cpuMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+            NATIVE_CHECK(SUCCEEDED(target->EndDraw()));
+        }
+        std::printf("[BENCH] native surfaces: 120 frames, %llu compositions, %.3f ms CPU submission, %.3f ms/frame\n",
+            static_cast<unsigned long long>(assets.NativeSurfaceBuildCount()-before),cpuMs,cpuMs/120);
+        NATIVE_CHECK(assets.NativeSurfaceBuildCount()-before==130);
+    }
     std::vector<BYTE> empty(320*200*4), partial(empty.size()), full(empty.size());
     for (bool pad : {false,true}) {
         for (int frame=0; frame<3; ++frame) {
@@ -156,13 +239,41 @@ int TestNativeKeyguideAndTabs() {
             button.holdMs=0;
             NATIVE_CHECK(render(full) && partial==full);
         }
+        // 紧凑候选条首项贴合背景，并将鼠标命中交给窗口线程；点击不提交或关闭底层编辑器。
+        // The compact strip starts flush with its first item and routes clicks to the window thread without committing or closing the editor.
+        ctx.model=&model;ctx.viewport=ComputeViewportMetrics(320,200);
+        model.isEditingText=true;model.Editor().text="unchanged";
+        model.imeCandidates.visible=true;model.imeCandidates.candidates={"one","two"};
+        model.imeCandidates.totalCount=2;
+        model.imeCaretDesignX=50;model.imeCaretDesignY=25;model.imeCaretDesignH=20;
+        target->BeginDraw();target->Clear(D2D1::ColorF(0,0,0,0));
+        Widgets::RenderImeCandidatePopup(ctx);
+        NATIVE_CHECK(SUCCEEDED(target->EndDraw()));
+        NATIVE_CHECK(model.imeCandidateHits.size()==2);
+        const auto hit=model.imeCandidateHits[0].first;
+        NATIVE_CHECK(hit.bottom-hit.top==30);
+        NATIVE_CHECK(model.imeCandidateHits[1].first.left==hit.right);
+        NATIVE_CHECK(SUCCEEDED(bitmap->CopyPixels(nullptr,320*4,UINT(partial.size()),partial.data())));
+        const int hx=int(hit.left),hy=int(hit.top);
+        NATIVE_CHECK(partial[(hy*320+hx)*4+3]>0 && partial[(hy*320+hx-1)*4+3]==0 && partial[((hy-1)*320+hx)*4+3]==0);
+        const HWND candidateWindow=CreateWindowExW(0,L"STATIC",L"CMM candidate routing test",0,0,0,1,1,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+        NATIVE_CHECK(candidateWindow!=nullptr);
+        input.AttachToWindow(candidateWindow);input.SetTextEditing(true);
+        TsfImeManager::Instance().SetImmFallbackSnapshot(model.imeCandidates);
+        mouse={};mouse.valid=true;mouse.leftClicked=true;mouse.x=hit.left+2;mouse.y=hit.top+2;
+        NativeInputTestAccess::Edit(controller,mouse);
+        MSG candidateMessage{};
+        NATIVE_CHECK(PeekMessageW(&candidateMessage,candidateWindow,WM_APP+0x436,WM_APP+0x436,PM_REMOVE) && candidateMessage.wParam==0);
+        NATIVE_CHECK(model.isEditingText && model.Editor().text=="unchanged");
+        input.SetTextEditing(false);input.DetachFromWindow();DestroyWindow(candidateWindow);input.Reset();
+        model.isEditingText=false;model.imeCandidates={};
         theme.Release();
     }
     if (std::getenv("CMM_DUMP_FRAMES")) {
         // 导出实际共用组件的离线预览；不将该图当作游戏实机截图。
         // Export an offline preview of the actual shared components, not a live game capture.
         target.Reset(); bitmap.Reset();
-        NATIVE_CHECK(SUCCEEDED(wic->CreateBitmap(960,360,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bitmap)));
+        NATIVE_CHECK(SUCCEEDED(wic->CreateBitmap(1280,760,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bitmap)));
         NATIVE_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(),props,&target)));
         ComPtr<IDWriteFactory> dwrite;
         NATIVE_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
@@ -193,10 +304,32 @@ int TestNativeKeyguideAndTabs() {
             ctx.mouseValid=false;
             Widgets::RenderKeyguideButton(ctx,button);
         }
+        preview.confirmModal.active=true;
+        preview.confirmModal.title_utf8="未保存的更改";
+        preview.confirmModal.message_utf8="当前存在尚未保存的配置修改，是否在离开前保存？";
+        preview.confirmModal.panelBounds={90,400,1190,570};
+        for (int i=0;i<3;++i) {
+            KeyguideButton key;
+            const auto icon=KeyIconRectForVK(i==0 ? VK_SPACE : i==1 ? 'R' : VK_ESCAPE);
+            key.iconAtlas=AtlasId::Keyguide01;key.iconSrc={icon.x,icon.y,icon.x+icon.w,icon.y+icon.h};
+            key.label=i==0 ? L"保存" : i==1 ? L"不保存" : L"取消";
+            key.holdMs=i==0 ? kSaveHoldMs : i==1 ? kResetHoldMs : 0;
+            preview.confirmModal.keyguides.push_back(key);
+        }
+        preview.confirmModal.holds[0].running=true;preview.confirmModal.holds[0].progress=.6f;
+        Widgets::LayoutModalKeyguides(theme,preview.confirmModal,preview.confirmModal.panelBounds);
+        ctx.modalBtnAlpha=1;
+        Widgets::RenderConfirmModal(ctx);
+        preview.isEditingText=true;preview.imeCandidates.visible=true;
+        preview.imeCandidates.candidates={"你好","拟好","你号","你"};
+        preview.imeCandidates.totalCount=4;
+        preview.imeCaretDesignX=100;preview.imeCaretDesignY=620;preview.imeCaretDesignH=20;
+        ctx.viewport=ComputeViewportMetrics(1280,760);ctx.viewport.viewW=1280;ctx.viewport.viewH=760;
+        Widgets::RenderImeCandidatePopup(ctx);
         NATIVE_CHECK(SUCCEEDED(target->EndDraw()));
         const auto directory=std::filesystem::current_path()/L"build";
         std::filesystem::create_directories(directory);
-        const auto filename=directory/L"native-keyguide-tabs-preview.png";
+        const auto filename=directory/L"native-modal-ime-preview.png";
         ComPtr<IWICStream> stream;ComPtr<IWICBitmapEncoder> encoder;ComPtr<IWICBitmapFrameEncode> frame;
         NATIVE_CHECK(SUCCEEDED(wic->CreateStream(&stream)));
         NATIVE_CHECK(SUCCEEDED(stream->InitializeFromFilename(filename.c_str(),GENERIC_WRITE)));

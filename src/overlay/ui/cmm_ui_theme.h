@@ -283,10 +283,7 @@ public:
     // Draw a vertical fade line (top color fading downward to transparent)
     void DrawVerticalFadeLine(ID2D1RenderTarget* dc, float x, float y, float width,
                               float height, const D2D1_COLOR_F& topColor) const;
-    // 绘制水平点状渐隐装饰线（对齐 cdcommon.css .common-decoline-dot-circle，复用预创建画刷零分配）
-    // Draw a horizontal dotted fade rule (aligned with cdcommon.css .common-decoline-dot-circle, reuses cached brush with zero allocation)
-    void DrawHorizontalDottedRule(ID2D1RenderTarget* dc, float centerX, float y,
-                                  float width, float baseAlpha) const;
+
 
     // 画刷访问器
     // Brush accessors
@@ -409,9 +406,6 @@ public:
     // 底部渐隐渐变画刷兼容重载（默认 145px 高渐变带）
     // Bottom-fade gradient brush compatibility overload (defaults to 145px height band)
     ID2D1LinearGradientBrush* BottomFadeBrush(float bottomY) const noexcept;
-    // 模态弹窗宽幅横带左右渐隐画刷（按起止 X 动态更新，零逐帧 COM 分配）
-    // Modal wide-ribbon horizontal edge-fade brush (re-aligned to left/right X, zero per-frame COM allocation)
-    ID2D1LinearGradientBrush* ModalRibbonBrush(float left, float right) const noexcept;
     ID2D1LinearGradientBrush* RowDiagMaskBrush() const noexcept { return m_rowDiagMaskBrush; }
     ID2D1LinearGradientBrush* FocusInkMaskBrush() const noexcept { return m_focusInkMaskBrush; }
 
@@ -504,7 +498,6 @@ private:
     ID2D1SolidColorBrush* m_pureBlackBrush = nullptr;
 
     ID2D1LinearGradientBrush* m_bottomFadeBrush = nullptr;
-    ID2D1LinearGradientBrush* m_modalRibbonBrush = nullptr;
     ID2D1LinearGradientBrush* m_rowDiagMaskBrush = nullptr;
     ID2D1LinearGradientBrush* m_focusInkMaskBrush = nullptr;
 

@@ -103,7 +103,8 @@ int TestImeTextStore() {
 }
 
 int TestVirtualInputQueue() {
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const auto apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    std::printf("[IME] apartment=%08X thread=%lu\n", static_cast<unsigned>(apartment), GetCurrentThreadId());
     WNDCLASSW windowClass{};
     windowClass.lpfnWndProc = DefWindowProcW;
     windowClass.hInstance = GetModuleHandleW(nullptr);
@@ -147,7 +148,6 @@ int TestVirtualInputQueue() {
         const DWORD previousThread = GetWindowThreadProcessId(previousWindow, nullptr);
         AttachThreadInput(GetCurrentThreadId(), previousThread, TRUE);
         SetForegroundWindow(window); SetFocus(nullptr); SetFocus(window);
-        AttachThreadInput(GetCurrentThreadId(), previousThread, FALSE);
         pump();
         IME_EXPECT(GetForegroundWindow() == window);
         input.SetVirtualImeEnabled(true); pump();
@@ -163,6 +163,7 @@ int TestVirtualInputQueue() {
         input.SelectImeCandidate(events.imeCandidates.pageStart); pump();
         events = input.ConsumeTextEditEvents();
         IME_EXPECT(!events.imeActive && !events.keyEvents.empty() && !events.keyEvents.back().text.empty());
+        AttachThreadInput(GetCurrentThreadId(), previousThread, FALSE);
         ShowWindow(window, SW_HIDE);
         if (previousWindow) SetForegroundWindow(previousWindow);
     }

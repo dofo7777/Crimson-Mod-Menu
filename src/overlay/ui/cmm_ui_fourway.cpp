@@ -62,6 +62,7 @@ bool FourWayBorderRenderer::Draw(ID2D1RenderTarget* dc, const D2D1_RECT_F& bound
         left = std::min(left, p.x); top = std::min(top, p.y);
         right = std::max(right, p.x); bottom = std::max(bottom, p.y);
     }
+    const auto screenBounds = D2D1::RectF(left, top, right, bottom);
     left = std::clamp(std::floor(left) - 1.0f, 0.0f, static_cast<float>(buffer.width));
     top = std::clamp(std::floor(top) - 1.0f, 0.0f, static_cast<float>(buffer.height));
     right = std::clamp(std::ceil(right) + 1.0f, 0.0f, static_cast<float>(buffer.width));
@@ -96,35 +97,49 @@ bool FourWayBorderRenderer::Draw(ID2D1RenderTarget* dc, const D2D1_RECT_F& bound
         ++m_surfaceBuildCount;
         cached.coveragePixels.resize(std::size_t(width) * height * 4);
         cached.pixels.resize(cached.coveragePixels.size());
+        cached.coverageValues.resize(std::size_t(width) * height);
         cached.removal.resize(std::size_t(width) * height);
     }
     const bool geometryChanged = !cached.valid || key != cached.geometryKey;
     const bool noiseChanged = geometryChanged || !(params == cached.params);
     if (geometryChanged) {
-        cached.scratch->BeginDraw();
-        cached.scratch->Clear(D2D1::ColorF(0, 0, 0, 0));
-        cached.scratch->SetTransform(physical * D2D1::Matrix3x2F::Translation(-left, -top));
-        // [GameCSS] templatecommon.css:1514：border-box 4px、外圆角 3px；描边中心内缩 2px，中心圆角 1px。
-        // [GameCSS] templatecommon.css:1514: 4px border-box, outer radius 3px; inset the stroke center 2px with center radius 1px.
-        // 覆盖率仍由 D2D 光栅化；原生 boundary-anti-aliasing:both 的逐像素差异需配对帧验证。
-        // Coverage remains D2D-rasterized; native boundary-anti-aliasing:both still requires paired-frame pixel validation.
-        const auto center = D2D1::RectF(bounds.left + 2.0f, bounds.top + 2.0f, bounds.right - 2.0f, bounds.bottom - 2.0f);
-        cached.scratch->DrawRoundedRectangle(D2D1::RoundedRect(center, 1.0f, 1.0f), cached.white.Get(), 4.0f);
-        if (FAILED(cached.scratch->EndDraw()) || FAILED(cached.coverage->CopyPixels(nullptr, width * 4,
-            static_cast<UINT>(cached.coveragePixels.size()), cached.coveragePixels.data()))) { cached.valid = false; return false; }
+        // [GameCSS] templatecommon.css:1514；[GameDXIL] fourway.dxil.txt:1632-1668：常规等比视口使用原生 2px AA，不能用 D2D 全覆盖描边替代。
+        // [GameCSS] templatecommon.css:1514; [GameDXIL] fourway.dxil.txt:1632-1668: use native 2px AA for the uniform viewport, not a fully covered D2D stroke.
+        const bool nativeCoverage = physical._12 == 0.0f && physical._21 == 0.0f && physical._11 > 0.0f &&
+            physical._11 == physical._22 && bounds.right - bounds.left >= 4.0f && bounds.bottom - bounds.top >= 4.0f;
+        if (nativeCoverage) {
+            for (UINT y = 0; y < height; ++y) for (UINT x = 0; x < width; ++x) {
+                cached.coverageValues[std::size_t(y) * width + x] = SampleNativeFocusBorderCoverage(
+                    screenBounds, left + x + 0.5f, top + y + 0.5f, physical._11);
+            }
+        } else {
+            cached.scratch->BeginDraw();
+            cached.scratch->Clear(D2D1::ColorF(0, 0, 0, 0));
+            cached.scratch->SetTransform(physical * D2D1::Matrix3x2F::Translation(-left, -top));
+            // [GameCSS] templatecommon.css:1514：border-box 4px、外圆角 3px；描边中心内缩 2px，中心圆角 1px。
+            // [GameCSS] templatecommon.css:1514: 4px border-box, outer radius 3px; inset the stroke center 2px with center radius 1px.
+            // 非等比、旋转与微小节点保留 D2D 回退；这些路径不宣称与原生覆盖率完全一致。
+            // Keep D2D fallback for nonuniform, rotated and tiny nodes; those paths do not claim native coverage equivalence.
+            const auto center = D2D1::RectF(bounds.left + 2.0f, bounds.top + 2.0f, bounds.right - 2.0f, bounds.bottom - 2.0f);
+            cached.scratch->DrawRoundedRectangle(D2D1::RoundedRect(center, 1.0f, 1.0f), cached.white.Get(), 4.0f);
+            if (FAILED(cached.scratch->EndDraw()) || FAILED(cached.coverage->CopyPixels(nullptr, width * 4,
+                static_cast<UINT>(cached.coveragePixels.size()), cached.coveragePixels.data()))) { cached.valid = false; return false; }
+            for (std::size_t i = 0; i < cached.coverageValues.size(); ++i)
+                cached.coverageValues[i] = cached.coveragePixels[i * 4 + 3] / 255.0f;
+        }
     }
     if (noiseChanged) {
         // [GameCSS] gamecommon.css:960 _useScreenUV:1；[DXIL] fourway.dxil.txt:2748-2752：使用完整 buffer 像素中心，不减逻辑容器原点。
         // [GameCSS] gamecommon.css:960 _useScreenUV:1; [DXIL] fourway.dxil.txt:2748-2752: use full-buffer pixel centers without subtracting the logical container origin.
         for (UINT y = 0; y < height; ++y) for (UINT x = 0; x < width; ++x) {
             const auto i = std::size_t(y) * width + x;
-            cached.removal[i] = cached.coveragePixels[i * 4 + 3] ? SampleFourWayRemoval(Noise(),
+            cached.removal[i] = cached.coverageValues[i] > 0.0f ? SampleFourWayRemoval(Noise(),
                 (left + x + 0.5f) / buffer.width, (top + y + 0.5f) / buffer.height, params) : 0.0f;
         }
     }
     if (noiseChanged || instanceOpacity != cached.opacity) {
         for (std::size_t i = 0; i < cached.removal.size(); ++i) {
-            const float a = ComposeFourWayAlpha(cached.coveragePixels[i * 4 + 3] / 255.0f,
+            const float a = ComposeFourWayAlpha(cached.coverageValues[i],
                 instanceOpacity, cached.removal[i], params.originalMaskRatio);
             // [GameCSS] templatecommon.css:1514 #f9d598；最终结果仅预乘一次，不再额外乘动画透明度。
             // [GameCSS] templatecommon.css:1514 #f9d598; premultiply the final result once, without multiplying animation opacity again.

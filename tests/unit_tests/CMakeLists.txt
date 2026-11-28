@@ -3,6 +3,7 @@
 add_executable(cmm_unit_tests
     test_main.cpp
     test_native_keyguide.cpp
+    test_close_escape.cpp
     test_text_editor.cpp
     test_ime_text_store.cpp
     ${CMAKE_SOURCE_DIR}/minhook/src/buffer.c

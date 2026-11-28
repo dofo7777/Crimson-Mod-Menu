@@ -81,9 +81,10 @@ public:
     // 获取预创建平铺画刷（如 Pattern_Diagonal01Alpha 等）
     // Get pre-created tile brush (e.g. Pattern_Diagonal01Alpha)
     ID2D1BitmapBrush* GetTileBrush(SpriteId id) const;
-    enum class NativeGlow { Keyguide, TabHover, TabFocus, TabLight, TabLine, TabHoverLine, TabFocusLine };
+    enum class NativeGlow { Keyguide, TabHover, TabFocus, TabLight, TabLine, TabHoverLine, TabFocusLine, ModalBackground, ModalLine, ModalDotsTop, ModalDotsBottom };
     // [GameCSS] keyguide.css:319、tabbar.css:68,77,80：复用原始纹理合成和缓存，保留 RGB、mask 与 multiply。
     // [GameCSS] keyguide.css:319, tabbar.css:68,77,80: share original texture composition and caching, preserving RGB, masks and multiply.
+    std::uint64_t NativeSurfaceBuildCount() const { return m_nativeSurfaceBuilds; }
     void DrawNativeGlow(ID2D1RenderTarget* dc, NativeGlow kind, const D2D1_RECT_F& bounds, float opacity, float maskOffsetX = 0);
     // [GameHTML] keyguide.thtml:53-54；[GameCSS] keyguide.css:364-376：按键外围 120% 顺时针计时器。
     // [GameHTML] keyguide.thtml:53-54; [GameCSS] keyguide.css:364-376: clockwise hold timer at 120% of the key icon.
@@ -138,15 +139,18 @@ private:
     // 模块句柄用于初始化时解码原始 RGB，不在逐帧绘制中重新读取资源。
     // Retain the module handle to decode original RGB during initialization without re-reading resources every frame.
     HMODULE m_resourceModule = nullptr;
-    std::array<ui::UiTexturePixels, 7> m_nativeGlowPixels;
+    std::array<ui::UiTexturePixels, 9> m_nativeGlowPixels;
     struct GlowCache {
         ID2D1Bitmap* bitmap = nullptr;
         NativeGlow kind = NativeGlow::Keyguide;
         UINT width = 0, height = 0;
+        UINT capacityWidth = 0, capacityHeight = 0;
+        std::uint64_t used = 0;
         float maskOffsetX = 0;
     };
-    std::array<GlowCache, 8> m_nativeGlowCache{};
+    std::array<GlowCache, 32> m_nativeGlowCache{};
     std::size_t m_nextGlowCache = 0;
+    std::uint64_t m_nativeSurfaceBuilds = 0;
     std::vector<std::uint8_t> m_nativeGlowScratch;
     ID2D1Layer* m_progressLayer = nullptr;
     std::array<ID2D1PathGeometry*, 360> m_progressWedges{};

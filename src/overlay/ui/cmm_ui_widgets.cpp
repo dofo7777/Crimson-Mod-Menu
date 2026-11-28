@@ -1468,6 +1468,37 @@ void RenderKeyguideBar(const RenderContext& ctx) {
     for (const auto& kg : ctx.model->keyguides) RenderKeyguideButton(ctx, kg);
 }
 
+// [GameHTML] keyguide.thtml:40-57、modalmessage.thtml:207：底栏和弹窗共用输入来源、按住状态及按下才显现的进度。
+// [GameHTML] keyguide.thtml:40-57, modalmessage.thtml:207: footer and modals share sources, hold state and press-only progress visibility.
+KeyguideInputState ReadKeyguideInput(const UiModel& model, const KeyguideButton& key,
+    const std::vector<OverlayAction>& actions, const MouseState& mouse, bool selected, bool saveAlias) {
+    KeyguideInputState result;
+    result.hovered=mouse.valid && PointInRect(mouse.x,mouse.y,key.bounds);
+    for (auto action:actions) result.pressed=result.pressed ||
+        (action==key.action && action!=OverlayAction::Activate) ||
+        (selected && (action==OverlayAction::Activate || (saveAlias && action==OverlayAction::SaveSettings)));
+    result.pressed=result.pressed || (result.hovered && mouse.leftClicked);
+    auto& input=OverlayInput::Instance();
+    result.down=key.action==OverlayAction::Activate ? 0 : input.HeldActionSources(key.action);
+    if (selected) result.down|=input.HeldActionSources(OverlayAction::Activate)<<4;
+    if (selected && saveAlias) result.down|=input.HeldActionSources(OverlayAction::SaveSettings);
+    if (result.hovered && mouse.leftDown) result.down|=4;
+    if (model.virtualGamepad.active && mouse.valid && mouse.leftDown) for (const auto& button:model.virtualGamepad.buttons) {
+        const bool matches=(selected && (button.id==VirtualPadButtonId::A || button.id==VirtualPadButtonId::X)) ||
+            (key.action==OverlayAction::SaveSettings && button.id==VirtualPadButtonId::Start) ||
+            (key.action==OverlayAction::ResetDefault && button.id==VirtualPadButtonId::Y);
+        if (matches && PointInRect(mouse.x,mouse.y,button.bounds)) result.down|=8;
+    }
+    return result;
+}
+
+bool UpdateKeyguideHold(KeyguideButton& key, HoldGesture& hold, const KeyguideInputState& input, bool interrupted, ULONGLONG now) {
+    if (interrupted) hold.Cancel();
+    const bool completed=key.holdMs ? hold.Update(input.down,input.pressed,now,key.holdMs) : input.pressed;
+    key.holding=hold.running;key.holdProgress=hold.progress;
+    return completed;
+}
+
 float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& kg) {
     const auto icon = Layout::ComputeBottomKeyguideIconMetrics(kg.iconAtlas == AtlasId::Keyguide01, kg.iconSrc);
     return icon.width + 2*icon.margin + theme.MeasureTextWidth(kg.label, theme.FormatKeyguide(), 400) +
@@ -1609,7 +1640,7 @@ void RenderMessageModal(const RenderContext& ctx, const ModalActionBar& actions,
     DrawNativeModalRibbon(ctx,panel,true);
     const float cx=(panel.left+panel.right)*.5f;
     ctx.theme->DrawTextShadowed(ctx.dc,title,ctx.theme->FormatModalTitle(),
-        {cx-550,panel.top+20,cx+550,panel.top+50},ctx.theme->Gold());
+        {cx-550,panel.top+20,cx+550,panel.top+50},ctx.theme->Yellow());
     ctx.theme->DrawTextShadowed(ctx.dc,message,ctx.theme->FormatModalBody(),
         {cx-300,panel.top+65,cx+300,panel.bottom-75},ctx.theme->White());
     auto actionContext=ctx;
@@ -1652,7 +1683,7 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
         ++col;
         const bool hover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, key.bounds);
         const bool active = (key.kind == VirtualKeyKind::Shift && vk.shiftOn) || (key.kind == VirtualKeyKind::Control && vk.controlOn) ||
-            (key.kind == VirtualKeyKind::ToggleIme && OverlayInput::Instance().VirtualImeEnabled()) ||
+            (key.kind == VirtualKeyKind::ToggleIme && vk.choosingInputMethod) ||
             (key.kind == VirtualKeyKind::Candidate && key.candidateIndex == ctx.model->imeCandidates.pageStart + ctx.model->imeCandidates.selectedInPage);
         // [GameCSS] settingsview.css:64-67 独立按键采用水墨按钮底与金色焦点框；功能符号为用户要求的原创贴图。
         // [GameCSS] settingsview.css:64-67 individual keys use ink button backgrounds and gold focus borders; function symbols are original requested textures.
@@ -1699,8 +1730,15 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
             ctx.dc->DrawLine({centerX - direction * 11, centerY}, {centerX + direction * 11, centerY}, brush, 1.5f);
             ctx.dc->DrawLine({centerX + direction * 11, centerY}, {centerX + direction * 4, centerY - 7}, brush, 1.5f);
             ctx.dc->DrawLine({centerX + direction * 11, centerY}, {centerX + direction * 4, centerY + 7}, brush, 1.5f);
+        } else if (key.kind == VirtualKeyKind::ToggleIme && key.label.empty()) {
+            // [GameCSS] keyguide.css:96 的 27px 图标尺度；系统名称尚未返回时以自绘地球表示输入法选择。
+            // [GameCSS] keyguide.css:96 uses 27px icons; a drawn globe identifies input selection until its system name arrives.
+            const auto center = D2D1::Point2F((key.bounds.left + key.bounds.right) * 0.5f, (key.bounds.top + key.bounds.bottom) * 0.5f);
+            ctx.dc->DrawEllipse(D2D1::Ellipse(center, 12, 12), keyText, 1.5f);
+            ctx.dc->DrawEllipse(D2D1::Ellipse(center, 5, 12), keyText, 1.5f);
+            ctx.dc->DrawLine({center.x - 12, center.y}, {center.x + 12, center.y}, keyText, 1.5f);
         } else if (icon == SpriteId::None) {
-            ctx.theme->DrawTextShadowed(ctx.dc, key.label, ctx.theme->FormatValue(), key.bounds, keyText);
+            ctx.theme->DrawTextShadowed(ctx.dc, key.label, key.kind == VirtualKeyKind::ToggleIme ? ctx.theme->FormatKeyguide() : ctx.theme->FormatValue(), key.bounds, keyText);
         } else {
             // [GameCSS] keyguide.css:96,393 参考 27px 图标及 5px 间距，功能名与图标整体居中。
             // [GameCSS] keyguide.css:96,393 references 27px icons and a 5px gap, centering symbol and function name together.
@@ -1757,7 +1795,9 @@ void RenderImeCandidatePopup(const RenderContext& ctx) {
     if (top + boxH > vp.ContentHeight() - 24.0f) {
         top = std::max(24.0f, ctx.model->imeCaretDesignY - boxH - 8.0f);
     }
-    const D2D1_RECT_F box = D2D1::RectF(std::floor(left), std::floor(top), std::floor(left + boxW), std::floor(top + boxH));
+    // 候选宽度向上取整，避免小数测量被裁掉后误判最后一项放不下。
+    // Round candidate width upward so fractional measurements cannot incorrectly hide the final item.
+    const D2D1_RECT_F box = D2D1::RectF(std::floor(left),std::floor(top),std::floor(left)+std::ceil(boxW),std::floor(top)+boxH);
 
     ctx.dc->FillRectangle(box, ctx.theme->EditBg());
     const float curY = box.top + padY;

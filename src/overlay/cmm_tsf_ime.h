@@ -44,6 +44,15 @@ struct ImeCandidateSnapshot {
     bool                     fromTsf = false;
 };
 
+// 系统输入配置快照，不把 COM 对象传给渲染线程。
+// System input profile snapshots never pass COM objects to the render thread.
+struct InputMethodChoice {
+    std::uint32_t id = 0;
+    std::wstring name;
+    bool ime = false;
+    bool active = false;
+};
+
 // TSF UI-Less 管理器：仅在游戏窗口线程初始化、激活与销毁，确保 COM 单线程套间亲和性
 // TSF UI-Less manager: initialized, activated and destroyed strictly on the game window thread to preserve COM STA affinity
 class TsfImeManager {
@@ -83,6 +92,9 @@ public:
     // 虚拟键盘使用独立 TSF 文档；按键、候选行为与文档生命周期都在窗口线程执行。
     // The virtual keyboard uses its own TSF document; keys, candidates and document lifetime run on the window thread.
     bool ActivateInstalledImeOnWindowThread();
+    void RefreshInputMethodsOnWindowThread();
+    bool ActivateInputMethodOnWindowThread(std::uint32_t id);
+    std::vector<InputMethodChoice> GetInputMethods() const;
     bool ProcessVirtualKey(HWND window, UINT key, bool shift,
         const std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>& update);
     bool ChangeCandidatePageOnWindowThread(int direction);
@@ -100,6 +112,7 @@ private:
     std::atomic<bool>            m_editingActive{false};
     mutable std::mutex           m_snapshotMutex;
     ImeCandidateSnapshot         m_snapshot{};
+    std::vector<InputMethodChoice> m_inputMethods;
 };
 
 } // namespace cmm

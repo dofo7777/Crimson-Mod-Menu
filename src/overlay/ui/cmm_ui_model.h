@@ -246,6 +246,7 @@ enum class VirtualKeyKind : std::uint8_t {
     MoveLeft,
     MoveRight,
     ToggleIme,
+    InputMethod,
     Candidate,
     PreviousCandidatePage,
     NextCandidatePage
@@ -273,6 +274,7 @@ struct VirtualKeyboardState {
     bool                        symbolsOn = false;
     bool                        controlOn = false;
     bool                        candidatesVisible = false;
+    bool                        choosingInputMethod = false;
     int                         pressedKey = -1;
     ULONGLONG                   pressedTick = 0;
     int                         selectedRow = 0;

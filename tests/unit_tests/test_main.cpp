@@ -847,6 +847,22 @@ int TestNativeUiMaterialKernels() {
     CMM_EXPECT(std::fabs(ComposeFourWayAlpha(0.75f, 1.0f, 0.5f, 1.0f, 0.5f) - 0.125f) < 0.00001f);
     CMM_EXPECT(std::fabs(ComposeFourWayAlpha(1.0f, 0.5f, 0.5f) - 0.23535698f) < 0.00001f);
     CMM_EXPECT(ComposeFourWayAlpha(0.0f, 1.0f, 0.0f) == 0.0f);
+    // [GameCSS] templatecommon.css:1514；[GameDXIL] fourway.dxil.txt:1632-1668：4px 直边的像素中心覆盖率不是四个全覆盖像素。
+    // [GameCSS] templatecommon.css:1514; [GameDXIL] fourway.dxil.txt:1632-1668: a 4px straight edge does not cover four pixel centers fully.
+    const auto borderBounds = D2D1::RectF(24, 24, 232, 72);
+    for (int edge = 0; edge < 4; ++edge) {
+        constexpr float expected[] = {0.15625f, 0.84375f, 0.84375f, 0.15625f};
+        CMM_EXPECT(std::fabs(SampleNativeFocusBorderCoverage(borderBounds, 80.5f, 24.5f + edge, 1.0f) - expected[edge]) < 0.00001f);
+        CMM_EXPECT(std::fabs(SampleNativeFocusBorderCoverage(borderBounds, 80.5f, 71.5f - edge, 1.0f) - expected[edge]) < 0.00001f);
+    }
+    CMM_EXPECT(SampleNativeFocusBorderCoverage(borderBounds, 80.5f, 23.5f, 1.0f) == 0.0f);
+    CMM_EXPECT(SampleNativeFocusBorderCoverage(borderBounds, 80.5f, 28.5f, 1.0f) == 0.0f);
+    CMM_EXPECT(SampleNativeFocusBorderCoverage(borderBounds, 24.5f, 24.5f, 1.0f) == 0.0f);
+    // [GameDXIL] fourway.dxil.txt:1268-1331：4px 在 0.5 倍缩放下先量化为 2，再扩至 3 个屏幕像素后执行 AA。
+    // [GameDXIL] fourway.dxil.txt:1268-1331: at 0.5 scale, 4px first quantizes to 2, then expands to 3 screen pixels before AA.
+    CMM_EXPECT(std::fabs(SampleNativeFocusBorderCoverage(borderBounds, 80.5f, 25.5f, 0.5f) - 0.84375f) < 0.00001f);
+    CMM_EXPECT(std::fabs(SampleNativeFocusBorderCoverage(borderBounds, 80.5f, 26.5f, 0.5f) - 0.15625f) < 0.00001f);
+    CMM_EXPECT(SampleNativeFocusBorderCoverage(borderBounds, 80.5f, 27.5f, 0.5f) == 0.0f);
     std::printf("[PASS] TestNativeUiMaterialKernels\n");
     return 0;
 }
@@ -880,9 +896,9 @@ int TestFourWayBorderPixels() {
     CMM_EXPECT(std::fabs(deviation - 0.155567) < 0.0001);
 
     std::vector<std::uint8_t> pixels(256 * 256 * 4);
-    const auto checkPixel = [&](int x, int y, float opacity) {
+    const auto checkPixel = [&](int x, int y, float opacity, float coverage) {
         const float removal = cmm::ui::shader::SampleFourWayRemoval(noise, (x + 0.5f) / 256, (y + 0.5f) / 256, params);
-        const float alpha = cmm::ui::shader::ComposeFourWayAlpha(1.0f, opacity, removal);
+        const float alpha = cmm::ui::shader::ComposeFourWayAlpha(coverage, opacity, removal);
         const auto p = (y * 256 + x) * 4;
         return std::abs(static_cast<int>(pixels[p + 3]) - static_cast<int>(std::lround(alpha * 255))) <= 1 &&
             std::abs(static_cast<int>(pixels[p + 2]) - static_cast<int>(std::lround(alpha * 249))) <= 1;
@@ -892,7 +908,11 @@ int TestFourWayBorderPixels() {
         CMM_EXPECT(assets.DrawFourWayBorder(target.Get(), D2D1::RectF(24, 24, 232, 72), opacity, params));
         CMM_EXPECT(SUCCEEDED(target->EndDraw()));
         CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(pixels.size()), pixels.data())));
-        CMM_EXPECT(checkPixel(80, 25, opacity) && checkPixel(200, 25, opacity));
+        // [GameDXIL] fourway.dxil.txt:1632-1668,3063-3070：生产像素先按内外 AA 衰减，再扣噪；覆盖缓存复用也必须一致。
+        // [GameDXIL] fourway.dxil.txt:1632-1668,3063-3070: production pixels apply inner/outer AA before noise subtraction, including cache reuse.
+        CMM_EXPECT(checkPixel(80, 24, opacity, 0.15625f) && checkPixel(80, 25, opacity, 0.84375f));
+        CMM_EXPECT(checkPixel(200, 26, opacity, 0.84375f) && checkPixel(200, 27, opacity, 0.15625f));
+        CMM_EXPECT(pixels[(28 * 256 + 80) * 4 + 3] == 0);
         CMM_EXPECT(pixels[(40 * 256 + 80) * 4 + 3] == 0);
     }
     // [GameCSS] gamecommon.css:960：移动行左边界不改变同一屏幕像素的噪声相位；缩放也不得重置 screenUV。
@@ -905,7 +925,20 @@ int TestFourWayBorderPixels() {
     D2D1_MATRIX_3X2_F restored{}; target->GetTransform(&restored);
     CMM_EXPECT(std::memcmp(&restored, &transform, sizeof(restored)) == 0);
     CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(pixels.size()), pixels.data())));
-    CMM_EXPECT(checkPixel(80, 25, 1.0f));
+    CMM_EXPECT(checkPixel(80, 25, 1.0f, 0.84375f));
+    // [GameDXIL] fourway.dxil.txt:1268-1331,1632-1668：半倍缩放、亚像素偏移仍保留屏幕宽度量化；关闭噪声单独检查实际 AA 像素。
+    // [GameDXIL] fourway.dxil.txt:1268-1331,1632-1668: half scale and subpixel translation retain screen-width quantization; disable noise to isolate actual AA pixels.
+    params.fourWayMaskRatio = 0.0f;
+    target->SetTransform(D2D1::Matrix3x2F::Scale(0.5f, 0.5f) * D2D1::Matrix3x2F::Translation(2.25f, 4.25f));
+    target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+    CMM_EXPECT(assets.DrawFourWayBorder(target.Get(), D2D1::RectF(20, 20, 236, 80), 1.0f, params));
+    CMM_EXPECT(SUCCEEDED(target->EndDraw()));
+    CMM_EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, 1024, static_cast<UINT>(pixels.size()), pixels.data())));
+    CMM_EXPECT(checkPixel(80, 14, 1.0f, 0.04296875f));
+    CMM_EXPECT(checkPixel(80, 15, 1.0f, 0.68359375f));
+    CMM_EXPECT(checkPixel(80, 16, 1.0f, 0.31640625f));
+    CMM_EXPECT(checkPixel(80, 17, 1.0f, 0.0f));
+    params.fourWayMaskRatio = 0.5f;
     // 同屏主列表与搜索弹窗交替绘制时，预热之后不能继续创建暂存或 GPU 表面。
     // Alternating the main list and search popup in one frame must not create scratch or GPU surfaces after warm-up.
     target->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -2027,8 +2060,8 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(ctrl.IsInDetail() == true);
 
-    // 2. 激活确认按钮：弹出确认框时不立即触发回调；按 Esc 取消不触发；再次激活并按 F 确认才触发回调
-    // 2. Activate confirm button: opens modal without firing; Esc cancels; activating again + F confirms and fires callback
+    // 2. 激活确认按钮：弹出确认框时不立即触发回调；按 Esc 取消不触发；再次激活并长按 F 确认才触发回调
+    // 2. Activate confirm button: opens modal without firing; Esc cancels; activating again and holding F confirms and fires the callback
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(s_st.btnClicks == 0);
@@ -2040,6 +2073,9 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(renderOnce() == true);
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'F', 0);
     CMM_EXPECT(renderOnce() == true);
+    CMM_EXPECT(ctrl.GetModelForTests().confirmModal.active && s_st.btnClicks == 0);
+    ctrl.TestModel().confirmModal.holds[0].started=GetTickCount64()-cmm::ui::kResetHoldMs;
+    CMM_EXPECT(renderOnce());
     CMM_EXPECT(s_st.btnClicks == 1);
 
     // 3. 下移至范围双滑块（跳过 MultiSelect）：右移调整下界 15 -> 20，再按 F 切换上界，右移调整上界 65 -> 70
@@ -2129,6 +2165,9 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(press(VK_SPACE));
     CMM_EXPECT(press(VK_LEFT));
     CMM_EXPECT(press(VK_RETURN));
+    CMM_EXPECT(model.confirmModal.active && s_st.fileChanges == 0);
+    ctrl.TestModel().confirmModal.holds[0].started=GetTickCount64()-cmm::ui::kResetHoldMs;
+    CMM_EXPECT(renderOnce());
     CMM_EXPECT(!model.fileBrowser.active && s_st.fileChanges == 1);
     CMM_EXPECT(std::filesystem::equivalent(std::filesystem::path(cmm::ui::Utf8ToWide(s_st.filePath)), existingFile));
     std::ifstream saved(existingFile);
@@ -2247,11 +2286,14 @@ int TestUnifiedTextEditor();
 int TestExternalTextEditorRendering();
 
 int TestNativeKeyguideAndTabs();
+int TestCloseEscapeIsolation();
 
 int main() {
-    if (TestNativeKeyguideAndTabs() != 0) return 1;
-    if (TestImeTextStore() != 0) return 1;
+    if (TestCloseEscapeIsolation() != 0) return 1;
     if (TestVirtualInputQueue() != 0) return 1;
+    if (TestNativeKeyguideAndTabs() != 0) return 1;
+    if (std::getenv("CMM_TEST_NATIVE_ONLY")) return 0;
+    if (TestImeTextStore() != 0) return 1;
     if (TestUnifiedTextEditor() != 0) return 1;
     if (TestExternalTextEditorRendering() != 0) return 1;
     // 依次运行全部测试，任一失败立即返回 1；全部通过则打印总结并返回 0
