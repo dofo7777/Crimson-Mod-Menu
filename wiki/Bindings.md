@@ -1,6 +1,6 @@
 # Bindings and Input Filters
 
-Keyboard and gamepad bindings are STRING values. The menu captures user input and returns a readable combination. The mod interprets that binding to implement its own gameplay shortcut.
+Keyboard and gamepad bindings are STRING values. The menu captures user input and returns a readable combination. [Hotkey listeners](Hotkeys.md) let the host watch these values and call the mod automatically, including before the settings page is opened. Mods can also interpret bindings themselves with the C++ helpers.
 
 ## Value examples
 

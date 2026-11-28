@@ -1,6 +1,7 @@
 // 宿主配置读写：高保真 INI 解析、序列化与原子保存（保留注释、空行和第三方自定义键值）
 // Host config I/O: high-fidelity INI parse/serialize with atomic save (preserves comments, blank lines and third-party custom keys)
 #include "core/cmm_config.h"
+#include "audio/cmm_ui_audio.h"
 #include "core/cmm_log.h"
 #include "bridge/cmm_i18n.h"
 #include "crimson_mod_menu.hpp"
@@ -412,6 +413,12 @@ HostConfig HostConfigStore::Load() {
         if (doc.TryGet("General", "AutoSave", &val)) {
             loaded.auto_save = ParseBoolValue(val, false);
         }
+        if (doc.TryGet("Audio", "Volume", &val)) {
+            unsigned percent = 100;
+            const auto parsed = std::from_chars(val.data(), val.data() + val.size(), percent);
+            if (parsed.ec == std::errc{} && parsed.ptr == val.data() + val.size() && percent <= 100)
+                loaded.ui_sound_volume = percent;
+        }
         if (doc.TryGet("Safety", "CallbackTimeoutMs", &val)) {
             std::uint32_t timeout = 0;
             const auto parsed = std::from_chars(val.data(), val.data() + val.size(), timeout);
@@ -429,6 +436,7 @@ HostConfig HostConfigStore::Load() {
     {
         std::lock_guard<std::mutex> lock(g_cfg_mutex);
         g_cfg = loaded;
+        audio::SetVolume(loaded.ui_sound_volume * 0.01f);
         SetCallbackTimeoutMs(loaded.callback_timeout_ms);
         g_gamepad_icon_style.store(loaded.gamepad_icon_style, std::memory_order_relaxed);
         g_cfg_dirty.store(false, std::memory_order_release);
@@ -488,6 +496,13 @@ void HostConfigStore::UpdateForceVirtualKeyboard(bool enabled) {
     g_cfg.force_virtual_keyboard = enabled;
 }
 
+void HostConfigStore::UpdateUiSoundVolume(unsigned percent) {
+    if (percent > 100) return;
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.ui_sound_volume = percent;
+    audio::SetVolume(percent * 0.01f);
+}
+
 // 更新虚拟手柄测试面板开关
 // Update the virtual gamepad overlay flag
 void HostConfigStore::UpdateVirtualGamepadOverlay(bool enabled) {
@@ -500,6 +515,7 @@ void HostConfigStore::UpdateVirtualGamepadOverlay(bool enabled) {
 void HostConfigStore::ResetDefaults() {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg = HostConfig{};
+    audio::SetVolume(g_cfg.ui_sound_volume * 0.01f);
     SetCallbackTimeoutMs(g_cfg.callback_timeout_ms);
     g_gamepad_icon_style.store(g_cfg.gamepad_icon_style, std::memory_order_relaxed);
 }
@@ -567,6 +583,7 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
     // 只更新宿主自己管理的键，文件中其余内容保持原样
     // Only the host-owned keys are updated; everything else in the file is left untouched
     doc.Set("Localization", "Language", cfg.language_override);
+    doc.Set("Audio", "Volume", std::to_string(cfg.ui_sound_volume));
     doc.Set("Input", "ToggleKey", cfg.toggle_key);
     doc.Set("Input", "GamepadToggle", cfg.gamepad_toggle);
     doc.Set("Input", "ForceGamepadUI", cfg.force_gamepad_ui ? "true" : "false");

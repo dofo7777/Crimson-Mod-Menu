@@ -7,6 +7,7 @@
 #include <xinput.h>
 
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -191,6 +192,11 @@ public:
     // 取出并清空本帧累积的待处理动作队列
     // Drain and clear the pending action queue accumulated this frame
     std::vector<OverlayAction> ConsumePendingActions();
+    // 待处理的菜单开关优先于模组热键，避免打开菜单的同一次按键穿透。
+    // Pending menu toggles take priority over mod hotkeys so the press opening the menu cannot leak through.
+    bool HasPendingMenuToggle() const;
+    struct ShortcutPress { std::uint32_t code; bool gamepad; };
+    std::vector<ShortcutPress> ConsumeShortcutPresses();
     OverlayAction ConsumePendingAction();
     // 取出鼠标状态快照并清空其中的事件位
     // Take the mouse state snapshot and clear its event bits
@@ -345,6 +351,10 @@ private:
     // 受互斥锁保护的待消费队列与状态
     // Pending queues and state protected by the mutex
     std::vector<OverlayAction>   m_pendingActions;
+    // 输入回调使用固定队列，只有渲染端消费时复制事件。
+    // Input callbacks use a fixed queue; events are copied only by the rendering consumer.
+    std::array<ShortcutPress, 32> m_shortcutPresses{};
+    std::size_t m_shortcutPressCount = 0;
     MouseState                   m_mouseState{};
     TextEditEvents               m_textEvents{};
     wchar_t                     m_pendingHighSurrogate = 0;

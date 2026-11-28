@@ -12,11 +12,14 @@ add_executable(cmm_unit_tests
     test_main.cpp
     test_callback_watchdog.cpp
     test_api_versions.cpp
+    test_ui_audio.cpp
     test_dialogs.cpp
     test_api_c.c
     ${CMAKE_SOURCE_DIR}/src/api/cmm_api_dispatch.cpp
     ${CMAKE_SOURCE_DIR}/src/api/cmm_api_v1.cpp
+    ${CMAKE_SOURCE_DIR}/src/audio/cmm_ui_audio.cpp
     test_binding_step.cpp
+    test_hotkeys.cpp
     test_native_keyguide.cpp
     test_mod_homepage.cpp
     test_font_preview.cpp
@@ -39,6 +42,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/core/cmm_config.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_registry.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_dialogs.cpp
+    ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_hotkeys.cpp
     ${CMAKE_SOURCE_DIR}/src/bridge/cmm_i18n.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_assets.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_font_loader.cpp
@@ -85,6 +89,7 @@ target_link_libraries(cmm_unit_tests PRIVATE
     dwrite
     windowscodecs
     xinput9_1_0
+    xaudio2
     bcrypt
     version
     psapi

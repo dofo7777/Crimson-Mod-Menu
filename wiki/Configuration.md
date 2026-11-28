@@ -14,6 +14,7 @@ CrimsonModMenu.ini lives beside CrimsonModMenu.asi. The menu reads it during ini
 | Input | ForceVirtualKeyboard | false | Show the virtual keyboard during mouse text editing as well |
 | Input | VirtualGamepadOverlay | false | Show a clickable controller panel for simulated controller input |
 | General | AutoSave | false | Request saving when mod settings change |
+| Audio | Volume | 100 | Menu sound volume, from 0 through 100; zero mutes host and mod playback independently of game volume |
 | Safety | CallbackTimeoutMs | 2000 | Elapsed time limit in milliseconds for a mod callback; 0 disables monitoring, 100 through 60000 are accepted |
 
 Use true or false for Boolean options. Use the exact section and key names shown above. Language choices and canonical values appear in [Localization](Localization.md).
@@ -29,6 +30,7 @@ Use true or false for Boolean options. Use the exact section and key names shown
 | Use PlayStation button artwork | Input | GamepadIconStyle | PlayStation |
 | Show the keyboard while using a mouse | Input | ForceVirtualKeyboard | true |
 | Save changes automatically | General | AutoSave | true |
+| Mute menu sounds | Audio | Volume | 0 |
 
 ## Binding names
 

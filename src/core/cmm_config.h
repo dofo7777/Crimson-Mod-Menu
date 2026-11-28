@@ -17,6 +17,9 @@ enum class GamepadIconStyle { Xbox, PlayStation };
 // 宿主自身配置（通过后台线程异步读写 CrimsonModMenu.ini，绝不在游戏线程执行磁盘 I/O）
 // Host's own config (read/written asynchronously via a background thread; never do disk I/O on the game thread)
 struct HostConfig {
+    // 内嵌音效使用独立音量，百分比 0 至 100；0 为静音。
+    // Embedded audio has independent volume, from 0 through 100 percent; zero mutes it.
+    unsigned ui_sound_volume = 100;
     // 超时单位为毫秒；0 关闭监测，100 至 60000 有效，默认 2000。
     // Timeout is in milliseconds; 0 disables monitoring, 100 through 60000 are valid, default 2000.
     std::uint32_t callback_timeout_ms = kDefaultCallbackTimeoutMs;
@@ -74,6 +77,7 @@ public:
     // Icon rendering uses an atomic snapshot without per-icon configuration locks or disk access.
     GamepadIconStyle GetGamepadIconStyle() const noexcept;
     void UpdateAutoSave(bool enabled);
+    void UpdateUiSoundVolume(unsigned percent);
     void UpdateForceGamepadUi(bool enabled);
     void UpdateForceVirtualKeyboard(bool enabled);
     void UpdateVirtualGamepadOverlay(bool enabled);

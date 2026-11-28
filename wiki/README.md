@@ -30,12 +30,15 @@ The default menu shortcut is F5. On an Xbox style controller, hold LB and press 
 | [Registration](Registration.md) | Mod identity, metadata, callbacks, and lifetime |
 | [Settings](Settings.md) | Tabs, sections, item definitions, values, and persistence |
 | [Controls](Controls.md) | All 24 control types and their constraints |
+| [Actions and layout](Actions-and-Layout.md) | Page shortcuts, wide action rows, and descriptions |
 | [Bindings](Bindings.md) | Keyboard and gamepad values, capture, and filtering |
+| [Hotkey listeners](Hotkeys.md) | Automatic keyboard and controller callbacks, live rebinding, and cleanup |
 | [Updates](Updates.md) | Refresh scopes, content replacement, and visibility |
 | [Pages](Pages.md) | Custom pages, custom rows, input events, and visible items |
 | [Overlays](Overlays.md) | Layer registration, ordering, drawing, and display context |
 | [Text](Text.md) | Text drawing, interactive editors, styling, and edit results |
 | [Dialogs](Dialogs.md) | Confirmation requests, hold durations, and result callbacks |
+| [Audio](Audio.md) | Native menu sounds, volume, optional playback API, and lifetime |
 | [Fonts](Fonts.md) | Font selection and the game font extension |
 | [Localization](Localization.md) | Supported language codes and localized content |
 | [Cpp](Cpp.md) | C++ client objects, setting helpers, and ownership |

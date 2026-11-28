@@ -41,6 +41,8 @@ std::string SafeStr(const char* s) {
 // 样式按模组、页签和条目保存；加载或替换内容时映射到当前表格的数据单元格。
 // Store styles by mod, tab and item, mapping them to current data cells when loading or replacing content.
 void ApplyTableCellStyles(const RegisteredMod& mod, const std::string& tab, RegisteredItem& item) {
+    const auto presentation = mod.item_presentations.find(tab + "\n" + item.key);
+    item.presentation = presentation == mod.item_presentations.end() ? 0u : presentation->second;
     item.table_text_colors.clear();
     if (item.control_type != CRIMSON_CONTROL_TABLE) return;
     const auto found = mod.table_cell_styles.find(tab + "\n" + item.key);
@@ -496,7 +498,9 @@ ModRegistry& ModRegistry::Instance() {
 // 清空全部已注册 Mod 并递增版本号
 // Clear all registered mods and bump the revision counter
 void ModRegistry::Clear() {
+    std::lock_guard serial(m_hotkey_mutex);
     std::lock_guard<std::mutex> lock(m_mutex);
+    RemoveHotkeysLocked(nullptr);
     m_mods.clear();
     m_overlay_layers.clear();
     m_dialogs.clear();
@@ -526,6 +530,7 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
         return false;
     }
 
+    std::lock_guard serial(m_hotkey_mutex);
     RegisteredMod mod;
     mod.mod_id = reg->mod_id;
     mod.fallback_name = SafeStr(reg->fallback_name ? reg->fallback_name : reg->mod_id);
@@ -553,6 +558,7 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
     bool replaced = false;
     for (auto& existing : m_mods) {
         if (existing.mod_id == mod.mod_id) {
+            RemoveHotkeysLocked(&mod.mod_id);
             // 同名重注册时保留已登记的按钮/激活回调
             // Preserve previously registered button/activated handlers on re-registration
             mod.button_handlers = std::move(existing.button_handlers);
@@ -572,7 +578,9 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
 // 注销 Mod，并级联清理其叠加层、自定义页面与可见项快照
 // Unregister a mod and cascade-clean its overlay layers, custom page and visible-item snapshot
 bool ModRegistry::UnregisterMod(const std::string& mod_id) {
+    std::lock_guard serial(m_hotkey_mutex);
     std::lock_guard<std::mutex> lock(m_mutex);
+    RemoveHotkeysLocked(&mod_id);
     const auto prev = m_mods.size();
     std::erase_if(m_dialogs, [&](const auto& d) { return d->mod_id == mod_id; });
     std::erase_if(m_dialog_results, [&](const auto& d) { return d.first->mod_id == mod_id; });
@@ -870,6 +878,90 @@ BindingFilter ModRegistry::GetBindingFilter(const std::string& mod_id,const std:
     return {};
 }
 
+bool ModRegistry::SetTabActions(const std::string& mod_id, const std::string& tab, const CrimsonTabAction* actions, std::uint32_t count) {
+    if (!SafeModId(mod_id) || !SafeIniName(tab) || count > 4 || (count && !actions)) return false;
+    std::vector<TabAction> copy;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto& action = actions[i];
+        const auto vk = action.keyboard_vk, pad = action.gamepad_button;
+        if (!action.key || !SafeIniName(action.key) || !action.label || !*action.label ||
+            strnlen(action.label, 257) > 256 || (!vk && !pad) ||
+            vk > 255 || (pad && ((pad & (pad - 1)) || (pad & ~0xf3f0u))) ||
+            (vk && vk < VK_BACK) || vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU ||
+            (vk >= VK_LSHIFT && vk <= VK_RMENU) || vk == VK_LWIN || vk == VK_RWIN ||
+            (vk >= VK_LEFT && vk <= VK_DOWN) || vk == 'W' || vk == 'A' || vk == 'S' || vk == 'D' ||
+            vk == VK_F5 || ((vk == VK_ESCAPE) != (pad == XINPUT_GAMEPAD_B))) return false;
+        for (const auto& other : copy)
+            if (other.key == action.key || (vk && other.keyboard_vk == vk) || (pad && other.gamepad_button == pad)) return false;
+        copy.push_back({action.key, action.label, vk, pad, action.enabled != 0});
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
+        if (count) mod.tab_actions[tab] = std::move(copy);
+        else mod.tab_actions.erase(tab);
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
+bool ModRegistry::SetTabManaged(const std::string& mod_id, const std::string& tab, bool managed) {
+    if (!SafeModId(mod_id) || !SafeIniName(tab)) return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
+        if (managed) mod.managed_tabs.insert(tab); else mod.managed_tabs.erase(tab);
+        // 政策变更不能清除其他页签或此前产生的未保存修改。
+        // Changing policy must not clear other tabs' changes or an existing unsaved state.
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
+std::vector<TabAction> ModRegistry::GetTabActions(const std::string& mod_id, const std::string& tab) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& mod : m_mods) if (mod.mod_id == mod_id) {
+        const auto found = mod.tab_actions.find(tab);
+        if (found != mod.tab_actions.end()) return found->second;
+    }
+    return {};
+}
+
+bool ModRegistry::InvokeTabAction(const std::string& mod_id, const std::string& tab, const std::string& key) {
+    CrimsonModOnButtonClickedFn callback = nullptr;
+    void* user = nullptr;
+    std::shared_ptr<void> module;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto& mod : m_mods) if (mod.mod_id == mod_id) {
+            if (std::none_of(mod.tabs.begin(), mod.tabs.end(), [&](const auto& page) { return page.key == tab; })) return false;
+            const auto found = mod.tab_actions.find(tab);
+            if (found == mod.tab_actions.end() || std::none_of(found->second.begin(), found->second.end(),
+                [&](const auto& action) { return action.key == key && action.enabled; })) return false;
+            callback = mod.on_button_clicked; user = mod.user_data; module = mod.callbackModule;
+            break;
+        }
+    }
+    if (!callback) return false;
+    InvokeModCallback(mod_id, "tab_action", SafeInvokeButtonClicked, callback, tab.c_str(), key.c_str(), user);
+    return true;
+}
+
+bool ModRegistry::SetItemPresentation(const std::string& mod_id, const std::string& tab, const std::string& key, std::uint32_t flags) {
+    if (!SafeModId(mod_id) || !SafeIniName(tab) || !SafeIniName(key) || (flags & ~3u)) return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
+        const auto id = tab + "\n" + key;
+        if (flags) mod.item_presentations[id] = flags; else mod.item_presentations.erase(id);
+        for (auto& page : mod.tabs) if (page.key == tab)
+            for (auto& section : page.sections) for (auto& item : section.items)
+                if (item.key == key) item.presentation = flags;
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
 bool ModRegistry::SetTableCellStyles(const std::string& mod_id, const std::string& tab_key,
     const std::string& item_key, const CrimsonTableCellStyle* styles, std::uint32_t count) {
     if (mod_id.empty() || !SafeIniName(tab_key) || !SafeIniName(item_key) ||
@@ -987,7 +1079,7 @@ bool ModRegistry::ApplySettingChange(const std::string& mod_id,
                             // Reject read-only items or invalid values
                             if (item.read_only || !ValidValue(item, new_value) || !AllowedBinding(mod,tab.key,item,new_value.str_val)) return false;
                             item.current_value = new_value;
-                            mod.has_unsaved_changes = true;
+                            if (!mod.managed_tabs.contains(tab.key)) mod.has_unsaved_changes = true;
                             ++m_revision;
                             fn = mod.on_setting_changed;
                             user_data = mod.user_data;
@@ -1055,7 +1147,8 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
                                    std::size_t section_index,
                                    std::size_t item_index,
                                    int delta_direction,
-                                   OwnedSettingValue* out_new_value) {
+                                   OwnedSettingValue* out_new_value,
+                                   const char* expected_mod, const char* expected_tab, const char* expected_item) {
     std::string mod_id, tab_key, item_key;
     OwnedSettingValue updated;
     CrimsonControlType ctrlType = CRIMSON_CONTROL_TOGGLE;
@@ -1072,12 +1165,15 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
         if (mod_index >= m_mods.size()) return false;
         auto& mod = m_mods[mod_index];
         mod_id = mod.mod_id;
+        if (expected_mod && mod_id != expected_mod) return false;
         if (tab_index >= mod.tabs.size()) return false;
         auto& tab = mod.tabs[tab_index];
         tab_key = tab.key;
+        if (expected_tab && tab_key != expected_tab) return false;
         if (section_index >= tab.sections.size()) return false;
         auto& sec = tab.sections[section_index];
         if (item_index >= sec.items.size()) return false;
+        if (expected_item && (sec.hidden || sec.items[item_index].hidden || sec.items[item_index].key != expected_item)) return false;
 
         auto& item = sec.items[item_index];
         // 只读项与长文本控件不参与左右交互
@@ -1171,7 +1267,7 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
         // 有值变化时标记未保存
         // Mark unsaved changes when the value changed
         if (value_changed) {
-            mod.has_unsaved_changes = true;
+            if (!mod.managed_tabs.contains(tab_key)) mod.has_unsaved_changes = true;
             ++m_revision;
         }
         updated = item.current_value;
@@ -1245,7 +1341,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
         // Store the string value, truncated to max_length
         item.current_value.type = CRIMSON_VALUE_STRING;
         item.current_value.str_val = new_text.substr(0, item.max_length);
-        mod.has_unsaved_changes = true;
+        if (!mod.managed_tabs.contains(tab_key)) mod.has_unsaved_changes = true;
         ++m_revision;
         updated = item.current_value;
         item_key = item.key;
@@ -1277,6 +1373,8 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
         OwnedSettingValue val;
     };
     std::vector<PendingChange> fallback_changes;
+    std::vector<std::string> reset_tabs;
+    bool split_reset = false;
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -1295,12 +1393,17 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
             if (static_cast<std::size_t>(tab_index) >= mod.tabs.size()) return false;
             if (mod.tabs[tab_index].is_homepage) return false;
             tab_key = mod.tabs[tab_index].key;
+            if (mod.managed_tabs.contains(tab_key)) return false;
             has_tab_key = true;
         }
+
+        split_reset = tab_index < 0 && !mod.managed_tabs.empty();
 
         for (std::size_t t = 0; t < mod.tabs.size(); ++t) {
             if (tab_index >= 0 && static_cast<int>(t) != tab_index) continue;
             if (mod.tabs[t].is_homepage) continue;
+            if (mod.managed_tabs.contains(mod.tabs[t].key)) continue;
+            reset_tabs.push_back(mod.tabs[t].key);
             for (auto& sec : mod.tabs[t].sections) {
                 for (auto& item : sec.items) {
                     // 跳过只读/按钮/空行/长文本/自绘行/无默认值的条目
@@ -1326,6 +1429,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
                 }
             }
         }
+        if (reset_tabs.empty()) return false;
         if (reset_fn) {
             mod.has_unsaved_changes = true;
             ++m_revision;
@@ -1335,7 +1439,10 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
     // 优先让 Mod 自己重置；否则用收集到的兜底变更逐条走 on_setting_changed
     // Prefer the mod's own reset_defaults; otherwise replay fallback changes via on_setting_changed
     if (reset_fn) {
-        InvokeModCallback(mod_id, "reset_defaults", SafeInvokeResetDefaults, reset_fn, has_tab_key ? tab_key.c_str() : nullptr, user_data);
+        if (split_reset) {
+            for (const auto& key : reset_tabs)
+                InvokeModCallback(mod_id, "reset_defaults", SafeInvokeResetDefaults, reset_fn, key.c_str(), user_data);
+        } else InvokeModCallback(mod_id, "reset_defaults", SafeInvokeResetDefaults, reset_fn, has_tab_key ? tab_key.c_str() : nullptr, user_data);
     } else if (changed_fn) {
         for (const auto& ch : fallback_changes) {
             CrimsonSettingValue c_val = ch.val.ToC();
@@ -1347,7 +1454,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
 
 // 保存 Mod：通过 on_save_config 批量导出全量配置条目快照
 // Save the mod: bulk-export full config entry snapshots via on_save_config
-bool ModRegistry::SaveMod(std::size_t mod_index) {
+bool ModRegistry::SaveMod(std::size_t mod_index, const char* expected_mod) {
     std::string mod_id;
     CrimsonModSaveConfigFn save_cfg_fn = nullptr;
     void* user_data = nullptr;
@@ -1366,6 +1473,7 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
         auto& mod = m_mods[mod_index];
         mod_id = mod.mod_id;
         save_cfg_fn = mod.on_save_config;
+        if (expected_mod && mod_id != expected_mod) return false;
         user_data = mod.user_data;
         callbackModule = mod.callbackModule;
         // 先清掉未保存标记，即使回调失败也不再重复提示
@@ -1377,7 +1485,7 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
         // Snapshot the config entries to export (skip homepage/unloaded tabs)
         if (save_cfg_fn) {
             for (const auto& tab : mod.tabs) {
-                if (tab.is_homepage || !tab.content_loaded) continue;
+                if (tab.is_homepage || !tab.content_loaded || mod.managed_tabs.contains(tab.key)) continue;
                 for (const auto& sec : tab.sections) {
                     for (const auto& item : sec.items) {
                         // 跳过只读/按钮/空行/长文本/自绘行，不参与保存
@@ -1427,7 +1535,7 @@ bool ModRegistry::DiscardModChanges(std::size_t mod_index) {
     mod.has_unsaved_changes = false;
     ++m_revision;
     for (auto& tab : mod.tabs) {
-        if (!tab.is_homepage) {
+        if (!tab.is_homepage && !mod.managed_tabs.contains(tab.key)) {
             tab.content_loaded = false;
             tab.sections.clear();
         }

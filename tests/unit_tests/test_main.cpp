@@ -549,6 +549,7 @@ int TestHostConfigPersistence() {
     store.UpdateGamepadIconStyle(cmm::GamepadIconStyle::PlayStation);
     store.UpdateAutoSave(false);
     store.UpdateForceVirtualKeyboard(true);
+    store.UpdateUiSoundVolume(37);
     CMM_EXPECT(store.SaveNow());
 
     // 重新加载验证全部字段落盘生效
@@ -561,6 +562,7 @@ int TestHostConfigPersistence() {
     CMM_EXPECT(reloaded.gamepad_icon_style == cmm::GamepadIconStyle::PlayStation);
     CMM_EXPECT(store.GetGamepadIconStyle() == cmm::GamepadIconStyle::PlayStation);
     CMM_EXPECT(reloaded.auto_save == false);
+    CMM_EXPECT(reloaded.ui_sound_volume == 37);
     CMM_EXPECT(reloaded.force_virtual_keyboard && !reloaded.force_gamepad_ui);
 
     // 验证写盘保留用户自定义注释与第三方节
@@ -2774,8 +2776,18 @@ int TestApiOperations();
 int TestModDialogs();
 int TestCallbackWatchdog();
 int TestCallbackTimeoutConfig();
+int TestHotkeyListeners();
+int TestUiAudio();
+int TestUiAudioDevice();
 
 int main() {
+    if (TestUiAudio() != 0) return 1;
+    if (std::getenv("CMM_TEST_AUDIO_DEVICE")) return TestUiAudioDevice();
+    if (std::getenv("CMM_TEST_HOTKEYS_ONLY")) {
+        if (TestApiVersionNegotiation() != 0) return 1;
+        if (TestApiClientNegotiation() != 0) return 1;
+        return TestHotkeyListeners();
+    }
     if (std::getenv("CMM_BENCH_MENU")) return BenchmarkMenuScrolling();
     if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
     if (TestCallbackWatchdog() != 0) return 1;
@@ -2789,6 +2801,7 @@ int main() {
     if (TestApiVersionNegotiation() != 0) return 1;
     if (TestApiClientNegotiation() != 0) return 1;
     if (TestApiOperations() != 0) return 1;
+    if (TestHotkeyListeners() != 0) return 1;
     if (TestModDialogs() != 0) return 1;
     if (std::getenv("CMM_TEST_FILE_BROWSER_ONLY")) return TestNewControlsAndFileBrowser();
     if (std::getenv("CMM_TEST_CONTROLS_ONLY")) {

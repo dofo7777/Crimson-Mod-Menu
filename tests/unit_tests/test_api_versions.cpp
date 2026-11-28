@@ -85,6 +85,8 @@ int TestApiClientNegotiation() {
     }
     configure(&source, 5);
     API_EXPECT(client.Connect(fixture.module));
+    API_EXPECT(!client.HasHotkeys());
+    API_EXPECT(!client.HasAudio() && !client.PlaySound(CRIMSON_SOUND_DEFAULT));
     crimson::Mod mod(client, "api_retry");
     API_EXPECT(mod.Register() && mod.Unregister());
     std::printf("[PASS] TestApiClientNegotiation\n");

@@ -59,6 +59,7 @@ public:
     bool IsInDetail() const noexcept { return m_model.inDetail; }
     std::size_t GetCurrentTabIndex() const noexcept { return m_model.activeTabIndex; }
     std::size_t GetSelectedRowIndex() const noexcept { return m_model.selectedRowIndex; }
+    IDWriteFactory* GetDWriteFactory() const noexcept { return m_dwriteFactory; }
 
 #ifdef CMM_UNIT_TESTS
     friend struct NativeInputTestAccess;
@@ -67,6 +68,7 @@ public:
     friend struct NativeClickEffectTestAccess;
     friend struct ControlRefinementTestAccess;
     friend struct ModHomepageTestAccess;
+    friend struct AudioInputTestAccess;
     // 测试只读视图，用于验证输入路由、模态状态与响应式布局。
     // Read-only test view for input routing, modal state and responsive-layout assertions.
     const UiModel& GetModelForTests() const noexcept { return m_model; }
@@ -103,6 +105,8 @@ private:
     // Consume this frame's actions and mouse state to drive navigation/activation/text-editing interactions
     bool ProcessInputs(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions,
                        const MouseState& mouse, const std::string& langCode);
+    bool ProcessInputsCore(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions,
+                           const MouseState& mouse, const std::string& langCode);
     // 处理文本编辑框内的鼠标交互与手柄虚拟键盘输入
     // Handle mouse interaction and gamepad virtual-keyboard input while editing text
     void ProcessTextEditInput(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions, const MouseState& mouse);
@@ -122,6 +126,7 @@ private:
     // [GameHTML] keyguide.thtml:530, modalmessage.thtml:126: gate hold actions and share timers with mouse and virtual gamepad input.
     void ProcessProtectedConfirmation(const std::vector<OverlayAction>& actions, const MouseState& mouse, ULONGLONG now);
     void ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseState& mouse, ULONGLONG now);
+    bool ProcessTabActions(std::vector<OverlayAction>& actions, MouseState& mouse);
 
     // 删除当前选区文本
     // Delete the current selection

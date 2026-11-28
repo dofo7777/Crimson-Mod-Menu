@@ -136,6 +136,7 @@ struct DisplayRow {
     // Whether true layout height has been computed (prevents frame hitches from recreating DirectWrite layout every frame)
     bool           height_computed = false;
     float          row_height = 53.0f;
+    float presentation_title_height = 0;
 
     // [GameCSS] settingsview.css:33,64：缓存自动行高和累计位置，视口外数据参与滚动但不绘制。
     // [GameCSS] settingsview.css:33,64: cache automatic row heights and offsets; offscreen data contributes to scrolling without drawing.
@@ -192,6 +193,8 @@ struct KeyguideButton {
     std::uint64_t holdMs = 0;
     float holdProgress = 0;
     bool holding = false;
+    std::string tab_action;
+    std::uint32_t keyboard_vk = 0, gamepad_button = 0;
 };
 
 // 字符串编码与 UTF-8 光标移动工具
@@ -620,6 +623,9 @@ struct UiModel {
     std::vector<TabItem>            tabs;
     std::vector<DisplayRow>         rows;
     std::vector<KeyguideButton>     keyguides;
+    std::vector<TabAction> tabActions;
+    bool tabManaged = false;
+    float keyguideExtraHeight = 0;
     HoldGesture saveHold;
     HoldGesture resetHold;
     std::string holdScope;

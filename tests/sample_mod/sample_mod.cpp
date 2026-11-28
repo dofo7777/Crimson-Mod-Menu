@@ -1205,6 +1205,9 @@ int SampleCustomPageInput(const char*, const CrimsonCustomInputEvent* event, voi
     // 执行指定索引按钮的对应动作
     // Execute the action corresponding to the button at given index
     auto executeBtn = [&](int idx) {
+        // 自绘页面显式使用可选音效 API；不可用时仍执行操作，所有权由宿主管理。
+        // Custom pages explicitly use the optional audio API; actions still work when unavailable and the host owns playback.
+        if (idx >= 0 && idx <= 6) g_client.PlaySound(idx == 6 ? CRIMSON_SOUND_CANCEL : CRIMSON_SOUND_DEFAULT);
         if (idx >= 0 && idx <= 3) {
             // 切换波形模式
             // Switch waveform mode
@@ -1228,14 +1231,17 @@ int SampleCustomPageInput(const char*, const CrimsonCustomInputEvent* event, voi
     // 1. Normalized navigation action handling (keyboard arrows, Enter, Esc, and gamepad stick/dpad/buttons)
     if (event->kind == CRIMSON_INPUT_ACTION) {
         if (event->action == CRIMSON_NAV_BACK) {
+            g_client.PlaySound(CRIMSON_SOUND_CANCEL);
             g_mod.ClosePage();
             return 1;
         }
         if (event->action == CRIMSON_NAV_UP) {
+            g_client.PlaySound(CRIMSON_SOUND_NAVIGATE);
             g_custom_page_focused_btn = (g_custom_page_focused_btn + 7 - 1) % 7;
             return 1;
         }
         if (event->action == CRIMSON_NAV_DOWN) {
+            g_client.PlaySound(CRIMSON_SOUND_NAVIGATE);
             g_custom_page_focused_btn = (g_custom_page_focused_btn + 1) % 7;
             return 1;
         }
@@ -1650,8 +1656,16 @@ void SampleOnSaveConfig(const CrimsonModConfigEntry* entries, std::uint32_t coun
 HANDLE g_stop_event = nullptr;
 HANDLE g_reg_thread = nullptr;
 
-// 后台工作线程：重试注册模组，直到成功或收到停止事件
-// Background worker thread: retry mod registration until success or stop event
+// 宿主在渲染线程触发快捷键，无需后台轮询；回调只更新模组状态。
+// The host triggers shortcuts on the render thread without background polling; the callback only updates mod state.
+void SampleHotkeyTriggered(const CrimsonHotkeyEvent*, void*) {
+    g_route_enabled = !g_route_enabled;
+    SetRouteOverlayEnabled(g_route_enabled);
+    UpdateDynamicTitle();
+}
+
+// 后台工作线程：重试注册模组，直到成功或收到停止事件。
+// Background worker thread: retry mod registration until success or stop event.
 DWORD WINAPI RegisterWorker(void*) {
     CrimsonModRegistration reg{};
     // 当前 SDK 的 Mod::Register 自动填写 ABI 版本、结构大小与构造时绑定的模组 ID。
@@ -1689,6 +1703,13 @@ DWORD WINAPI RegisterWorker(void*) {
             g_mod.SetItemCallbacks("General.Enabled", &activationCallbacks);
             CrimsonOverlayLayer layer{CRIMSON_OVERLAY_ALL, "Route Overlay", &SampleOverlayRender, nullptr, 10, g_route_enabled};
             g_mod.SetOverlay("sample_route_overlay", &layer);
+            // 关联设置项后自动使用当前值，菜单改键无需模组再次注册或轮询。
+            // Item listeners follow current values automatically without mod polling or registration after rebinding.
+            if (!g_mod.ListenItemHotkey("route_keyboard", "tab_general", "General.RouteHotkey", &SampleHotkeyTriggered) ||
+                !g_mod.ListenItemHotkey("route_gamepad", "tab_general", "General.Hotkey", &SampleHotkeyTriggered)) {
+                g_mod.Unregister();
+                return 0;
+            }
             // 初始与 g_route_enabled=false 保持一致，避免空闲时常驻合成叠加层
             // Match initial g_route_enabled=false so the overlay layer does not composite while disabled
             registered = true;
@@ -1700,24 +1721,6 @@ DWORD WINAPI RegisterWorker(void*) {
     }
     if (!registered) return 0;
 
-    // 后台热键轮询：在菜单关闭时监听 F2 切换路线叠加层显示状态
-    // Background hotkey polling: poll F2 while menu is closed to toggle route overlay
-    bool prevKeyDown = false;
-    while (WaitForSingleObject(g_stop_event, 25) == WAIT_TIMEOUT) {
-        // 菜单打开时不响应独立叠加层热键
-        // Do not respond to standalone overlay hotkeys while the menu is open
-        if (g_client.IsMenuOpen()) {
-            prevKeyDown = false;
-            continue;
-        }
-        const bool keyDown = (GetAsyncKeyState(VK_F2) & 0x8000) != 0;
-        if (keyDown && !prevKeyDown) {
-            g_route_enabled = !g_route_enabled;
-            SetRouteOverlayEnabled(g_route_enabled);
-            UpdateDynamicTitle();
-        }
-        prevKeyDown = keyDown;
-    }
     return 0;
 }
 

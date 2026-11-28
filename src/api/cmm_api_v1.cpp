@@ -79,8 +79,8 @@ int GetVisibleItems(const char* mod_id, CrimsonVisibleItemInfo* out_items, uint3
     return cmm::ModRegistry::Instance().GetVisibleItems(mod_id, out_items, max_count, out_total_count) ? 1 : 0;
 }
 
-// C API：查询 Mod Menu 是否处于打开状态
-// C API: query whether the Mod Menu is currently open
+// C API：查询 Mod Menu 是否处于打开状态。
+// C API: query whether the Mod Menu is currently open.
 int IsMenuOpen(void) {
     return cmm::Overlay::Instance().IsOpen() ? 1 : 0;
 }

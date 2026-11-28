@@ -1,0 +1,349 @@
+{
+  "schema": 1,
+  "extraction_date": "2026-11-28",
+  "source_game_file_version": "1.0.0.3840",
+  "tool": {
+    "name": "CDKit",
+    "revision": "6294441c2b614de59711e26a6e92e30b82a94dcd",
+    "cli_sha256": "b259601cfa0ebc733d4d0153b679faddc2eef040d569128d88c5d534fcf2d59a",
+    "decoder_sha256": "57b62f24affcfd648f32ef2716551900b722ab274362c000613220682e0c964e",
+    "helper_sha256": "9da4742326c143530d95dc56876fd74304ed6f72608743e1ea488b95b7b1d8f8"
+  },
+  "format": "PCM signed 16-bit little endian WAV; original sample rate and channels",
+  "gain": "Cumulative native MakeUpGain, including parent LayerCntr gain",
+  "pitch": "Native cents; frequency ratio 2^(cents/1200)",
+  "limitations": [
+    "Independent host volume; game mixer volume and RTPC state are not followed.",
+    "Game master bus effects and Wwise virtualization are not reproduced.",
+    "One active instance per cue; both subtab layers start together.",
+    "Ordinary modal show and hide are silent; modal audio events remain explicit API options."
+  ],
+  "events": [
+    {
+      "id": 0,
+      "enum": "CRIMSON_SOUND_DEFAULT",
+      "event": "ui__button__default",
+      "bank": "soundcommon/windows/2611908638.bnk",
+      "bank_sha256": "7bcb19a7dbc48bc5ea90f69e7a543030f67101467e404a88b836326a404bf983",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 234263984,
+          "gain_db": 1,
+          "pitch_cents": 0
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "enum": "CRIMSON_SOUND_NAVIGATE",
+      "event": "ui__quantity__control",
+      "bank": "soundcommon/windows/4074470463.bnk",
+      "bank_sha256": "609d45c9d643ceda246d309f54d747ae47ecd52d8c7ef0c14f2ae0c442694e78",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 234263984,
+          "gain_db": -1,
+          "pitch_cents": 300
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "enum": "CRIMSON_SOUND_SUB_TAB",
+      "event": "ui_menu_tab_sub",
+      "bank": "soundcommon/windows/1131673616.bnk",
+      "bank_sha256": "b192e715826eede0d4625e74018c1e43686637f4fd2952025776f4093f686aba",
+      "mode": "simultaneous",
+      "layers": [
+        {
+          "media_id": 714452233,
+          "gain_db": -8,
+          "pitch_cents": 400
+        },
+        {
+          "media_id": 234263984,
+          "gain_db": -5,
+          "pitch_cents": -500
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "enum": "CRIMSON_SOUND_CONFIRM",
+      "event": "ui__button__click__a",
+      "bank": "soundcommon/windows/4220601088.bnk",
+      "bank_sha256": "d1d19e9cc193bfddaa54324eca65f771adebe5001c996209e53733e75ff4ecf5",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 234263984,
+          "gain_db": 1,
+          "pitch_cents": 0
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "enum": "CRIMSON_SOUND_CANCEL",
+      "event": "ui__button__click__x",
+      "bank": "soundcommon/windows/4220601113.bnk",
+      "bank_sha256": "0f31859e460a3d9487d0e4c413d5958032981931c6d63206db4a64a0d60b7c71",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 880489046,
+          "gain_db": 1,
+          "pitch_cents": 0
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "enum": "CRIMSON_SOUND_CANCEL_ALTERNATE",
+      "event": "ui__button__click__b",
+      "bank": "soundcommon/windows/4220601091.bnk",
+      "bank_sha256": "6abcecd880ac0466afb78895e2a569497fae41890f29a4f63aaa75d27d2bf298",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 880489046,
+          "gain_db": 1,
+          "pitch_cents": 0
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "enum": "CRIMSON_SOUND_TICK",
+      "event": "ui__button__click__tick",
+      "bank": "soundcommon/windows/3928786184.bnk",
+      "bank_sha256": "06a8f1857ae18f99f482ed8b71ba8e0e215af5b239fd3089f03d4cf68f55e510",
+      "mode": "random_avoid_repeat_1",
+      "layers": [
+        {
+          "media_id": 651491075,
+          "gain_db": 3,
+          "pitch_cents": 0
+        },
+        {
+          "media_id": 397219249,
+          "gain_db": 3,
+          "pitch_cents": 0
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "enum": "CRIMSON_SOUND_SCROLL",
+      "event": "ui_button_click_control",
+      "bank": "soundcommon/windows/3225094577.bnk",
+      "bank_sha256": "b773d54f4462b306f4e9197389fc98bb23939fb872504da60bb183e54ba1a099",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 484671832,
+          "gain_db": -10,
+          "pitch_cents": 0
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "enum": "CRIMSON_SOUND_MENU_OPEN",
+      "event": "ui__menu__open",
+      "bank": "soundcommon/windows/2634248950.bnk",
+      "bank_sha256": "7e549bc4ad06e34fbd414e6908dbb75ce0f88f8c703f6dc3a80315e98bb7774a",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 655850893,
+          "gain_db": 2,
+          "pitch_cents": 0
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "enum": "CRIMSON_SOUND_MENU_CLOSE",
+      "event": "ui__menu__close",
+      "bank": "soundcommon/windows/347340706.bnk",
+      "bank_sha256": "97fab696a7fb212f226395cce3bac0d943e65df661f45f792ef994555a1cda43",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 163749874,
+          "gain_db": 3,
+          "pitch_cents": 0
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "enum": "CRIMSON_SOUND_TAB",
+      "event": "ui__menu__tep",
+      "bank": "soundcommon/windows/857036877.bnk",
+      "bank_sha256": "00da3fcd5f836bc106b89a7bb75fca58b113a8005c4e7255a73fe46259cfbb81",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 929607284,
+          "gain_db": 0,
+          "pitch_cents": 0
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "enum": "CRIMSON_SOUND_MODAL_OPEN",
+      "event": "ui__modal_message__open",
+      "bank": "soundcommon/windows/3172496170.bnk",
+      "bank_sha256": "76e77944676621bbdcd9531fc032c8cfc10405fbebc6ca8c6475f3edf180ae31",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 106196333,
+          "gain_db": -1,
+          "pitch_cents": 700
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "enum": "CRIMSON_SOUND_MODAL_CLOSE",
+      "event": "ui__modal_message__close",
+      "bank": "soundcommon/windows/3334636526.bnk",
+      "bank_sha256": "c82537890b385d3f2db386f0815aca64936af9e502cc92d62b98914f1201b803",
+      "mode": "single",
+      "layers": [
+        {
+          "media_id": 26469462,
+          "gain_db": -1,
+          "pitch_cents": 700
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "enum": "CRIMSON_SOUND_SILENT",
+      "event": "ui__button__qte__mute",
+      "bank": "soundcommon/windows/3120014432.bnk",
+      "bank_sha256": "9701be99f7143dd0398c86e499cc48626d9f8402c911ebc7a483c5228f0fb021",
+      "mode": "silence",
+      "layers": []
+    }
+  ],
+  "media": [
+    {
+      "media_id": 26469462,
+      "file": "26469462.wav",
+      "sha256": "4dd986287c0a42bd721566fad87ec82554d8c5dcca061294e15c53ad90fd0a96",
+      "bytes": 340664,
+      "rate": 48000,
+      "channels": 2,
+      "bits": 16,
+      "frames": 85155
+    },
+    {
+      "media_id": 106196333,
+      "file": "106196333.wav",
+      "sha256": "1615a8a4eae1dcc1212f5ef97e8c1688ad6be9061ba9ffa2fb59fe5474c7bc36",
+      "bytes": 292916,
+      "rate": 48000,
+      "channels": 2,
+      "bits": 16,
+      "frames": 73218
+    },
+    {
+      "media_id": 163749874,
+      "file": "163749874.wav",
+      "sha256": "31ee88aec64ef156d2482f90418139d4aa8da6a80e2d4c5eeb5510006fe584b3",
+      "bytes": 342868,
+      "rate": 48000,
+      "channels": 2,
+      "bits": 16,
+      "frames": 85706
+    },
+    {
+      "media_id": 234263984,
+      "file": "234263984.wav",
+      "sha256": "0acabe65c10f9b65db77254196ecdeaaefdbd46a418acce441b2d752a2137d85",
+      "bytes": 147696,
+      "rate": 48000,
+      "channels": 2,
+      "bits": 16,
+      "frames": 36913
+    },
+    {
+      "media_id": 397219249,
+      "file": "397219249.wav",
+      "sha256": "4b7f8a2839f4bcfa0cbaf789dea6152382d0d1871274fc6d5a117f930462fd81",
+      "bytes": 26644,
+      "rate": 48000,
+      "channels": 2,
+      "bits": 16,
+      "frames": 6650
+    },
+    {
+      "media_id": 484671832,
+      "file": "484671832.wav",
+      "sha256": "7f9047382a83b9478a1d2ed7b75faba74034425aa52472e60f867246cb317a58",
+      "bytes": 22902,
+      "rate": 48000,
+      "channels": 1,
+      "bits": 16,
+      "frames": 11429
+    },
+    {
+      "media_id": 651491075,
+      "file": "651491075.wav",
+      "sha256": "4e216b417619311e81d064c22b860f161328d2ba678e1894e0505b7306a7371d",
+      "bytes": 26644,
+      "rate": 48000,
+      "channels": 2,
+      "bits": 16,
+      "frames": 6650
+    },
+    {
+      "media_id": 655850893,
+      "file": "655850893.wav",
+      "sha256": "c71b69e85ad46081b14d15a513e097d72771955e0dedf682ce19ea248f140888",
+      "bytes": 306424,
+      "rate": 48000,
+      "channels": 2,
+      "bits": 16,
+      "frames": 76595
+    },
+    {
+      "media_id": 714452233,
+      "file": "714452233.wav",
+      "sha256": "beb45e0f6314f7d5299124aff16969606e0ad6acd50e58fa3e09959d2960f8bb",
+      "bytes": 181924,
+      "rate": 48000,
+      "channels": 2,
+      "bits": 16,
+      "frames": 45470
+    },
+    {
+      "media_id": 880489046,
+      "file": "880489046.wav",
+      "sha256": "77d174e73c0d9e2adff04931951fa6ece00ae019c02b97b54aa8baa4b9c7d903",
+      "bytes": 83760,
+      "rate": 48000,
+      "channels": 2,
+      "bits": 16,
+      "frames": 20929
+    },
+    {
+      "media_id": 929607284,
+      "file": "929607284.wav",
+      "sha256": "a4d6ec4305a3d0a1566c69620c8378c27e898a60aa90d23ac35374ea4e00ecc7",
+      "bytes": 113228,
+      "rate": 48000,
+      "channels": 2,
+      "bits": 16,
+      "frames": 28296
+    }
+  ]
+}

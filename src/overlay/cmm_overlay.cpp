@@ -5,6 +5,7 @@
 #include "hook/cmm_dxgi_present_hook.h"
 #include "../bridge/cmm_i18n.h"
 #include "../core/cmm_log.h"
+#include "audio/cmm_ui_audio.h"
 
 // 本文件：cmm::Overlay 实现 —— 单例生命周期、菜单开关、Present 钩子启动/停止与后台线程
 // This file: implements cmm::Overlay — singleton lifecycle, menu open/close, Present hook start/stop, and the background worker thread.
@@ -18,9 +19,17 @@ Overlay& Overlay::Instance() {
     return s_instance;
 }
 
+bool Overlay::BlocksModHotkeys() const {
+    const auto& input = OverlayInput::Instance();
+    return IsOpen() || IsClosing() || m_openRequested.load(std::memory_order_acquire) ||
+        input.IsMenuOpen() || input.IsTextEditing() || input.IsCapturingKeybind() || input.HasPendingMenuToggle() ||
+        ModRegistry::Instance().GetActiveDialog() != nullptr || OverlayRenderer::Instance().Controller().HasDialogVisual();
+}
+
 // 打开菜单：置位标志并同步通知输入与渲染器
 // Open the menu: set the flag and notify the input and renderer subsystems
 void Overlay::Open() {
+    m_openRequested.store(false, std::memory_order_release);
     m_lastToggleTick = GetTickCount64();
     m_isClosing.store(false, std::memory_order_release);
     m_isOpen.store(true, std::memory_order_release);
@@ -128,6 +137,7 @@ void Overlay::WorkerLoop() {
 bool Overlay::Start(HMODULE selfModule) {
     m_selfModule = selfModule;
     m_stopping.store(false, std::memory_order_release);
+    audio::Initialize(selfModule);
 
     // 每帧准备回调：附加输入、消费待处理动作，返回 true 表示本帧需要绘制菜单
     // Per-frame prepare callback: attaches input, consumes pending actions, returns true when the menu should be drawn this frame
@@ -139,12 +149,13 @@ bool Overlay::Start(HMODULE selfModule) {
         if (m_openRequested.exchange(false, std::memory_order_acq_rel) && !IsOpen()) Open();
         PrepareDialogs();
         OverlayInput::Instance().UpdateFrame();
-        if (!IsOpen() && !ModRegistry::Instance().GetActiveDialog()) {
+        if (!IsOpen() && !IsClosing() && !ModRegistry::Instance().GetActiveDialog() &&
+            !OverlayRenderer::Instance().Controller().HasDialogVisual()) {
             const auto acts = OverlayInput::Instance().ConsumePendingActions();
             const ULONGLONG now = GetTickCount64();
             for (OverlayAction a : acts) {
-                // 关闭后 200ms 内忽略残余 ToggleOpen，防止刚关又弹回
-                // Ignore residual ToggleOpen within 200 ms after closing to prevent close-then-reopen bounce
+                // 关闭后 200ms 内忽略残余 ToggleOpen，防止刚关又弹回。
+                // Ignore residual ToggleOpen within 200 ms after closing to prevent close-then-reopen bounce.
                 if (a == OverlayAction::ToggleOpen && (now - m_lastToggleTick >= 200)) {
                     Open();
                     break;
@@ -206,6 +217,7 @@ bool Overlay::Start(HMODULE selfModule) {
     };
 
     if (!hook::DxgiPresentHookEngine::Instance().Start(selfModule, std::move(prepareCb), std::move(renderCb), std::move(closeCb))) {
+        audio::Shutdown();
         return false;
     }
 
@@ -239,6 +251,7 @@ void Overlay::Stop() {
     OverlayInput::Instance().DetachFromWindow();
     hook::DxgiPresentHookEngine::Instance().Stop();
     FontLoader::Instance().Shutdown();
+    audio::Shutdown();
 }
 
 } // namespace cmm

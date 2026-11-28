@@ -43,6 +43,7 @@ set(CMM_CORE_SOURCES
     src/crimson_mod_menu_main.cpp
     src/api/cmm_api_dispatch.cpp
     src/api/cmm_api_v1.cpp
+    src/audio/cmm_ui_audio.cpp
     src/core/cmm_log.cpp
     src/core/cmm_callback_watchdog.cpp
     src/core/cmm_browser_launcher.cpp
@@ -50,6 +51,7 @@ set(CMM_CORE_SOURCES
     src/core/cmm_config.cpp
     src/mod_discovery/cmm_registry.cpp
     src/mod_discovery/cmm_dialogs.cpp
+    src/mod_discovery/cmm_hotkeys.cpp
     src/bridge/cmm_i18n.cpp
     src/overlay/cmm_overlay_assets.cpp
     src/overlay/cmm_font_loader.cpp
@@ -103,6 +105,7 @@ target_link_libraries(CrimsonModMenu PRIVATE
     dwrite
     windowscodecs
     xinput9_1_0
+    xaudio2
     bcrypt
     version
     psapi

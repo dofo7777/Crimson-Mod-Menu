@@ -12,6 +12,7 @@
 #include "../../core/cmm_browser_launcher.h"
 #include "crimson_mod_menu.hpp"
 #include "../../mod_discovery/cmm_numeric_step.h"
+#include "audio/cmm_ui_audio.h"
 
 #include <algorithm>
 #include <cctype>
@@ -20,6 +21,82 @@
 #include <filesystem>
 
 namespace cmm::ui {
+
+namespace {
+OverlayAction ShortcutDefaultAction(std::uint32_t code, bool pad) {
+    if (pad) {
+        switch (code) {
+            case XINPUT_GAMEPAD_A: case XINPUT_GAMEPAD_X: return OverlayAction::Activate;
+            case XINPUT_GAMEPAD_B: return OverlayAction::BackOrClose;
+            case XINPUT_GAMEPAD_Y: return OverlayAction::ResetDefault;
+            case XINPUT_GAMEPAD_START: return OverlayAction::SaveSettings;
+            case XINPUT_GAMEPAD_LEFT_THUMB: return OverlayAction::OpenModHomepage;
+            case XINPUT_GAMEPAD_RIGHT_THUMB: return OverlayAction::Search;
+            case XINPUT_GAMEPAD_LEFT_SHOULDER: return OverlayAction::PrevTab;
+            case XINPUT_GAMEPAD_RIGHT_SHOULDER: return OverlayAction::NextTab;
+            default: return OverlayAction::None;
+        }
+    }
+    switch (code) {
+        case 'F': case VK_RETURN: return OverlayAction::Activate;
+        case VK_ESCAPE: return OverlayAction::BackOrClose;
+        case 'R': return OverlayAction::ResetDefault;
+        case VK_SPACE: return OverlayAction::SaveSettings;
+        case 'V': return OverlayAction::Search;
+        case 'H': return OverlayAction::OpenModHomepage;
+        case VK_F2: return OverlayAction::EditPath;
+        case 'Q': case 'Z': case VK_PRIOR: return OverlayAction::PrevTab;
+        case 'E': case 'C': case VK_NEXT: return OverlayAction::NextTab;
+        default: return OverlayAction::None;
+    }
+}
+
+bool HasCustomSave(const UiModel& model) {
+    return std::any_of(model.tabActions.begin(), model.tabActions.end(), [](const auto& action) {
+        return action.enabled && (ShortcutDefaultAction(action.keyboard_vk, false) == OverlayAction::SaveSettings ||
+            ShortcutDefaultAction(action.gamepad_button, true) == OverlayAction::SaveSettings);
+    });
+}
+}
+
+bool UiController::ProcessTabActions(std::vector<OverlayAction>& actions, MouseState& mouse) {
+    auto& input = OverlayInput::Instance();
+    const auto presses = input.ConsumeShortcutPresses();
+    if (!m_model.inDetail || m_model.isEditingText || m_model.capturingRowIndex != SIZE_MAX ||
+        m_model.savePrompt.active || m_model.confirmModal.active || m_model.fileBrowser.active ||
+        m_model.multilineModal.active || m_model.search.active || ModRegistry::Instance().GetActiveCustomPage().active ||
+        m_model.activeTabIndex >= m_model.tabs.size()) return false;
+    // 接管保存的页签自行管理编辑状态，宿主默认保存和恢复不得修改模组草稿。
+    // Tabs that own Save manage their editing state; host Save and Reset must not modify the mod's draft.
+    if (m_model.tabManaged || HasCustomSave(m_model)) {
+        std::erase(actions, OverlayAction::SaveSettings);
+        std::erase(actions, OverlayAction::ResetDefault);
+    }
+    std::string selected;
+    for (const auto& action : m_model.tabActions) {
+        if (!action.enabled || (action.keyboard_vk && input.MatchesToggleKey(action.keyboard_vk))) continue;
+        for (const auto& press : presses) if (press.code && press.code == (press.gamepad ? action.gamepad_button : action.keyboard_vk)) {
+            selected = action.key;
+            const auto standard = ShortcutDefaultAction(press.code, press.gamepad);
+            if (standard != OverlayAction::None) std::erase(actions, standard);
+        }
+        // 原生确认与保存的按住状态不能穿透到同键的模组操作后面。
+        // Native confirm and save hold state must not leak through a mod action sharing the same key.
+        for (const auto code : {ShortcutDefaultAction(action.keyboard_vk, false), ShortcutDefaultAction(action.gamepad_button, true)}) {
+            if (code == OverlayAction::ResetDefault) m_model.resetHold.Cancel();
+            if (code == OverlayAction::SaveSettings) m_model.saveHold.Cancel();
+        }
+    }
+    if (mouse.leftClicked) for (const auto& guide : m_model.keyguides)
+        if (!guide.tab_action.empty() && PointInRect(mouse.x, mouse.y, guide.bounds)) selected = guide.tab_action;
+    if (selected.empty()) return false;
+    ModRegistry::Instance().InvokeTabAction(m_model.activeModId, m_model.tabs[m_model.activeTabIndex].tab_key, selected);
+    // [GameHTML] settingsview.html:205,222,286：已启用的页签动作沿用设置按钮音效。
+    // [GameHTML] settingsview.html:205,222,286: enabled tab actions reuse the settings button sound.
+    audio::Play(CRIMSON_SOUND_DEFAULT);
+    mouse.leftClicked = false;
+    return true;
+}
 
 std::string UiController::CurrentModHomepageUrl(const std::string& langCode) const {
     if (m_model.inDetail) return ModRegistry::Instance().GetModHomepageUrl(m_model.activeModId, langCode);
@@ -65,6 +142,9 @@ void UiController::Release() {
 // 菜单打开时调用：记录打开动画起始时间并重置所有瞬时交互/弹窗/拖拽状态
 // Called when the menu opens: record the open-animation start tick and reset all transient modal/edit/drag states
 void UiController::NotifyOpened() {
+    // [GameCSS] cdcommon.css:7 #MainMenuDimmedView.cpp-show-panel 的打开音效。
+    // [GameCSS] cdcommon.css:7 #MainMenuDimmedView.cpp-show-panel opens the menu.
+    audio::Play(CRIMSON_SOUND_MENU_OPEN);
     m_clickEffect = {};
     m_model.saveHold = {};
     m_model.resetHold = {};
@@ -101,6 +181,9 @@ void UiController::NotifyOpened() {
 // 菜单关闭时调用：记录关闭淡出动画起始节拍（若已在淡出中则保持当前进度，避免重复触发导致闪烁）
 // Called when the menu begins closing: record the close fade-out start tick (idempotent if already closing so progress never resets)
 void UiController::NotifyClosing() {
+    // [GameCSS] cdcommon.css:8 #MainMenuDimmedView.cpp-hide-panel：只在关闭状态转换时播放。
+    // [GameCSS] cdcommon.css:8 #MainMenuDimmedView.cpp-hide-panel: play only on the closing transition.
+    if (!m_model.isClosing) audio::Play(CRIMSON_SOUND_MENU_CLOSE);
     m_model.saveHold.Cancel();
     m_model.resetHold.Cancel();
     if (!m_model.isClosing) {
@@ -155,20 +238,20 @@ void UiController::ReturnToModList() {
 // 若开启了自动保存，则保存当前模组并请求异步写盘
 // Save the current mod and request an async write when auto-save is enabled
 void UiController::AutoSaveActiveMod() {
-    if (!m_model.inDetail) return;
+    if (!m_model.inDetail || m_model.tabManaged) return;
     if (!HostConfigStore::Instance().GetSnapshot().auto_save) return;
     ModRegistry::Instance().SaveMod(m_model.activeModIndex);
     HostConfigStore::Instance().RequestAsyncSave();
 }
 
-// 静默保存所有模组（关闭菜单时调用），随后请求一次异步写盘
-// Silently save every mod (called when the menu closes), then request one async write
+// 关闭菜单时只保存确有宿主管理修改的模组，随后请求一次异步写盘。
+// On close, save only mods with host-managed changes, then request one asynchronous write.
 void UiController::SaveAllModsSilent() {
     const auto mods = ModRegistry::Instance().GetModsSnapshot();
     for (std::size_t i = 0; i < mods.size(); ++i) {
-        // 遍历全部模组逐个保存
-        // Iterate over all mods and save each one
-        ModRegistry::Instance().SaveMod(i);
+        // 自主管理页签的操作不会产生该标记，也不会额外触发配置回调。
+        // Managed tab actions do not set this flag or trigger an extra config callback.
+        if (mods[i].has_unsaved_changes) ModRegistry::Instance().SaveMod(i);
     }
     HostConfigStore::Instance().RequestAsyncSave();
 }
@@ -176,6 +259,11 @@ void UiController::SaveAllModsSilent() {
 // 执行保存提示弹窗的指定选项（0=保存, 1=不保存, 2=取消）；返回 false 表示关闭菜单
 // Execute the selected save-prompt choice (0=Save, 1=Discard, 2=Cancel); returns false to close the menu
 bool UiController::ExecuteSavePromptChoice(int choice) {
+    // [GameHTML] modalmessage.thtml:258,262,266：确认、丢弃与取消分开绑定。
+    // [GameHTML] modalmessage.thtml:258,262,266: confirmation, discard and cancellation have distinct bindings.
+    const bool held = choice >= 0 && static_cast<std::size_t>(choice) < m_model.savePrompt.keyguides.size() &&
+        m_model.savePrompt.keyguides[choice].holdMs != 0;
+    audio::Play(held ? CRIMSON_SOUND_TICK : choice == 0 ? CRIMSON_SOUND_CONFIRM : CRIMSON_SOUND_CANCEL);
     CaptureModalExit(1);
     const auto target = m_model.savePrompt.exitTarget;
     m_model.savePrompt.active = false;
@@ -201,6 +289,13 @@ bool UiController::ExecuteSavePromptChoice(int choice) {
 // 执行通用确认弹窗选择（0 = 确认，1 = 取消）
 // Execute the generic confirmation modal choice (0 = Confirm/Yes, 1 = Cancel/No)
 void UiController::ExecuteConfirmModalChoice(int choice) {
+    // [GameHTML] modalmessage.thtml:51,57：只在按键组完成确认后播放，动画不重复触发。
+    // [GameHTML] modalmessage.thtml:51,57: play after the action bar confirms, never on animation frames.
+    // [GameHTML] modalmessage.thtml:126 的 progress-time 确认使用 tick 事件。
+    // [GameHTML] modalmessage.thtml:126 progress-time confirmation uses the tick event.
+    const bool held = choice >= 0 && static_cast<std::size_t>(choice) < m_model.confirmModal.keyguides.size() &&
+        m_model.confirmModal.keyguides[choice].holdMs != 0;
+    audio::Play(held ? CRIMSON_SOUND_TICK : choice == 0 ? CRIMSON_SOUND_CONFIRM : CRIMSON_SOUND_CANCEL);
     CaptureModalExit(2);
     auto cm = m_model.confirmModal;
     m_model.confirmModal.active = false;
@@ -1677,7 +1772,10 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
 // Reset the current detail page (active tab) settings to defaults and show a status banner on success
 void UiController::ResetCurrentPageDefaults(const std::string& langCode) {
     (void)langCode;
-    if (!m_model.inDetail) return;
+    if (!m_model.inDetail || m_model.tabManaged) return;
+    // [GameHTML] settingsview.html:205 #OptionPresetKeyguideRestoreSet trigger-sound。
+    // [GameHTML] settingsview.html:205 #OptionPresetKeyguideRestoreSet trigger-sound.
+    audio::Play(CRIMSON_SOUND_DEFAULT);
     if (ModRegistry::Instance().ResetToDefaults(m_model.activeModIndex, static_cast<int>(m_model.activeTabIndex))) {
         AutoSaveActiveMod();
         m_model.SetStatusBanner(I18nManager::Instance().GetText("cmm_status_reset", "Default settings restored."));
@@ -1688,7 +1786,10 @@ void UiController::ResetCurrentPageDefaults(const std::string& langCode) {
 // Save the current mod's settings, request an async write, and show a status banner
 void UiController::SaveCurrentMod(const std::string& langCode) {
     (void)langCode;
-    if (!m_model.inDetail) return;
+    if (!m_model.inDetail || m_model.tabManaged) return;
+    // [GameHTML] settingsview.html:222 #OptionPresetKeyguideApplySet trigger-sound。
+    // [GameHTML] settingsview.html:222 #OptionPresetKeyguideApplySet trigger-sound.
+    audio::Play(CRIMSON_SOUND_DEFAULT);
     ModRegistry::Instance().SaveMod(m_model.activeModIndex);
     HostConfigStore::Instance().RequestAsyncSave();
     m_model.SetStatusBanner(I18nManager::Instance().GetText("cmm_status_saved", "Settings saved."));
@@ -1698,6 +1799,15 @@ void UiController::SaveCurrentMod(const std::string& langCode) {
 // Adjust a row's value with left/right keys: color channels step by 5, date/time cycle the active segment, others delegate to the registry
 void UiController::AdjustRowValue(DisplayRow& row, int direction) {
     if (row.item.read_only) return;
+    // [GameHTML] selection.thtml:226,228：有效的离散控件输入使用默认声，自绘行由模组决定。
+    // [GameHTML] selection.thtml:226,228: discrete control input uses the default sound; mods own custom rows.
+    switch (row.kind) {
+        case RowKind::Toggle: case RowKind::Slider: case RowKind::Number: case RowKind::Dropdown:
+        case RowKind::ReorderItem: case RowKind::ColorChannel: case RowKind::Date: case RowKind::Time:
+        case RowKind::MultiSelectOption: case RowKind::RangeSlider:
+            audio::Play(CRIMSON_SOUND_DEFAULT); break;
+        default: break;
+    }
     if (row.kind == RowKind::ReorderItem) {
         // 如果是叠加层项，直接调用 MoveOverlayLayerOrder 并让焦点跟随移动
         // If this is an overlay layer item, call MoveOverlayLayerOrder directly and keep focus following the moved row
@@ -1845,6 +1955,10 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
         else if (row.sub_index == 1) val.color_val.g = v;
         else if (row.sub_index == 2) val.color_val.b = v;
         else val.color_val.a = v;
+        // [GameHTML] selection.thtml:226,228：拖动只在离散值变化时发声，保持静止不会每帧触发。
+        // [GameHTML] selection.thtml:226,228: dragging sounds only when the discrete value changes, never on idle frames.
+        if (std::memcmp(&val.color_val, &row.item.current_value.color_val, sizeof(val.color_val)) != 0)
+            audio::Play(CRIMSON_SOUND_DEFAULT);
         ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, val);
         AutoSaveActiveMod();
         return;
@@ -1861,6 +1975,11 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
             newVal.type = CRIMSON_VALUE_FLOAT;
             newVal.float_val = v;
         }
+        // [GameHTML] selection.thtml:226,228：鼠标与方向输入共享音效，步长未变化时静音。
+        // [GameHTML] selection.thtml:226,228: mouse and axis input share sound, with unchanged steps silent.
+        if ((newVal.type == CRIMSON_VALUE_INT && newVal.int_val != row.item.current_value.int_val) ||
+            (newVal.type == CRIMSON_VALUE_FLOAT && newVal.float_val != row.item.current_value.float_val))
+            audio::Play(CRIMSON_SOUND_DEFAULT);
         ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, newVal);
         AutoSaveActiveMod();
         return;
@@ -1878,6 +1997,9 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
             hi = std::clamp(v, lo, row.item.max_value);
         }
         const std::string formatted = crimson::FormatRangeValue(lo, hi, row.item.is_integer);
+        // [GameHTML] selection.thtml:226,228：范围滑块沿用离散变更声。
+        // [GameHTML] selection.thtml:226,228: range sliders reuse discrete change feedback.
+        if (formatted != row.item.current_value.str_val) audio::Play(CRIMSON_SOUND_DEFAULT);
         ModRegistry::Instance().SetItemTextValue(row.mod_index, row.tab_index, row.sec_index, row.item_index, formatted);
         AutoSaveActiveMod();
     }
@@ -1886,6 +2008,19 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
 // 激活（确认）当前行：模组头进入详情页，其余按行类型触发对应的交互/编辑模式
 // Activate the current row: a mod header enters its detail page, other row kinds trigger their own interaction or edit mode
 void UiController::ActivateRow(DisplayRow& row) {
+    // [GameHTML] settingsview.html:217,286,376：激活有效设置控件；只读项、文字和自绘行不补播。
+    // [GameHTML] settingsview.html:217,286,376: activate valid settings controls; read-only, text and custom rows stay silent.
+    switch (row.kind) {
+        case RowKind::ModHeader: case RowKind::Section:
+            audio::Play(CRIMSON_SOUND_DEFAULT); break;
+        case RowKind::Button: case RowKind::EnumButton: case RowKind::Toggle: case RowKind::Dropdown: case RowKind::ReorderItem:
+        case RowKind::Keybind: case RowKind::GamepadBind: case RowKind::ColorHeader:
+        case RowKind::MultiSelectHeader: case RowKind::RangeSlider: case RowKind::FilePath:
+        case RowKind::Text: case RowKind::Number: case RowKind::ColorHex:
+            if (!row.item.read_only) audio::Play(CRIMSON_SOUND_DEFAULT);
+            break;
+        default: break;
+    }
     if (row.kind == RowKind::ModHeader) {
         m_model.savedListIndex = m_model.selectedRowIndex;
         m_model.activeModId = row.mod_id;
@@ -2254,6 +2389,26 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                 }
             }
         }
+        if (row.item.presentation && !row.height_computed) {
+            // [GameCSS] settingsview.css:60,64：保持53px最小高度与25px留白，说明采用实际字体度量自适应换行。
+            // [GameCSS] settingsview.css:60,64: keep the 53px minimum and 25px inset, measuring wrapped descriptions with the actual font.
+            const bool whole = row.kind == RowKind::Button && (row.item.presentation & CRIMSON_PRESENTATION_ACTION_ROW);
+            const float width = Layout::kListWidth - (whole ? 40.0f : Layout::kControlColW + 41.0f);
+            const auto measure = [&](const std::string& text, IDWriteTextFormat* format) {
+                const auto wide = Utf8ToWide(text);
+                float result = 0;
+                if (auto* layout = m_theme.AcquireTextLayout(wide, format, width, 20000)) {
+                    DWRITE_TEXT_METRICS metrics{};
+                    if (SUCCEEDED(layout->GetMetrics(&metrics))) result = std::ceil(metrics.height);
+                    layout->Release();
+                }
+                return result;
+            };
+            row.presentation_title_height = measure(row.title_utf8, m_theme.FormatTable());
+            row.row_height = std::max(Layout::kRowHeight, row.presentation_title_height +
+                ((row.item.presentation & CRIMSON_PRESENTATION_DESCRIPTION_BELOW) ? measure(row.desc_utf8, m_theme.FormatDescBody()) : 0.0f) + 20.0f);
+            row.height_computed = true;
+        }
         contentTop += row.row_height + Layout::kRowGap;
     }
 
@@ -2262,8 +2417,8 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         m_model.totalContentHeight += row.row_height + Layout::kRowGap;
     }
     const float listTop = vp.ListTop();
-    const float listBottom = vp.ListBottom();
-    const float listHeight = vp.ListHeight();
+    const float listBottom = vp.ListBottom() - m_model.keyguideExtraHeight;
+    const float listHeight = std::max(Layout::kRowHeight, listBottom - listTop);
     m_model.visibleListHeight = listHeight;
     const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listHeight);
     m_model.targetScrollOffset = std::clamp(m_model.targetScrollOffset, 0.0f, maxScroll);
@@ -2773,6 +2928,34 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
     }
 
+    const bool actionPage = m_model.inDetail && !m_model.isEditingText && m_model.capturingRowIndex == SIZE_MAX &&
+        !m_model.savePrompt.active && !m_model.confirmModal.active && !m_model.fileBrowser.active &&
+        !m_model.search.active && !ModRegistry::Instance().GetActiveCustomPage().active;
+    if (actionPage) {
+        const bool editable = std::any_of(m_model.rows.begin(), m_model.rows.end(), [](const auto& row) {
+            return !row.item.read_only && row.kind != RowKind::Section && row.kind != RowKind::Button &&
+                row.kind != RowKind::EmptyRow && row.kind != RowKind::LongText && row.kind != RowKind::Table;
+        });
+        if (!editable || m_model.tabManaged || HasCustomSave(m_model)) std::erase_if(m_model.keyguides, [](const auto& guide) {
+            return guide.action == OverlayAction::ResetDefault || guide.action == OverlayAction::SaveSettings;
+        });
+        for (auto actionIt = m_model.tabActions.rbegin(); actionIt != m_model.tabActions.rend(); ++actionIt) {
+            const auto& action = *actionIt;
+            if (!action.enabled || (action.keyboard_vk && OverlayInput::Instance().MatchesToggleKey(action.keyboard_vk))) continue;
+            const auto code = pad ? action.gamepad_button : action.keyboard_vk;
+            if (!code) continue;
+            const auto standard = pad && code == XINPUT_GAMEPAD_A ? OverlayAction::None : ShortcutDefaultAction(code, pad);
+            if (standard != OverlayAction::None) std::erase_if(m_model.keyguides, [&](const auto& guide) { return guide.action == standard; });
+            unsigned bit = 0;
+            if (pad) while (bit < 16 && !(code & (1u << bit))) ++bit;
+            const auto icon = makeKey(action.keyboard_vk, bit);
+            KeyguideButton guide{icon.first, icon.second, Utf8ToWide(action.label), OverlayAction::None, {}};
+            guide.tab_action = action.key;
+            guide.keyboard_vk = action.keyboard_vk; guide.gamepad_button = action.gamepad_button;
+            m_model.keyguides.insert(m_model.keyguides.begin(), std::move(guide));
+        }
+    }
+
     // [GameHTML] keyguide.thtml:40-63,530：文件与编辑弹窗复用同一组件，确认半秒，空闲不绘制进度。
     // [GameHTML] keyguide.thtml:40-63,530: file/editor modals reuse the component with a half-second confirmation and no idle progress.
     auto layoutConfirmation=[&](ProtectedConfirmation& state,const D2D1_RECT_F& area,const std::wstring& label,unsigned key) {
@@ -2787,7 +2970,8 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     if (m_model.multilineModal.active) layoutConfirmation(m_model.multilineModal.confirmation,m_model.multilineModal.confirmBtnBounds,lblSave,VK_TAB);
 
     float curRight = vp.KeyguideRight();
-    const float barY = vp.KeyguideY();
+    float barY = vp.KeyguideY();
+    m_model.keyguideExtraHeight = 0;
     // [GameHTML] keyguide.thtml:49-63；[GameCSS] templatecommon.css:519,556：图标 margin、标签左右 5px、组右 10px 共同占位。
     // [GameHTML] keyguide.thtml:49-63; [GameCSS] templatecommon.css:519,556: layout includes icon margins, 5px label side margins and a 10px group right margin.
     for (auto it = m_model.keyguides.rbegin(); it != m_model.keyguides.rend(); ++it) {
@@ -2809,6 +2993,13 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             it->holdMs=kSaveHoldMs;it->holding=confirmation->hold.running;it->holdProgress=confirmation->hold.progress;
         }
         const float itemW = Widgets::MeasureKeyguideButton(m_theme,*it);
+        // [GameCSS] keyguide.css:405,407：底栏使用stack-vertical与functional-keyguide-wrap的10px行距。
+        // [GameCSS] keyguide.css:405,407: the footer uses stack-vertical and the functional-keyguide-wrap 10px row gap.
+        if (curRight - itemW < Layout::kListLeft && curRight < vp.KeyguideRight()) {
+            curRight = vp.KeyguideRight();
+            barY -= Layout::kKeyguideBarH + 10.0f;
+            m_model.keyguideExtraHeight += Layout::kKeyguideBarH + 10.0f;
+        }
         it->bounds = D2D1::RectF(curRight - itemW, barY, curRight, barY + Layout::kKeyguideBarH);
         curRight -= itemW;
     }
@@ -2857,6 +3048,9 @@ void UiController::ProcessProtectedConfirmation(const std::vector<OverlayAction>
     const bool interrupted=(changed && state->hold.running) || navigated || mouse.wheelDelta!=0 || (mouse.leftClicked && !over && !(source.down&8u));
     if (interrupted) source.pressed=false;
     if (Widgets::UpdateKeyguideHold(state->button,state->hold,source,interrupted,now)) {
+        // [GameHTML] modalmessage.thtml:126：长按批准完成时播放一次 tick。
+        // [GameHTML] modalmessage.thtml:126: play one tick when a hold confirmation completes.
+        audio::Play(CRIMSON_SOUND_TICK);
         state->approved=true;
         if (editing) CommitTextEdit(); else CommitFileBrowserSelection();
     }
@@ -2909,6 +3103,12 @@ void UiController::ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseS
         const auto guide = std::find_if(m_model.keyguides.begin(), m_model.keyguides.end(), [&](const auto& k) { return k.action == action && k.holdMs; });
         if (guide == m_model.keyguides.end()) { hold.Cancel(); continue; }
         auto state=Widgets::ReadKeyguideInput(m_model,*guide,actions,mouse);
+        // 自定义操作独占实际按键，强制显示另一设备图标时也不能启动宿主长按。
+        // Custom actions own their physical keys even when the other device's icons are forced.
+        for (const auto& custom : m_model.tabActions) if (custom.enabled) {
+            if (ShortcutDefaultAction(custom.keyboard_vk, false) == action) state.down &= ~1u;
+            if (ShortcutDefaultAction(custom.gamepad_button, true) == action) state.down &= ~2u;
+        }
         actions.erase(std::remove(actions.begin(),actions.end(),action),actions.end());
         const bool clickedElsewhere=mouse.leftClicked && !state.hovered;
         if (state.hovered && mouse.leftClicked) mouse.leftClicked=false;
@@ -2919,6 +3119,48 @@ void UiController::ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseS
 
 bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions,
                                  const MouseState& mouse, const std::string& langCode) {
+    const auto tab = m_model.activeTabIndex;
+    const auto row = m_model.selectedRowIndex;
+    const auto scroll = m_model.targetScrollOffset;
+    const bool detail = m_model.inDetail;
+    const bool modal = m_model.confirmModal.active || m_model.savePrompt.active;
+    const bool editing = m_model.isEditingText;
+    const bool multiline = m_model.multilineModal.active;
+    const float editScroll = editing ? m_model.EditScroll().y : 0;
+    const bool browser = m_model.fileBrowser.active;
+    const bool capturing = m_model.capturingRowIndex != SIZE_MAX;
+    const auto entry = m_model.fileBrowser.selectedEntry;
+    const auto drive = m_model.fileBrowser.currentDriveIndex;
+    const bool custom = ModRegistry::Instance().GetActiveCustomPage().active;
+    bool back = std::find(actions.begin(), actions.end(), OverlayAction::BackOrClose) != actions.end();
+    if (mouse.valid && mouse.leftClicked) for (const auto& guide : m_model.keyguides)
+        if (guide.action == OverlayAction::BackOrClose && PointInRect(mouse.x, mouse.y, guide.bounds)) back = true;
+    const bool keep = ProcessInputsCore(vp, actions, mouse, langCode);
+    if (custom) return keep;
+    // [GameHTML] settingsview.html:154 click-select-sound；tabbar.thtml:151,162 子页签按键。
+    // [GameHTML] settingsview.html:154 click-select-sound; tabbar.thtml:151,162 sub-tab keyguides.
+    if (!modal && !editing && ((detail && m_model.inDetail && tab != m_model.activeTabIndex) ||
+        (browser && m_model.fileBrowser.active && drive != m_model.fileBrowser.currentDriveIndex)))
+        audio::Play(CRIMSON_SOUND_SUB_TAB);
+    // [GameHTML] settingsview.html:202：只对列表方向输入播放；滚轮、悬停和滚动动画没有此绑定。
+    // [GameHTML] settingsview.html:202: sound belongs to list axis input, not wheel, hover or scrolling animation.
+    const bool navigation = std::any_of(actions.begin(), actions.end(), [](auto action) {
+        return action == OverlayAction::NavUp || action == OverlayAction::NavDown;
+    });
+    if (!modal && !editing && navigation && (row != m_model.selectedRowIndex || scroll != m_model.targetScrollOffset ||
+        (browser && entry != m_model.fileBrowser.selectedEntry))) audio::Play(CRIMSON_SOUND_NAVIGATE);
+    // [GameHTML] settingsview.html:227,231：取消输入与主菜单关闭音效独立。
+    // [GameHTML] settingsview.html:227,231: cancellation input is separate from the menu closing sound.
+    if (back && !modal && !capturing && (!editing || !m_model.isEditingText)) audio::Play(CRIMSON_SOUND_CANCEL);
+    // [GameHTML] modalmessage.thtml:66,77：扩展多行弹窗采用原生弹窗的显式滚动声。
+    // [GameHTML] modalmessage.thtml:66,77: extended multiline dialogs use the native modal's explicit scroll sound.
+    if (multiline && m_model.multilineModal.active && m_model.isEditingText && mouse.wheelDelta != 0 &&
+        editScroll != m_model.EditScroll().y) audio::Play(CRIMSON_SOUND_SCROLL);
+    return keep;
+}
+
+bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions,
+                                     const MouseState& mouse, const std::string& langCode) {
     if (m_model.capturingRowIndex != SIZE_MAX) {
         // 优先响应底部按键提示按钮点击（清除/取消）
         // Prioritize bottom keyguide button clicks while capturing (Clear/Cancel)
@@ -2928,12 +3170,18 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                                   mouse.y >= kg.bounds.top - 8.0f && mouse.y <= kg.bounds.bottom + 12.0f);
                 if (hit && mouse.leftClicked) {
                     if (kg.action == OverlayAction::BackOrClose) {
+                        // [GameHTML] inputcustomizingview.html:285 的关闭操作使用取消声。
+                        // [GameHTML] inputcustomizingview.html:285 uses cancellation feedback for closing.
+                        audio::Play(CRIMSON_SOUND_CANCEL);
                         OverlayInput::Instance().CancelKeybindCapture();
                         m_model.capturingRowIndex = SIZE_MAX;
                         return true;
                     }
                     if (kg.action == OverlayAction::ResetDefault) {
                         if (m_model.capturingRowIndex < m_model.rows.size()) {
+                            // [GameHTML] inputcustomizingview.html:270 #InputCustomizingKeyguideEraseSet 清除绑定。
+                            // [GameHTML] inputcustomizingview.html:270 #InputCustomizingKeyguideEraseSet clears bindings.
+                            audio::Play(CRIMSON_SOUND_DEFAULT);
                             const auto& row = m_model.rows[m_model.capturingRowIndex];
                             ModRegistry::Instance().SetItemTextValue(
                                 row.mod_index, row.tab_index, row.sec_index, row.item_index, "");
@@ -2981,6 +3229,10 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
         // While capturing a keybind: write the captured binding back to the setting when completed or cancelled
         const auto res = OverlayInput::Instance().ConsumeKeybindCaptureResult();
         if (res.completed || res.cancelled) {
+            // [GameHTML] inputcustomizingview.html:270,285：键盘清除与取消复用相同按键组音效。
+            // [GameHTML] inputcustomizingview.html:270,285: keyboard clear and cancel reuse action-bar feedback.
+            if (res.cancelled) audio::Play(CRIMSON_SOUND_CANCEL);
+            else if (res.bindingStr.empty()) audio::Play(CRIMSON_SOUND_DEFAULT);
             if (res.completed && m_model.capturingRowIndex < m_model.rows.size()) {
                 const auto& row = m_model.rows[m_model.capturingRowIndex];
                 ModRegistry::Instance().SetItemTextValue(
@@ -3023,6 +3275,9 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             else if (bot + itemStride > fb.targetScrollOffset + listH) fb.targetScrollOffset = std::min(maxFbScroll, bot + itemStride - listH);
         };
         auto openDriveMenu = [&]() {
+            // [GameHTML] settingsview.html:217：扩展文件页复用原生设置的选择反馈。
+            // [GameHTML] settingsview.html:217: the extended file page reuses native settings selection feedback.
+            audio::Play(CRIMSON_SOUND_DEFAULT);
             if (fb.fontPicker) { BeginFileBrowserTextEdit(true); m_model.Editor().SelectAll(); return; }
             if (fb.drives.empty()) return;
             fb.driveMenuOpen = true;
@@ -3088,6 +3343,9 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
         };
         auto activateEntry = [&](std::size_t idx) {
             if (idx >= fb.entries.size()) return;
+            // [GameHTML] settingsview.html:217：文件列表激活沿用设置列表选择声。
+            // [GameHTML] settingsview.html:217: file list activation reuses settings list selection feedback.
+            audio::Play(CRIMSON_SOUND_DEFAULT);
             const auto entry = fb.entries[idx];
             if (entry.is_dir) {
                 fb.currentDir = entry.full_path_utf8;
@@ -3428,7 +3686,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
         }
     }
 
-    const float listHeight = vp.ListHeight();
+    const float listHeight = m_model.visibleListHeight;
     // 鼠标滚轮：普通浏览态始终平滑滚动主列表，未激活控件绝不拦截滚轮避免滚动滞涩
     // Mouse wheel: always smoothly scrolls the main list while browsing; unactivated controls never hijack the wheel
     if (std::fabs(mouse.wheelDelta) > 0.01f) {
@@ -3531,6 +3789,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
         }
         for (std::size_t i = 0; i < m_model.rows.size(); ++i) {
             auto& row = m_model.rows[i];
+            if (mouse.y < vp.ListTop() || mouse.y > vp.ListTop() + m_model.visibleListHeight) continue;
             if (!row.IsFocusable() || !PointInRect(mouse.x, mouse.y, row.bounds)) continue;
             m_model.selectedRowIndex = i;
 
@@ -3761,6 +4020,8 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         }
         // 关闭请求仍绘制当前帧；调用方在提交完整帧后切换淡出状态。
         // Draw the current frame even on close; the caller begins fading after submitting a complete frame.
+        const bool tabAction = ProcessTabActions(actions, virtualMouse);
+        if (tabAction) actions.clear();
         ProcessHoldInputs(actions, virtualMouse, nowTick);
         if (!ProcessInputs(vp, actions, virtualMouse, currentLanguage)) {
             if (HostConfigStore::Instance().GetSnapshot().auto_save) {

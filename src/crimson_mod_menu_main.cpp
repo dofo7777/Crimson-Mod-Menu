@@ -572,7 +572,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         static thread_local std::string s_pad_toggle;
         static thread_local CrimsonModSettingItem s_loc_items[1];
         static thread_local CrimsonModSettingItem s_input_items[3];
-        static thread_local CrimsonModSettingItem s_persist_items[1];
+        static thread_local CrimsonModSettingItem s_persist_items[2];
         static thread_local CrimsonModSettingItem s_test_items[3];
         static thread_local CrimsonModSection s_sections[4];
 
@@ -641,6 +641,33 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             false,
             PickByLang(lang_code, kSelfAutoSaveDesc, std::size(kSelfAutoSaveDesc), kSelfAutoSaveDesc[0].text));
         s_persist_items[0].current_value = crimson::Value(cfg.auto_save);
+        // [GameHTML] settingsview.html:313-329 SettingSlider：独立音量行复用已有滑块结构。
+        // [GameHTML] settingsview.html:313-329 SettingSlider: an independent volume row reuses the existing slider structure.
+        static const LangText soundTitle[] = {
+            {"eng", "Menu Sound Volume"}, {"zho-cn", "菜单音效音量"}, {"zho-tw", "選單音效音量"},
+            {"kor", "메뉴 효과음 음량"}, {"jpn", "メニュー効果音の音量"}, {"ger", "Menülautstärke"},
+            {"fre", "Volume des sons du menu"}, {"spa-es", "Volumen de sonidos del menú"}, {"spa-mx", "Volumen de sonidos del menú"},
+            {"por-br", "Volume dos sons do menu"}, {"rus", "Громкость звуков меню"}, {"ita", "Volume suoni del menu"},
+            {"pol", "Głośność dźwięków menu"}, {"tur", "Menü Sesi Düzeyi"}, {"ara", "مستوى صوت القائمة"}};
+        static const LangText soundDescription[] = {
+            {"eng", "Adjust sounds played by the mod menu and mod sound requests. Set to 0 to mute."},
+            {"zho-cn", "调整模组菜单及模组调用的音效音量，设为 0 可静音。"},
+            {"zho-tw", "調整模組選單及模組呼叫的音效音量，設為 0 可靜音。"},
+            {"kor", "모드 메뉴와 모드에서 재생하는 효과음의 음량을 조절합니다. 0은 음소거입니다."},
+            {"jpn", "ModメニューとModが再生する効果音の音量を調整します。0でミュートします。"},
+            {"ger", "Lautstärke der Menü- und Mod-Sounds. 0 schaltet sie stumm."},
+            {"fre", "Règle les sons du menu et ceux demandés par les mods. 0 coupe le son."},
+            {"spa-es", "Ajusta los sonidos del menú y los solicitados por los mods. 0 los silencia."},
+            {"spa-mx", "Ajusta los sonidos del menú y los solicitados por los mods. 0 los silencia."},
+            {"por-br", "Ajusta os sons do menu e os solicitados pelos mods. 0 silencia os sons."},
+            {"rus", "Громкость звуков меню и модов. Значение 0 отключает звук."},
+            {"ita", "Regola i suoni del menu e quelli richiesti dai mod. 0 disattiva i suoni."},
+            {"pol", "Ustawia głośność dźwięków menu i modów. 0 wycisza dźwięki."},
+            {"tur", "Mod menüsü ve modların çaldığı seslerin düzeyini ayarlar. 0 sesi kapatır."},
+            {"ara", "اضبط أصوات قائمة التعديلات والأصوات التي تطلبها التعديلات. القيمة 0 تكتم الصوت."}};
+        s_persist_items[1] = crimson::IntSlider("Audio.Volume", PickByLang(lang_code, soundTitle, std::size(soundTitle), soundTitle[0].text),
+            100, 0, 100, 1, "%d%%", PickByLang(lang_code, soundDescription, std::size(soundDescription), soundDescription[0].text));
+        s_persist_items[1].current_value = crimson::Value(static_cast<int>(cfg.ui_sound_volume));
 
         // 强制手柄 UI 开关（General.ForceGamepadUI）与虚拟手柄测试面板开关（General.VirtualGamepadOverlay）
         // Force gamepad UI toggle (General.ForceGamepadUI) and virtual gamepad test overlay toggle (General.VirtualGamepadOverlay)
@@ -681,7 +708,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             "sec_self_persistence",
             PickByLang(lang_code, kSelfSecPersistence, std::size(kSelfSecPersistence), "Configuration & Saving"),
             s_persist_items,
-            1
+            2
         };
         s_sections[3] = {
             "sec_self_testing",
@@ -864,6 +891,10 @@ void SelfRenderCustomRow(const char* tab_key, const char* item_key, const Crimso
 // Host callback: propagate setting changes to the config store and the input system
 void SelfOnSettingChanged(const char*, const char* key, const CrimsonSettingValue* val, void*) {
     if (!key || !val) return;
+    if (std::strcmp(key, "Audio.Volume") == 0 && val->type == CRIMSON_VALUE_INT) {
+        cmm::HostConfigStore::Instance().UpdateUiSoundVolume(static_cast<unsigned>(val->int_val));
+        return;
+    }
     if (std::strcmp(key, "General.Language") == 0 && val->type == CRIMSON_VALUE_INT) {
         // 切换语言后刷新模组列表与自身标签，让界面立即重新本地化
         // After a language switch, refresh the mod list and the self tab so the UI re-localizes immediately

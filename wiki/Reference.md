@@ -36,6 +36,8 @@ The v1 table contains api_version, struct_size, and the following 24 operations.
 | Export | Return | Parameters | Purpose |
 | --- | --- | --- | --- |
 | CrimsonModMenu_GetApi | int | uint32_t api_version, void* out_api, uint32_t out_size | Negotiate an exact API table |
+| CrimsonModMenu_GetHotkeyApi | int | uint32_t api_version, void* out_api, uint32_t out_size | Negotiate the optional [hotkey listener](Hotkeys.md) table |
+| CrimsonModMenu_GetAudioApi | int | uint32_t api_version, void* out_api, uint32_t out_size | Negotiate the optional [audio](Audio.md) table |
 | CrimsonModMenu_Shutdown | void | None | Stop the host through its lifecycle entry point |
 | CrimsonModMenu_CopyGameFont | int | wchar_t* family, uint32_t family_capacity, void** collection | Acquire the current game font with an owned collection reference |
 | CrimsonModMenu_GameFontRevision | uint64_t | None | Observe game font state changes |

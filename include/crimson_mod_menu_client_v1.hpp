@@ -2,6 +2,8 @@
 // The v1 client negotiates once and reuses its table; mod objects bind IDs to reduce repeated arguments.
 #pragma once
 #include "crimson_mod_menu_api_v1.h"
+#include "crimson_mod_menu_hotkey_api.h"
+#include "crimson_mod_menu_audio_api.h"
 #include <windows.h>
 #include <string>
 #include <utility>
@@ -52,11 +54,57 @@ inline bool LoadApi(CrimsonModMenuApiV1& out, HMODULE host = detail::HostModule(
     return true;
 }
 
+// 可选扩展缺失不影响基础连接，输出始终在失败时清零。
+// A missing optional extension leaves base connectivity intact and always clears output on failure.
+inline bool LoadHotkeyApi(CrimsonHotkeyApiV1& out, HMODULE host = detail::HostModule()) {
+    out = {};
+    if (!host) return false;
+    const auto query = reinterpret_cast<CrimsonModMenuGetHotkeyApiFn>(GetProcAddress(host, "CrimsonModMenu_GetHotkeyApi"));
+    CrimsonHotkeyApiV1 api{};
+    if (!query || !query(CRIMSON_HOTKEY_API_VERSION_1, &api, sizeof(api)) ||
+        api.api_version != CRIMSON_HOTKEY_API_VERSION_1 || api.struct_size != sizeof(api) ||
+        !api.set_listener || !api.set_enabled) return false;
+    out = api;
+    return true;
+}
+
+// 音效为可选扩展，严格核对版本与完整表；连接失败不保留旧指针。
+// Audio is optional; validate the exact version and complete table and clear stale pointers on failure.
+inline bool LoadAudioApi(CrimsonAudioApiV1& out, HMODULE host = detail::HostModule()) {
+    out = {};
+    if (!host) return false;
+    const auto query = reinterpret_cast<CrimsonModMenuGetAudioApiFn>(GetProcAddress(host, "CrimsonModMenu_GetAudioApi"));
+    CrimsonAudioApiV1 api{};
+    if (!query || !query(CRIMSON_AUDIO_API_VERSION_1, &api, sizeof(api)) ||
+        api.api_version != CRIMSON_AUDIO_API_VERSION_1 || api.struct_size != sizeof(api) ||
+        !api.is_available || !api.play || !api.play_event || !api.event_name) return false;
+    out = api;
+    return true;
+}
+
 class Client {
 public:
-    bool Connect(HMODULE host = detail::HostModule()) { return LoadApi(api_, host); }
+    bool Connect(HMODULE host = detail::HostModule()) {
+        hotkeys_ = {};
+        audio_ = {};
+        if (!LoadApi(api_, host)) return false;
+        LoadHotkeyApi(hotkeys_, host);
+        LoadAudioApi(audio_, host);
+        return true;
+    }
     explicit operator bool() const noexcept { return api_.register_mod != nullptr; }
     const CrimsonModMenuApiV1& Api() const noexcept { return api_; }
+    const CrimsonHotkeyApiV1& HotkeyApi() const noexcept { return hotkeys_; }
+    bool HasHotkeys() const noexcept { return hotkeys_.set_listener != nullptr; }
+    const CrimsonAudioApiV1& AudioApi() const noexcept { return audio_; }
+    bool HasAudio() const noexcept { return audio_.play != nullptr; }
+    bool IsAudioAvailable() const { return audio_.is_available && audio_.is_available(); }
+    bool PlaySound(CrimsonUiSound sound, float volume = 1.0f) const {
+        return audio_.play && audio_.play(static_cast<uint32_t>(sound), volume);
+    }
+    bool PlaySound(const char* event_name, float volume = 1.0f) const {
+        return audio_.play_event && audio_.play_event(event_name, volume);
+    }
     bool RefreshMods() const { return api_.refresh && api_.refresh(nullptr, nullptr, CRIMSON_REFRESH_MOD_LIST); }
     bool IsMenuOpen() const { return api_.is_menu_open && api_.is_menu_open(); }
     bool DrawText(void* target, const char* text, float x, float y, float w, float h, const CrimsonDrawTextParams* params = nullptr) const {
@@ -67,6 +115,8 @@ public:
     }
 private:
     CrimsonModMenuApiV1 api_{};
+    CrimsonHotkeyApiV1 hotkeys_{};
+    CrimsonAudioApiV1 audio_{};
 };
 
 // Client 必须比 Mod 活得更久；显式注册与注销，析构不调用宿主。
@@ -100,6 +150,29 @@ public:
     bool SetItemCallbacks(const char* item, const CrimsonItemCallbacks* callbacks) const {
         return Api().set_item_callbacks && Api().set_item_callbacks(id_.c_str(), item, callbacks);
     }
+    bool SetHotkeyListener(const char* id, const CrimsonHotkeyListener* listener) const {
+        const auto set = client_.HotkeyApi().set_listener;
+        return set && set(id_.c_str(), id, listener);
+    }
+    bool ListenHotkeys(const char* id, const char* const* bindings, uint32_t count,
+                       CrimsonHotkeyCallbackFn callback, void* user = nullptr) const {
+        const CrimsonHotkeyListener listener{sizeof(listener), bindings, count, nullptr, nullptr, callback, user, 0, 1};
+        return SetHotkeyListener(id, &listener);
+    }
+    bool ListenHotkey(const char* id, const char* binding, CrimsonHotkeyCallbackFn callback,
+                      void* user = nullptr) const {
+        return ListenHotkeys(id, &binding, 1, callback, user);
+    }
+    bool ListenItemHotkey(const char* id, const char* tab, const char* item, CrimsonHotkeyCallbackFn callback,
+                          void* user = nullptr) const {
+        const CrimsonHotkeyListener listener{sizeof(listener), nullptr, 0, tab, item, callback, user, 0, 1};
+        return SetHotkeyListener(id, &listener);
+    }
+    bool SetHotkeyEnabled(const char* id, bool enabled) const {
+        const auto set = client_.HotkeyApi().set_enabled;
+        return set && set(id_.c_str(), id, enabled);
+    }
+    bool RemoveHotkeyListener(const char* id) const { return SetHotkeyListener(id, nullptr); }
     bool SetOverlay(const char* layer, const CrimsonOverlayLayer* config) const {
         return Api().set_overlay_layer && Api().set_overlay_layer(id_.c_str(), layer, config);
     }

@@ -329,10 +329,41 @@ void UiModel::Rebuild(const std::string& langCode) {
         lastBuild.multi == expandedMultiSelects && lastBuild.sections == toggledSections) return;
     const std::string previousTab = inDetail && activeTabIndex < tabs.size() && tabs[activeTabIndex].mod_id == activeModId
         ? tabs[activeTabIndex].tab_key : std::string();
+    // 内容替换按稳定身份保留焦点；列表项消失时回到新页面顶部，避免旧行号落入编辑表单末尾。
+    // Preserve focus by stable identity across content replacement; a removed list entry returns to the new page top instead of an old editor row index.
+    struct RestoreFocus {
+        UiModel& model;
+        bool active = false;
+        std::string mod, tab, key, sectionTitle;
+        RowKind kind{};
+        std::uint8_t sub = 0;
+        ~RestoreFocus() {
+            if (!active) return;
+            const bool sameTab = !model.inDetail || (model.activeTabIndex < model.tabs.size() && model.tabs[model.activeTabIndex].tab_key == tab);
+            const auto found = std::find_if(model.rows.begin(), model.rows.end(), [&](const auto& row) {
+                return sameTab && row.mod_id == mod && row.item.key == key && row.kind == kind && row.sub_index == sub &&
+                    (kind != RowKind::Section || row.title_utf8 == sectionTitle);
+            });
+            if (found == model.rows.end()) {
+                model.selectedRowIndex = 0;
+                model.scrollOffset = model.targetScrollOffset = 0;
+            } else model.selectedRowIndex = static_cast<std::size_t>(found - model.rows.begin());
+            model.EnsureValidFocus(1);
+        }
+    } restore{*this};
+    if (lastBuild.mod == activeModId && lastBuild.tab == activeTabIndex && lastBuild.detail == inDetail &&
+        selectedRowIndex < rows.size()) {
+        const auto& selected = rows[selectedRowIndex];
+        restore.active = true;
+        restore.mod = selected.mod_id; restore.tab = previousTab; restore.key = selected.item.key;
+        restore.kind = selected.kind; restore.sub = selected.sub_index; restore.sectionTitle = selected.title_utf8;
+    }
     lastBuild = {revision, langCode, activeModId, search.query, activeTabIndex,
                  inDetail, search.active, expandedColors, expandedMultiSelects, toggledSections};
     tabs.clear();
     rows.clear();
+    tabActions.clear();
+    tabManaged = false;
     if (!inDetail) {
         // 列表态：确保模组列表元信息已加载
         // List view: ensure mod list metadata is loaded
@@ -512,6 +543,8 @@ void UiModel::Rebuild(const std::string& langCode) {
     if (activeTabIndex >= tabs.size()) activeTabIndex = 0;
 
     const auto& activeTab = mod.tabs[activeTabIndex];
+    tabManaged = mod.managed_tabs.contains(activeTab.key);
+    if (const auto found = mod.tab_actions.find(activeTab.key); found != mod.tab_actions.end()) tabActions = found->second;
     // 首页 tab：单个长文本行展示标题与摘要（无搜索词时展示）
     // Homepage tab: one long-text row with title and summary (shown when no search query is active)
     if (!hasSearchQuery && activeTab.is_homepage) {

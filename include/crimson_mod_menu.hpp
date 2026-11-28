@@ -8,4 +8,6 @@ using v1::Client;
 using v1::Mod;
 using v1::TextEditor;
 using v1::LoadApi;
+using v1::LoadHotkeyApi;
+using v1::LoadAudioApi;
 }

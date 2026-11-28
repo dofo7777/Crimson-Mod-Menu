@@ -12,11 +12,19 @@ Client::Connect accepts an optional HMODULE. A connected Client exposes its tabl
 | --- | --- |
 | Connect(host) | Negotiate the API with the chosen or default host |
 | Api() | Access the negotiated CrimsonModMenuApiV1 |
+| HasHotkeys() | Check optional automatic hotkey support |
+| HotkeyApi() | Access the negotiated CrimsonHotkeyApiV1 |
+| HasAudio() | Check optional audio extension support |
+| IsAudioAvailable() | Check current audio output readiness |
+| AudioApi() | Access the negotiated CrimsonAudioApiV1 |
+| PlaySound(sound, volume) | Request a catalogue sound by enum or event name, with volume defaulting to 1.0f |
 | RefreshMods() | Refresh the mod list metadata |
 | IsMenuOpen() | Query menu visibility |
 | DrawText(target, text, x, y, width, height, params) | Draw UTF 8 or wide text according to the overload |
 
 ## Mod
+
+[Audio](Audio.md) documents native sounds and their playback lifetime. crimson::LoadAudioApi separately negotiates the optional audio extension; Client::Connect also queries it without requiring its availability.
 
 Construct Mod with a Client reference and a stable identity string. Each method supplies that identity automatically.
 
@@ -30,6 +38,12 @@ Construct Mod with a Client reference and a stable identity string. Each method 
 | SetSectionVisible | tab, section, visible | Change loaded section visibility |
 | SetBindingFilter | tab, item, filter | Set or clear a binding policy |
 | SetItemCallbacks | item, callbacks | Replace independent item handlers |
+| ListenHotkey | id, binding, callback, optional user | Watch one binding |
+| ListenHotkeys | id, bindings, count, callback, optional user | Watch keyboard and controller alternatives |
+| ListenItemHotkey | id, tab, item, callback, optional user | Follow a binding setting automatically |
+| SetHotkeyListener | id, descriptor | Replace the complete listener configuration |
+| SetHotkeyEnabled | id, enabled | Pause or resume a listener |
+| RemoveHotkeyListener | id | Remove a listener and synchronize with its callback |
 | SetOverlay | layer, config | Create, update, or remove an overlay |
 | OpenPage | page, callbacks, optional user | Open a custom page |
 | ClosePage | None | Close this mod's page |
@@ -38,6 +52,8 @@ Construct Mod with a Client reference and a stable identity string. Each method 
 | CloseDialog | dialog | Cancel an owned dialog |
 
 Register and Unregister are explicit lifetime operations. Arrange Unregister before mod state is destroyed. Refresh with a populated tab and the default scope selects CRIMSON_REFRESH_TAB automatically.
+
+[Hotkey listeners](Hotkeys.md) documents binding syntax, event data, threading, and complete usage examples. LoadHotkeyApi separately queries the optional extension; Client::Connect also queries it without requiring its availability.
 
 ## TextEditor
 

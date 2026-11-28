@@ -8,8 +8,22 @@
 #include "crimson_mod_menu_overlay_status.h"
 #include "crimson_mod_menu_language_api.h"
 #include "crimson_mod_menu_table_api.h"
+#include "crimson_mod_menu_ui_api.h"
 #include "bridge/cmm_i18n.h"
 #include <cstring>
+
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetTabActions(const char* mod, const char* tab, const CrimsonTabAction* actions, uint32_t count) {
+    if (!mod || !tab) return 0;
+    try { return cmm::ModRegistry::Instance().SetTabActions(mod, tab, actions, count); } catch (...) { return 0; }
+}
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetTabManaged(const char* mod, const char* tab, int managed) {
+    if (!mod || !tab) return 0;
+    try { return cmm::ModRegistry::Instance().SetTabManaged(mod, tab, managed != 0); } catch (...) { return 0; }
+}
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetItemPresentation(const char* mod, const char* tab, const char* item, uint32_t flags) {
+    if (!mod || !tab || !item) return 0;
+    try { return cmm::ModRegistry::Instance().SetItemPresentation(mod, tab, item, flags); } catch (...) { return 0; }
+}
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetTableCellStyles(const char* mod_id, const char* tab_key,
     const char* item_key, const CrimsonTableCellStyle* styles, uint32_t count) {

@@ -4,6 +4,8 @@
 
 #include "crimson_mod_menu_api.h"
 #include "crimson_mod_menu_table_api.h"
+#include "crimson_mod_menu_ui_api.h"
+#include "cmm_hotkeys.h"
 #include "../overlay/cmm_binding_filter.h"
 
 #include <cstdint>
@@ -12,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace cmm {
@@ -24,6 +27,12 @@ struct DialogRequest {
     std::uint32_t yes_hold_ms = 0, no_hold_ms = 0;
     CrimsonDialogResultFn on_result = nullptr;
     void* user_data = nullptr;
+};
+
+struct TabAction {
+    std::string key, label;
+    std::uint32_t keyboard_vk = 0, gamepad_button = 0;
+    bool enabled = false;
 };
 
 // 拥有字符串所有权的设置值（C ABI 值结构的宿主侧持久化副本）
@@ -59,6 +68,7 @@ struct OwnedSettingValue {
 // 已注册的单个设置项（宿主侧持久化副本，含约束与可见性状态）
 // A registered setting item (host-side persistent copy, including constraints and visibility state)
 struct RegisteredItem {
+    std::uint32_t presentation = 0;
     // 唯一键
     // Unique key
     std::string              key;
@@ -245,6 +255,9 @@ struct RegisteredMod {
     std::shared_ptr<void> callbackModule;
     std::unordered_map<std::string,BindingFilter> binding_filters;
     std::unordered_map<std::string, std::vector<CrimsonTableCellStyle>> table_cell_styles;
+    std::unordered_map<std::string, std::vector<TabAction>> tab_actions;
+    std::unordered_set<std::string> managed_tabs;
+    std::unordered_map<std::string, std::uint32_t> item_presentations;
     // 模组唯一 ID
     // Unique mod ID
     std::string                  mod_id;
@@ -423,6 +436,11 @@ struct RegisteredOverlayLayer {
 // Thread-safe mod registry and on-demand lazy-loading center (singleton)
 class ModRegistry {
 public:
+    bool SetTabActions(const std::string& mod_id, const std::string& tab, const CrimsonTabAction* actions, std::uint32_t count);
+    bool SetTabManaged(const std::string& mod_id, const std::string& tab, bool managed);
+    std::vector<TabAction> GetTabActions(const std::string& mod_id, const std::string& tab) const;
+    bool InvokeTabAction(const std::string& mod_id, const std::string& tab, const std::string& key);
+    bool SetItemPresentation(const std::string& mod_id, const std::string& tab, const std::string& item, std::uint32_t flags);
     int OverlayState(const std::string& mod_id, const std::string& layer_id) const;
     bool SetTableCellStyles(const std::string& mod_id, const std::string& tab_key,
         const std::string& item_key, const CrimsonTableCellStyle* styles, std::uint32_t count);
@@ -499,7 +517,8 @@ public:
                           std::size_t section_index,
                           std::size_t item_index,
                           int delta_direction,
-                          OwnedSettingValue* out_new_value = nullptr);
+                          OwnedSettingValue* out_new_value = nullptr,
+                          const char* expected_mod = nullptr, const char* expected_tab = nullptr, const char* expected_item = nullptr);
 
     // 触发设置项激活事件（F、Enter 或点击设置项）
     // Fire a setting-item activation event (F, Enter or clicking the item)
@@ -521,7 +540,7 @@ public:
     bool ResetToDefaults(std::size_t mod_index, int tab_index = -1);
     // 保存模组配置（触发保存回调）
     // Save the mod's config (fires the save callbacks)
-    bool SaveMod(std::size_t mod_index);
+    bool SaveMod(std::size_t mod_index, const char* expected_mod = nullptr);
     // 放弃未保存的修改
     // Discard unsaved changes
     bool DiscardModChanges(std::size_t mod_index);
@@ -634,7 +653,19 @@ public:
     void DispatchDialogResults();
     void ClearDialogs();
 
+    // 监听和模组生命周期共用串行边界；回调可安全更新或移除自身。
+    // Listeners and mod lifetimes share a serialization boundary; callbacks can safely update or remove themselves.
+    bool SetHotkeyListener(const std::string& mod_id, const std::string& id, const CrimsonHotkeyListener* listener);
+    bool SetHotkeyEnabled(const std::string& mod_id, const std::string& id, bool enabled);
+    bool HasHotkeyListeners() const;
+    void DispatchHotkeys(const HotkeyInputSnapshot& input);
+
 private:
+    void ResolveHotkeyItem(HotkeyListenerState& listener);
+    void RemoveHotkeysLocked(const std::string* mod_id);
+    std::recursive_mutex m_hotkey_mutex;
+    std::unordered_map<std::string, std::shared_ptr<HotkeyListenerState>> m_hotkeys;
+    bool m_dispatching_hotkeys = false;
     // 私有构造，单例模式
     // Private constructor, singleton pattern
     ModRegistry() = default;

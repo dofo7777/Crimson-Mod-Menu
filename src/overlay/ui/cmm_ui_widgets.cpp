@@ -655,14 +655,22 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     // [GameCSS] settingsview.css:36-45：聚焦态仅外框(#f9d598)、暖金底纹(#eed6a6)与左右箭头(#f9d598)变金，标题与选项值保持 #f6f0f0 白色
     // [GameCSS] settingsview.css:36-45: when focused only the outer frame (#f9d598), warm-gold wash (#eed6a6) and left/right arrows (#f9d598) turn gold; title and value stay #f6f0f0 white
     const std::wstring title = Utf8ToWide(row.title_utf8);
-    const float titleRight = row.controlBounds.left - 16.0f;
-    const D2D1_RECT_F titleRect = D2D1::RectF(row.bounds.left + 25.0f, row.bounds.top, titleRight, row.bounds.bottom);
+    // [GameCSS] settingsview.css:60,64：独立操作行铺满可用宽度，保留原生行背景与文字边距。
+    // [GameCSS] settingsview.css:60,64: standalone action rows use the available width with native row backgrounds and text insets.
+    const bool actionRow = row.kind == RowKind::Button && (row.item.presentation & CRIMSON_PRESENTATION_ACTION_ROW);
+    const bool below = (row.item.presentation & CRIMSON_PRESENTATION_DESCRIPTION_BELOW) != 0;
+    const float titleRight = actionRow ? row.bounds.right - 15.0f : row.controlBounds.left - 16.0f;
+    const D2D1_RECT_F titleRect = D2D1::RectF(row.bounds.left + 25.0f, row.bounds.top + (below ? 10.0f : 0.0f),
+        titleRight, below ? row.bounds.top + 10.0f + row.presentation_title_height : row.bounds.bottom);
     // [GameCSS] cdcommon_font.css:26 .font-text-minor-white：进度条与状态标题使用正常白色，只读属性仍由输入逻辑处理。
     // [GameCSS] cdcommon_font.css:26 .font-text-minor-white: progress and status titles retain normal white; input handling still enforces read-only state.
     ID2D1Brush* tfg = UsesDisabledAppearance(row)
                           ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
                           : static_cast<ID2D1Brush*>(ctx.theme->White());
-    ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatItem(), titleRect, tfg);
+    ctx.theme->DrawTextShadowed(ctx.dc, title, row.item.presentation ? ctx.theme->FormatTable() : ctx.theme->FormatItem(), titleRect, tfg);
+    if (below) ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.desc_utf8), ctx.theme->FormatDescBody(),
+        {titleRect.left, titleRect.bottom, titleRight, row.bounds.bottom - 10.0f}, ctx.theme->TextDim());
+    if (actionRow) return;
 
     auto pickValueBrush = [&](bool isReadOnly) -> ID2D1Brush* {
         if (isReadOnly) return ctx.theme->Disabled();
@@ -1295,7 +1303,7 @@ void RenderChromeAndTabbar(const RenderContext& ctx) {
 void RenderSettingList(const RenderContext& ctx) {
     const auto& vp = ctx.viewport;
     const D2D1_RECT_F clip = D2D1::RectF(Layout::kListLeft - 8.0f, vp.ListTop(),
-                                         Layout::kListLeft + Layout::kListWidth + 20.0f, vp.ListBottom());
+                                         Layout::kListLeft + Layout::kListWidth + 20.0f, vp.ListTop() + ctx.model->visibleListHeight);
     ctx.dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
     for (std::size_t i = 0; i < ctx.model->rows.size(); ++i) {
@@ -1306,9 +1314,9 @@ void RenderSettingList(const RenderContext& ctx) {
 
     // [GameHTML] settingsview.html:261 使用自动轨道；[GameCSS] widgets/builtincontroller.css:6 为内置13px轨道，cdcommon.css:75 为5px noise_00滑块。
     // [GameHTML] settingsview.html:261 uses the automatic track; [GameCSS] widgets/builtincontroller.css:6 defines its 13px track and cdcommon.css:75 its 5px noise_00 thumb.
-    if (ctx.model->totalContentHeight > vp.ListHeight()) {
+    if (ctx.model->totalContentHeight > ctx.model->visibleListHeight) {
         const auto track = Layout::SettingsScrollTrack(D2D1::RectF(
-            Layout::kListLeft, vp.ListTop(), Layout::kListLeft + Layout::kListWidth, vp.ListBottom()));
+            Layout::kListLeft, vp.ListTop(), Layout::kListLeft + Layout::kListWidth, vp.ListTop() + ctx.model->visibleListHeight));
         if (auto* brush = ctx.theme->BrushByColor(D2D1::ColorF(0, 0, 0, 0.03f))) {
             ctx.dc->FillRectangle(track, brush);
         }

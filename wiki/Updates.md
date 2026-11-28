@@ -17,6 +17,8 @@ The arguments are mod_id, tab_key, and a CrimsonRefreshScope value.
 
 For example, after changing a display mode in mod state, refresh the affected tab so its next query provides the appropriate controls. After changing available profiles, refresh the tab list when the set of tabs changes.
 
+The current tab is retained by its key when available tabs change. If the mod hides the current tab, the menu returns to its first available tab. Keep tab keys stable across localization and content changes.
+
 ## update_item
 
 Arguments are mod_id, tab_key, item_key, and new_item, a pointer to CrimsonModSettingItem.

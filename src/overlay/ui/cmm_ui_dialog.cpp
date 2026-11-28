@@ -5,6 +5,7 @@
 #include "bridge/cmm_i18n.h"
 #include "core/cmm_config.h"
 #include "overlay/cmm_overlay.h"
+#include "audio/cmm_ui_audio.h"
 
 namespace cmm::ui {
 void UiController::SetDialogBlocking(bool blocking) {
@@ -117,6 +118,12 @@ void UiController::RenderDialog(ID2D1RenderTarget* dc, float width, float height
     Widgets::RenderCursor(ctx);
     dc->SetTransform(previousTransform);
     if (choice >= 0 && !m_dialogExitStarted && request) {
+        // [GameHTML] modalmessage.thtml:51,57,95：确认和取消有声，显示与隐藏使用静音源。
+        // [GameHTML] modalmessage.thtml:51,57,95: confirmation and cancellation sound; show and hide use silence.
+        // [GameHTML] modalmessage.thtml:126：长按确认完成使用 tick。
+        // [GameHTML] modalmessage.thtml:126: completed hold confirmation uses tick.
+        audio::Play(modal.keyguides[choice].holdMs ? CRIMSON_SOUND_TICK :
+            choice == 0 ? CRIMSON_SOUND_CONFIRM : CRIMSON_SOUND_CANCEL);
         m_dialogExitStarted=now;m_dialogExitAlpha=alpha;
         ModRegistry::Instance().CompleteDialog(request->handle, choice == 0 ? CRIMSON_DIALOG_YES : CRIMSON_DIALOG_NO);
     }

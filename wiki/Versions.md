@@ -35,6 +35,10 @@ The C++ connection helper validates all 24 v1 function pointers. Delayed initial
 
 ## Optional exports
 
+CrimsonModMenu_GetAudioApi negotiates CrimsonAudioApiV1, audio API version 1. Main API version 1 and registration ABI version 1 retain their layouts. Check extension support and handle playback acceptance separately from device readiness. [Audio](Audio.md) documents the catalogue, parameters, and lifecycle.
+
+CrimsonModMenu_GetHotkeyApi negotiates the optional CrimsonHotkeyApiV1 extension, version 1. Main API version 1 and registration ABI version 1 retain their layouts. Check extension availability before registering [hotkey listeners](Hotkeys.md).
+
 CrimsonModMenu_CopyGameFont and CrimsonModMenu_GameFontRevision are resolved separately. Their availability can be checked independently of API version 1. [Fonts](Fonts.md) explains the extension's result and ownership rules.
 
 CrimsonModMenu_OverlayState is an optional layer state query resolved separately from the table. [Overlays](Overlays.md) describes its three result values.

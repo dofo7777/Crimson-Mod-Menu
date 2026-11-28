@@ -58,7 +58,7 @@ public:
 
     // 获取 DWrite 工厂实例
     // Get DWrite factory instance
-    IDWriteFactory* GetDWriteFactory() const noexcept { return m_controller.GetTheme().DWriteFactory(); }
+    IDWriteFactory* GetDWriteFactory() const noexcept { return m_controller.GetDWriteFactory(); }
 
     ui::UiController& Controller() noexcept { return m_controller; }
 

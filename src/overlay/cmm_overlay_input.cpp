@@ -4,6 +4,7 @@
 #include "cmm_close_escape_guard.h"
 #include "hook/cmm_function_hooks.h"
 #include "../core/cmm_log.h"
+#include "../mod_discovery/cmm_registry.h"
 #include "crimson_mod_menu.hpp"
 
 #include <MinHook.h>
@@ -706,6 +707,7 @@ void OverlayInput::Reset() {
     m_editModifiers.store(0);
     m_holdPad.store(0);
     m_pendingActions.clear();
+    m_shortcutPressCount = 0;
     m_mouseState.clickEffect = {};
     m_mouseState.leftClicked = false;
     m_mouseState.leftReleased = false;
@@ -761,6 +763,18 @@ std::vector<OverlayAction> OverlayInput::ConsumePendingActions() {
     std::vector<OverlayAction> out;
     out.swap(m_pendingActions);
     return out;
+}
+
+bool OverlayInput::HasPendingMenuToggle() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return std::find(m_pendingActions.begin(), m_pendingActions.end(), OverlayAction::ToggleOpen) != m_pendingActions.end();
+}
+
+std::vector<OverlayInput::ShortcutPress> OverlayInput::ConsumeShortcutPresses() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<ShortcutPress> result(m_shortcutPresses.begin(), m_shortcutPresses.begin() + m_shortcutPressCount);
+    m_shortcutPressCount = 0;
+    return result;
 }
 
 // 取出并移除队首动作（没有则返回 None）
@@ -1397,6 +1411,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         std::lock_guard<std::mutex> lock(m_mutex);
         m_mouseState.leftDown = false;
         m_pendingActions.clear();
+        m_shortcutPressCount = 0;
         m_mouseState.clickEffect = {};
     }
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) {
@@ -1706,6 +1721,12 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             // bit 30 表示按键自动重复；导航键允许连发，单次触发动作键忽略重复按下
             // bit 30 marks key auto-repeat; navigation keys allow repeat, single-shot action keys ignore repeats
             const bool isRepeat = (lParam & (1LL << 30)) != 0;
+            // 单次按下进入有界队列，编辑和录制分支已经提前返回。
+            // Queue single presses with a fixed bound; editing and binding capture already returned above.
+            if (!isRepeat && !MatchesToggleKey(vk) && !m_editModifiers.load()) {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (m_shortcutPressCount < m_shortcutPresses.size()) m_shortcutPresses[m_shortcutPressCount++] = {vk, false};
+            }
             // 再按一次开关热键则关闭菜单
             // Pressing the toggle hotkey again closes the menu
             if (MatchesToggleKey(vk)) {
@@ -1946,11 +1967,14 @@ void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
     // 组合键全部按下才算开关组合
     // The whole toggle combo must be held
     const bool toggleComboDown = (padMask != 0u) && ((curPadBits & padMask) == padMask);
-    if (toggleComboDown && !m_prevToggleComboDown && !m_capturingKeybind.load(std::memory_order_acquire)) {
+    if (toggleComboDown && !m_prevToggleComboDown && (!attached || GetForegroundWindow() == attached) &&
+        !m_capturingKeybind.load(std::memory_order_acquire)) {
         m_activeDevice.store(InputDevice::Gamepad, std::memory_order_release);
         PushAction(OverlayAction::ToggleOpen);
         m_prevToggleComboDown = true;
         m_prevGamepadButtons = buttons;
+        m_prevLeftTrigger = state.Gamepad.bLeftTrigger;
+        m_prevRightTrigger = state.Gamepad.bRightTrigger;
         return;
     }
     m_prevToggleComboDown = toggleComboDown;
@@ -2067,6 +2091,11 @@ void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
         return;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (unsigned bit = 0; bit < 16 && m_shortcutPressCount < m_shortcutPresses.size(); ++bit)
+            if (pressed & (1u << bit)) m_shortcutPresses[m_shortcutPressCount++] = {1u << bit, true};
+    }
     if (pressed & XINPUT_GAMEPAD_B)              PushAction(OverlayAction::BackOrClose);
     // 对齐游戏 SettingViewUiCommonA / SettingViewUiCommonX：手柄 A 或 X 均可确认/触发按钮
     // Aligned with the game's SettingViewUiCommonA / SettingViewUiCommonX: gamepad A or X both confirm/activate
@@ -2178,12 +2207,21 @@ void OverlayInput::UpdateFrame() {
     HWND attached = m_attachedHwnd.load(std::memory_order_acquire);
     HWND fg = GetForegroundWindow();
     const bool fgMatches = (!attached && fg != nullptr) || (attached && fg == attached);
+    // 读取屏蔽前的物理键及修饰键，保证菜单输入隔离期间仍能检测开关热键。
+    // Read unfiltered physical keys and modifiers so the toggle hotkey remains detectable during menu input isolation.
+    const auto readKey = g_origGetAsyncKeyState ? g_origGetAsyncKeyState : &::GetAsyncKeyState;
+    const std::uint32_t code = m_toggleKeyCode.load(std::memory_order_acquire);
+    std::uint32_t mods = 0;
+    if (code != VK_CONTROL && (readKey(VK_CONTROL) & 0x8000)) mods |= 1u;
+    if (code != VK_MENU && (readKey(VK_MENU) & 0x8000)) mods |= 2u;
+    if (code != VK_SHIFT && (readKey(VK_SHIFT) & 0x8000)) mods |= 4u;
+    const bool toggleKeyDown = code != 0u && (readKey(static_cast<int>(code)) & 0x8000) != 0 &&
+        mods == m_toggleKeyMods.load(std::memory_order_acquire);
 
     // 录制快捷键期间不响应开关热键
     // Ignore the toggle hotkey while capturing a keybind
     if (!m_capturingKeybind.load(std::memory_order_acquire)) {
-        const std::uint32_t code = m_toggleKeyCode.load(std::memory_order_acquire);
-        const bool keyDown = (code != 0u) && ((::GetAsyncKeyState(static_cast<int>(code)) & 0x8000) != 0) && MatchesToggleKey(code);
+        const bool keyDown = toggleKeyDown;
         if (keyDown && !m_prevF5Down) {
             m_toggleRisingTick = now;
             m_toggleFallbackFired = false;
@@ -2237,6 +2275,28 @@ void OverlayInput::UpdateFrame() {
 
     UpdateCursorFallback();
     UpdateGamepad();
+
+    // 监听读取未屏蔽的物理输入，每帧仅采样一次；四个手柄分别匹配，组合键不会跨设备拼接。
+    // Listeners sample unfiltered physical input once per frame; match four controllers separately without combining devices into a chord.
+    auto& registry = ModRegistry::Instance();
+    if (registry.HasHotkeyListeners()) {
+        HotkeyInputSnapshot snapshot;
+        snapshot.foreground = attached && fg == attached;
+        // 菜单开关键在 35ms 消息兜底等待期间也保留优先级，不能提前触发模组监听。
+        // Reserve the menu toggle even during the 35 ms message fallback delay so mod listeners cannot fire first.
+        snapshot.menu_open = IsMenuOpen() || toggleKeyDown || m_prevToggleComboDown;
+        snapshot.editing = IsTextEditing();
+        snapshot.capturing = IsCapturingKeybind();
+        snapshot.dialog = registry.GetActiveDialog() != nullptr;
+        for (int key = 1; key < 255; ++key)
+            snapshot.keys[key] = ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(key) : ::GetAsyncKeyState(key)) & 0x8000) != 0;
+        for (DWORD device = 0; device < 4; ++device) {
+            XINPUT_STATE state{};
+            snapshot.connected[device] = ReadXInputStateBypass(device, &state) == ERROR_SUCCESS;
+            if (snapshot.connected[device]) snapshot.pads[device] = crimson::PadButtons(state.Gamepad);
+        }
+        registry.DispatchHotkeys(snapshot);
+    }
 }
 
 } // namespace cmm
