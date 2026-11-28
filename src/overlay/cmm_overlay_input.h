@@ -299,6 +299,12 @@ private:
     // Poll XInput gamepad state and translate it into actions
     void UpdateGamepad();
     void ProcessGamepadState(const XINPUT_STATE& state);
+    // 写入录制结果并结束按键录制
+    // Store the capture result and end keybind capture
+    void FinishKeybindCapture(KeybindCaptureResult result);
+    // 录制键鼠绑定（withModifiers 为真时附带当前 Ctrl/Alt/Shift）
+    // Capture a keyboard/mouse binding (with the current Ctrl/Alt/Shift when withModifiers is true)
+    void CaptureKeyboardMouseBinding(UINT code, bool withModifiers);
     std::atomic<bool> m_virtualGamepadActive{false};
     // 菜单打开时的鼠标光标回退采样
     // Mouse cursor fallback sampling while the menu is open

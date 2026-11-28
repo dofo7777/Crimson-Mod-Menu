@@ -1191,6 +1191,32 @@ bool OverlayInput::AcceptsCapturedBinding(bool gamepad,std::uint32_t code) const
     return (gamepad==(m_captureMode.load()==KeybindCaptureMode::GamepadOnly)) && m_captureFilter.Allows(gamepad,code);
 }
 
+// 写入录制结果并结束按键录制
+// Store the capture result and end keybind capture
+void OverlayInput::FinishKeybindCapture(KeybindCaptureResult result) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_keybindResult = std::move(result);
+    m_capturingKeybind.store(false, std::memory_order_release);
+}
+
+// 录制键鼠绑定：切换到键鼠设备，按需读取修饰键；过滤器拒绝时继续录制，否则写入结果并结束录制
+// Capture a keyboard/mouse binding: switch to the keyboard/mouse device and read modifiers if asked; keep capturing when the filter rejects it, otherwise store the result and end capture
+void OverlayInput::CaptureKeyboardMouseBinding(UINT code, bool withModifiers) {
+    m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+    crimson::Binding b{};
+    b.gamepad = false;
+    b.code = code;
+    if (withModifiers) {
+        // 修饰键位掩码：1=Ctrl，2=Alt，4=Shift（高位置位表示按下）
+        // Modifier bitmask: 1=Ctrl, 2=Alt, 4=Shift (high bit set means pressed)
+        if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
+        if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
+        if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
+    }
+    if (!AcceptsCapturedBinding(b.gamepad,b.code)) return;
+    FinishKeybindCapture({ true, false, SerializeBinding(b) });
+}
+
 void OverlayInput::CancelKeybindCapture() {
     m_pendingModifierVk.store(0, std::memory_order_release);
     m_capturingKeybind.store(false, std::memory_order_release);
@@ -1459,9 +1485,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             // Esc cancels capture (both keyboard and gamepad capture modes support Esc to cancel)
             if (vk == VK_ESCAPE) {
                 m_pendingModifierVk.store(0, std::memory_order_release);
-                std::lock_guard<std::mutex> lock(m_mutex);
-                m_keybindResult = { false, true, {} };
-                m_capturingKeybind.store(false, std::memory_order_release);
+                FinishKeybindCapture({ false, true, {} });
                 return true;
             }
 
@@ -1475,9 +1499,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             // Delete/Back clears the current binding
             if (vk == VK_DELETE || vk == VK_BACK) {
                 m_pendingModifierVk.store(0, std::memory_order_release);
-                std::lock_guard<std::mutex> lock(m_mutex);
-                m_keybindResult = { true, false, {} };
-                m_capturingKeybind.store(false, std::memory_order_release);
+                FinishKeybindCapture({ true, false, {} });
                 return true;
             }
 
@@ -1495,20 +1517,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             // 伴随其他普通按键按下，清空单独修饰键的待定状态
             // When another regular key is pressed with modifiers, clear pending standalone modifier
             m_pendingModifierVk.store(0, std::memory_order_release);
-
-            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
-            crimson::Binding b{};
-            b.gamepad = false;
-            b.code = vk;
-            // 修饰键位掩码：1=Ctrl，2=Alt，4=Shift（高位置位表示按下）
-            // Modifier bitmask: 1=Ctrl, 2=Alt, 4=Shift (high bit set means pressed)
-            if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
-            if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
-            if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
-            if (!AcceptsCapturedBinding(b.gamepad,b.code)) return true;
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_keybindResult = { true, false, SerializeBinding(b) };
-            m_capturingKeybind.store(false, std::memory_order_release);
+            CaptureKeyboardMouseBinding(vk, true);
             return true;
         }
 
@@ -1516,17 +1525,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         // Middle mouse button pressed: record as middle-click binding (VK_MBUTTON = 4)
         if (msg == WM_MBUTTONDOWN && mode != KeybindCaptureMode::GamepadOnly) {
             m_pendingModifierVk.store(0, std::memory_order_release);
-            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
-            crimson::Binding b{};
-            b.gamepad = false;
-            b.code = VK_MBUTTON;
-            if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
-            if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
-            if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
-            if (!AcceptsCapturedBinding(b.gamepad,b.code)) return true;
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_keybindResult = { true, false, SerializeBinding(b) };
-            m_capturingKeybind.store(false, std::memory_order_release);
+            CaptureKeyboardMouseBinding(VK_MBUTTON, true);
             return true;
         }
 
@@ -1534,18 +1533,8 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         // Side mouse button pressed: record as side buttons X1/X2 binding (VK_XBUTTON1 = 5, VK_XBUTTON2 = 6)
         if (msg == WM_XBUTTONDOWN && mode != KeybindCaptureMode::GamepadOnly) {
             m_pendingModifierVk.store(0, std::memory_order_release);
-            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
             const WORD btn = GET_XBUTTON_WPARAM(wParam);
-            crimson::Binding b{};
-            b.gamepad = false;
-            b.code = (btn == XBUTTON2) ? VK_XBUTTON2 : VK_XBUTTON1;
-            if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) b.modifiers |= 1;
-            if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    b.modifiers |= 2;
-            if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   b.modifiers |= 4;
-            if (!AcceptsCapturedBinding(b.gamepad,b.code)) return true;
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_keybindResult = { true, false, SerializeBinding(b) };
-            m_capturingKeybind.store(false, std::memory_order_release);
+            CaptureKeyboardMouseBinding((btn == XBUTTON2) ? VK_XBUTTON2 : VK_XBUTTON1, true);
             return true;
         }
 
@@ -1554,15 +1543,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
             const UINT pending = m_pendingModifierVk.exchange(0, std::memory_order_acq_rel);
             if (pending != 0 && mode != KeybindCaptureMode::GamepadOnly) {
-                m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
-                crimson::Binding b{};
-                b.gamepad = false;
-                b.code = pending;
-                b.modifiers = 0;
-                if (!AcceptsCapturedBinding(b.gamepad,b.code)) return true;
-                std::lock_guard<std::mutex> lock(m_mutex);
-                m_keybindResult = { true, false, SerializeBinding(b) };
-                m_capturingKeybind.store(false, std::memory_order_release);
+                CaptureKeyboardMouseBinding(pending, false);
                 return true;
             }
             return true;
