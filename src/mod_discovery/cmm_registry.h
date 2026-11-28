@@ -553,7 +553,8 @@ public:
     bool NotifyItemActivated(std::size_t mod_index,
                              std::size_t tab_index,
                              std::size_t section_index,
-                             std::size_t item_index);
+                             std::size_t item_index,
+                             const char* expected_mod = nullptr, const char* expected_tab = nullptr, const char* expected_item = nullptr);
 
     // 直接设置文本类设置项的值
     // Set a text-like item's value directly
@@ -561,17 +562,19 @@ public:
                           std::size_t tab_index,
                           std::size_t section_index,
                           std::size_t item_index,
-                          const std::string& new_text);
+                          const std::string& new_text,
+                          const char* expected_mod = nullptr, const char* expected_tab = nullptr, const char* expected_item = nullptr);
 
     // 恢复默认（tab_index < 0 时恢复全部页签）
     // Reset to defaults (tab_index < 0 resets all tabs)
-    bool ResetToDefaults(std::size_t mod_index, int tab_index = -1);
+    bool ResetToDefaults(std::size_t mod_index, int tab_index = -1,
+                         const char* expected_mod = nullptr, const char* expected_tab = nullptr);
     // 保存模组配置（触发保存回调）
     // Save the mod's config (fires the save callbacks)
     bool SaveMod(std::size_t mod_index, const char* expected_mod = nullptr);
     // 放弃未保存的修改
     // Discard unsaved changes
-    bool DiscardModChanges(std::size_t mod_index);
+    bool DiscardModChanges(std::size_t mod_index, const char* expected_mod = nullptr);
     // 是否有未保存的修改
     // Whether there are unsaved changes
     bool HasUnsavedChanges(std::size_t mod_index) const;

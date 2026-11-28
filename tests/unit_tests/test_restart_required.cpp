@@ -158,7 +158,7 @@ int TestRestartRequired() {
     // Actual controller paths for manual save, save before close, auto save and final close save share the notice.
     UiController controller;
     auto& model = controller.TestModel();
-    model.inDetail = true; model.activeModIndex = 0;
+    model.inDetail = true; model.activeModIndex = 0; model.activeModId = reg.mod_id;
     RESTART_CHECK(change("startup", crimson::Value(true)));
     state.fail = true;
     RestartRequiredTestAccess::Save(controller);

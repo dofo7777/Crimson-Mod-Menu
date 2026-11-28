@@ -1200,7 +1200,8 @@ found:
 bool ModRegistry::NotifyItemActivated(std::size_t mod_index,
                                       std::size_t tab_index,
                                       std::size_t section_index,
-                                      std::size_t item_index) {
+                                      std::size_t item_index,
+                                      const char* expected_mod, const char* expected_tab, const char* expected_item) {
     std::string mod_id, tab_key, item_key;
     CrimsonModOnItemActivatedFn act_fn = nullptr;
     ItemActivatedHandler item_act{};
@@ -1210,11 +1211,16 @@ bool ModRegistry::NotifyItemActivated(std::size_t mod_index,
         std::lock_guard<std::mutex> lock(m_mutex);
         if (mod_index >= m_mods.size()) return false;
         const auto& mod = m_mods[mod_index];
+        if (expected_mod && mod.mod_id != expected_mod) return false;
         if (tab_index >= mod.tabs.size()) return false;
         const auto& tab = mod.tabs[tab_index];
+        if (expected_tab && tab.key != expected_tab) return false;
         if (section_index >= tab.sections.size()) return false;
         const auto& sec = tab.sections[section_index];
         if (item_index >= sec.items.size()) return false;
+        // 下标在锁外取得时按稳定键校验，避免页面变化后通知到其他条目。
+        // Indices taken outside the lock are verified by stable key so a changed page never notifies another item.
+        if (expected_item && sec.items[item_index].key != expected_item) return false;
         mod_id = mod.mod_id;
         tab_key = tab.key;
         item_key = sec.items[item_index].key;
@@ -1369,7 +1375,9 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
     // delta==0 表示确认/激活，额外触发一次激活事件
     // delta==0 means confirm/activate, so also fire the activated event
     if (delta_direction == 0) {
-        NotifyItemActivated(mod_index, tab_index, section_index, item_index);
+        // 锁已释放，按本次交互的键重新校验，期间被替换的条目不会收到激活事件。
+        // The lock was released, so re-verify by this interaction's keys; an item replaced meanwhile gets no activation.
+        NotifyItemActivated(mod_index, tab_index, section_index, item_index, mod_id.c_str(), tab_key.c_str(), item_key.c_str());
     }
     // 触发按钮：先 Mod 自身的 on_button_clicked，再注册中心登记的回调
     // Fire button: the mod's own on_button_clicked first, then the registry-registered handler
@@ -1396,7 +1404,8 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
                                   std::size_t tab_index,
                                   std::size_t section_index,
                                   std::size_t item_index,
-                                  const std::string& new_text) {
+                                  const std::string& new_text,
+                                  const char* expected_mod, const char* expected_tab, const char* expected_item) {
     std::string mod_id;
     std::string tab_key, item_key;
     OwnedSettingValue updated;
@@ -1408,15 +1417,28 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
         if (mod_index >= m_mods.size()) return false;
         auto& mod = m_mods[mod_index];
         mod_id = mod.mod_id;
+        if (expected_mod && mod_id != expected_mod) return false;
         if (tab_index >= mod.tabs.size()) return false;
         auto& tab = mod.tabs[tab_index];
         tab_key = tab.key;
+        if (expected_tab && tab_key != expected_tab) return false;
         if (section_index >= tab.sections.size()) return false;
         auto& sec = tab.sections[section_index];
         if (item_index >= sec.items.size()) return false;
+        if (expected_item && (sec.hidden || sec.items[item_index].hidden || sec.items[item_index].key != expected_item)) return false;
 
         auto& item = sec.items[item_index];
         if (item.read_only) return false;
+        // 只接受以字符串保存的控件；开关、滑块等非文本项不得被改写为字符串。
+        // Accept only string-valued controls; toggles, sliders and other non-text items must never be rewritten as strings.
+        switch (item.control_type) {
+            case CRIMSON_CONTROL_TEXT: case CRIMSON_CONTROL_MULTILINE_TEXT: case CRIMSON_CONTROL_DATE:
+            case CRIMSON_CONTROL_TIME: case CRIMSON_CONTROL_KEYBIND: case CRIMSON_CONTROL_GAMEPAD_BIND:
+            case CRIMSON_CONTROL_RANGE_SLIDER: case CRIMSON_CONTROL_FILE_PATH: case CRIMSON_CONTROL_FONT:
+                break;
+            default:
+                return false;
+        }
         // 绑定类控件要校验键盘/手柄兼容性
         // Binding controls validate keyboard/gamepad compatibility
         if (!AllowedBinding(mod,tab.key,item,new_text)) return false;
@@ -1450,7 +1472,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
 
 // 恢复默认值：优先调用 Mod 的 reset_defaults；没有该回调时逐条回退并走 on_setting_changed 兜底
 // Reset to defaults: prefer the mod's reset_defaults; without it, fall back per item and notify via on_setting_changed
-bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
+bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index, const char* expected_mod, const char* expected_tab) {
     std::string mod_id;
     CrimsonModResetDefaultsFn reset_fn = nullptr;
     CrimsonModOnSettingChangedFn changed_fn = nullptr;
@@ -1473,6 +1495,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
         if (mod_index >= m_mods.size()) return false;
         auto& mod = m_mods[mod_index];
         mod_id = mod.mod_id;
+        if (expected_mod && mod_id != expected_mod) return false;
 
         reset_fn = mod.reset_defaults;
         changed_fn = mod.on_setting_changed;
@@ -1485,6 +1508,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
             if (static_cast<std::size_t>(tab_index) >= mod.tabs.size()) return false;
             if (mod.tabs[tab_index].is_homepage) return false;
             tab_key = mod.tabs[tab_index].key;
+            if (expected_tab && tab_key != expected_tab) return false;
             if (mod.managed_tabs.contains(tab_key)) return false;
             has_tab_key = true;
         }
@@ -1659,10 +1683,11 @@ bool ModRegistry::SaveMod(std::size_t mod_index, const char* expected_mod) {
 
 // 丢弃未保存的修改：清空非主页页签内容，下次访问时重新加载
 // Discard unsaved changes: clear non-homepage tab content so it reloads next time
-bool ModRegistry::DiscardModChanges(std::size_t mod_index) {
+bool ModRegistry::DiscardModChanges(std::size_t mod_index, const char* expected_mod) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (mod_index >= m_mods.size()) return false;
     auto& mod = m_mods[mod_index];
+    if (expected_mod && mod.mod_id != expected_mod) return false;
     mod.has_unsaved_changes = false;
     mod.restart_baselines.clear();
     ++m_revision;

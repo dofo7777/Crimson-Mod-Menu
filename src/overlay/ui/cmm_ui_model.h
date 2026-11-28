@@ -451,6 +451,12 @@ struct ConfirmModalState : ModalActionBar {
     std::size_t         tab_index = 0;
     std::size_t         sec_index = 0;
     std::size_t         item_index = 0;
+    // 目标稳定身份：确认时按键重新定位，目标消失或类型改变则取消
+    // Target stable identity: re-resolved by key on confirm; cancelled when the target vanished or changed type
+    std::string         mod_id;
+    std::string         tab_key;
+    std::string         item_key;
+    CrimsonControlType  control_type = CRIMSON_CONTROL_BUTTON;
     // 待覆盖保存的完整文件路径（FileOverwrite 模式使用）
     // Pending full file path to overwrite (used in FileOverwrite mode)
     std::string         pendingFilePath;
@@ -494,6 +500,12 @@ struct FileBrowserModal {
     std::size_t                   targetTabIndex = 0;
     std::size_t                   targetSecIndex = 0;
     std::size_t                   targetItemIndex = 0;
+    // 目标稳定身份：提交路径时按键重新定位，目标消失或类型改变则关闭浏览器
+    // Target stable identity: re-resolved by key on commit; the browser closes when the target vanished or changed type
+    std::string                   targetModId;
+    std::string                   targetTabKey;
+    std::string                   targetItemKey;
+    CrimsonControlType            targetControlType = CRIMSON_CONTROL_FILE_PATH;
     std::vector<std::string>      drives;
     std::size_t                   currentDriveIndex = 0;
     bool                          driveMenuOpen = false;

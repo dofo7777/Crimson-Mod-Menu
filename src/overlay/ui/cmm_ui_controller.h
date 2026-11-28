@@ -70,6 +70,7 @@ public:
     friend struct ControlRefinementTestAccess;
     friend struct ModHomepageTestAccess;
     friend struct AudioInputTestAccess;
+    friend struct DeferredTargetTestAccess;
     // 测试只读视图，用于验证输入路由、模态状态与响应式布局。
     // Read-only test view for input routing, modal state and responsive-layout assertions.
     const UiModel& GetModelForTests() const noexcept { return m_model; }
@@ -102,6 +103,9 @@ private:
     // 按视口度量与设备计算本帧布局（1920x1080 设计坐标）
     // Compute this frame's layout from the viewport metrics and device (1920x1080 design coordinates)
     void ComputeLayout(const ViewportMetrics& vp, InputDevice dev, const std::string& langCode);
+    // 重建模型；编辑或录制目标行消失时取消对应操作
+    // Rebuild the model; cancel a text edit or binding capture whose target row vanished
+    void RebuildModel(const std::string& langCode);
     // 消费本帧动作与鼠标状态，驱动导航/激活/文本编辑等交互
     // Consume this frame's actions and mouse state to drive navigation/activation/text-editing interactions
     bool ProcessInputs(const ViewportMetrics& vp, const std::vector<OverlayAction>& actions,

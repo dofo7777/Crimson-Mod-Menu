@@ -349,6 +349,43 @@ void UiModel::Rebuild(const std::string& langCode) {
         restore.mod = selected.mod_id; restore.tab = previousTab; restore.key = selected.item.key;
         restore.kind = selected.kind; restore.sub = selected.sub_index; restore.sectionTitle = selected.title_utf8;
     }
+    // 编辑、录制与拖拽目标同样按稳定身份重新定位；目标消失时置空，由控制器取消对应操作。
+    // Editing, capture and drag targets are re-resolved by stable identity too; a vanished target is cleared so the controller cancels it.
+    struct RestoreRowTargets {
+        UiModel& model;
+        struct Target {
+            std::size_t* index = nullptr;
+            bool active = false;
+            std::string mod, tab, key;
+            RowKind kind{};
+            std::uint8_t sub = 0;
+        } targets[3];
+        static std::string TabKey(const UiModel& m, const DisplayRow& row) {
+            return m.inDetail && row.tab_index < m.tabs.size() ? m.tabs[row.tab_index].tab_key : std::string();
+        }
+        void Capture(Target& t, std::size_t& index) {
+            t.index = &index;
+            if (index >= model.rows.size()) return;
+            const auto& row = model.rows[index];
+            t.active = true;
+            t.mod = row.mod_id; t.tab = TabKey(model, row); t.key = row.item.key;
+            t.kind = row.kind; t.sub = row.sub_index;
+        }
+        ~RestoreRowTargets() {
+            for (auto& t : targets) {
+                if (!t.active) continue;
+                const auto found = std::find_if(model.rows.begin(), model.rows.end(), [&](const DisplayRow& row) {
+                    return row.mod_id == t.mod && row.item.key == t.key && row.kind == t.kind && row.sub_index == t.sub &&
+                        TabKey(model, row) == t.tab;
+                });
+                *t.index = found == model.rows.end() ? SIZE_MAX : static_cast<std::size_t>(found - model.rows.begin());
+            }
+            if (model.draggedRowIndex == SIZE_MAX) model.isDraggingSlider = false;
+        }
+    } rowTargets{*this};
+    rowTargets.Capture(rowTargets.targets[0], editingRowIndex);
+    rowTargets.Capture(rowTargets.targets[1], capturingRowIndex);
+    rowTargets.Capture(rowTargets.targets[2], draggedRowIndex);
     lastBuild = {revision, langCode, activeModId, search.query, activeTabIndex,
                  inDetail, search.active, expandedColors, expandedMultiSelects, toggledSections};
     tabs.clear();
@@ -456,14 +493,22 @@ void UiModel::Rebuild(const std::string& langCode) {
 
     // Level 2：模组详情页 —— 按需请求页签列表与当前激活页签内容
     // Level 2: mod detail page — lazily request the tab list and the active tab's content
+    // 模组回调可能注销模组或改变列表；每次重新取快照后按 mod_id 重新定位，不沿用旧下标。
+    // Mod callbacks may unregister mods or reorder the list; re-locate by mod_id after every re-snapshot instead of reusing the old index.
+    const auto resnapshot = [&] {
+        mods = registry.GetModsSnapshot();
+        const auto found = std::find_if(mods.begin(), mods.end(), [&](const auto& m) { return m.mod_id == activeModId; });
+        activeIdx = found == mods.end() ? SIZE_MAX : static_cast<std::size_t>(found - mods.begin());
+        // 快照期间目标模组已消失：退出详情态
+        // The target mod vanished during the snapshot: leave detail view
+        if (activeIdx == SIZE_MAX) {
+            inDetail = false;
+            activeModId.clear();
+        }
+        return activeIdx != SIZE_MAX;
+    };
     registry.EnsureModTabsLoaded(activeIdx, langCode);
-    mods = registry.GetModsSnapshot();
-    // 快照期间模组列表变化导致下标失效：退出详情态
-    // Snapshot changed under us and the index is stale: leave detail view
-    if (activeIdx >= mods.size()) {
-        inDetail = false;
-        return;
-    }
+    if (!resnapshot()) return;
     // 功能开关改变页签列表时按稳定键保留当前页；被隐藏的页回到首个可用页。
     // Preserve the current tab by stable key when feature switches change tabs; a hidden tab returns to the first available tab.
     if (!previousTab.empty()) {
@@ -482,7 +527,7 @@ void UiModel::Rebuild(const std::string& langCode) {
                     registry.EnsureTabContentLoaded(activeIdx, ti, langCode);
                 }
             }
-            mods = registry.GetModsSnapshot();
+            if (!resnapshot()) return;
             search.results.clear();
             const auto& smod = mods[activeIdx];
             for (std::size_t ti = 0; ti < smod.tabs.size(); ++ti) {
@@ -518,7 +563,7 @@ void UiModel::Rebuild(const std::string& langCode) {
             if (search.selectedResult >= search.results.size()) search.selectedResult = 0;
         } else {
             registry.EnsureTabContentLoaded(activeIdx, activeTabIndex, langCode);
-            mods = registry.GetModsSnapshot();
+            if (!resnapshot()) return;
         }
     }
 

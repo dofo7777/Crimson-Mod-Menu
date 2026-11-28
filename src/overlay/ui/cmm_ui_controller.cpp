@@ -58,6 +58,56 @@ bool HasCustomSave(const UiModel& model) {
             ShortcutDefaultAction(action.gamepad_button, true) == OverlayAction::SaveSettings);
     });
 }
+
+std::string RowTabKey(const UiModel& model, const DisplayRow& row) {
+    return row.tab_index < model.tabs.size() ? model.tabs[row.tab_index].tab_key : std::string();
+}
+
+// 行快照的下标附带稳定键交给注册表，在锁内校验；页面变化后旧下标不会作用到其他条目。
+// Row-snapshot indices go to the registry with their stable keys for verification under its lock; stale indices never hit another item.
+bool InteractRow(const UiModel& model, const DisplayRow& row, int direction) {
+    const auto tab = RowTabKey(model, row);
+    return ModRegistry::Instance().InteractWithItem(row.mod_index, row.tab_index, row.sec_index, row.item_index, direction, nullptr,
+                                                    row.mod_id.c_str(), tab.c_str(), row.item.key.c_str());
+}
+
+bool NotifyRowActivated(const UiModel& model, const DisplayRow& row) {
+    const auto tab = RowTabKey(model, row);
+    return ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index,
+                                                       row.mod_id.c_str(), tab.c_str(), row.item.key.c_str());
+}
+
+bool SetRowText(const UiModel& model, const DisplayRow& row, const std::string& text) {
+    const auto tab = RowTabKey(model, row);
+    return ModRegistry::Instance().SetItemTextValue(row.mod_index, row.tab_index, row.sec_index, row.item_index, text,
+                                                    row.mod_id.c_str(), tab.c_str(), row.item.key.c_str());
+}
+
+// 延迟操作（确认弹窗、文件浏览器）按稳定键重新定位目标；目标消失或控件类型改变时返回 false。
+// Deferred actions (confirm modal, file browser) re-resolve their target by stable key; false when it vanished or changed control type.
+bool ResolveItemByKey(const std::string& modId, const std::string& tabKey, const std::string& itemKey, CrimsonControlType type,
+                      std::size_t& mi, std::size_t& ti, std::size_t& si, std::size_t& ii) {
+    const auto mods = ModRegistry::Instance().GetModsSnapshot();
+    for (std::size_t m = 0; m < mods.size(); ++m) {
+        if (mods[m].mod_id != modId) continue;
+        const auto& tabs = mods[m].tabs;
+        for (std::size_t t = 0; t < tabs.size(); ++t) {
+            if (tabs[t].key != tabKey) continue;
+            for (std::size_t sec = 0; sec < tabs[t].sections.size(); ++sec) {
+                const auto& items = tabs[t].sections[sec].items;
+                for (std::size_t i = 0; i < items.size(); ++i) {
+                    if (items[i].key != itemKey) continue;
+                    if (items[i].control_type != type) return false;
+                    mi = m; ti = t; si = sec; ii = i;
+                    return true;
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+    return false;
+}
 }
 
 bool UiController::ProcessTabActions(std::vector<OverlayAction>& actions, MouseState& mouse) {
@@ -210,6 +260,16 @@ void UiController::NotifyClosing() {
     m_model.isDraggingTextSel = false;
 }
 
+// 重建后编辑或录制的目标行已消失时取消该操作，不让旧会话提交到其他行。
+// After a rebuild, cancel a text edit or binding capture whose target row vanished so the old session never commits to another row.
+void UiController::RebuildModel(const std::string& langCode) {
+    const bool rowEdit = m_model.isEditingText && m_model.editingRowIndex != SIZE_MAX;
+    const bool capturing = m_model.capturingRowIndex != SIZE_MAX;
+    m_model.Rebuild(langCode);
+    if (rowEdit && m_model.editingRowIndex == SIZE_MAX) CancelTextEdit();
+    if (capturing && m_model.capturingRowIndex == SIZE_MAX) OverlayInput::Instance().CancelKeybindCapture();
+}
+
 // 强制直接从详情页返回模组列表（不触发弹窗，供保存/丢弃后调用）
 // Forcibly return from the detail page to the mod list directly (bypassing prompt, used after save/discard)
 void UiController::ReturnToModListDirect() {
@@ -253,7 +313,7 @@ void UiController::ReturnToModList() {
 void UiController::AutoSaveActiveMod() {
     if (!m_model.inDetail || m_model.tabManaged) return;
     if (!HostConfigStore::Instance().GetSnapshot().auto_save) return;
-    ModRegistry::Instance().SaveMod(m_model.activeModIndex);
+    ModRegistry::Instance().SaveMod(m_model.activeModIndex, m_model.activeModId.c_str());
     HostConfigStore::Instance().RequestAsyncSave();
 }
 
@@ -264,7 +324,7 @@ void UiController::SaveAllModsSilent() {
     for (std::size_t i = 0; i < mods.size(); ++i) {
         // 自主管理页签的操作不会产生该标记，也不会额外触发配置回调。
         // Managed tab actions do not set this flag or trigger an extra config callback.
-        if (mods[i].has_unsaved_changes) ModRegistry::Instance().SaveMod(i);
+        if (mods[i].has_unsaved_changes) ModRegistry::Instance().SaveMod(i, mods[i].mod_id.c_str());
     }
     HostConfigStore::Instance().RequestAsyncSave();
 }
@@ -283,14 +343,14 @@ bool UiController::ExecuteSavePromptChoice(int choice) {
     if (choice == 0) {
         // 保存当前模组并执行退出目标
         // Save the current mod and execute the exit target
-        ModRegistry::Instance().SaveMod(m_model.activeModIndex);
+        ModRegistry::Instance().SaveMod(m_model.activeModIndex, m_model.activeModId.c_str());
         HostConfigStore::Instance().RequestAsyncSave();
         if (target == SavePromptExitTarget::CloseMenu) return false;
         ReturnToModListDirect();
     } else if (choice == 1) {
         // 丢弃当前模组未保存修改并执行退出目标
         // Discard unsaved changes for the current mod and execute the exit target
-        ModRegistry::Instance().DiscardModChanges(m_model.activeModIndex);
+        ModRegistry::Instance().DiscardModChanges(m_model.activeModIndex, m_model.activeModId.c_str());
         if (target == SavePromptExitTarget::CloseMenu) return false;
         ReturnToModListDirect();
     }
@@ -315,7 +375,12 @@ void UiController::ExecuteConfirmModalChoice(int choice) {
     if (choice != 0) return;
 
     if (cm.purpose == ConfirmModalPurpose::ButtonAction) {
-        ModRegistry::Instance().InteractWithItem(cm.mod_index, cm.tab_index, cm.sec_index, cm.item_index, 0);
+        // 弹窗期间页面可能已变化：按键重新定位按钮，目标消失则取消。
+        // The page may have changed while the modal was open: re-resolve the button by key and cancel when it is gone.
+        if (!ResolveItemByKey(cm.mod_id, cm.tab_key, cm.item_key, cm.control_type, cm.mod_index, cm.tab_index, cm.sec_index, cm.item_index))
+            return;
+        ModRegistry::Instance().InteractWithItem(cm.mod_index, cm.tab_index, cm.sec_index, cm.item_index, 0, nullptr,
+                                                 cm.mod_id.c_str(), cm.tab_key.c_str(), cm.item_key.c_str());
         AutoSaveActiveMod();
     } else if (cm.purpose == ConfirmModalPurpose::FileOverwrite) {
         CommitFileBrowserPath(cm.pendingFilePath);
@@ -336,6 +401,10 @@ void UiController::OpenFileBrowserForRow(const DisplayRow& row) {
     fb.targetTabIndex = row.tab_index;
     fb.targetSecIndex = row.sec_index;
     fb.targetItemIndex = row.item_index;
+    fb.targetModId = row.mod_id;
+    fb.targetTabKey = RowTabKey(m_model, row);
+    fb.targetItemKey = row.item.key;
+    fb.targetControlType = row.item.control_type;
     fb.editingFileName = false;
     fb.editingPath = false;
     fb.selectedEntry = 0;
@@ -635,8 +704,16 @@ void UiController::CommitFileBrowserDirectory() {
 // Commit the final file path to the target setting item and close the file browser
 void UiController::CommitFileBrowserPath(const std::string& fullPath) {
     auto& fb = m_model.fileBrowser;
+    // 浏览期间目标项可能已移动或移除：按键重新定位，目标消失则关闭浏览器而不写入其他条目。
+    // The target may have moved or been removed while browsing: re-resolve by key and close without writing another item when gone.
+    if (!ResolveItemByKey(fb.targetModId, fb.targetTabKey, fb.targetItemKey, fb.targetControlType,
+                          fb.targetModIndex, fb.targetTabIndex, fb.targetSecIndex, fb.targetItemIndex)) {
+        CloseFileBrowser();
+        return;
+    }
     if (!ModRegistry::Instance().SetItemTextValue(
-        fb.targetModIndex, fb.targetTabIndex, fb.targetSecIndex, fb.targetItemIndex, fullPath)) {
+        fb.targetModIndex, fb.targetTabIndex, fb.targetSecIndex, fb.targetItemIndex, fullPath,
+        fb.targetModId.c_str(), fb.targetTabKey.c_str(), fb.targetItemKey.c_str())) {
         fb.error_utf8 = I18nManager::Instance().GetText("cmm_file_invalid_name", "Enter a valid file name.");
         return;
     }
@@ -859,8 +936,7 @@ void UiController::CommitTextEdit() {
             } catch (...) {
             }
         } else {
-            ModRegistry::Instance().SetItemTextValue(
-                row.mod_index, row.tab_index, row.sec_index, row.item_index, m_model.Editor().text);
+            SetRowText(m_model, row, m_model.Editor().text);
         }
         AutoSaveActiveMod();
     }
@@ -1802,7 +1878,9 @@ void UiController::ResetCurrentPageDefaults(const std::string& langCode) {
     // [GameHTML] settingsview.html:205 #OptionPresetKeyguideRestoreSet trigger-sound。
     // [GameHTML] settingsview.html:205 #OptionPresetKeyguideRestoreSet trigger-sound.
     audio::Play(CRIMSON_SOUND_DEFAULT);
-    if (ModRegistry::Instance().ResetToDefaults(m_model.activeModIndex, static_cast<int>(m_model.activeTabIndex))) {
+    const char* tabKey = m_model.activeTabIndex < m_model.tabs.size() ? m_model.tabs[m_model.activeTabIndex].tab_key.c_str() : nullptr;
+    if (ModRegistry::Instance().ResetToDefaults(m_model.activeModIndex, static_cast<int>(m_model.activeTabIndex),
+                                                m_model.activeModId.c_str(), tabKey)) {
         AutoSaveActiveMod();
         m_model.SetStatusBanner(I18nManager::Instance().GetText("cmm_status_reset", "Default settings restored."));
     }
@@ -1816,7 +1894,7 @@ void UiController::SaveCurrentMod(const std::string& langCode) {
     // [GameHTML] settingsview.html:222 #OptionPresetKeyguideApplySet trigger-sound。
     // [GameHTML] settingsview.html:222 #OptionPresetKeyguideApplySet trigger-sound.
     audio::Play(CRIMSON_SOUND_DEFAULT);
-    if (!ModRegistry::Instance().SaveMod(m_model.activeModIndex)) return;
+    if (!ModRegistry::Instance().SaveMod(m_model.activeModIndex, m_model.activeModId.c_str())) return;
     HostConfigStore::Instance().RequestAsyncSave();
     m_model.SetStatusBanner(I18nManager::Instance().GetText("cmm_status_saved", "Settings saved."));
 }
@@ -1855,7 +1933,7 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
                 return;
             }
         }
-        ModRegistry::Instance().InteractWithItem(row.mod_index, row.tab_index, row.sec_index, row.item_index, direction);
+        InteractRow(m_model, row, direction);
         AutoSaveActiveMod();
         return;
     }
@@ -1896,7 +1974,7 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
         d = std::clamp(d, 1, maxD);
         char buf[32]{};
         std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", y, m, d);
-        ModRegistry::Instance().SetItemTextValue(row.mod_index, row.tab_index, row.sec_index, row.item_index, buf);
+        SetRowText(m_model, row, buf);
         AutoSaveActiveMod();
         return;
     }
@@ -1912,7 +1990,7 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
         else ss = (ss + direction + 60) % 60;
         char buf[32]{};
         std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hh, mm, ss);
-        ModRegistry::Instance().SetItemTextValue(row.mod_index, row.tab_index, row.sec_index, row.item_index, buf);
+        SetRowText(m_model, row, buf);
         AutoSaveActiveMod();
         return;
     }
@@ -1942,15 +2020,14 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
             hi = std::clamp(AdvanceNumericStep(hi,row.item.min_value,row.item.max_value,step,direction), lo, row.item.max_value);
         }
         const std::string formatted = crimson::FormatRangeValue(lo, hi, row.item.is_integer);
-        ModRegistry::Instance().SetItemTextValue(row.mod_index, row.tab_index, row.sec_index, row.item_index, formatted);
+        SetRowText(m_model, row, formatted);
         AutoSaveActiveMod();
         return;
     }
 
     if (row.kind == RowKind::Toggle || row.kind == RowKind::Slider || row.kind == RowKind::Number ||
         row.kind == RowKind::Dropdown) {
-        ModRegistry::Instance().InteractWithItem(
-            row.mod_index, row.tab_index, row.sec_index, row.item_index, direction);
+        InteractRow(m_model, row, direction);
         AutoSaveActiveMod();
     }
 }
@@ -2017,7 +2094,7 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
         // [GameHTML] selection.thtml:226,228：范围滑块沿用离散变更声。
         // [GameHTML] selection.thtml:226,228: range sliders reuse discrete change feedback.
         if (formatted != row.item.current_value.str_val) audio::Play(CRIMSON_SOUND_DEFAULT);
-        ModRegistry::Instance().SetItemTextValue(row.mod_index, row.tab_index, row.sec_index, row.item_index, formatted);
+        SetRowText(m_model, row, formatted);
         AutoSaveActiveMod();
     }
 }
@@ -2103,10 +2180,14 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
                 cm.tab_index = row.tab_index;
                 cm.sec_index = row.sec_index;
                 cm.item_index = row.item_index;
+                cm.mod_id = row.mod_id;
+                cm.tab_key = RowTabKey(m_model, row);
+                cm.item_key = row.item.key;
+                cm.control_type = row.item.control_type;
                 cm.pendingFilePath.clear();
                 break;
             }
-            ModRegistry::Instance().InteractWithItem(row.mod_index, row.tab_index, row.sec_index, row.item_index, 0);
+            InteractRow(m_model, row, 0);
             AutoSaveActiveMod();
             break;
 
@@ -2126,26 +2207,26 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
                     break;
                 }
             }
-            ModRegistry::Instance().InteractWithItem(row.mod_index, row.tab_index, row.sec_index, row.item_index, 0);
+            InteractRow(m_model, row, 0);
             AutoSaveActiveMod();
             break;
 
         case RowKind::Keybind:
             // 键盘绑定：进入仅键盘的录制捕获模式
             // Keyboard binding: start capture in keyboard-only mode
-            ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
+            NotifyRowActivated(m_model, row);
             m_model.capturingRowIndex = m_model.selectedRowIndex;
             OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::KeyboardOnly,
-                ModRegistry::Instance().GetBindingFilter(row.mod_id,m_model.tabs[row.tab_index].tab_key,row.item.key));
+                ModRegistry::Instance().GetBindingFilter(row.mod_id,RowTabKey(m_model, row),row.item.key));
             break;
 
         case RowKind::GamepadBind:
             // 手柄绑定：进入仅手柄的录制捕获模式
             // Gamepad binding: start capture in gamepad-only mode
-            ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
+            NotifyRowActivated(m_model, row);
             m_model.capturingRowIndex = m_model.selectedRowIndex;
             OverlayInput::Instance().StartKeybindCapture(KeybindCaptureMode::GamepadOnly,
-                ModRegistry::Instance().GetBindingFilter(row.mod_id,m_model.tabs[row.tab_index].tab_key,row.item.key));
+                ModRegistry::Instance().GetBindingFilter(row.mod_id,RowTabKey(m_model, row),row.item.key));
             break;
 
         case RowKind::CustomRow: {
@@ -2156,7 +2237,7 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
         }
 
         case RowKind::ColorHeader: {
-            ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
+            NotifyRowActivated(m_model, row);
             const std::string key = row.mod_id + ":" + row.item.key;
             // 展开/收起该颜色的 RGBA 通道子行
             // Toggle the expanded RGBA channel sub-rows of this color
@@ -2166,7 +2247,7 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
         }
 
         case RowKind::MultiSelectHeader: {
-            ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
+            NotifyRowActivated(m_model, row);
             const std::string key = row.mod_id + ":" + row.item.key;
             if (m_model.expandedMultiSelects.contains(key)) m_model.expandedMultiSelects.erase(key);
             else m_model.expandedMultiSelects.insert(key);
@@ -2184,12 +2265,12 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
             break;
 
         case RowKind::FilePath:
-            ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
+            NotifyRowActivated(m_model, row);
             OpenFileBrowserForRow(row);
             break;
 
         case RowKind::Number:
-            ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
+            NotifyRowActivated(m_model, row);
             m_model.isEditingText = true;
             m_model.editingMultiline = false;
             m_model.editingNumeric = true;
@@ -2210,14 +2291,14 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
 
         case RowKind::Date:
         case RowKind::Time:
-            ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
+            NotifyRowActivated(m_model, row);
             // 手柄/键盘按下确认键：循环切换 年/月/日 或 时/分/秒 当前调节的分段（绝非文本输入框，保证手柄完全可控）
             // Gamepad/keyboard activate: cycle the active segment (Year/Month/Day or Hour/Minute/Second) (never an edit box, fully gamepad-controllable)
             m_model.activeSegment = (m_model.activeSegment + 1u) % 3u;
             break;
 
         case RowKind::Text:
-            ModRegistry::Instance().NotifyItemActivated(row.mod_index, row.tab_index, row.sec_index, row.item_index);
+            NotifyRowActivated(m_model, row);
             m_model.isEditingText = true;
             m_model.editingMultiline = row.is_multiline_text;
             m_model.editingNumeric = false;
@@ -3228,8 +3309,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                             // [GameHTML] inputcustomizingview.html:270 #InputCustomizingKeyguideEraseSet clears bindings.
                             audio::Play(CRIMSON_SOUND_DEFAULT);
                             const auto& row = m_model.rows[m_model.capturingRowIndex];
-                            ModRegistry::Instance().SetItemTextValue(
-                                row.mod_index, row.tab_index, row.sec_index, row.item_index, "");
+                            SetRowText(m_model, row, "");
                             AutoSaveActiveMod();
                         }
                         OverlayInput::Instance().CancelKeybindCapture();
@@ -3253,8 +3333,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                     b.modifiers = mod;
                     b.code = mouse.rightClicked ? VK_RBUTTON : VK_LBUTTON;
                     if (!OverlayInput::Instance().AcceptsCapturedBinding(false,b.code)) return true;
-                    ModRegistry::Instance().SetItemTextValue(
-                        row.mod_index, row.tab_index, row.sec_index, row.item_index, crimson::SerializeBinding(b));
+                    SetRowText(m_model, row, crimson::SerializeBinding(b));
                     AutoSaveActiveMod();
                     OverlayInput::Instance().CancelKeybindCapture();
                     m_model.capturingRowIndex = SIZE_MAX;
@@ -3280,8 +3359,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
             else if (res.bindingStr.empty()) audio::Play(CRIMSON_SOUND_DEFAULT);
             if (res.completed && m_model.capturingRowIndex < m_model.rows.size()) {
                 const auto& row = m_model.rows[m_model.capturingRowIndex];
-                ModRegistry::Instance().SetItemTextValue(
-                    row.mod_index, row.tab_index, row.sec_index, row.item_index, res.bindingStr);
+                SetRowText(m_model, row, res.bindingStr);
                 AutoSaveActiveMod();
             }
             m_model.capturingRowIndex = SIZE_MAX;
@@ -4008,7 +4086,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         m_model.savePrompt.active = m_model.confirmModal.active = m_model.fileBrowser.active = false;
         m_customPageKey = pageKey;
     }
-    m_model.Rebuild(currentLanguage);
+    RebuildModel(currentLanguage);
     ComputeLayout(vp, dev, currentLanguage);
 
     bool closeRequested = false;
@@ -4042,7 +4120,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
 
         // 输入可能改变了模型（选中行、页签等），重新构建并再次计算布局
         // Input may have changed the model (selection, tab, ...), so rebuild and recompute the layout again
-        m_model.Rebuild(currentLanguage);
+        RebuildModel(currentLanguage);
         updateKeyboardViewport();
         ComputeLayout(vp, dev, currentLanguage);
         if (!wasEditing && m_model.isEditingText && virtualMouse.leftClicked && m_model.editingRowIndex < m_model.rows.size() && !m_model.multilineModal.active) {
