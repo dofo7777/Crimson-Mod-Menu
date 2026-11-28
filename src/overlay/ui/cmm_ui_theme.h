@@ -165,6 +165,11 @@ namespace Layout {
     // 设置行尺寸（.setting-*-item-wrap height:53px, margin: 2px 0；CSS 相邻外边距折叠后行距为 2px）
     // Settings row size (.setting-*-item-wrap height:53px, margin: 2px 0; vertical margins collapse to 2px in CSS)
     constexpr float kRowHeight       = 53.0f;
+    // [GameCSS] settingsview.css:60,64 .setting-button-item-wrap 与 .setting-button-item-name：表格沿用 53px 行高及单层 25px、15px 文字边距。
+    // [GameCSS] settingsview.css:60,64 .setting-button-item-wrap and .setting-button-item-name: tables reuse the 53px row height and a single 25px, 15px pair of text margins.
+    constexpr float kTableRowHeight  = kRowHeight;
+    constexpr float kTableCellLeft   = 25.0f;
+    constexpr float kTableCellRight  = 15.0f;
     constexpr float kMultilineRowH   = 118.0f;
     constexpr float kRowGap          = 4.0f;  // margin-top: 2px + margin-bottom: 2px（实机 1200p 测量行间距 3.8px）
     constexpr float kControlColW     = 400.0f;

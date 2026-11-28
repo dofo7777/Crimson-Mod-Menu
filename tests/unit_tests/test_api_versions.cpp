@@ -118,12 +118,14 @@ int TestApiOperations() {
     layer.enabled = 0;
     API_EXPECT(mod.SetOverlay("hud", &layer));
     API_EXPECT(!registry.HasEnabledOverlayLayers());
+    API_EXPECT(registry.OverlayState("api_ops", "hud") == 1);
     layer = {};
     layer.fields = CRIMSON_OVERLAY_ENABLED;
     layer.enabled = 1;
     API_EXPECT(mod.SetOverlay("hud", &layer));
     registry.RenderOverlayLayers({});
     API_EXPECT(draws == 1);
+    API_EXPECT(registry.OverlayState("api_ops", "hud") == 2);
     layer.fields = CRIMSON_OVERLAY_ORDER;
     layer.z_order = -12;
     API_EXPECT(mod.SetOverlay("hud", &layer));
@@ -131,6 +133,7 @@ int TestApiOperations() {
     API_EXPECT(draws == 2);
     API_EXPECT(!mod.SetOverlay("missing", &layer));
     API_EXPECT(mod.SetOverlay("hud", nullptr) && !registry.HasEnabledOverlayLayers());
+    API_EXPECT(registry.OverlayState("api_ops", "hud") == 0);
     CrimsonItemCallbacks callbacks{};
     callbacks.on_button = [](const char*, const char*, void*) {};
     callbacks.on_activated = [](const char*, const char*, const char*, void*) {};

@@ -1,6 +1,8 @@
 // 纯 C 调用方直接取得完整函数表，验证公开 ABI 无需 C++ 或逐符号解析。
 // A pure C consumer acquires the complete table without C++ or per-symbol resolution.
 #include "crimson_mod_menu_api.h"
+#include "crimson_mod_menu_font_api.h"
+#include "crimson_mod_menu_overlay_status.h"
 #include <string.h>
 
 int TestApiFromC(void) {

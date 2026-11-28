@@ -23,6 +23,13 @@ namespace {
 // 匿名命名空间：内部绘制辅助函数（不对外暴露）
 // Anonymous namespace: internal drawing helpers (not exported)
 
+// [GameCSS] selection.css:47 .slider-disabled-action-layer-grid 仅表示不可操作的输入控件；只读信息展示保留正常外观。
+// [GameCSS] selection.css:47 .slider-disabled-action-layer-grid marks unavailable inputs; read-only information retains its normal appearance.
+bool UsesDisabledAppearance(const DisplayRow& row) noexcept {
+    return row.item.read_only && row.kind != RowKind::ModHeader &&
+           row.kind != RowKind::ProgressBar && row.kind != RowKind::StatusBadge;
+}
+
 // 绘制左右箭头图标：禁用态用禁用色，聚焦/悬停用金色，否则用白色
 // Draws a left/right arrow icon: disabled color when disabled, gold when focused/hovered, white otherwise
 void DrawArrow(const RenderContext& ctx, SpriteId id, const D2D1_RECT_F& r,
@@ -155,8 +162,8 @@ void DrawKeybindIcons(const RenderContext& ctx, const std::string& rawBinding,
     }
 }
 
-// 绘制设置行背景：水墨底纹 + 斜纹材质带 + 悬停态动画叠加 + 聚焦态金色外框 + 只读行变暗
-// Draws the setting-row background: ink base texture + diagonal tile band + hover animation overlay + focused gold frame + read-only dimming
+// 绘制设置行背景：水墨底纹、斜纹材质带、悬停动画、聚焦金框与不可操作输入控件的禁用遮罩。
+// Draw the setting-row background: ink, diagonal material, hover animation, focus frame and disabled overlays for unavailable inputs.
 void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool focused, bool hovered) {
     // 完全自绘项不绘制默认背景与边框，由 Mod 自身逻辑完全接管
     // Custom row items do not draw default background or border; completely taken over by mod logic
@@ -245,7 +252,7 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
 
     // [GameCSS] selection.css:47 .slider-disabled-action-layer-grid (opacity: 0.3, #464646, diagonal_01) 轻柔禁用斜纹（不用厚黑遮罩压死控件）
     // [GameCSS] selection.css:47 .slider-disabled-action-layer-grid (subtle diagonal overlay instead of heavy black slab over read-only rows)
-    if (row.item.read_only && row.kind != RowKind::ModHeader) {
+    if (UsesDisabledAppearance(row)) {
         assets.DrawTiled(ctx.dc, SpriteId::Pattern_Diagonal01Alpha, row.bounds, 0.08f);
     }
 }
@@ -548,62 +555,48 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         return;
     }
 
-    // 结构化只读表格控件（游戏原生深炭黑噪点底板 + 细金外线 + 金色表头 + 交替行底纹）
-    // Structured read-only table control (game-native dark charcoal noise base + crisp 1.5px gold frame + gold header + alternating row tint)
+    // [GameCSS] settingsview.css:33,60,64 .setting-container 与设置行：表格适配为全宽内容，直接使用行高与文字边距，不嵌套卡片。
+    // [GameCSS] settingsview.css:33,60,64 .setting-container and setting rows: adapt the table to full-width content with native row height and text margins, without a nested card.
     if (row.kind == RowKind::Table) {
         const bool tblFocused = (index == ctx.model->selectedRowIndex);
         const D2D1_RECT_F& tb = row.bounds;
-        ID2D1SolidColorBrush* bg = ctx.theme->BrushByColor(D2D1::ColorF(0x1b / 255.0f, 0x1a / 255.0f, 0x19 / 255.0f, 0.80f));
-        if (bg) ctx.dc->FillRoundedRectangle(D2D1::RoundedRect(tb, 2.0f, 2.0f), bg);
-        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, tb, 0.45f);
-        if (tblFocused) {
-            if (auto* halo = ctx.theme->BrushByColor(D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.18f))) {
-                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tb.left + 1.5f, tb.top + 1.5f, tb.right - 1.5f, tb.bottom - 1.5f), 2.0f, 2.0f), halo, 3.0f);
-            }
-            if (auto* crisp = ctx.theme->BrushByColor(D2D1::ColorF(232.0f / 255.0f, 204.0f / 255.0f, 152.0f / 255.0f, 0.90f))) {
-                ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tb.left + 0.75f, tb.top + 0.75f, tb.right - 0.75f, tb.bottom - 0.75f), 2.0f, 2.0f), crisp, 1.5f);
-            }
-        } else if (auto* defB = ctx.theme->BrushByColor(D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.14f))) {
-            ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(tb, 2.0f, 2.0f), defB, 1.0f);
-        }
-
-        float curY = tb.top + 8.0f;
-        const float padX = 20.0f;
-        const float innerW = std::max(40.0f, (tb.right - tb.left) - padX * 2.0f);
+        float curY = tb.top;
+        // [GameCSS] cdcommon_font.css:26,29 .font-text-minor-white 与 .font-text-minor-beige 区分正文和表头；settingsview.css:42 的聚焦金色仅用于标题提示。
+        // [GameCSS] cdcommon_font.css:26,29 .font-text-minor-white and .font-text-minor-beige distinguish body and headers; settingsview.css:42 focus gold identifies the table title.
         if (!row.title_utf8.empty()) {
-            const D2D1_RECT_F titleR = D2D1::RectF(tb.left + padX, curY, tb.right - padX, curY + 30.0f);
-            ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.title_utf8), ctx.theme->FormatItem(), titleR, ctx.theme->White());
-            curY += 34.0f;
+            const D2D1_RECT_F titleR = D2D1::RectF(tb.left + Layout::kTableCellLeft, curY,
+                tb.right - Layout::kTableCellRight, curY + Layout::kTableRowHeight);
+            ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.title_utf8), ctx.theme->FormatItem(), titleR,
+                tblFocused ? ctx.theme->Gold() : ctx.theme->White());
+            curY += Layout::kTableRowHeight;
         }
         const std::uint32_t cols = std::max<std::uint32_t>(1u, row.item.table_column_count);
-        const float colW = innerW / static_cast<float>(cols);
+        const float colW = (tb.right - tb.left) / static_cast<float>(cols);
+        const auto cellRect = [&](std::uint32_t c) {
+            return D2D1::RectF(tb.left + c * colW + Layout::kTableCellLeft, curY,
+                tb.left + (c + 1) * colW - Layout::kTableCellRight, curY + Layout::kTableRowHeight);
+        };
         if (!row.item.table_headers.empty()) {
-            ID2D1SolidColorBrush* hdrBg = ctx.theme->BrushByColor(D2D1::ColorF(0x28 / 255.0f, 0x25 / 255.0f, 0x20 / 255.0f, 0.85f));
-            if (hdrBg) ctx.dc->FillRectangle(D2D1::RectF(tb.left + padX, curY, tb.right - padX, curY + 34.0f), hdrBg);
             for (std::uint32_t c = 0; c < cols && c < row.item.table_headers.size(); ++c) {
-                const D2D1_RECT_F hr = D2D1::RectF(tb.left + padX + c * colW + 8.0f, curY,
-                                                   tb.left + padX + (c + 1) * colW - 8.0f, curY + 34.0f);
-                ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.item.table_headers[c]), ctx.theme->FormatValueLeft(), hr, ctx.theme->Gold());
+                ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.item.table_headers[c]), ctx.theme->FormatValueLeft(), cellRect(c),
+                    tblFocused && row.title_utf8.empty() ? ctx.theme->Gold() : ctx.theme->Beige());
             }
-            curY += 34.0f;
-            ctx.theme->DrawHorizontalFadeLine(ctx.dc, tb.left + padX, curY, innerW, 1.0f,
-                                              D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.45f));
-            curY += 4.0f;
+            curY += Layout::kTableRowHeight;
         }
         for (std::uint32_t r = 0; r < row.item.table_row_count; ++r) {
-            if (curY + 34.0f > tb.bottom - 4.0f) break;
-            if ((r % 2) == 1) {
-                ID2D1SolidColorBrush* alt = ctx.theme->BrushByColor(D2D1::ColorF(0xff / 255.0f, 0xff / 255.0f, 0xff / 255.0f, 0.035f));
-                if (alt) ctx.dc->FillRectangle(D2D1::RectF(tb.left + padX, curY, tb.right - padX, curY + 34.0f), alt);
+            // [GameCSS] settingsview.css:33 .setting-container overflow-y:scroll：仅绘制当前视口内的数据行，其余行保留完整滚动高度。
+            // [GameCSS] settingsview.css:33 .setting-container overflow-y:scroll: draw only visible data rows while retaining the full scrollable height.
+            if (curY >= ctx.viewport.ListBottom()) break;
+            if (curY + Layout::kTableRowHeight <= ctx.viewport.ListTop()) {
+                curY += Layout::kTableRowHeight;
+                continue;
             }
             for (std::uint32_t c = 0; c < cols; ++c) {
                 const std::size_t idx = static_cast<std::size_t>(r) * cols + c;
                 if (idx >= row.item.table_cells.size()) continue;
-                const D2D1_RECT_F cr = D2D1::RectF(tb.left + padX + c * colW + 8.0f, curY,
-                                                   tb.left + padX + (c + 1) * colW - 8.0f, curY + 34.0f);
-                ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.item.table_cells[idx]), ctx.theme->FormatValueLeft(), cr, ctx.theme->White());
+                ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.item.table_cells[idx]), ctx.theme->FormatValueLeft(), cellRect(c), ctx.theme->White());
             }
-            curY += 34.0f;
+            curY += Layout::kTableRowHeight;
         }
         return;
     }
@@ -663,7 +656,9 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     const std::wstring title = Utf8ToWide(row.title_utf8);
     const float titleRight = row.controlBounds.left - 16.0f;
     const D2D1_RECT_F titleRect = D2D1::RectF(row.bounds.left + 25.0f, row.bounds.top, titleRight, row.bounds.bottom);
-    ID2D1Brush* tfg = row.item.read_only
+    // [GameCSS] cdcommon_font.css:26 .font-text-minor-white：进度条与状态标题使用正常白色，只读属性仍由输入逻辑处理。
+    // [GameCSS] cdcommon_font.css:26 .font-text-minor-white: progress and status titles retain normal white; input handling still enforces read-only state.
+    ID2D1Brush* tfg = UsesDisabledAppearance(row)
                           ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
                           : static_cast<ID2D1Brush*>(ctx.theme->White());
     ctx.theme->DrawTextShadowed(ctx.dc, title, ctx.theme->FormatItem(), titleRect, tfg);
@@ -1117,7 +1112,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             // 对齐游戏原生 SettingButton：右侧 400px 栏显示干净截断路径（无违和内嵌 "..." 按钮框），聚焦时在最右侧显示原生确认键图标
             // Aligned with native SettingButton: clean truncated path in right 400px column (no boxy "..." button), focused action key icon at right:23px
             std::string p = FormatItemValueText(row.item);
-            if (p.size() > 30u) {
+            if (row.item.control_type != CRIMSON_CONTROL_FONT && p.size() > 30u) {
                 p = "..." + p.substr(p.size() - 27u);
             }
             const std::wstring ws = p.empty()

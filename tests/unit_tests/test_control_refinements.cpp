@@ -1,6 +1,7 @@
 #include "overlay/ui/cmm_ui_controller.h"
 #include "overlay/ui/cmm_ui_widgets.h"
 #include "overlay/cmm_overlay_assets.h"
+#include "overlay/cmm_system_fonts.h"
 #include "bridge/cmm_i18n.h"
 
 #include <wincodec.h>
@@ -12,6 +13,9 @@
 
 namespace cmm::ui {
 struct ControlRefinementTestAccess {
+    static void Font(UiController& c, const DisplayRow& row) { c.OpenFileBrowserForRow(row); }
+    static void Search(UiController& c, const ViewportMetrics& vp) { c.ProcessInputs(vp, {OverlayAction::Search}, {}, "eng"); }
+    static void Filter(UiController& c) { c.CommitFileBrowserDirectory(); }
     static void Layout(UiController& c, const ViewportMetrics& vp) { c.ComputeLayout(vp, InputDevice::KeyboardMouse, "eng"); }
     static void Theme(UiController& c, ID2D1RenderTarget* dc, IDWriteFactory* dw) { c.m_theme.EnsureResources(dc, dw, GetModuleHandleW(nullptr), "eng"); }
     static bool RightClick(UiController& c, const ViewportMetrics& vp, float x = 10, float y = 10) {
@@ -58,6 +62,26 @@ int TestControlRefinements() {
     ControlRefinementTestAccess::Theme(controller, target.Get(), dwrite.Get());
     auto& model = controller.TestModel();
     const auto vp = ComputeViewportMetrics(1920, 1080);
+    InitializeSystemFonts();
+    DisplayRow fontRow{};
+    fontRow.item.control_type = CRIMSON_CONTROL_FONT;
+    fontRow.item.current_value.str_val = "Auto";
+    fontRow.item.options = {"Game"};
+    ControlRefinementTestAccess::Font(controller, fontRow);
+    ControlRefinementTestAccess::Layout(controller, vp);
+    CONTROL_CHECK(model.fileBrowser.fontPicker && model.fileBrowser.allowGameFont && model.fileBrowser.drives.empty());
+    CONTROL_CHECK(model.fileBrowser.entries.size() >= 2 && model.fileBrowser.entries[0].full_path_utf8 == "Auto" && model.fileBrowser.entries[1].full_path_utf8 == "Game");
+    CONTROL_CHECK(model.fileBrowser.fileNameBounds.right == model.fileBrowser.fileNameBounds.left);
+    ControlRefinementTestAccess::Search(controller, vp);
+    CONTROL_CHECK(model.fileBrowser.editingPath && model.isEditingText);
+    model.Editor().text = "Segoe";
+    ControlRefinementTestAccess::Filter(controller);
+    CONTROL_CHECK(!model.isEditingText && !model.fileBrowser.entries.empty());
+    for (const auto& entry : model.fileBrowser.entries) CONTROL_CHECK(entry.name_utf8.find("Segoe") != std::string::npos);
+    fontRow.item.options.clear();
+    ControlRefinementTestAccess::Font(controller, fontRow);
+    for (const auto& entry : model.fileBrowser.entries) CONTROL_CHECK(entry.full_path_utf8 != "Game");
+    model.fileBrowser.active = false;
     for (const auto kind : {RowKind::Slider, RowKind::RangeSlider, RowKind::ColorChannel}) {
         DisplayRow row;
         row.kind = kind;

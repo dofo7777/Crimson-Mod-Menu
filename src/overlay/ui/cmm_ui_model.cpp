@@ -682,10 +682,11 @@ void UiModel::Rebuild(const std::string& langCode) {
                     break;
                 case CRIMSON_CONTROL_TABLE: {
                     row.kind = RowKind::Table;
-                    const std::uint32_t dataRows = std::max<std::uint32_t>(1u, item.table_row_count);
-                    const float headerH = item.table_headers.empty() ? 0.0f : 38.0f;
-                    const float titleH = row.title_utf8.empty() ? 0.0f : 34.0f;
-                    row.row_height = std::clamp(titleH + headerH + static_cast<float>(dataRows) * 34.0f + 20.0f, 80.0f, 1200.0f);
+                    // [GameCSS] settingsview.css:33,60 .setting-container overflow-y:scroll 与 53px 设置行：按表格全部行计算高度，不另加外框留白或截断数据行。
+                    // [GameCSS] settingsview.css:33,60 .setting-container overflow-y:scroll and 53px setting rows: size the complete table without outer-card padding or truncated data rows.
+                    const std::uint32_t lines = item.table_row_count +
+                        (item.table_headers.empty() ? 0u : 1u) + (row.title_utf8.empty() ? 0u : 1u);
+                    row.row_height = static_cast<float>(std::max(1u, lines)) * Layout::kTableRowHeight;
                     break;
                 }
                 case CRIMSON_CONTROL_FONT:
