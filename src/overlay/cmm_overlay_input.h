@@ -334,9 +334,23 @@ private:
     std::atomic<unsigned>        m_holdKeys{0};
     std::atomic<unsigned>        m_holdPad{0};
     std::atomic<HWND>            m_attachedHwnd{nullptr};
-    // 原始窗口过程与保存的光标
-    // Original window procedure and saved cursor
-    WNDPROC                      m_origWndProc = nullptr;
+    // 每个子类化过的窗口一条记录：原窗口过程在安装子类前发布；被别的子类压住无法摘除时保留在链中做纯转发。
+    // One record per subclassed window: the original proc is published before the subclass is installed; when another
+    // subclass sits above ours and we cannot unhook, we stay in the chain as a pure pass-through.
+    struct SubclassRecord {
+        std::atomic<HWND>    hwnd{nullptr};
+        std::atomic<WNDPROC> original{nullptr};
+        std::atomic<bool>    passThrough{true};
+        std::atomic<bool>    inChain{false};
+    };
+    std::array<SubclassRecord, 8> m_subclasses{};
+    std::mutex                   m_subclassMutex;
+    SubclassRecord* FindSubclass(HWND hwnd) noexcept;
+    // 在窗口线程恢复菜单打开前的光标
+    // Restore the pre-menu cursor on the window thread
+    void RestoreCursorOnWindowThread(HWND hwnd, WNDPROC original);
+    // 保存的光标
+    // Saved cursor
     HCURSOR                      m_savedCursor = nullptr;
 
     // 线程安全 IME 同步状态（由渲染线程写入，窗口线程消费）

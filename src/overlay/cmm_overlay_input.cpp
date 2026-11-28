@@ -626,46 +626,115 @@ void OverlayInput::AttachToWindow(HWND gameHwnd) {
     // Detach the previous window first
     DetachFromWindow();
 
-    LONG_PTR prev = SetWindowLongPtrW(gameHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&OverlayInput::SubclassWndProc));
-    if (prev != 0) {
-        // 保存原 WndProc 供后续转发
-        // Save the original WndProc for forwarding
-        m_origWndProc = reinterpret_cast<WNDPROC>(prev);
+    SubclassRecord* record = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_subclassMutex);
+        record = FindSubclass(gameHwnd);
+        if (!record) {
+            // 复用空槽或已销毁窗口的槽
+            // Reuse an empty slot or the slot of a destroyed window
+            for (auto& slot : m_subclasses) {
+                const HWND owner = slot.hwnd.load(std::memory_order_acquire);
+                if (owner && IsWindow(owner)) continue;
+                slot.passThrough.store(true, std::memory_order_release);
+                slot.inChain.store(false, std::memory_order_release);
+                slot.original.store(nullptr, std::memory_order_release);
+                slot.hwnd.store(gameHwnd, std::memory_order_release);
+                record = &slot;
+                break;
+            }
+        }
+    }
+
+    bool attached = false;
+    if (!record) {
+        LogWarn("No free WndProc subclass slot for game window 0x%p", gameHwnd);
+    } else if (record->inChain.load(std::memory_order_acquire)) {
+        // 上次因别的子类压在上面而未能摘除，我们仍在链中：复用保存的原窗口过程，不再重复子类化
+        // We could not unhook last time because another subclass sat above ours, so we are still in the chain:
+        // reuse the stored original instead of subclassing again (which would chain back to ourselves)
+        attached = record->original.load(std::memory_order_acquire) != nullptr;
+    } else {
+        // 先发布原窗口过程再安装子类，窗口线程的第一条消息就能转发；若期间链被改动则以返回值修正
+        // Publish the original before installing the subclass so the window thread's first message can forward;
+        // if the chain changed in between, the returned previous value fixes it up
+        const LONG_PTR current = GetWindowLongPtrW(gameHwnd, GWLP_WNDPROC);
+        record->original.store(reinterpret_cast<WNDPROC>(current), std::memory_order_release);
+        const LONG_PTR prev = SetWindowLongPtrW(gameHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&OverlayInput::SubclassWndProc));
+        if (prev != 0) {
+            if (prev != current) record->original.store(reinterpret_cast<WNDPROC>(prev), std::memory_order_release);
+            record->inChain.store(true, std::memory_order_release);
+            attached = true;
+        } else {
+            LogWarn("SetWindowLongPtrW failed for game window 0x%p (err=%lu)", gameHwnd, GetLastError());
+        }
+    }
+    if (attached) {
+        record->passThrough.store(false, std::memory_order_release);
         m_attachedHwnd.store(gameHwnd, std::memory_order_release);
         LogInfo("Attached WndProc subclass to game window 0x%p", gameHwnd);
         LogGameWindow(gameHwnd, "attach");
-    } else {
-        LogWarn("SetWindowLongPtrW failed for game window 0x%p (err=%lu)", gameHwnd, GetLastError());
     }
 
     InstallGameInputSuppression();
 }
 
+OverlayInput::SubclassRecord* OverlayInput::FindSubclass(HWND hwnd) noexcept {
+    if (!hwnd) return nullptr;
+    for (auto& slot : m_subclasses) {
+        if (slot.hwnd.load(std::memory_order_acquire) == hwnd) return &slot;
+    }
+    return nullptr;
+}
+
 // 摘除子类并卸载输入屏蔽
 // Remove the subclass and uninstall input suppression
 void OverlayInput::DetachFromWindow() {
-    // 先关闭菜单
-    // Close the menu first
-    SetMenuOpen(false);
+    const bool restoreUi = IsMenuOpen() || IsTextEditing();
+    // 先撤下附加窗口再关闭菜单：关闭时不再投递异步恢复消息（摘除子类后它们会落到游戏 WndProc），改为下面同步执行
+    // Unpublish the window before closing the menu: closing then posts no async restore messages (after unhooking they
+    // would land in the game's WndProc); they run synchronously below instead
     HWND hwnd = m_attachedHwnd.exchange(nullptr, std::memory_order_acq_rel);
+    SetMenuOpen(false);
+    if (IsTextEditing()) SetTextEditing(false, false);
     if (hwnd && IsWindow(hwnd)) {
-        // 若在窗口线程上直接卸载 TSF，否则异步投递到窗口线程安全清理
-        // Detach TSF directly on the window thread, or post asynchronously to clean up safely
+        // 在窗口线程上直接恢复 IME/光标并卸载 TSF，否则同步发送到窗口线程，确保在摘除子类前完成
+        // Restore IME/cursor and detach TSF directly on the window thread, otherwise send them synchronously so they
+        // finish before the subclass is removed
         if (GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) {
+            if (restoreUi) {
+                SyncImeOnWindowThread(hwnd);
+                SubclassRecord* record = FindSubclass(hwnd);
+                RestoreCursorOnWindowThread(hwnd, record ? record->original.load(std::memory_order_acquire) : nullptr);
+            }
             TsfImeManager::Instance().DetachOnWindowThread();
         } else {
+            if (restoreUi) {
+                SendMessageTimeoutW(hwnd, kMsgSyncImeState, 0, 0, SMTO_ABORTIFHUNG, 100, nullptr);
+                SendMessageTimeoutW(hwnd, kMsgRestoreCursor, 0, 0, SMTO_ABORTIFHUNG, 100, nullptr);
+            }
             SendMessageTimeoutW(hwnd, kMsgDetachTsf, 0, 0, SMTO_ABORTIFHUNG, 100, nullptr);
         }
     }
-    if (hwnd && m_origWndProc && IsWindow(hwnd)) {
-        LONG_PTR cur = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
-        // 仅当 WndProc 仍是我们的才恢复，避免覆盖别人后装的子类
-        // Restore only if WndProc is still ours, so we don't clobber someone else's subclass
-        if (cur == reinterpret_cast<LONG_PTR>(&OverlayInput::SubclassWndProc)) {
-            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(m_origWndProc));
+    if (SubclassRecord* record = FindSubclass(hwnd)) {
+        // 先切换为纯转发，再尝试摘除；原窗口过程一直保留，供仍在途或仍经由别的子类到达的消息使用
+        // Switch to pure pass-through first, then try to unhook; the original stays stored for messages still in
+        // flight or still arriving through another subclass
+        record->passThrough.store(true, std::memory_order_release);
+        if (IsWindow(hwnd) && record->inChain.load(std::memory_order_acquire)) {
+            const LONG_PTR cur = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+            // 仅当 WndProc 仍是我们的才恢复，避免覆盖别人后装的子类
+            // Restore only if WndProc is still ours, so we don't clobber someone else's subclass
+            if (cur == reinterpret_cast<LONG_PTR>(&OverlayInput::SubclassWndProc)) {
+                const WNDPROC original = record->original.load(std::memory_order_acquire);
+                if (original && SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(original)) != 0) {
+                    record->inChain.store(false, std::memory_order_release);
+                }
+            } else {
+                LogWarn("Another WndProc subclass sits above ours on window 0x%p; staying in the chain as pass-through", hwnd);
+            }
         }
     }
-    m_origWndProc = nullptr;
     UninstallGameInputSuppression();
 }
 
@@ -1213,6 +1282,22 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     cmm::hook::ScopedRuntimeHookCall hookCall;
     auto& self = OverlayInput::Instance();
 
+    // 已解除（或因上方另有子类而无法摘除）的窗口：原样转发全部消息，不做任何拦截
+    // Detached window (or one we could not unhook because another subclass sits above us): forward every message unchanged
+    SubclassRecord* const record = self.FindSubclass(hwnd);
+    const WNDPROC original = record ? record->original.load(std::memory_order_acquire) : nullptr;
+    if (!record || record->passThrough.load(std::memory_order_acquire)) {
+        const LRESULT result = original ? CallWindowProcW(original, hwnd, msg, wParam, lParam)
+                                        : DefWindowProcW(hwnd, msg, wParam, lParam);
+        if (record && msg == WM_NCDESTROY) {
+            // 窗口销毁后释放记录，避免句柄值被复用时误判仍在链中
+            // Release the record once the window is destroyed so a reused handle value is not mistaken as still chained
+            record->inChain.store(false, std::memory_order_release);
+            record->hwnd.store(nullptr, std::memory_order_release);
+        }
+        return result;
+    }
+
     // 系统队列可能在编辑结束后才交付虚拟按键，来源标记确保它们不会触发游戏或菜单热键。
     // The system queue may deliver virtual keys after editing ends; their source tag prevents gameplay or menu shortcuts.
     const LPARAM extra = GetMessageExtraInfo();
@@ -1303,18 +1388,7 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     }
 
     if (msg == kMsgRestoreCursor) {
-        // 若菜单已重新打开，则忽略尚未处理的恢复光标消息。
-        // Ignore a queued cursor restoration if the menu has already reopened.
-        if (self.IsMenuOpen()) return 0;
-        // 恢复菜单打开前保存的光标，并通知原 WndProc 刷新光标
-        // Restore the cursor saved before the menu opened, and notify the original WndProc to refresh it
-        HCURSOR restore = self.m_savedCursor ? self.m_savedCursor : LoadCursorW(nullptr, IDC_ARROW);
-        self.m_savedCursor = nullptr;
-        ::SetCursor(restore);
-        if (self.m_origWndProc) {
-            CallWindowProcW(self.m_origWndProc, hwnd, WM_SETCURSOR,
-                            reinterpret_cast<WPARAM>(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
-        }
+        self.RestoreCursorOnWindowThread(hwnd, original);
         return 0;
     }
 
@@ -1402,12 +1476,31 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         }
     }
 
-    if (self.m_origWndProc) {
-        // 未被消费的消息转发给原 WndProc
-        // Forward unconsumed messages to the original WndProc
-        return CallWindowProcW(self.m_origWndProc, hwnd, msg, wParam, lParam);
+    // 未被消费的消息转发给原 WndProc
+    // Forward unconsumed messages to the original WndProc
+    const LRESULT result = original ? CallWindowProcW(original, hwnd, msg, wParam, lParam)
+                                    : DefWindowProcW(hwnd, msg, wParam, lParam);
+    if (msg == WM_NCDESTROY) {
+        record->passThrough.store(true, std::memory_order_release);
+        record->inChain.store(false, std::memory_order_release);
+        record->hwnd.store(nullptr, std::memory_order_release);
     }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
+    return result;
+}
+
+// 恢复菜单打开前保存的光标，并通知原 WndProc 刷新光标
+// Restore the cursor saved before the menu opened, and notify the original WndProc to refresh it
+void OverlayInput::RestoreCursorOnWindowThread(HWND hwnd, WNDPROC original) {
+    // 若菜单已重新打开，则忽略尚未处理的恢复光标请求。
+    // Ignore a pending cursor restoration if the menu has already reopened.
+    if (IsMenuOpen()) return;
+    HCURSOR restore = m_savedCursor ? m_savedCursor : LoadCursorW(nullptr, IDC_ARROW);
+    m_savedCursor = nullptr;
+    ::SetCursor(restore);
+    if (original) {
+        CallWindowProcW(original, hwnd, WM_SETCURSOR,
+                        reinterpret_cast<WPARAM>(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    }
 }
 
 // 菜单打开时的消息处理入口；返回 true 表示消息已被消费
