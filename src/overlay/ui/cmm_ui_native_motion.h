@@ -11,6 +11,15 @@ namespace cmm::ui {
 inline constexpr std::uint64_t kSaveHoldMs = 500;
 inline constexpr std::uint64_t kResetHoldMs = 1000;
 
+// [GameSeq] cd_seq_ui_modalmessage_appear.paseq:28-34、disappear.paseq:28-34 ModalMessageWrap _opacity：淡入 600、淡出 540 time pieces，每秒 3600。
+// [GameSeq] cd_seq_ui_modalmessage_appear.paseq:28-34, disappear.paseq:28-34 ModalMessageWrap _opacity: enter over 600 and leave over 540 time pieces at 3600 per second.
+inline constexpr float kModalAppearMs = 600.0f * 1000 / 3600;
+inline constexpr float kModalDisappearMs = 540.0f * 1000 / 3600;
+inline float ModalOpacity(std::uint64_t now, std::uint64_t start, bool leaving, float initial = 1) {
+    const float t = std::clamp(float(now >= start ? now-start : 0)/(leaving ? kModalDisappearMs : kModalAppearMs),0.0f,1.0f);
+    return leaving ? initial*(1-t) : t;
+}
+
 // [GameHTML] modalmessage.thtml:207 need-trigger-downonce-progress：一次按下只提交一次，取消后必须重新按下。
 // [GameHTML] modalmessage.thtml:207 need-trigger-downonce-progress: commit once per press and require a new press after cancellation.
 struct HoldGesture {

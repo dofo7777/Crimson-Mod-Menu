@@ -37,7 +37,7 @@ set(MINHOOK_SOURCES
     minhook/src/hde/hde64.c
 )
 
-# 宿主（CrimsonModMenu.asi）全部源码
+# （CrimsonModMenu.asi）全部源码
 # All host (CrimsonModMenu.asi) sources
 set(CMM_CORE_SOURCES
     src/crimson_mod_menu_main.cpp
@@ -46,6 +46,7 @@ set(CMM_CORE_SOURCES
     src/core/cmm_log.cpp
     src/core/cmm_config.cpp
     src/mod_discovery/cmm_registry.cpp
+    src/mod_discovery/cmm_dialogs.cpp
     src/bridge/cmm_i18n.cpp
     src/overlay/cmm_overlay_assets.cpp
     src/overlay/cmm_font_loader.cpp
@@ -59,6 +60,7 @@ set(CMM_CORE_SOURCES
     src/overlay/ui/cmm_ui_model.cpp
     src/overlay/ui/cmm_ui_widgets.cpp
     src/overlay/ui/cmm_ui_controller.cpp
+    src/overlay/ui/cmm_ui_dialog.cpp
     src/overlay/ui/cmm_text_editor_api.cpp
     src/overlay/cmm_overlay_renderer.cpp
     src/overlay/cmm_overlay.cpp

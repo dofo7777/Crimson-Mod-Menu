@@ -35,6 +35,11 @@ public:
     bool RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float screenHeight,
                      const std::string& currentLanguage);
 
+    // [GameHTML] modalmessage.thtml:34-60：独立模态层先阻断下层输入，再复用原生弹窗绘制。
+    // [GameHTML] modalmessage.thtml:34-60: standalone modals block underlying input and reuse native dialog rendering.
+    void SetDialogBlocking(bool blocking);
+    void RenderDialog(ID2D1RenderTarget* dc, float width, float height, const std::string& language);
+    bool HasDialogVisual() const noexcept { return m_dialogModel.confirmModal.active; }
     // 菜单打开通知（记录打开动画起始节拍）
     // Menu-opened notification (records the open-animation start tick)
     void NotifyOpened();
@@ -76,6 +81,7 @@ public:
 
 #ifdef CMM_UNIT_TESTS
     UiModel& TestModel() noexcept { return m_model; }
+    UiModel& TestDialogModel() noexcept { return m_dialogModel; }
 #endif
 
 private:
@@ -179,12 +185,30 @@ private:
     // 跳转到搜索弹窗中选中的结果（模组或指定页签的设置项）并关闭搜索弹窗
     // Jump to the selected result in the search modal (mod or tab/item) and close the modal
     void JumpToSearchResult(std::size_t resultIndex);
+    void ClearSearchQuery();
+    void CaptureModalExit(unsigned id);
+    void CloseFileBrowser();
+
+    // 只在关闭时保存弹窗所需内容，避免逐帧复制整个设置列表。
+    // Capture only the modal's required content on close, avoiding per-frame copies of the settings list.
+    struct ModalExit {
+        std::unique_ptr<UiModel> model;
+        ULONGLONG started = 0;
+        float initialAlpha = 1;
+    };
+    ModalExit m_modalExits[6];
 
     IDWriteFactory* m_dwriteFactory = nullptr;
     HMODULE         m_selfModule = nullptr;
     // 主题资源（画刷/文本格式）
     // Theme resources (brushes / text formats)
     UiTheme         m_theme;
+    UiModel m_dialogModel;
+    CrimsonDialogHandle m_dialogHandle = 0;
+    bool m_dialogBlocking = false;
+    ULONGLONG m_dialogStarted = 0;
+    ULONGLONG m_dialogExitStarted = 0;
+    float m_dialogExitAlpha = 1;
     // 视图状态模型
     // View state model
     UiModel         m_model;

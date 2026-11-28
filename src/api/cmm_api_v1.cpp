@@ -31,12 +31,6 @@ int Unregister(const char* mod_id) {
     return ok ? 1 : 0;
 }
 
-
-
-
-
-
-
 // C API：设置按键过滤策略；不改变旧设置项结构的布局。
 // C API: set binding filters without changing the legacy setting-item layout.
 int SetBindingFilter(const char* mod_id,const char* tab_key,const char* item_key,const CrimsonBindingFilter* filter) {
@@ -50,12 +44,6 @@ int UpdateItem(const char* mod_id, const char* tab_key, const char* item_key, co
     if (!mod_id || !item_key || !new_item) return 0;
     return cmm::ModRegistry::Instance().UpdateItem(mod_id, tab_key ? tab_key : "", item_key, *new_item) ? 1 : 0;
 }
-
-
-
-
-
-
 
 // C API：直接更新页签内容（new_content 可为 NULL，表示使缓存失效）
 // C API: update tab content directly (NULL new_content invalidates the cache)
@@ -97,15 +85,6 @@ int IsMenuOpen(void) {
     return cmm::Overlay::Instance().IsOpen() ? 1 : 0;
 }
 
-
-
-
-
-
-
-
-
-
 CrimsonTextEditorHandle CreateTextEditor(const char* initial_utf8, uint32_t max_bytes, int multiline) {
     return cmm::ui::CreateTextEditor(initial_utf8, max_bytes, multiline);
 }
@@ -134,12 +113,6 @@ int FocusTextEditor(CrimsonTextEditorHandle editor) {
     return cmm::ui::FocusTextEditor(editor);
 }
 
-
-
-
-
-
-
 int DrawTextUtf8(void* d2d1_render_target, const char* text_utf8, float x, float y, float width, float height, const CrimsonDrawTextParams* params) {
     return cmm::DrawTextUtf8Ex(d2d1_render_target, text_utf8, x, y, width, height, params);
 }
@@ -147,7 +120,6 @@ int DrawTextUtf8(void* d2d1_render_target, const char* text_utf8, float x, float
 int DrawTextWide(void* d2d1_render_target, const wchar_t* text_wide, float x, float y, float width, float height, const CrimsonDrawTextParams* params) {
     return cmm::DrawTextWideEx(d2d1_render_target, text_wide, x, y, width, height, params);
 }
-
 
 int Refresh(const char* mod_id, const char* tab_key, CrimsonRefreshScope scope) {
     auto& registry = cmm::ModRegistry::Instance();

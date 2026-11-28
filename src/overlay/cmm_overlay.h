@@ -39,6 +39,9 @@ public:
     // 淡出动画结束，彻底停止菜单渲染
     // Fade-out animation finished; stop rendering the menu
     void FinishClose();
+    // 每帧在输入采样前统一更新菜单或弹窗的输入隔离。
+    // Update input isolation for menus or dialogs before each frame's input sampling.
+    void PrepareDialogs();
     // 切换菜单开关（带 250ms 防抖）
     // Toggle the menu (with a 250 ms debounce)
     void ToggleOpen();

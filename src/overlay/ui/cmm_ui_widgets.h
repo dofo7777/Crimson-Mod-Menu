@@ -28,6 +28,9 @@ struct RenderContext {
     float              mouseX = 0.0f;
     float              mouseY = 0.0f;
     bool               mouseValid = false;
+    // 退出快照只绘制，不更新输入法焦点或光标位置。
+    // Exit snapshots only render and never update IME focus or caret position.
+    bool               frozen = false;
     // 是否在强制手柄 UI 或测试面板开启时仍显示鼠标光标
     // Whether to keep showing the mouse cursor when force-gamepad UI or the test overlay is enabled
     bool               forceShowCursor = false;
@@ -78,6 +81,13 @@ namespace Widgets {
     float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& keyguide);
     void LayoutKeyguideButton(const UiTheme& theme, KeyguideButton& key, const D2D1_RECT_F& area);
     void LayoutModalKeyguides(const UiTheme& theme, ModalActionBar& actions, const D2D1_RECT_F& panel);
+    // [GameHTML] modalmessage.thtml:28-60：复用标题、正文、双按钮结构及原生布局。
+    // [GameHTML] modalmessage.thtml:28-60: reuse the title, body, two-button structure and native layout.
+    void LayoutMessageModal(UiTheme& theme, const ViewportMetrics& vp, InputDevice dev,
+        ModalActionBar& bar, D2D1_RECT_F& panel, const std::string& message,
+        const std::vector<std::string>& labels, bool savePrompt);
+    void RenderMessageModal(const RenderContext& ctx, const ModalActionBar& actions, const D2D1_RECT_F& panel,
+        const std::wstring& title, const std::wstring& message);
     void RenderModalBackdrop(const RenderContext& ctx, float alpha);
     void RenderExternalTextEditor(const RenderContext& ctx, const ExternalTextEditor& editor);
     // 绘制全屏半透明背景遮罩
@@ -119,6 +129,15 @@ namespace Widgets {
     // 绘制游戏原生风格的 TSF/IMM32 输入法候选词弹窗
     // Draw the game-native TSF/IMM32 IME candidate popup
     void RenderImeCandidatePopup(const RenderContext& ctx);
+    // 候选按实际字宽排布；浮窗与虚拟键盘共用同一套可见范围计算。
+    // Candidates use measured text widths; the popup and virtual keyboard share visible-range layout.
+    struct ImeCandidateItem {
+        std::wstring label;
+        float width = 0;
+        std::uint32_t index = 0;
+    };
+    std::vector<ImeCandidateItem> LayoutImeCandidates(const UiTheme& theme, const ImeCandidateSnapshot& candidates,
+                                                     float availableWidth, bool numbered, float gap = 0);
     // 绘制可点击的虚拟手柄测试面板
     // Draw the clickable virtual gamepad test overlay
     void RenderVirtualGamepad(const RenderContext& ctx);

@@ -23,6 +23,7 @@ public:
         m_physicalDown = physicalDown;
         m_newPhysicalPress = false;
         m_windowNextPress = false;
+        m_windowReleased = false;
         m_rawNextPress = false;
         m_rawReleased = false;
     }
@@ -40,6 +41,14 @@ public:
     bool SuppressState(std::uint64_t now, bool physicalDown) {
         std::lock_guard<std::mutex> lock(m_mutex);
         ObserveLocked(now, physicalDown);
+        return m_active && !m_newPhysicalPress && !m_windowNextPress && !m_rawNextPress && (m_waitRelease || now<m_tailUntil);
+    }
+
+    // 队列状态可能比物理释放晚很多帧；没有新按下证据时，旧 Esc 高位不因超时而放行。
+    // Queued state can lag physical release by many frames; old Esc high bits never pass on timeout without evidence of a new press.
+    bool SuppressQueuedState(std::uint64_t now, bool physicalDown) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        ObserveLocked(now,physicalDown);
         return m_active && !m_newPhysicalPress && !m_windowNextPress && !m_rawNextPress;
     }
 
@@ -54,12 +63,14 @@ public:
         ObserveLocked(now, physicalDown);
         if (!m_active || m_windowNextPress) return false;
         if (up) {
+            m_windowReleased = true;
             ReleaseLocked(now);
             return true;
         }
         // 消息 bit30 能区分旧按键自动重复与释放后的新一次按下。
         // Message bit 30 distinguishes repeats of the old key from a fresh press after release.
-        if (down && (static_cast<std::uintptr_t>(flags) & (std::uintptr_t{1} << 30)) == 0 && !m_waitRelease) {
+        if (down && (static_cast<std::uintptr_t>(flags) & (std::uintptr_t{1} << 30)) == 0 && !m_waitRelease &&
+            (m_windowReleased || m_newPhysicalPress || m_rawNextPress)) {
             m_windowNextPress = true;
             return false;
         }
@@ -68,7 +79,7 @@ public:
 
     void FilterKeyboardState(BYTE* keys, bool suppressAll, std::uint64_t now, bool physicalDown) {
         if (!keys) return;
-        const bool escape = SuppressState(now, physicalDown);
+        const bool escape = SuppressQueuedState(now, physicalDown);
         if (suppressAll) std::memset(keys, 0, 256);
         else if (escape) keys[VK_ESCAPE] = 0;
     }
@@ -115,7 +126,6 @@ private:
         if (m_waitRelease && !down) ReleaseLocked(now);
         else if (!m_waitRelease && down && !m_physicalDown) m_newPhysicalPress = true;
         m_physicalDown = down;
-        if (!m_waitRelease && now >= m_tailUntil) m_active = false;
     }
 
     void FilterPacketLocked(void* data, std::size_t bytes, bool suppressAll, std::uint64_t now) {
@@ -151,6 +161,7 @@ private:
     bool m_physicalDown = false;
     bool m_newPhysicalPress = false;
     bool m_windowNextPress = false;
+    bool m_windowReleased = false;
     bool m_rawNextPress = false;
     bool m_rawReleased = false;
     std::uint64_t m_tailUntil = 0;

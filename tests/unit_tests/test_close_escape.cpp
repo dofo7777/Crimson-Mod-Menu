@@ -79,6 +79,11 @@ int TestCloseEscapeIsolation() {
     ESC_EXPECT(guard.SuppressMessage(WM_KEYDOWN, VK_ESCAPE, repeat, 22001, false));
     ESC_EXPECT(guard.SuppressState(22079, false));
     ESC_EXPECT(!guard.SuppressState(22080, false));
+    ESC_EXPECT(guard.SuppressQueuedState(23000,false));
+    ESC_EXPECT(guard.SuppressMessage(WM_KEYDOWN,VK_ESCAPE,repeat,23001,false));
+    auto delayed=Keyboard(VK_ESCAPE);
+    guard.FilterRawPacket(&delayed,delayed.header.dwSize,false,23002,false);
+    ESC_EXPECT(delayed.data.keyboard.VKey==0);
     ESC_EXPECT(!guard.SuppressMessage(WM_KEYDOWN, VK_ESCAPE, 0, 22081, true));
 
     // 原始缓冲区含非固定长度 HID、Esc、鼠标和其他键；只改 Esc，不改变数量或布局。
@@ -153,6 +158,11 @@ int TestCloseEscapeIsolation() {
     guard.Arm(50000, false);
     ESC_EXPECT(guard.SuppressState(50001, false));
     ESC_EXPECT(!guard.SuppressState(50080, false));
+    // 轮询已关闭菜单但窗口消息延迟超过尾窗时，原来的首次按下不能被误认作新 Esc。
+    // If polling closed the menu before window delivery, the delayed initial down must not become a new Esc after the tail.
+    ESC_EXPECT(guard.SuppressMessage(WM_KEYDOWN,VK_ESCAPE,0,50100,false));
+    ESC_EXPECT(guard.SuppressMessage(WM_KEYUP,VK_ESCAPE,repeat,50101,false));
+    ESC_EXPECT(!guard.SuppressMessage(WM_KEYDOWN,VK_ESCAPE,0,50102,false));
     std::array<BYTE, 256> openKeys;
     openKeys.fill(0x81);
     guard.FilterKeyboardState(openKeys.data(), true, 50081, false);

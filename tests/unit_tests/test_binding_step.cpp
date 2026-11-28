@@ -1,4 +1,5 @@
 #include "crimson_mod_menu.hpp"
+#include "test_api_access.h"
 #include "mod_discovery/cmm_registry.h"
 #include "mod_discovery/cmm_numeric_step.h"
 #include "overlay/ui/cmm_ui_controller.h"
@@ -40,10 +41,10 @@ int TestBindingFiltersAndNumericSteps() {
         static CrimsonModSection section{"controls","Controls",items,5};
         out->sections=&section;out->section_count=1;return 1;
     };
-    STEP_CHECK(CrimsonModMenu_Register(&registration));
+    STEP_CHECK(TestApi().register_mod(&registration));
     uint32_t allowed[]={VK_F1,VK_F2},denied[]={VK_F2};
     CrimsonBindingFilter filter{sizeof(filter),CRIMSON_BIND_FUNCTION,allowed,2,denied,1};
-    STEP_CHECK(CrimsonModMenu_SetBindingFilter(registration.mod_id,"","key",&filter));
+    STEP_CHECK(TestApi().set_binding_filter(registration.mod_id,"","key",&filter));
     allowed[0]='A';denied[0]=VK_F1;
     registry.EnsureModTabsLoaded(0,"eng");
     registry.EnsureTabContentLoaded(0,0,"eng");
@@ -57,24 +58,24 @@ int TestBindingFiltersAndNumericSteps() {
     STEP_CHECK(registry.GetBindingFilter(registration.mod_id,"settings","key").Allows(false,VK_F1));
     STEP_CHECK(!registry.GetBindingFilter(registration.mod_id,"settings","key").Allows(false,VK_F2));
     CrimsonBindingFilter mouse{sizeof(mouse),CRIMSON_BIND_MOUSE};
-    STEP_CHECK(CrimsonModMenu_SetBindingFilter(registration.mod_id,"settings","key",&mouse));
+    STEP_CHECK(TestApi().set_binding_filter(registration.mod_id,"settings","key",&mouse));
     STEP_CHECK(registry.SetItemTextValue(0,0,0,0,"Key:0+1"));
     STEP_CHECK(!registry.SetItemTextValue(0,0,0,0,"Key:0+112"));
-    STEP_CHECK(CrimsonModMenu_SetBindingFilter(registration.mod_id,"settings","key",nullptr));
+    STEP_CHECK(TestApi().set_binding_filter(registration.mod_id,"settings","key",nullptr));
     STEP_CHECK(!registry.SetItemTextValue(0,0,0,0,"Key:0+1"));
-    STEP_CHECK(CrimsonModMenu_SetBindingFilter(registration.mod_id,"","key",nullptr));
+    STEP_CHECK(TestApi().set_binding_filter(registration.mod_id,"","key",nullptr));
     STEP_CHECK(registry.SetItemTextValue(0,0,0,0,"Key:0+65"));
     STEP_CHECK(!registry.SetItemTextValue(0,0,0,0,"Key:0+1"));
     STEP_CHECK(registry.SetItemTextValue(0,0,0,0,""));
     mouse.struct_size=0;
-    STEP_CHECK(!CrimsonModMenu_SetBindingFilter(registration.mod_id,"settings","key",&mouse));
+    STEP_CHECK(!TestApi().set_binding_filter(registration.mod_id,"settings","key",&mouse));
     filter={sizeof(filter),CRIMSON_BIND_ALL,nullptr,1};
-    STEP_CHECK(!CrimsonModMenu_SetBindingFilter(registration.mod_id,"settings","key",&filter));
-    STEP_CHECK(!CrimsonModMenu_SetBindingFilter(registration.mod_id,"settings\nkey","key",nullptr));
+    STEP_CHECK(!TestApi().set_binding_filter(registration.mod_id,"settings","key",&filter));
+    STEP_CHECK(!TestApi().set_binding_filter(registration.mod_id,"settings\nkey","key",nullptr));
 
     uint32_t padAllow[]={XINPUT_GAMEPAD_A,XINPUT_GAMEPAD_B},padDeny[]={XINPUT_GAMEPAD_B};
     filter={sizeof(filter),CRIMSON_BIND_GAMEPAD,padAllow,2,padDeny,1};
-    STEP_CHECK(CrimsonModMenu_SetBindingFilter(registration.mod_id,"settings","pad",&filter));
+    STEP_CHECK(TestApi().set_binding_filter(registration.mod_id,"settings","pad",&filter));
     OwnedSettingValue value;value.type=CRIMSON_VALUE_STRING;value.str_val="Pad:4096";
     STEP_CHECK(registry.ApplySettingChange(registration.mod_id,"settings","pad",value));
     value.str_val="Pad:12288";
@@ -125,8 +126,8 @@ int TestBindingFiltersAndNumericSteps() {
     BindingStepTestAccess::Drag(controller,row,876);
     STEP_CHECK(crimson::ParseRangeValue(registry.GetModsSnapshot()[0].tabs[0].sections[0].items[4].current_value.str_val,low,high));
     STEP_CHECK(approximately(low,.00004f) && approximately(high,.00088f));
-    STEP_CHECK(CrimsonModMenu_Unregister(registration.mod_id));
-    STEP_CHECK(CrimsonModMenu_Register(&registration));
+    STEP_CHECK(TestApi().unregister_mod(registration.mod_id));
+    STEP_CHECK(TestApi().register_mod(&registration));
     STEP_CHECK(registry.GetBindingFilter(registration.mod_id,"settings","pad").Allows(true,XINPUT_GAMEPAD_B));
     registry.Clear();
     std::puts("[PASS] TestBindingFiltersAndNumericSteps");

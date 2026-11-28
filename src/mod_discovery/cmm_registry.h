@@ -6,12 +6,24 @@
 #include "../overlay/cmm_binding_filter.h"
 
 #include <cstdint>
+#include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace cmm {
+
+// 弹窗拥有提交文本；队列只共享不可变请求，结果在渲染线程分发。
+// Dialogs own submitted text; queues share immutable requests and dispatch results on the render thread.
+struct DialogRequest {
+    CrimsonDialogHandle handle = 0;
+    std::string mod_id, title, message, yes_text, no_text;
+    std::uint32_t yes_hold_ms = 0, no_hold_ms = 0;
+    CrimsonDialogResultFn on_result = nullptr;
+    void* user_data = nullptr;
+};
 
 // 拥有字符串所有权的设置值（C ABI 值结构的宿主侧持久化副本）
 // Owned setting value: host-side persistent copy of the C ABI value struct (owns its strings)
@@ -593,6 +605,16 @@ public:
     // Format an item's current value into a display string
     static std::string FormatItemValue(const RegisteredItem& item);
 
+    // 弹窗使用先进先出队列，独立于菜单和第三层页面。
+    // Dialogs use a FIFO queue independent of the menu and third-level pages.
+    CrimsonDialogHandle ShowDialog(const std::string& mod_id, const CrimsonDialogOptions& options);
+    bool CloseDialog(const std::string& mod_id, CrimsonDialogHandle handle);
+    std::shared_ptr<const DialogRequest> GetActiveDialog() const;
+    bool HasDialogWork() const;
+    bool CompleteDialog(CrimsonDialogHandle handle, CrimsonDialogResult result);
+    void DispatchDialogResults();
+    void ClearDialogs();
+
 private:
     // 私有构造，单例模式
     // Private constructor, singleton pattern
@@ -605,6 +627,9 @@ private:
     // 保护以下所有成员的互斥锁
     // Mutex guarding all members below
     mutable std::mutex                  m_mutex;
+    std::deque<std::shared_ptr<const DialogRequest>> m_dialogs;
+    std::deque<std::pair<std::shared_ptr<const DialogRequest>, CrimsonDialogResult>> m_dialog_results;
+    CrimsonDialogHandle m_next_dialog = 1;
     // 已注册模组列表
     // Registered mod list
     std::vector<RegisteredMod>          m_mods;

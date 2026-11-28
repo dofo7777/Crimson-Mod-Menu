@@ -475,6 +475,7 @@ struct SearchResultEntry {
 // 居中弹窗式设置搜索状态（替代顶部嵌入栏，彻底避免与页签栏冲突）
 // Centered spotlight-style search modal state (replaces top bar, completely eliminating tabbar overlap)
 struct SearchBarState {
+    ModalActionBar actions;
     bool                           active = false;
     bool                           editing = false;
     std::string                    query;

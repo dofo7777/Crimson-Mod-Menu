@@ -1,4 +1,4 @@
-#include "crimson_mod_menu_api.h"
+#include "test_api_access.h"
 #include "overlay/cmm_overlay_renderer.h"
 #include "overlay/cmm_overlay_input.h"
 #include "overlay/cmm_font_loader.h"
@@ -7,6 +7,7 @@
 #include "core/cmm_config.h"
 #include <wrl/client.h>
 #include <cstdio>
+#include <cmath>
 #include <fstream>
 #include <thread>
 
@@ -110,20 +111,20 @@ int TestExternalTextEditorRendering() {
     callbacks.on_enter = [](const char*, void* data) {
         auto& p = *static_cast<Page*>(data);
         ++p.enters;
-        p.handle = CrimsonModMenu_CreateTextEditor("", 4096, 1);
-        CrimsonModMenu_FocusTextEditor(p.handle);
+        p.handle = TestApi().create_text_editor("", 4096, 1);
+        TestApi().focus_text_editor(p.handle);
     };
     callbacks.on_render = [](const char*, const CrimsonCustomRenderContext* ctx, void* data) {
         auto& p = *static_cast<Page*>(data);
         if (!p.show) return;
         CrimsonTextEditorStyle style{};
-        CrimsonModMenu_DefaultTextEditorStyle(&style);
+        TestApi().default_text_editor_style(&style);
         if (p.customFont) { style.font_family = L"Segoe UI"; style.font_size = 30; }
-        p.flags = CrimsonModMenu_DrawTextEditor(p.handle, ctx->d2d1_render_target, ctx->left, ctx->top,
+        p.flags = TestApi().draw_text_editor(p.handle, ctx->d2d1_render_target, ctx->left, ctx->top,
                                                760, std::min(300.0f, ctx->bottom - ctx->top), &style);
     };
     callbacks.on_exit = [](const char*, void* data) { ++static_cast<Page*>(data)->exits; };
-    EDIT_EXPECT(CrimsonModMenu_OpenCustomPage(mod.mod_id, "editor", &callbacks, &page));
+    EDIT_EXPECT(TestApi().open_custom_page(mod.mod_id, "editor", &callbacks, &page));
     EDIT_EXPECT(page.enters == 0);
     auto render = [&] {
         target->BeginDraw(); target->Clear(D2D1::ColorF(0,0,0,0));
@@ -148,9 +149,9 @@ int TestExternalTextEditorRendering() {
     page.customFont = true;
     std::string lines;
     for (int i = 0; i < 40; ++i) lines += "文本编辑器 scrolling line\n";
-    EDIT_EXPECT(CrimsonModMenu_SetTextEditorText(page.handle, lines.c_str()));
+    EDIT_EXPECT(TestApi().set_text_editor_text(page.handle, lines.c_str()));
     cmm::HostConfigStore::Instance().UpdateForceVirtualKeyboard(true);
-    EDIT_EXPECT(CrimsonModMenu_FocusTextEditor(page.handle));
+    EDIT_EXPECT(TestApi().focus_text_editor(page.handle));
     EDIT_EXPECT(render());
     EDIT_EXPECT(input.GetActiveDevice() == cmm::InputDevice::KeyboardMouse);
     EDIT_EXPECT(renderer.Controller().TestModel().virtualKeyboard.active);
@@ -293,15 +294,41 @@ int TestExternalTextEditorRendering() {
         image.write(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(BITMAPINFOHEADER));
         image.write(static_cast<const char*>(pixels), 1920 * 1080 * 4);
     }
+    // 首项长词可以独占候选容器，但仍为两侧翻页键及间距保留完整空间。
+    // A long first candidate can occupy the candidate container while reserving both paging buttons and gaps in full.
+    candidates.candidates={std::string(400,'W'),"short","i"};candidates.selectedInPage=0;
+    cmm::TsfImeManager::Instance().SetImmFallbackSnapshot(candidates);
+    EDIT_EXPECT(render());
+    candidateKeys=0;
+    D2D1_RECT_F longCandidate{}, previousPage{}, nextPage{};
+    for (const auto& key : model.virtualKeyboard.keys) {
+        if (key.kind==cmm::ui::VirtualKeyKind::Candidate) { ++candidateKeys;longCandidate=key.bounds; }
+        if (key.kind==cmm::ui::VirtualKeyKind::PreviousCandidatePage) previousPage=key.bounds;
+        if (key.kind==cmm::ui::VirtualKeyKind::NextCandidatePage) nextPage=key.bounds;
+    }
+    EDIT_EXPECT(candidateKeys==1 && longCandidate.right-longCandidate.left>1000);
+    EDIT_EXPECT(longCandidate.left==previousPage.right+8 && longCandidate.right==nextPage.left-8);
+    float keyboardLeft=1920, keyboardRight=0;
+    for (const auto& key : model.virtualKeyboard.keys) if (key.row==0) {
+        keyboardLeft=std::min(keyboardLeft,key.bounds.left);keyboardRight=std::max(keyboardRight,key.bounds.right);
+    }
+    EDIT_EXPECT(previousPage.left==keyboardLeft && std::fabs(nextPage.right-keyboardRight)<1);
+    candidates.candidates={"i","a much longer candidate","short"};
+    cmm::TsfImeManager::Instance().SetImmFallbackSnapshot(candidates);
+    EDIT_EXPECT(render());
+    std::vector<float> widths;
+    for (const auto& key : model.virtualKeyboard.keys)
+        if (key.kind==cmm::ui::VirtualKeyKind::Candidate) widths.push_back(key.bounds.right-key.bounds.left);
+    EDIT_EXPECT(widths.size()==3 && widths[0]<widths[1] && widths[2]<widths[1]);
     cmm::TsfImeManager::Instance().ClearSnapshot();
     model.virtualKeyboard.active = false;
     page.show = false;
     EDIT_EXPECT(render()); EDIT_EXPECT(!input.IsTextEditing());
     page.show = true;
-    CrimsonModMenu_DestroyTextEditor(page.handle);
-    page.handle = CrimsonModMenu_CreateTextEditor(std::string(400, 'W').c_str(), 4096, 0);
+    TestApi().destroy_text_editor(page.handle);
+    page.handle = TestApi().create_text_editor(std::string(400, 'W').c_str(), 4096, 0);
     field = cmm::ui::FindTextEditor(page.handle);
-    EDIT_EXPECT(CrimsonModMenu_FocusTextEditor(page.handle));
+    EDIT_EXPECT(TestApi().focus_text_editor(page.handle));
     EDIT_EXPECT(render()); EDIT_EXPECT(field->scroll.maxX > 0 && field->scroll.x > 0);
     input.HandleWin32Message(nullptr, WM_MOUSEMOVE, 0, MAKELPARAM(300, 220));
     input.HandleWin32Message(nullptr, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
@@ -315,12 +342,12 @@ int TestExternalTextEditorRendering() {
     EDIT_EXPECT(render()); EDIT_EXPECT(!input.IsTextEditing());
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
     EDIT_EXPECT(render()); EDIT_EXPECT(!registry.GetActiveCustomPage().active && page.exits == 1);
-    CrimsonModMenu_DestroyTextEditor(page.handle);
-    std::thread openPage([&] { CrimsonModMenu_OpenCustomPage(mod.mod_id, "worker-page", &callbacks, &page); });
+    TestApi().destroy_text_editor(page.handle);
+    std::thread openPage([&] { TestApi().open_custom_page(mod.mod_id, "worker-page", &callbacks, &page); });
     openPage.join();
     EDIT_EXPECT(page.enters == 1);
     EDIT_EXPECT(render()); EDIT_EXPECT(page.enters == 2);
-    std::thread closePage([&] { CrimsonModMenu_CloseCustomPage(mod.mod_id); });
+    std::thread closePage([&] { TestApi().close_custom_page(mod.mod_id); });
     closePage.join();
     EDIT_EXPECT(page.exits == 1);
     EDIT_EXPECT(render()); EDIT_EXPECT(page.exits == 2);
@@ -340,8 +367,8 @@ int TestExternalTextEditorRendering() {
     EDIT_EXPECT(render());
     EDIT_EXPECT(model.animModalStartTicks[3] == lowerStart);
     model.search.active = false;
-    CrimsonModMenu_DestroyTextEditor(page.handle);
-    EDIT_EXPECT(CrimsonModMenu_GetTextEditorText(page.handle, nullptr, 0) == 0);
+    TestApi().destroy_text_editor(page.handle);
+    EDIT_EXPECT(TestApi().get_text_editor_text(page.handle, nullptr, 0) == 0);
     field.reset();
     renderer.Release(); registry.Clear(); input.SetMenuOpen(false);
     target.Reset(); dwrite.Reset(); d2d.Reset();

@@ -29,12 +29,11 @@ void Overlay::Open() {
     LogInfo("Present Mod Menu opened");
 }
 
-// 开始关闭菜单：立即释放输入并启动透明度淡出动画
-// Begin closing the menu: immediately release input and start opacity fade-out animation
+// 开始关闭菜单：淡出完成前继续隔离输入，结束后由关闭键守卫吞掉剩余 Esc 周期。
+// Begin closing the menu: isolate input throughout the fade, then let the closing-key guard consume the remaining Esc cycle.
 void Overlay::Close() {
     const bool wasOpen = m_isOpen.exchange(false, std::memory_order_acq_rel);
     m_lastToggleTick = GetTickCount64();
-    OverlayInput::Instance().SetMenuOpen(false);
     if (wasOpen) {
         m_isClosing.store(true, std::memory_order_release);
         OverlayRenderer::Instance().NotifyClosing();
@@ -46,6 +45,7 @@ void Overlay::Close() {
 // Fade-out animation finished: clear closing flag
 void Overlay::FinishClose() {
     m_isClosing.store(false, std::memory_order_release);
+    OverlayInput::Instance().SetMenuOpen(IsOpen() || ModRegistry::Instance().GetActiveDialog() != nullptr || OverlayRenderer::Instance().Controller().HasDialogVisual());
     LogInfo("Present Mod Menu closed");
 }
 
@@ -57,6 +57,16 @@ void Overlay::ToggleOpen() {
     m_lastToggleTick = now;
     if (IsOpen()) Close();
     else Open();
+}
+
+// 弹窗不改变菜单开关；复用现有钩子隔离及窗口线程光标恢复路径。
+// Dialogs do not toggle the menu; reuse hook isolation and window-thread cursor restoration.
+void Overlay::PrepareDialogs() {
+    auto& registry = ModRegistry::Instance();
+    registry.DispatchDialogResults();
+    const bool active = registry.GetActiveDialog() != nullptr || OverlayRenderer::Instance().Controller().HasDialogVisual();
+    OverlayInput::Instance().SetMenuOpen(IsOpen() || IsClosing() || active);
+    OverlayRenderer::Instance().Controller().SetDialogBlocking(active);
 }
 
 // 后台线程入口：以多线程 COM 初始化后进入主循环，退出前反初始化 COM
@@ -127,8 +137,9 @@ bool Overlay::Start(HMODULE selfModule) {
             OverlayInput::Instance().AttachToWindow(gameHwnd);
         }
         if (m_openRequested.exchange(false, std::memory_order_acq_rel) && !IsOpen()) Open();
+        PrepareDialogs();
         OverlayInput::Instance().UpdateFrame();
-        if (!IsOpen()) {
+        if (!IsOpen() && !ModRegistry::Instance().GetActiveDialog()) {
             const auto acts = OverlayInput::Instance().ConsumePendingActions();
             const ULONGLONG now = GetTickCount64();
             for (OverlayAction a : acts) {
@@ -142,7 +153,7 @@ bool Overlay::Start(HMODULE selfModule) {
         }
         // 只要菜单打开、正在播放关闭淡出动画，或有已启用的游戏叠加层，就需要进入渲染管线
         // Enter the render pipeline whenever the menu is open, fading out, or any game overlay layer is enabled
-        return IsOpen() || IsClosing() || ModRegistry::Instance().HasEnabledOverlayLayers();
+        return IsOpen() || IsClosing() || ModRegistry::Instance().HasEnabledOverlayLayers() || ModRegistry::Instance().HasDialogWork() || OverlayRenderer::Instance().Controller().HasDialogVisual();
     };
 
     // 渲染回调：每帧先清屏为全透明（避免关闭菜单后叠加层仍激活时残留菜单旧帧），再绘制游戏叠加层与菜单 UI
@@ -175,12 +186,16 @@ bool Overlay::Start(HMODULE selfModule) {
         // If the menu is open or fading out, render the Mod Menu UI on the topmost layer
         if (IsOpen() || IsClosing()) {
             const bool keep = OverlayRenderer::Instance().RenderFrame(dc, width, height, lang);
-            if (IsOpen() && (!keep || OverlayRenderer::Instance().IsClosing())) {
-                Close();
-                return true;
-            }
-            return keep;
+            if (IsOpen() && (!keep || OverlayRenderer::Instance().IsClosing())) Close();
+            else if (!keep && IsClosing()) FinishClose();
         }
+        // [GameHTML] modalmessage.thtml:12 fit-all：独立弹窗在菜单、自绘页面和游戏叠加层之上绘制。
+        // [GameHTML] modalmessage.thtml:12 fit-all: standalone dialogs render above menus, custom pages and game overlays.
+        if (ModRegistry::Instance().GetActiveDialog() || OverlayRenderer::Instance().Controller().HasDialogVisual()) {
+            OverlayInput::Instance().SetMenuOpen(true);
+            OverlayRenderer::Instance().Controller().RenderDialog(dc, width, height, lang);
+        }
+
         return true;
     };
 
@@ -206,6 +221,8 @@ bool Overlay::Start(HMODULE selfModule) {
 // Stop the overlay: runs only once, then stops the thread, input subsystem, Present hook, and font loader in order
 void Overlay::Stop() {
     if (m_stopping.exchange(true, std::memory_order_acq_rel)) return;
+    ModRegistry::Instance().ClearDialogs();
+    OverlayRenderer::Instance().Controller().SetDialogBlocking(false);
     Close();
 
     if (m_stopEvent) SetEvent(m_stopEvent);

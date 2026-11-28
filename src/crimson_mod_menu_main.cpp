@@ -72,34 +72,28 @@ const char* PickByLang(const char* lang_code, const LangText* rows, std::size_t 
     return fallback;
 }
 
-// 模组名称的多语言表
-// Localized table of the mod name
-const LangText kSelfModName[] = {
-    { "eng", "Crimson Mod Menu" }, { "zho-cn", "绯红模组菜单" }, { "zho-tw", "緋紅模組選單" },
-    { "kor", "크림슨 모드 메뉴" }, { "jpn", "クリムゾンMODメニュー" }, { "ger", "Crimson Mod-Menü" },
-    { "fre", "Menu des mods Crimson" }, { "spa-es", "Menú de mods Crimson" }, { "spa-mx", "Menú de mods Crimson" },
-    { "por-br", "Menu de Mods Crimson" }, { "rus", "Меню модов Crimson" }, { "ita", "Menu mod Crimson" },
-    { "pol", "Menu modów Crimson" }, { "tur", "Crimson Mod Menüsü" }, { "ara", "قائمة تعديلات Crimson" }
-};
+// 模组名称在所有界面语言中保留原名，不进行翻译
+// Preserve the original mod name in every UI language without translation
+constexpr char kSelfModName[] = "Crimson Mod Menu";
 
 // 模组描述的多语言表
 // Localized table of the mod description
 const LangText kSelfModDesc[] = {
-    { "eng", "Unified native Mod Settings Menu host for Crimson Desert." },
-    { "zho-cn", "《红色沙漠》原生设置界面模组菜单宿主。" },
-    { "zho-tw", "《赤血沙漠》原生設定介面模組選單宿主。" },
-    { "kor", "붉은사막 네이티브 설정 통합 모드 메뉴 호스트입니다." },
-    { "jpn", "紅の砂漠のネイティブ設定統合MODメニューホストです。" },
-    { "ger", "Natives Mod-Einstellungsmenü für Crimson Desert." },
-    { "fre", "Hôte de menu de paramètres de mods natif pour Crimson Desert." },
-    { "spa-es", "Menú nativo unificado de ajustes de mods para Crimson Desert." },
-    { "spa-mx", "Menú nativo unificado de ajustes de mods para Crimson Desert." },
-    { "por-br", "Menu nativo unificado de configurações de mods para Crimson Desert." },
-    { "rus", "Единое встроенное меню настроек модов для Crimson Desert." },
-    { "ita", "Host nativo unificato per il menu impostazioni mod di Crimson Desert." },
-    { "pol", "Natywny host menu ustawień modów dla Crimson Desert." },
-    { "tur", "Crimson Desert için birleşik yerel mod ayarları menüsü." },
-    { "ara", "مضيف قائمة إعدادات التعديلات المدمج للعبة Crimson Desert." }
+    { "eng", "Mod menu for Crimson Desert" },
+    { "zho-cn", "《红色沙漠》模组菜单" },
+    { "zho-tw", "《赤血沙漠》模組選單" },
+    { "kor", "붉은사막 모드 메뉴" },
+    { "jpn", "『紅の砂漠』のMODメニュー" },
+    { "ger", "Mod-Menü für Crimson Desert" },
+    { "fre", "Menu de mods pour Crimson Desert" },
+    { "spa-es", "Menú de mods para Crimson Desert" },
+    { "spa-mx", "Menú de mods para Crimson Desert" },
+    { "por-br", "Menu de mods para Crimson Desert" },
+    { "rus", "Меню модов для Crimson Desert" },
+    { "ita", "Menu mod per Crimson Desert" },
+    { "pol", "Menu modów do Crimson Desert" },
+    { "tur", "Crimson Desert için mod menüsü" },
+    { "ara", "قائمة تعديلات للعبة Crimson Desert" }
 };
 
 // "General" 标签名的多语言表
@@ -344,10 +338,10 @@ const LangText kSelfToggleKeyTitle[] = {
 // Localized descriptions of the keyboard toggle-key setting item
 const LangText kSelfToggleKeyDesc[] = {
     { "eng", "Keyboard key or combination used to open and close Crimson Mod Menu in-game." },
-    { "zho-cn", "在游戏中打开或关闭绯红模组菜单的键盘按键或组合键。" },
-    { "zho-tw", "在遊戲中開啟或關閉緋紅模組選單的鍵盤按鍵或組合鍵。" },
-    { "kor", "게임 내에서 크림슨 모드 메뉴를 열고 닫는 키보드 키 또는 조합입니다." },
-    { "jpn", "ゲーム内でクリムゾンMODメニューを開閉するキーボードキーまたは組み合わせです。" },
+    { "zho-cn", "在游戏中打开或关闭 Crimson Mod Menu 的键盘按键或组合键。" },
+    { "zho-tw", "在遊戲中開啟或關閉 Crimson Mod Menu 的鍵盤按鍵或組合鍵。" },
+    { "kor", "게임 내에서 Crimson Mod Menu를 열고 닫는 키보드 키 또는 조합입니다." },
+    { "jpn", "ゲーム内で Crimson Mod Menu を開閉するキーボードキーまたは組み合わせです。" },
     { "ger", "Tastaturtaste oder -kombination zum Öffnen und Schließen des Mod-Menüs im Spiel." },
     { "fre", "Touche ou combinaison clavier pour ouvrir et fermer le menu des mods en jeu." },
     { "spa-es", "Tecla o combinación de teclado para abrir y cerrar el menú de mods en el juego." },
@@ -356,7 +350,7 @@ const LangText kSelfToggleKeyDesc[] = {
     { "rus", "Клавиша или комбинация клавиатуры для открытия и закрытия меню модов в игре." },
     { "ita", "Tasto o combinazione da tastiera per aprire e chiudere il menu mod in gioco." },
     { "pol", "Klawisz lub kombinacja klawiszy do otwierania i zamykania menu modów w grze." },
-    { "tur", "Oyun içinde Crimson Mod Menüsü'nü açıp kapatmak için kullanılan klavye tuşu veya kombinasyonu." },
+    { "tur", "Oyun içinde Crimson Mod Menu'yü açıp kapatmak için kullanılan klavye tuşu veya kombinasyonu." },
     { "ara", "مفتاح أو تركيبة لوحة المفاتيح لفتح وإغلاق قائمة التعديلات داخل اللعبة." }
 };
 
@@ -374,10 +368,10 @@ const LangText kSelfPadToggleTitle[] = {
 // Localized descriptions of the gamepad toggle-combo setting item
 const LangText kSelfPadToggleDesc[] = {
     { "eng", "Controller button combination used to open and close Crimson Mod Menu in-game." },
-    { "zho-cn", "在游戏中打开或关闭绯红模组菜单的手柄按键组合。" },
-    { "zho-tw", "在遊戲中開啟或關閉緋紅模組選單的手把按鍵組合。" },
-    { "kor", "게임 내에서 크림슨 모드 메뉴를 열고 닫는 게임패드 버튼 조합입니다." },
-    { "jpn", "ゲーム内でクリムゾンMODメニューを開閉するコントローラーのボタン組み合わせです。" },
+    { "zho-cn", "在游戏中打开或关闭 Crimson Mod Menu 的手柄按键组合。" },
+    { "zho-tw", "在遊戲中開啟或關閉 Crimson Mod Menu 的手把按鍵組合。" },
+    { "kor", "게임 내에서 Crimson Mod Menu를 열고 닫는 게임패드 버튼 조합입니다." },
+    { "jpn", "ゲーム内で Crimson Mod Menu を開閉するコントローラーのボタン組み合わせです。" },
     { "ger", "Controller-Tastenkombination zum Öffnen und Schließen des Mod-Menüs im Spiel." },
     { "fre", "Combinaison de boutons manette pour ouvrir et fermer le menu des mods en jeu." },
     { "spa-es", "Combinación de botones del mando para abrir y cerrar el menú de mods en el juego." },
@@ -386,7 +380,7 @@ const LangText kSelfPadToggleDesc[] = {
     { "rus", "Комбинация кнопок геймпада для открытия и закрытия меню модов в игре." },
     { "ita", "Combinazione di pulsanti del gamepad per aprire e chiudere il menu mod in gioco." },
     { "pol", "Kombinacja przycisków na padzie do otwierania i zamykania menu modów w grze." },
-    { "tur", "Oyun içinde Crimson Mod Menüsü'nü açıp kapatmak için kullanılan oyun kolu kombinasyonu." },
+    { "tur", "Oyun içinde Crimson Mod Menu'yü açıp kapatmak için kullanılan oyun kolu kombinasyonu." },
     { "ara", "تركيبة أزرار ذراع التحكم لفتح وإغلاق قائمة التعديلات داخل اللعبة." }
 };
 
@@ -509,12 +503,12 @@ void ApplySelfLanguageIndex(int idx) {
     cmm::HostConfigStore::Instance().UpdateLanguageOverride(code);
 }
 
-// 宿主回调：按语言返回模组名称与描述
-// Host callback: return the localized mod name and description
+// 宿主回调：返回固定模组名称与本地化描述
+// Host callback: return the fixed mod name and localized description
 int SelfGetModInfo(const char* lang_code, CrimsonModInfo* out_info, void*) {
     if (!out_info) return 0;
-    out_info->mod_name = PickByLang(lang_code, kSelfModName, std::size(kSelfModName), "Crimson Mod Menu");
-    out_info->mod_description = PickByLang(lang_code, kSelfModDesc, std::size(kSelfModDesc), "Unified native Mod Settings Menu host.");
+    out_info->mod_name = kSelfModName;
+    out_info->mod_description = PickByLang(lang_code, kSelfModDesc, std::size(kSelfModDesc), kSelfModDesc[0].text);
     return 1;
 }
 
@@ -735,7 +729,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
     if (std::strcmp(tab_key, "About") == 0) {
         static thread_local std::string s_about_body;
         static thread_local CrimsonModSettingItem s_about_items[3];
-        static thread_local CrimsonModSection s_about_sections[2];
+        static thread_local CrimsonModSection s_about_sections[3];
 
         // 当前语言代码；为空时按英语处理
         // Active language code; defaults to English when empty
@@ -767,30 +761,37 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             labels.config_file, cfgPath.empty() ? "CrimsonModMenu.ini" : cfgPath,
             labels.session_log, logPath.empty() ? "-" : logPath);
 
-        // 分区 1：模组信息（顶部页签已显示“关于”，分组标题留空避免重复，直接展示模组名称与信息正文）
-        // Section 1: Mod information (the active tab already says "About", so omit the redundant section header)
         // [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance：图标单独成行，随关于页内容滚动。
         // [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance: keep the icon in a separate row that scrolls with the About content.
         s_about_items[0] = crimson::CustomRow("About.Icon", "", kAboutIconRowHeight);
         s_about_items[0].read_only = 1;
-        s_about_items[1] = crimson::LongText(
-            "About.Info",
-            PickByLang(lang_code, kSelfModName, std::size(kSelfModName), "Crimson Mod Menu"),
-            s_about_body.c_str());
         s_about_sections[0] = {
-            "sec_self_about",
+            "sec_self_icon",
             "",
             &s_about_items[0],
-            2
+            1
         };
 
-        // 分区 2：开源许可（保留分组标题，正文项标题留空避免连续显示两行“开源许可”）
-        // Section 2: Open source licenses (keep section header; leave item title empty to avoid duplicate heading)
+        // [GameHTML] settingsview.html:411-416 SubCategoryItem #SubCategoryText：模组名称作为独立分组标题，长文本仅保留正文。
+        // [GameHTML] settingsview.html:411-416 SubCategoryItem #SubCategoryText: show the mod name as a separate section header and keep only the body in the long text.
+        s_about_items[1] = crimson::LongText(
+            "About.Info",
+            "",
+            s_about_body.c_str());
+        s_about_sections[1] = {
+            "sec_self_about",
+            kSelfModName,
+            &s_about_items[1],
+            1
+        };
+
+        // 分区 3：开源许可（保留分组标题，正文项标题留空避免连续显示两行“开源许可”）
+        // Section 3: Open source licenses (keep section header; leave item title empty to avoid duplicate heading)
         s_about_items[2] = crimson::LongText(
             "About.Licenses",
             "",
             reinterpret_cast<const char*>(cmm_generated::kLicenses));
-        s_about_sections[1] = {
+        s_about_sections[2] = {
             "sec_self_license",
             PickByLang(lang_code, kSelfSecLicenses, std::size(kSelfSecLicenses), "Open Source Licenses"),
             &s_about_items[2],
@@ -798,7 +799,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         };
 
         out_content->sections = s_about_sections;
-        out_content->section_count = 2;
+        out_content->section_count = 3;
         return 1;
     }
 
@@ -922,7 +923,7 @@ void RegisterMenu() {
     reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
     reg.struct_size = sizeof(reg);
     reg.mod_id = "CDModMenu";
-    reg.fallback_name = "Crimson Mod Menu";
+    reg.fallback_name = kSelfModName;
     reg.mod_version = CRIMSON_MOD_MENU_VERSION_STRING;
     reg.mod_author = "dofo7777";
     reg.has_homepage = 0;

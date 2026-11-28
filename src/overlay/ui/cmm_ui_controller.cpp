@@ -31,6 +31,7 @@ bool UiController::Initialize(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFacto
 // 释放控制器持有的主题资源、贴图资源与 COM 引用
 // Release theme resources, sprite assets and COM references held by the controller
 void UiController::Release() {
+    for (auto& exit : m_modalExits) exit = {};
     m_clickEffect = {};
     m_theme.Release();
     OverlayAssets::Instance().ReleaseResources();
@@ -40,6 +41,7 @@ void UiController::Release() {
 // 菜单打开时调用：记录打开动画起始时间并重置所有瞬时交互/弹窗/拖拽状态
 // Called when the menu opens: record the open-animation start tick and reset all transient modal/edit/drag states
 void UiController::NotifyOpened() {
+    for (auto& exit : m_modalExits) exit = {};
     m_clickEffect = {};
     m_model.saveHold = {};
     m_model.resetHold = {};
@@ -150,6 +152,7 @@ void UiController::SaveAllModsSilent() {
 // 执行保存提示弹窗的指定选项（0=保存, 1=不保存, 2=取消）；返回 false 表示关闭菜单
 // Execute the selected save-prompt choice (0=Save, 1=Discard, 2=Cancel); returns false to close the menu
 bool UiController::ExecuteSavePromptChoice(int choice) {
+    CaptureModalExit(1);
     const auto target = m_model.savePrompt.exitTarget;
     m_model.savePrompt.active = false;
     if (choice == 0) {
@@ -174,6 +177,7 @@ bool UiController::ExecuteSavePromptChoice(int choice) {
 // 执行通用确认弹窗选择（0 = 确认，1 = 取消）
 // Execute the generic confirmation modal choice (0 = Confirm/Yes, 1 = Cancel/No)
 void UiController::ExecuteConfirmModalChoice(int choice) {
+    CaptureModalExit(2);
     auto cm = m_model.confirmModal;
     m_model.confirmModal.active = false;
     if (choice != 0) return;
@@ -430,8 +434,7 @@ void UiController::CommitFileBrowserPath(const std::string& fullPath) {
         return;
     }
     AutoSaveActiveMod();
-    fb.active = false;
-    fb.editingFileName = false;
+    CloseFileBrowser();
 }
 
 // 用 DirectWrite HitTestPoint 将鼠标坐标精准转换为 UTF-8 字节偏移（支持单行与多行点击定位和拖拽选区）
@@ -467,7 +470,44 @@ std::size_t UiController::HitTestTextByteOffset(const std::string& utf8, const D
 
 // 打开居中弹窗式设置搜索
 // Open the centered spotlight-style settings search modal
+void UiController::CaptureModalExit(unsigned id) {
+    if (id<1 || id>5 || m_modalExits[id].model) return;
+    const auto now=GetTickCount64();
+    auto& exit=m_modalExits[id];
+    exit.model=std::make_unique<UiModel>();
+    auto& snapshot=*exit.model;
+    if (id==1) snapshot.savePrompt=m_model.savePrompt;
+    if (id==2) snapshot.confirmModal=m_model.confirmModal;
+    if (id==3) snapshot.search=m_model.search;
+    if (id==4) snapshot.multilineModal=m_model.multilineModal;
+    if (id==5) snapshot.fileBrowser=m_model.fileBrowser;
+    snapshot.textEditor=m_model.Editor();
+    snapshot.editScroll=m_model.EditScroll();
+    snapshot.isEditingText=m_model.isEditingText;
+    snapshot.editingMultiline=m_model.editingMultiline;
+    snapshot.keyguides=m_model.keyguides;
+    exit.started=now;
+    exit.initialAlpha=m_model.animModalStartTicks[id] ? ModalOpacity(now,m_model.animModalStartTicks[id],false) : 1;
+}
+
+void UiController::CloseFileBrowser() {
+    if (m_model.fileBrowser.active) CaptureModalExit(5);
+    m_model.fileBrowser.active=false;
+    m_model.fileBrowser.editingFileName=false;
+}
+
+void UiController::ClearSearchQuery() {
+    if (!m_model.search.active || m_model.imeActive || m_model.imeCandidates.visible) return;
+    m_model.Editor().SelectAll();
+    m_model.Editor().EraseSelection();
+    m_model.search.query.clear();
+    m_model.search.selectedResult=0;
+    m_model.search.scrollOffset=0;
+    m_model.EditScroll()={};
+}
+
 void UiController::OpenSearchModal() {
+    m_modalExits[3]={};
     m_model.search.active = true;
     m_model.search.editing = true;
     m_model.search.query.clear();
@@ -491,6 +531,7 @@ void UiController::OpenSearchModal() {
 // 跳转到搜索弹窗中选中的结果（模组或指定页签的设置项）并关闭搜索弹窗
 // Jump to the selected result in the search modal (mod or tab/item) and close the modal
 void UiController::JumpToSearchResult(std::size_t resultIndex) {
+    CaptureModalExit(3);
     if (resultIndex < m_model.search.results.size()) {
         const auto res = m_model.search.results[resultIndex];
         if (!m_model.inDetail) {
@@ -610,6 +651,8 @@ void UiController::CommitTextEdit() {
 // 取消文本编辑：清空全部编辑状态（缓冲区、光标、选区、IME）并通知输入层
 // Cancel text editing: clear all edit state (buffer, caret, selection, IME) and notify the input layer
 void UiController::CancelTextEdit() {
+    if (m_model.search.active) CaptureModalExit(3);
+    if (m_model.multilineModal.active) CaptureModalExit(4);
     if (m_model.externalEditor) {
         m_model.externalEditor->editor.text = m_model.externalEditor->original;
         m_model.externalEditor->editor.MoveTo(m_model.externalEditor->editor.text.size());
@@ -845,8 +888,6 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
     const bool hasCandidates = candidates.visible && !candidates.candidates.empty();
     // [GameCSS] cdcommon.css:88-92 编辑框单层边线；按用户微软参考把候选嵌入键盘工具栏。
     // [GameCSS] cdcommon.css:88-92 editbox single border; embed candidates in the keyboard toolbar following the user's Microsoft reference.
-    const std::size_t candidateStart = 0;
-    const std::size_t candidateEnd = candidates.candidates.size();
     const auto inputMethods = TsfImeManager::Instance().GetInputMethods();
     const bool showInputMethods = vk.choosingInputMethod && !inputMethods.empty();
     // [GameCSS] settingsview.css:64-67 独立按钮；系统名称每页最多四项，复用原生翻页提示避免多语言名称挤在一起。
@@ -856,7 +897,7 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
     vk.inputMethodPage = std::clamp(vk.inputMethodPage, 0, std::max(0, methodPages - 1));
     const int methodStart = vk.inputMethodPage * methodsPerPage;
     const int methodCount = std::min(methodsPerPage, static_cast<int>(inputMethods.size()) - methodStart);
-    const int toolbarCount = showInputMethods ? methodCount + (methodPages > 1 ? 2 : 0) : hasCandidates ? static_cast<int>(candidateEnd - candidateStart) + 2 : 0;
+    const int toolbarCount = showInputMethods ? methodCount + (methodPages > 1 ? 2 : 0) : 0;
     if (showInputMethods) {
         if (methodPages > 1) addActionKey(rows, 0, 1, VirtualKeyKind::PreviousInputMethodPage, L"");
         for (int i = 0; i < methodCount; ++i) {
@@ -865,25 +906,10 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
             vk.keys.back().candidateIndex = method.id;
         }
         if (methodPages > 1) addActionKey(rows, static_cast<float>(toolbarCount - 1), 1, VirtualKeyKind::NextInputMethodPage, L"");
-    } else if (hasCandidates) {
-        addActionKey(rows, 0, 1, VirtualKeyKind::PreviousCandidatePage, L"");
-        for (std::size_t i = candidateStart; i < candidateEnd; ++i) {
-            addActionKey(rows, static_cast<float>(i - candidateStart + 1), 1, VirtualKeyKind::Candidate, Utf8ToWide(candidates.candidates[i]));
-            vk.keys.back().candidateIndex = candidates.pageStart + static_cast<std::uint32_t>(i);
-        }
-        addActionKey(rows, static_cast<float>(toolbarCount - 1), 1, VirtualKeyKind::NextCandidatePage, L"");
     }
     vk.candidatesVisible = hasCandidates || showInputMethods;
     vk.rowCount = rows + (vk.candidatesVisible ? 1 : 0);
     vk.selectedRow = std::clamp(vk.selectedRow, 0, std::max(0, vk.rowCount - 1));
-    // 统计选中行的按键数并夹紧 selectedCol
-    // Count keys on the selected row and clamp selectedCol
-    int rowKeyCount = 0;
-    for (const auto& k : vk.keys) {
-        if (k.row == vk.selectedRow) ++rowKeyCount;
-    }
-    vk.selectedCol = std::clamp(vk.selectedCol, 0, std::max(0, rowKeyCount - 1));
-
     // [GameCSS] gamecommon.css:9,31-34 .fit-all/.bottom/.left/.right；用户要求的触摸键盘式屏幕全宽贴底布局。
     // [GameCSS] gamecommon.css:9,31-34 .fit-all/.bottom/.left/.right; user-requested touch keyboard docks across the full screen bottom.
     // [GameCSS] settingsview.css:14 height:48px；templatecommon.css:2973 padding-top/bottom:10px，沿用原生行尺度。
@@ -915,6 +941,35 @@ void UiController::BuildVirtualKeyboardLayout(const ViewportMetrics& vp) {
         const float y0 = gridTop + toolbarH + gap + static_cast<float>(k.row) * (keyH + gap);
         k.bounds = D2D1::RectF(x0, y0, x0 + w, y0 + keyH);
     }
+    if (hasCandidates && !showInputMethods) {
+        // [GameCSS] gamecommon.css:9,33-35 .fit-all/.left/.right/.row；按用户要求候选在键盘内容容器内排列，先扣除翻页按钮及间距。
+        // [GameCSS] gamecommon.css:9,33-35 .fit-all/.left/.right/.row; requested candidates stay inside the keyboard content container after reserving paging buttons and gaps.
+        // [GameCSS] keyguide.css:96 .interaction-keyguide-group-icon 的 27px 图标；翻页键适配为两倍工具栏行高的宽度以容纳宽按键图标。
+        // [GameCSS] keyguide.css:96 .interaction-keyguide-group-icon uses 27px icons; paging keys adapt to twice the toolbar height to accommodate wide key icons.
+        const float left = gridLeft;
+        const float right = gridLeft + gridW;
+        const float pageKeyW = toolbarH * 2.0f;
+        const float candidateLeft = left + pageKeyW + gap;
+        const float candidateRight = right - pageKeyW - gap;
+        const auto items = Widgets::LayoutImeCandidates(m_theme, candidates, candidateRight - candidateLeft, false, gap);
+        addActionKey(rows, 0, 1, VirtualKeyKind::PreviousCandidatePage, L"");
+        vk.keys.back().bounds = {left, gridTop, left + pageKeyW, gridTop + toolbarH};
+        float x = candidateLeft;
+        int column = 1;
+        for (const auto& item : items) {
+            addActionKey(rows, static_cast<float>(column++), 1, VirtualKeyKind::Candidate, item.label);
+            vk.keys.back().candidateIndex = item.index;
+            vk.keys.back().bounds = {x, gridTop, x + item.width, gridTop + toolbarH};
+            x += item.width + gap;
+        }
+        addActionKey(rows, static_cast<float>(column), 1, VirtualKeyKind::NextCandidatePage, L"");
+        vk.keys.back().bounds = {right - pageKeyW, gridTop, right, gridTop + toolbarH};
+    }
+    // 可见候选数随内容变化，布局完成后再夹紧手柄焦点。
+    // Visible candidate counts depend on content, so clamp gamepad focus after layout.
+    const int rowKeyCount = static_cast<int>(std::count_if(vk.keys.begin(), vk.keys.end(),
+        [&](const auto& key) { return key.row == vk.selectedRow; }));
+    vk.selectedCol = std::clamp(vk.selectedCol, 0, std::max(0, rowKeyCount - 1));
 }
 
 // 激活虚拟键盘中的单个按键：输入字符或执行 Shift / 空格 / 退格 / 换行 / 清空 / 确认 / 取消
@@ -929,8 +984,8 @@ void UiController::ActivateVirtualKey(const VirtualKeyCell& cell, std::size_t ma
             case VirtualKeyKind::Space: key = VK_SPACE; break;
             case VirtualKeyKind::Confirm: case VirtualKeyKind::Newline: key = VK_RETURN; break;
             case VirtualKeyKind::Cancel: key = VK_ESCAPE; break;
-            case VirtualKeyKind::MoveLeft: key = VK_LEFT; break;
-            case VirtualKeyKind::MoveRight: key = VK_RIGHT; break;
+            case VirtualKeyKind::MoveLeft: key = m_model.imeCandidates.visible ? VK_PRIOR : VK_LEFT; break;
+            case VirtualKeyKind::MoveRight: key = m_model.imeCandidates.visible ? VK_NEXT : VK_RIGHT; break;
             default: break;
         }
         if (key && input.QueueVirtualKey(key)) return;
@@ -1140,7 +1195,10 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
         switch (ke.action) {
             case TextKeyAction::InsertText: InsertTextAtCaret(ke.text, maxLen); break;
             case TextKeyAction::Backspace: editor.Erase(true, ke.ctrlHeld); break;
-            case TextKeyAction::Delete: editor.Erase(false, ke.ctrlHeld); break;
+            case TextKeyAction::Delete:
+                if (m_model.search.active) ClearSearchQuery();
+                else editor.Erase(false, ke.ctrlHeld);
+                break;
             case TextKeyAction::MoveLeft: editor.MoveHorizontal(true, ke.shiftHeld, ke.ctrlHeld); break;
             case TextKeyAction::MoveRight: editor.MoveHorizontal(false, ke.shiftHeld, ke.ctrlHeld); break;
             case TextKeyAction::MoveUp: if (m_model.editingMultiline) MoveCaretVertical(-1, ke.shiftHeld); break;
@@ -1194,6 +1252,7 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
     // 手柄驱动虚拟键盘（若在编辑态下收到手柄方向键/A键且虚拟键盘未打开，自动唤出）
     // Gamepad drives the virtual keyboard (auto-opens if a gamepad nav/activate action arrives while editing)
     for (OverlayAction act : actions) {
+        if (m_model.search.active && act==OverlayAction::ResetDefault) { ClearSearchQuery(); continue; }
         if (!m_model.virtualKeyboard.active &&
             (act == OverlayAction::NavUp || act == OverlayAction::NavDown ||
              act == OverlayAction::NavLeft || act == OverlayAction::NavRight ||
@@ -1405,10 +1464,13 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
         // 搜索弹窗编辑时的点击处理（点击清空按钮、输入框或直接点击结果项跳转）
         // Click handling while the search modal is active (clear button, input box or clicking a result to jump)
         if (m_model.search.active) {
+            for (const auto& key : m_model.search.actions.keyguides) if (PointInRect(mouse.x,mouse.y,key.bounds)) {
+                if (key.action==OverlayAction::ResetDefault) ClearSearchQuery();
+                else CancelTextEdit();
+                return;
+            }
             if (!m_model.Editor().text.empty() && PointInRect(mouse.x, mouse.y, m_model.search.clearBtnBounds)) {
-                m_model.Editor().SelectAll();
-                m_model.Editor().EraseSelection();
-                m_model.search.query.clear();
+                ClearSearchQuery();
                 return;
             }
             if (PointInRect(mouse.x, mouse.y, m_model.search.barBounds)) {
@@ -1446,7 +1508,7 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
                 return;
             }
             if (PointInRect(mouse.x, mouse.y, fb.confirmBtnBounds)) { CommitTextEdit(); return; }
-            if (PointInRect(mouse.x, mouse.y, fb.cancelBtnBounds)) { CancelTextEdit(); fb.active = false; return; }
+            if (PointInRect(mouse.x, mouse.y, fb.cancelBtnBounds)) { CloseFileBrowser(); CancelTextEdit(); return; }
             // 点击空白仅结束编辑；只有保存动作才提交路径与触发覆盖确认。
             // Clicking outside only ends editing; only a save action submits the path and triggers overwrite confirmation.
             fb.fileNameBuffer = m_model.Editor().text;
@@ -2141,7 +2203,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         sb.panelBounds = D2D1::RectF(left, top, left + mw, top + mh);
         sb.barBounds = D2D1::RectF(left + 22.0f, top + 20.0f, left + mw - 22.0f, top + 66.0f);
         sb.clearBtnBounds = D2D1::RectF(sb.barBounds.right - 38.0f, sb.barBounds.top, sb.barBounds.right, sb.barBounds.bottom);
-        sb.listBounds = D2D1::RectF(left + 22.0f, sb.barBounds.bottom + 22.0f, left + mw - 22.0f, top + mh - 20.0f);
+        // [GameCSS] templatecommon.css:2971 .modal-message-keyguide-section：结果列表为底部 60px 按键区留出空间。
+        // [GameCSS] templatecommon.css:2971 .modal-message-keyguide-section: reserve the bottom 60px action strip beneath results.
+        sb.listBounds = D2D1::RectF(left + 22.0f, sb.barBounds.bottom + 22.0f, left + mw - 22.0f, top + mh - 70.0f);
 
         const float rowH = 48.0f;
         const float rowStride = rowH + 4.0f;
@@ -2184,44 +2248,16 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
 
     // [GameHTML] modalmessage.thtml:28-60；[GameCSS] templatecommon.css:2849,2857,2865,2974,3167：两类弹窗共用内容尺寸与按键组件。
     // [GameHTML] modalmessage.thtml:28-60; [GameCSS] templatecommon.css:2849,2857,2865,2974,3167: both modal types share content sizing and keyguides.
-    auto layoutMessage = [&](ModalActionBar& bar, D2D1_RECT_F& panel, const std::string& message,
-                             const std::vector<std::string>& labels, bool savePrompt) {
-        float messageH = 30;
-        if (auto* layout=m_theme.AcquireTextLayout(Utf8ToWide(message),m_theme.FormatModalBody(),600,vp.ContentHeight()-180)) {
-            DWRITE_TEXT_METRICS metrics{};
-            if (SUCCEEDED(layout->GetMetrics(&metrics))) messageH=std::max(30.0f,30.0f*metrics.lineCount);
-            layout->Release();
-        }
-        const float height=20+30+15+messageH+15+60;
-        const float cx=vp.viewW*.5f, top=(vp.ContentHeight()-height)*.5f;
-        panel={cx-550,top,cx+550,top+height};
-        bar.keyguides.clear();
-        for (std::size_t i=0;i<labels.size();++i) {
-            const bool pad=dev==InputDevice::Gamepad;
-            const auto icon=pad ? PadIconRectForBit(i==labels.size()-1 ? 13 : savePrompt ? (i==0 ? 4 : 15) : 12)
-                : KeyIconRectForVK(i==labels.size()-1 ? VK_ESCAPE : savePrompt ? (i==0 ? VK_SPACE : 'R') : VK_RETURN);
-            KeyguideButton key;
-            key.iconAtlas=pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01;
-            key.iconSrc={icon.x,icon.y,icon.x+icon.w,icon.y+icon.h};
-            key.label=Utf8ToWide(labels[i]);
-            key.action=i==labels.size()-1 ? OverlayAction::BackOrClose : savePrompt ? (i==0 ? OverlayAction::SaveSettings : OverlayAction::ResetDefault) : OverlayAction::Activate;
-            // [GameHTML] modalmessage.thtml:126,207：破坏性确认用 1 秒；保存沿用 keyguide.thtml:530 的半秒档位。
-            // [GameHTML] modalmessage.thtml:126,207: destructive confirmation uses one second; saving reuses keyguide.thtml:530's half-second duration.
-            key.holdMs=i==labels.size()-1 ? 0 : savePrompt && i==0 ? kSaveHoldMs : kResetHoldMs;
-            bar.keyguides.push_back(std::move(key));
-        }
-        Widgets::LayoutModalKeyguides(m_theme,bar,panel);
-    };
     auto text=[](const char* key,const char* fallback) { return I18nManager::Instance().GetText(key,fallback); };
     if (m_model.confirmModal.active) {
         auto& modal=m_model.confirmModal;
-        layoutMessage(modal,modal.panelBounds,modal.message_utf8,
+        Widgets::LayoutMessageModal(m_theme,vp,dev,modal,modal.panelBounds,modal.message_utf8,
             {modal.yes_text_utf8.empty() ? text("cmm_key_confirm","Confirm") : modal.yes_text_utf8,
              modal.no_text_utf8.empty() ? text("cmm_key_cancel","Cancel") : modal.no_text_utf8},false);
     }
     if (m_model.savePrompt.active) {
         auto& modal=m_model.savePrompt;
-        layoutMessage(modal,modal.panelBounds,text("cmm_prompt_unsaved_body","You have unsaved changes. Do you want to save them before leaving?"),
+        Widgets::LayoutMessageModal(m_theme,vp,dev,modal,modal.panelBounds,text("cmm_prompt_unsaved_body","You have unsaved changes. Do you want to save them before leaving?"),
             {text("cmm_key_save","Save"),text("cmm_prompt_discard","Discard"),text("cmm_prompt_cancel","Cancel")},true);
     }
 
@@ -2359,6 +2395,14 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         const auto kBck = makeKey(VK_ESCAPE, 13);
         m_model.keyguides.push_back({ kClr.first, kClr.second, lblClear, OverlayAction::ResetDefault, {} });
         m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
+    } else if (m_model.search.active) {
+        // [GameHTML] keyguide.thtml:49-63；[GameCSS] templatecommon.css:2971-2977：搜索自己的清空与退出提示可点击，键盘清空用 Delete，手柄用 Y。
+        // [GameHTML] keyguide.thtml:49-63; [GameCSS] templatecommon.css:2971-2977: clickable search clear/exit guides use Delete on keyboard and Y on gamepad.
+        const auto clear=makeKey(VK_DELETE,15),close=makeKey(VK_ESCAPE,13);
+        auto& bar=m_model.search.actions;
+        bar.keyguides={{clear.first,clear.second,lblClear,OverlayAction::ResetDefault,{}},
+            {close.first,close.second,lblClose,OverlayAction::BackOrClose,{}}};
+        Widgets::LayoutModalKeyguides(m_theme,bar,m_model.search.panelBounds);
     } else if (m_model.isEditingText) {
         // 文本编辑态：虚拟键盘激活时显示完整手柄操作提示，否则显示标准保存/换行/取消
         // Text editing state: show full gamepad virtual-keyboard prompts when active, else standard save/newline/cancel
@@ -2831,7 +2875,7 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
             switch (act) {
                 case OverlayAction::BackOrClose:
                 case OverlayAction::ToggleOpen:
-                    fb.active = false;
+                    CloseFileBrowser();
                     return true;
                 case OverlayAction::NavUp:
                     if (fb.selectedEntry > 0) --fb.selectedEntry;
@@ -2902,10 +2946,10 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
                 if (PointInRect(mouse.x, mouse.y, fb.driveButtonBounds)) { openDriveMenu(); return true; }
                 if (PointInRect(mouse.x, mouse.y, fb.upBtnBounds)) { goParentDir(); return true; }
                 if (PointInRect(mouse.x, mouse.y, fb.confirmBtnBounds)) { CommitFileBrowserSelection(); return true; }
-                if (PointInRect(mouse.x, mouse.y, fb.cancelBtnBounds)) { fb.active = false; return true; }
+                if (PointInRect(mouse.x, mouse.y, fb.cancelBtnBounds)) { CloseFileBrowser(); return true; }
                 for (const auto& kg : m_model.keyguides) {
                     if (PointInRect(mouse.x, mouse.y, kg.bounds)) {
-                        if (kg.action == OverlayAction::BackOrClose) { fb.active = false; return true; }
+                        if (kg.action == OverlayAction::BackOrClose) { CloseFileBrowser(); return true; }
                         if (kg.action == OverlayAction::SaveSettings) { CommitFileBrowserSelection(); return true; }
                         if (kg.action == OverlayAction::Search) { openDriveMenu(); return true; }
                         if (kg.action == OverlayAction::ResetDefault) { BeginFileNameEdit(); return true; }
@@ -3420,7 +3464,8 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
 
     const auto hostCfg = HostConfigStore::Instance().GetSnapshot();
     InputDevice dev = hostCfg.force_gamepad_ui ? InputDevice::Gamepad : OverlayInput::Instance().GetActiveDevice();
-    MouseState mouse = OverlayInput::Instance().GetMouseStateAndClearEvents();
+    const bool inputBlocked = m_dialogBlocking || ModRegistry::Instance().GetActiveDialog() != nullptr;
+    MouseState mouse = inputBlocked ? MouseState{} : OverlayInput::Instance().GetMouseStateAndClearEvents();
     // [GameHTML] clickeffectpanel.html:70,73 #ClickEffect 使用点击事件位置；控件随后消费点击也不影响动画。
     // [GameHTML] clickeffectpanel.html:70,73 #ClickEffect uses the press position; later consumption by widgets does not affect animation.
     if (!m_model.isClosing && mouse.clickEffect.pending) {
@@ -3461,7 +3506,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     ComputeLayout(vp, dev, currentLanguage);
 
     bool closeRequested = false;
-    if (!m_model.isClosing) {
+    if (!m_model.isClosing && !inputBlocked) {
         auto actions = OverlayInput::Instance().ConsumePendingActions();
         // 若鼠标点击落在虚拟手柄测试面板内，注入模拟手柄事件并消费本次鼠标点击避免穿透底层 UI
         // If the mouse click hits the virtual gamepad test panel, inject simulated gamepad actions and consume the click
@@ -3603,6 +3648,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
 
     for (int id = 1; id <= 5; ++id) {
         const std::uint32_t bit = (1u << id);
+        if ((modalMask & bit) || (m_modalExits[id].model && ModalOpacity(nowTick,m_modalExits[id].started,true)==0)) m_modalExits[id]={};
         if ((modalMask & bit) && !(m_model.animModalPrevMask & bit)) {
             m_model.animModalStartTicks[id] = nowTick;
         } else if (!(modalMask & bit)) {
@@ -3612,11 +3658,13 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     m_model.animModalPrevMask = modalMask;
 
     auto getModalAlpha = [&](int id) -> float {
+        const auto& exit=m_modalExits[id];
+        if (exit.model) return ModalOpacity(nowTick,exit.started,true,exit.initialAlpha);
         const ULONGLONG st = (id >= 1 && id <= 5) ? m_model.animModalStartTicks[id] : 0;
         if (st == 0) return 1.0f;
         // [GameSeq] cd_seq_ui_modalmessage_appear.paseq ModalMessageWrap _opacity：0→1@600，默认线性，每秒 3600 time pieces。
         // [GameSeq] cd_seq_ui_modalmessage_appear.paseq ModalMessageWrap _opacity: 0→1 at 600, default linear, 3600 time pieces per second.
-        return std::clamp(static_cast<float>(nowTick-st)/(600.0f*1000/3600),0.0f,1.0f);
+        return ModalOpacity(nowTick,st,false);
     };
 
     int curModalId = 0;
@@ -3651,6 +3699,8 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         }
     } else if (m_model.search.active) {
         curModalId = 3;
+        for (std::size_t i=0;i<m_model.search.actions.keyguides.size();++i)
+            if (virtualMouse.valid && PointInRect(virtualMouse.x,virtualMouse.y,m_model.search.actions.keyguides[i].bounds)) curModalBtn=static_cast<int>(i);
     } else if (m_model.fileBrowser.active) {
         curModalId = 5;
         if (virtualMouse.valid) {
@@ -3731,6 +3781,16 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         }
     };
 
+    auto modalContext = [&](int id) {
+        RenderContext modal = ctx;
+        if (m_modalExits[id].model) {
+            modal.model=m_modalExits[id].model.get();
+            modal.frozen=true;
+            modal.frameTick=m_modalExits[id].started;
+        }
+        if (id != curModalId || modal.frozen) { modal.mouseValid = false; modal.mouseX = modal.mouseY = -100000.0f; modal.modalBtnAlpha = 1.0f; }
+        return modal;
+    };
     if (ModRegistry::Instance().GetActiveCustomPage().active) {
         // 第三层页面处于激活状态：仅渲染自绘页面与底部按键提示
         // Third-level page is active: render custom page and bottom keyguide only
@@ -3751,30 +3811,33 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         Widgets::RenderKeyguideBar(ctx);
     }
 
+    if (m_modalExits[5].model) renderWithFade(getModalAlpha(5), [&] {
+        auto modal=modalContext(5);
+        Widgets::RenderFileBrowserModal(modal);
+        Widgets::RenderKeyguideBar(modal);
+    });
     float dimAlpha = 0.0f;
-    for (int id = 1; id <= 4; ++id) if (modalMask & (1u << id)) dimAlpha = std::max(dimAlpha, getModalAlpha(id));
+    for (int id = 1; id <= 4; ++id) if ((modalMask & (1u << id)) || m_modalExits[id].model) dimAlpha = std::max(dimAlpha, getModalAlpha(id));
     if (dimAlpha > 0) Widgets::RenderModalBackdrop(ctx, dimAlpha);
-    auto modalContext = [&](int id) {
-        RenderContext modal = ctx;
-        if (id != curModalId) { modal.mouseValid = false; modal.mouseX = modal.mouseY = -100000.0f; modal.modalBtnAlpha = 1.0f; }
-        return modal;
-    };
     // 若居中搜索弹窗激活，绘制在主内容之上（虚拟键盘与 IME 候选窗之下）
     // If the centered search modal is active, draw it above main content (below virtual keyboard and IME popup)
-    if (m_model.search.active) {
-        renderWithFade(getModalAlpha(3), [&] { Widgets::RenderSearchBar(modalContext(3)); }, m_model.search.panelBounds);
+    if (m_model.search.active || m_modalExits[3].model) {
+        const auto modal=modalContext(3);
+        renderWithFade(getModalAlpha(3), [&] { Widgets::RenderSearchBar(modal); }, modal.model->search.panelBounds);
     }
 
     // 若多行文本编辑模态框激活，绘制在主内容之上（虚拟键盘与 IME 候选窗之下）
     // If the multiline text editor modal is active, draw it above main content (below virtual keyboard and IME popup)
-    if (m_model.multilineModal.active && m_model.isEditingText) {
-        renderWithFade(getModalAlpha(4), [&] { Widgets::RenderMultilineEditModal(modalContext(4)); }, m_model.multilineModal.panelBounds);
+    if ((m_model.multilineModal.active && m_model.isEditingText) || m_modalExits[4].model) {
+        const auto modal=modalContext(4);
+        renderWithFade(getModalAlpha(4), [&] { Widgets::RenderMultilineEditModal(modal); }, modal.model->multilineModal.panelBounds);
     }
 
     // 若通用确认弹窗激活，绘制在文件浏览器之上
     // If the generic confirm modal is active, draw it above the file browser
-    if (m_model.confirmModal.active) {
-        renderWithFade(getModalAlpha(2), [&] { Widgets::RenderConfirmModal(modalContext(2)); }, m_model.confirmModal.panelBounds);
+    if (m_model.confirmModal.active || m_modalExits[2].model) {
+        const auto modal=modalContext(2);
+        renderWithFade(getModalAlpha(2), [&] { Widgets::RenderConfirmModal(modal); }, modal.model->confirmModal.panelBounds);
     }
 
     // 若手柄虚拟键盘激活，在底部按键提示栏之上绘制虚拟键盘面板
@@ -3792,8 +3855,9 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
 
     // 若保存提示弹窗激活，在最顶层绘制模态框
     // If the save prompt modal is active, render it on the topmost layer
-    if (m_model.savePrompt.active) {
-        renderWithFade(getModalAlpha(1), [&] { Widgets::RenderSavePromptModal(modalContext(1)); }, m_model.savePrompt.panelBounds);
+    if (m_model.savePrompt.active || m_modalExits[1].model) {
+        const auto modal=modalContext(1);
+        renderWithFade(getModalAlpha(1), [&] { Widgets::RenderSavePromptModal(modal); }, modal.model->savePrompt.panelBounds);
     }
 
     // 若虚拟手柄测试面板激活，始终绘制在最顶层（光标之下）以便随时测试弹窗与虚拟键盘
@@ -3805,7 +3869,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     // [GameHTML] clickeffectpanel.html:69-73 的独立点击层覆盖控件；gamecursorscreenwidget.css:1 的 z-index:100 光标最后绘制。
     // [GameHTML] clickeffectpanel.html:69-73 places clicks above controls; gamecursorscreenwidget.css:1 z-index:100 keeps the cursor last.
     Widgets::RenderMouseClickEffect(ctx);
-    Widgets::RenderCursor(ctx);
+    if (!inputBlocked) Widgets::RenderCursor(ctx);
 
     if (m_model.externalEditor && (!m_model.externalEditor->alive || m_model.externalEditor->lastDrawFrame != m_frameNumber)) CancelTextEdit();
     m_currentContext = nullptr;
@@ -3843,6 +3907,7 @@ std::uint32_t UiController::DrawExternalTextEditor(const std::shared_ptr<Externa
         field->resolvedFamily = family; field->resolvedFontSize = fontSize;
     }
     if ((field->requestFocus || (m_frameMouse.leftClicked && PointInRect(base.mouseX, base.mouseY, bounds))) &&
+        !m_dialogBlocking && !ModRegistry::Instance().GetActiveDialog() &&
         !m_model.confirmModal.active && !m_model.savePrompt.active && !m_model.search.active && !m_model.multilineModal.active && !m_model.isClosing) {
         field->requestFocus = false;
         if (m_model.externalEditor != field) {

@@ -449,6 +449,8 @@ ModRegistry& ModRegistry::Instance() {
 void ModRegistry::Clear() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_mods.clear();
+    m_dialogs.clear();
+    m_dialog_results.clear();
     m_custom_page = {};
     m_pending_page_exits.clear();
     m_custom_page_thread = 0;
@@ -521,6 +523,8 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
 bool ModRegistry::UnregisterMod(const std::string& mod_id) {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto prev = m_mods.size();
+    std::erase_if(m_dialogs, [&](const auto& d) { return d->mod_id == mod_id; });
+    std::erase_if(m_dialog_results, [&](const auto& d) { return d.first->mod_id == mod_id; });
     std::erase_if(m_mods, [&](const RegisteredMod& m) { return m.mod_id == mod_id; });
     std::erase_if(m_overlay_layers, [&](const RegisteredOverlayLayer& l) { return l.mod_id == mod_id; });
     std::erase_if(m_pending_page_exits, [&](const ActiveCustomPage& page) { return page.mod_id == mod_id; });

@@ -380,7 +380,7 @@ void DrawUnifiedTextField(const RenderContext& ctx,
 
     const float visualCaretTop = caretTop - scrollY;
     const bool blockedByTopModal = !ctx.model->isEditingText || ctx.model->savePrompt.active || ctx.model->confirmModal.active;
-    if (!blockedByTopModal) {
+    if (!blockedByTopModal && !ctx.frozen) {
         ctx.model->imeCaretDesignX = caretX;
         ctx.model->imeCaretDesignY = visualCaretTop;
         ctx.model->imeCaretDesignH = caretH;
@@ -1595,6 +1595,38 @@ void DrawNativeModalKeyguideButton(const RenderContext& ctx, const D2D1_RECT_F& 
 
 // [GameHTML] modalmessage.thtml:28-60；[GameCSS] templatecommon.css:2857,2865,3167：标题、正文和操作栏共用结构。
 // [GameHTML] modalmessage.thtml:28-60; [GameCSS] templatecommon.css:2857,2865,3167: share title, message and action-strip structure.
+// [GameHTML] modalmessage.thtml:28-60；[GameCSS] templatecommon.css:2849,2857,2865,2974：菜单与独立模组弹窗共享布局。
+// [GameHTML] modalmessage.thtml:28-60; [GameCSS] templatecommon.css:2849,2857,2865,2974: share layout between menu and standalone mod dialogs.
+void LayoutMessageModal(UiTheme& theme, const ViewportMetrics& vp, InputDevice dev,
+    ModalActionBar& bar, D2D1_RECT_F& panel, const std::string& message,
+    const std::vector<std::string>& labels, bool savePrompt) {
+        float messageH = 30;
+        if (auto* layout=theme.AcquireTextLayout(Utf8ToWide(message),theme.FormatModalBody(),600,vp.ContentHeight()-180)) {
+            DWRITE_TEXT_METRICS metrics{};
+            if (SUCCEEDED(layout->GetMetrics(&metrics))) messageH=std::max(30.0f,30.0f*metrics.lineCount);
+            layout->Release();
+        }
+        const float height=20+30+15+messageH+15+60;
+        const float cx=vp.viewW*.5f, top=(vp.ContentHeight()-height)*.5f;
+        panel={cx-550,top,cx+550,top+height};
+        bar.keyguides.clear();
+        for (std::size_t i=0;i<labels.size();++i) {
+            const bool pad=dev==InputDevice::Gamepad;
+            const auto icon=pad ? PadIconRectForBit(i==labels.size()-1 ? 13 : savePrompt ? (i==0 ? 4 : 15) : 12)
+                : KeyIconRectForVK(i==labels.size()-1 ? VK_ESCAPE : savePrompt ? (i==0 ? VK_SPACE : 'R') : VK_RETURN);
+            KeyguideButton key;
+            key.iconAtlas=pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01;
+            key.iconSrc={icon.x,icon.y,icon.x+icon.w,icon.y+icon.h};
+            key.label=Utf8ToWide(labels[i]);
+            key.action=i==labels.size()-1 ? OverlayAction::BackOrClose : savePrompt ? (i==0 ? OverlayAction::SaveSettings : OverlayAction::ResetDefault) : OverlayAction::Activate;
+            // [GameHTML] modalmessage.thtml:126,207：破坏性确认用 1 秒；保存沿用 keyguide.thtml:530 的半秒档位。
+            // [GameHTML] modalmessage.thtml:126,207: destructive confirmation uses one second; saving reuses keyguide.thtml:530's half-second duration.
+            key.holdMs=i==labels.size()-1 ? 0 : savePrompt && i==0 ? kSaveHoldMs : kResetHoldMs;
+            bar.keyguides.push_back(std::move(key));
+        }
+        Widgets::LayoutModalKeyguides(theme,bar,panel);
+}
+
 void RenderMessageModal(const RenderContext& ctx, const ModalActionBar& actions, const D2D1_RECT_F& panel,
                         const std::wstring& title, const std::wstring& message) {
     DrawNativeModalRibbon(ctx,panel,true);
@@ -1703,12 +1735,15 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
             ctx.dc->DrawEllipse(D2D1::Ellipse(center, 5, 12), keyText, 1.5f);
             ctx.dc->DrawLine({center.x - 12, center.y}, {center.x + 12, center.y}, keyText, 1.5f);
         } else if (icon == SpriteId::None) {
-            // [GameCSS] settingsview.css:68 .setting-button-item-name 保留文字留白；系统名称使用原生按键提示字号并限制在自己的按钮内。
-            // [GameCSS] settingsview.css:68 .setting-button-item-name retains label spacing; system names use native keyguide type and stay inside their button.
+            // [GameCSS] settingsview.css:68 .setting-button-item-name 保留文字留白；系统名称用原生按键提示字号，候选按用户要求左对齐且保留原候选条 8px 留白。
+            // [GameCSS] settingsview.css:68 .setting-button-item-name retains label spacing; system names use native keyguide type, while requested candidates align left with the strip's existing 8px inset.
             auto textBounds = key.bounds;
+            auto* format = ctx.theme->FormatValue();
             if (key.kind == VirtualKeyKind::InputMethod) { textBounds.left += 10; textBounds.right -= 10; }
+            if (key.kind == VirtualKeyKind::InputMethod) format = ctx.theme->FormatKeyguide();
+            if (key.kind == VirtualKeyKind::Candidate) { textBounds.left += 8; textBounds.right -= 8; format = ctx.theme->FormatValueLeft(); }
             ctx.dc->PushAxisAlignedClip(key.bounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            ctx.theme->DrawTextShadowed(ctx.dc, key.label, key.kind == VirtualKeyKind::InputMethod ? ctx.theme->FormatKeyguide() : ctx.theme->FormatValue(), textBounds, keyText);
+            ctx.theme->DrawTextShadowed(ctx.dc, key.label, format, textBounds, keyText);
             ctx.dc->PopAxisAlignedClip();
         } else {
             // [GameCSS] keyguide.css:96,393 参考 27px 图标及 5px 间距，功能名与图标整体居中。
@@ -1723,87 +1758,80 @@ void RenderVirtualKeyboard(const RenderContext& ctx) {
     }
 }
 
-// 渲染游戏原生风格的 TSF/IMM32 输入法候选词弹窗（锚定在文本插入光标正下方，自动防裁切）
-// Renders the game-native TSF/IMM32 IME candidate popup (anchored below the active text caret, auto-clamped inside the viewport)
+// [GameCSS] cdcommon_font.css:26 .font-text-minor-white；按用户要求以实际字宽排列，16px 留白沿用候选条，首项可独占可用宽度。
+// [GameCSS] cdcommon_font.css:26 .font-text-minor-white; requested content sizing retains the strip's 16px spacing and lets the first item occupy all available width.
+std::vector<ImeCandidateItem> LayoutImeCandidates(const UiTheme& theme, const ImeCandidateSnapshot& candidates,
+                                                 float availableWidth, bool numbered, float gap) {
+    std::vector<ImeCandidateItem> items;
+    if (!candidates.visible || availableWidth <= 0) return items;
+    items.reserve(candidates.candidates.size());
+    for (std::size_t i = 0; i < candidates.candidates.size(); ++i) {
+        auto label = Utf8ToWide(candidates.candidates[i]);
+        if (numbered) label = std::to_wstring(i + 1) + L". " + label;
+        const float width = std::ceil(theme.MeasureTextWidth(label, theme.FormatValueLeft(), availableWidth) + 16.0f);
+        items.push_back({std::move(label), width, candidates.pageStart + static_cast<std::uint32_t>(i)});
+    }
+    // 仅在选中项超出可见范围时向后移动起点，不为后续候选压缩前面的长词。
+    // Move the start only to reveal the selection; never shrink earlier long candidates to make room for later ones.
+    std::size_t first = 0;
+    float selectedWidth = 0;
+    for (std::size_t i = 0; i < items.size() && i <= candidates.selectedInPage; ++i)
+        selectedWidth += items[i].width + (i ? gap : 0);
+    while (first < candidates.selectedInPage && first < items.size() && selectedWidth > availableWidth)
+        selectedWidth -= items[first++].width + gap;
+    items.erase(items.begin(), items.begin() + first);
+    float usedWidth = 0;
+    std::size_t count = 0;
+    for (auto& item : items) {
+        if (count && usedWidth + gap + item.width > availableWidth) break;
+        item.width = std::min(item.width, availableWidth);
+        usedWidth += (count ? gap : 0) + item.width;
+        ++count;
+    }
+    items.resize(count);
+    return items;
+}
+
+// 渲染光标附近的候选条，宽度随内容增长至视口边界。
+// Render the candidate strip near the caret, growing with its contents up to the viewport edge.
 void RenderImeCandidatePopup(const RenderContext& ctx) {
     ctx.model->imeCandidateHits.clear();
     if (!ctx.model->isEditingText || ctx.model->virtualKeyboard.active) return;
     const auto& cand = ctx.model->imeCandidates;
-    const bool hasCands = cand.visible && !cand.candidates.empty();
-    // 严格兜底：仅当成功拿到非空候选词时才自绘候选弹窗，避免在 Wine / Steam Deck 下与 Fcitx5/IBus 冲突或出现空框
-    // Strict fail-open: only render the self-drawn candidate popup when non-empty candidates exist, preventing empty boxes or conflicts under Wine / Steam Deck
-    if (!hasCands) return;
-    // [GameCSS] cdcommon.css:86-92 .builtin_editbox 颜色；用户指定无边框、无外层内边距，首项高亮贴合面板。
-    // [GameCSS] cdcommon.css:86-92 .builtin_editbox colors; user requests no border or outer padding, with the first highlight flush to the panel.
     const auto& vp = ctx.viewport;
-    const float padX = 0.0f, padY = 0.0f, candH = 30.0f;
-    // 测量每条候选词宽度（横向排列，带 1. ~ 9. 序号）
-    // Measure each candidate width (horizontal strip with 1..9 index badges)
-    std::vector<std::wstring> itemTexts;
-    std::vector<float> itemWidths;
-    float candRowW = 0.0f;
-    if (hasCands) {
-        itemTexts.reserve(cand.candidates.size());
-        itemWidths.reserve(cand.candidates.size());
-        for (std::size_t i = 0; i < cand.candidates.size(); ++i) {
-            std::wstring label = std::to_wstring(i + 1) + L". " + Utf8ToWide(cand.candidates[i]);
-            const float w = std::max(44.0f, ctx.theme->MeasureTextWidth(label, ctx.theme->FormatValueLeft(), 260.0f) + 16.0f);
-            itemTexts.push_back(std::move(label));
-            itemWidths.push_back(w);
-            candRowW += w;
-        }
-        if (cand.pageCount > 1u) {
-            candRowW += 52.0f;
-        }
-    }
-
-    const float boxW = std::clamp(candRowW + padX * 2.0f, 1.0f, std::min(760.0f, vp.viewW - 48.0f));
-    const float boxH = padY * 2.0f + candH;
-    // 锚定到光标下方；若超出底边则自动翻转到光标上方
-    // Anchor below the caret; automatically flip above the caret if it would overflow the bottom edge
-    float left = std::clamp(ctx.model->imeCaretDesignX - 10.0f, 24.0f, std::max(24.0f, vp.viewW - boxW - 24.0f));
+    // [GameCSS] cdcommon.css:88-92 .builtin_editbox 颜色；按用户要求保持无外边框与零外层留白，去掉页码与固定宽度上限。
+    // [GameCSS] cdcommon.css:88-92 .builtin_editbox colors; retain the requested borderless, unpadded strip and remove page counts and fixed width caps.
+    // [GameCSS] gamecommon.css:9 .fit-all；保留现有视口边缘 24px 安全距离与 30px 候选行高，内容可使用其余全部宽度。
+    // [GameCSS] gamecommon.css:9 .fit-all; retain the existing 24px viewport inset and 30px candidate height, allowing contents to use all remaining width.
+    const float candH = 30.0f;
+    const auto items = LayoutImeCandidates(*ctx.theme, cand, vp.viewW - 48.0f, true);
+    if (items.empty()) return;
+    float boxW = 0;
+    for (const auto& item : items) boxW += item.width;
+    // [GameCSS] cdcommon.css:95 .builtin_text_caret；沿用光标锚点与 8px 间距，底部空间不足时显示于光标上方。
+    // [GameCSS] cdcommon.css:95 .builtin_text_caret; retain the caret anchor and 8px gap, placing the strip above the caret if it would overflow below.
+    const float left = std::clamp(ctx.model->imeCaretDesignX - 10.0f, 24.0f, std::max(24.0f, vp.viewW - boxW - 24.0f));
     float top = ctx.model->imeCaretDesignY + ctx.model->imeCaretDesignH + 8.0f;
-    if (top + boxH > vp.ContentHeight() - 24.0f) {
-        top = std::max(24.0f, ctx.model->imeCaretDesignY - boxH - 8.0f);
-    }
-    // 候选宽度向上取整，避免小数测量被裁掉后误判最后一项放不下。
-    // Round candidate width upward so fractional measurements cannot incorrectly hide the final item.
-    const D2D1_RECT_F box = D2D1::RectF(std::floor(left),std::floor(top),std::floor(left)+std::ceil(boxW),std::floor(top)+boxH);
-
+    if (top + candH > vp.ContentHeight() - 24.0f)
+        top = std::max(24.0f, ctx.model->imeCaretDesignY - candH - 8.0f);
+    const D2D1_RECT_F box{std::floor(left), std::floor(top), std::floor(left) + boxW, std::floor(top) + candH};
     ctx.dc->FillRectangle(box, ctx.theme->EditBg());
-    const float curY = box.top + padY;
-
-    if (hasCands) {
-        float x = box.left + padX;
-        const float maxX = box.right - padX - (cand.pageCount > 1u ? 48.0f : 0.0f);
-        std::size_t first = 0;
-        float selectedWidth = 0;
-        for (std::size_t i = 0; i <= cand.selectedInPage && i < itemWidths.size(); ++i) selectedWidth += itemWidths[i];
-        while (first < cand.selectedInPage && first < itemWidths.size() && selectedWidth > maxX - x) selectedWidth -= itemWidths[first++];
-        for (std::size_t i = first; i < itemTexts.size(); ++i) {
-            const float w = itemWidths[i];
-            if (x + w > maxX && i > first) break;
-            const D2D1_RECT_F ir = D2D1::RectF(x, curY, std::min(x + w, maxX), curY + candH);
-            ctx.model->imeCandidateHits.push_back({ir, cand.pageStart + static_cast<std::uint32_t>(i)});
-            const bool selected = (i == cand.selectedInPage);
-            const bool hover=ctx.mouseValid && PointInRect(ctx.mouseX,ctx.mouseY,ir);
-            if (selected || hover) {
-                // [GameCSS] cdcommon.css:86 .builtin_editbox selection-color：复用原生文本选区颜色。
-                // [GameCSS] cdcommon.css:86 .builtin_editbox selection-color: reuse the native selection color.
-                ctx.dc->FillRectangle(ir, ctx.theme->EditSelection());
-            }
-            const D2D1_RECT_F tr = D2D1::RectF(ir.left + 8.0f, ir.top, ir.right - 4.0f, ir.bottom);
-            ctx.theme->DrawTextShadowed(ctx.dc, itemTexts[i], ctx.theme->FormatValueLeft(), tr,
-                                        selected ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
-                                                 : static_cast<ID2D1Brush*>(ctx.theme->White()));
-            x += w;
-        }
-        if (cand.pageCount > 1u) {
-            const std::wstring pg = std::to_wstring(cand.pageIndex + 1) + L"/" + std::to_wstring(cand.pageCount);
-            const D2D1_RECT_F pr = D2D1::RectF(box.right - padX - 46.0f, curY, box.right - padX, curY + candH);
-            ctx.theme->DrawTextShadowed(ctx.dc, pg, ctx.theme->FormatVersion(), pr, ctx.theme->TextDim());
-        }
+    ctx.dc->PushAxisAlignedClip(box, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    float x = box.left;
+    for (const auto& item : items) {
+        const D2D1_RECT_F bounds{x, box.top, x + item.width, box.bottom};
+        ctx.model->imeCandidateHits.push_back({bounds, item.index});
+        const bool selected = item.index == cand.pageStart + cand.selectedInPage;
+        const bool hover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, bounds);
+        if (selected || hover) ctx.dc->FillRectangle(bounds, ctx.theme->EditSelection());
+        // [GameCSS] cdcommon_font.css:26,28 正文与选中金色；保留候选条的 8px 左内边距，超长首项只在视口边缘裁切。
+        // [GameCSS] cdcommon_font.css:26,28 normal and selected gold text; retain the strip's 8px left inset and clip an oversized first item only at the viewport edge.
+        const D2D1_RECT_F textBounds{bounds.left + 8.0f, bounds.top, bounds.right - 8.0f, bounds.bottom};
+        ctx.theme->DrawTextShadowed(ctx.dc, item.label, ctx.theme->FormatValueLeft(), textBounds,
+                                   selected ? ctx.theme->Gold() : ctx.theme->White());
+        x = bounds.right;
     }
+    ctx.dc->PopAxisAlignedClip();
 }
 
 // 渲染完整虚拟手柄面板：原生按钮图标、双摇杆方向和按下均可测试。
@@ -1870,7 +1898,9 @@ void RenderSearchBar(const RenderContext& ctx) {
 
     const D2D1_RECT_F& pb = sb.panelBounds;
     const float panelW = pb.right - pb.left;
-    DrawNativeModalRibbon(ctx, pb, false, 0.0f);
+    // [GameCSS] templatecommon.css:2971-2977 .modal-message-keyguide-section：搜索复用 60px 操作区及原生按键组。
+    // [GameCSS] templatecommon.css:2971-2977 .modal-message-keyguide-section: search shares the 60px action area and native keyguide group.
+    DrawNativeModalRibbon(ctx, pb, true);
 
     // 1. 顶部统一搜索输入槽（游戏原生水墨斜纹槽 + 金色底部渐隐线，无生硬四边线框）
     // 1. Top unified search input well (game-native ink/diagonal well + gold bottom fade rule, no harsh wireframe box)
@@ -1917,6 +1947,9 @@ void RenderSearchBar(const RenderContext& ctx) {
         }
     }
     ctx.dc->PopAxisAlignedClip();
+    auto actionContext=ctx;
+    actionContext.keyguideHoverAlpha=ctx.modalBtnAlpha;
+    for (const auto& key : sb.actions.keyguides) RenderKeyguideButton(actionContext,key);
 }
 
 // 渲染游戏原生风格的多行文本编辑模态框（对齐 ModalMessageView 宽幅横带 + 暖炭内框 + 底部无框键位提示操作栏）

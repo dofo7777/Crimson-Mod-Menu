@@ -1,6 +1,6 @@
 // Crimson Mod Menu 单元测试入口：覆盖模组发现/注册契约、宿主配置持久化、会话日志、精灵图集、字体解析、输入状态机、视口缩放与无头渲染回归
 // Crimson Mod Menu unit-test entry point: covers the mod discovery/registration contract, host config persistence, session log, sprite atlas, font resolution, input state machine, viewport scaling and headless rendering regression
-#include "crimson_mod_menu_api.h"
+#include "test_api_access.h"
 #include "crimson_mod_menu.hpp"
 #include "core/cmm_config.h"
 #include "core/cmm_log.h"
@@ -335,7 +335,7 @@ int TestModDiscoveryUiAndCallbacks() {
 
     CrimsonVisibleItemInfo queryItems[4]{};
     uint32_t totalCount = 0;
-    const int queriedOk = CrimsonModMenu_GetVisibleItems("sample_nav_mod", queryItems, 4, &totalCount);
+    const int queriedOk = TestApi().get_visible_items("sample_nav_mod", queryItems, 4, &totalCount);
     CMM_EXPECT(queriedOk == 1);
     CMM_EXPECT(totalCount == 2);
     CMM_EXPECT(std::strcmp(queryItems[0].item_key, "General.Enabled") == 0);
@@ -378,21 +378,21 @@ int TestModDiscoveryUiAndCallbacks() {
     colorItem.control_type = CRIMSON_CONTROL_COLOR;
     colorItem.current_value.type = CRIMSON_VALUE_COLOR;
     colorItem.current_value.color_val = { 255, 128, 64, 255 };
-    CMM_EXPECT(CrimsonModMenu_UpdateItem("sample_nav_mod", "tab_general", "General.DynamicItem", &colorItem) == 1);
+    CMM_EXPECT(TestApi().update_item("sample_nav_mod", "tab_general", "General.DynamicItem", &colorItem) == 1);
     snap = registry.GetModsSnapshot();
     CMM_EXPECT(snap[0].tabs[1].sections[0].items[dynamicIdx].control_type == CRIMSON_CONTROL_COLOR);
     CMM_EXPECT(snap[0].tabs[1].sections[0].items[dynamicIdx].current_value.color_val.r == 255);
 
     // 校验文本绘制接口在非法/空参数时的安全返回，以及支持关闭阴影的扩展参数
     // Verify text drawing APIs return safely on invalid/null arguments, and support extended params with shadow disabled
-    CMM_EXPECT(CrimsonModMenu_DrawTextUtf8(nullptr, "test", 0, 0, 100, 20, 18.0f, nullptr, 0) == 0);
-    CMM_EXPECT(CrimsonModMenu_DrawTextWide(nullptr, L"test", 0, 0, 100, 20, 18.0f, nullptr, 0) == 0);
+    CMM_EXPECT(TestApi().draw_text_utf8(nullptr, "test", 0, 0, 100, 20, nullptr) == 0);
+    CMM_EXPECT(TestApi().draw_text_wide(nullptr, L"test", 0, 0, 100, 20, nullptr) == 0);
     CrimsonDrawTextParams textParams{};
     textParams.font_size = 18.0f;
     textParams.shadowed = 0; // 显式关闭阴影
     // Explicitly disable shadow
-    CMM_EXPECT(CrimsonModMenu_DrawTextUtf8Ex(nullptr, "test", 0, 0, 100, 20, &textParams) == 0);
-    CMM_EXPECT(CrimsonModMenu_DrawTextWideEx(nullptr, L"test", 0, 0, 100, 20, &textParams) == 0);
+    CMM_EXPECT(TestApi().draw_text_utf8(nullptr, "test", 0, 0, 100, 20, &textParams) == 0);
+    CMM_EXPECT(TestApi().draw_text_wide(nullptr, L"test", 0, 0, 100, 20, &textParams) == 0);
 
     FreeLibrary(sample_mod);
     CMM_EXPECT(cmm::ModRegistry::Instance().GetModCount() == 0);
@@ -1555,8 +1555,9 @@ int TestReproGameFontRenderFrame() {
     // Verify overlay and host-exported native text drawing APIs on a real D2D render target
     dcRt->BeginDraw();
     CrimsonColorRGBA goldText{ static_cast<uint8_t>(237), static_cast<uint8_t>(201), static_cast<uint8_t>(125), static_cast<uint8_t>(255) };
-    const int utf8Ok = CrimsonModMenu_DrawTextUtf8(dcRt, "Overlay Text Render Test", 100.0f, 100.0f, 400.0f, 30.0f, 18.0f, &goldText, 1);
-    const int wideOk = CrimsonModMenu_DrawTextWide(dcRt, L"宽字符叠加层文字测试 (带原生 2px 阴影)", 100.0f, 140.0f, 400.0f, 30.0f, 18.0f, &goldText, 1);
+    const CrimsonDrawTextParams drawParams{18.0f, &goldText, 1, 0, 1, nullptr};
+    const int utf8Ok = TestApi().draw_text_utf8(dcRt, "Overlay Text Render Test", 100.0f, 100.0f, 400.0f, 30.0f, &drawParams);
+    const int wideOk = TestApi().draw_text_wide(dcRt, L"宽字符叠加层文字测试 (带原生 2px 阴影)", 100.0f, 140.0f, 400.0f, 30.0f, &drawParams);
     dcRt->EndDraw();
     CMM_EXPECT(utf8Ok == 1);
     CMM_EXPECT(wideOk == 1);
@@ -2501,13 +2502,15 @@ int TestControlRefinements();
 int TestCloseEscapeIsolation();
 int TestBindingFiltersAndNumericSteps();
 int TestApiVersionNegotiation();
-int TestApiLegacyFallback();
-int TestApiLegacySaveCallback();
+int TestApiClientNegotiation();
+int TestApiOperations();
+int TestModDialogs();
 
 int main() {
     if (TestApiVersionNegotiation() != 0) return 1;
-    if (TestApiLegacyFallback() != 0) return 1;
-    if (TestApiLegacySaveCallback() != 0) return 1;
+    if (TestApiClientNegotiation() != 0) return 1;
+    if (TestApiOperations() != 0) return 1;
+    if (TestModDialogs() != 0) return 1;
     if (std::getenv("CMM_TEST_FILE_BROWSER_ONLY")) return TestNewControlsAndFileBrowser();
     if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
     if (std::getenv("CMM_TEST_CONTROLS_ONLY")) {

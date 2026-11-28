@@ -567,7 +567,10 @@ void UiModel::Rebuild(const std::string& langCode) {
             for (std::size_t ii = 0; ii < sec.items.size(); ++ii) {
                 const auto& item = sec.items[ii];
                 if (item.hidden) continue;
-                const std::string rawTitle = !item.title.empty() ? item.title : item.key;
+                // [GameHTML] settingsview.html:411-416 SubCategoryItem #SubCategoryText：长文本允许只由分组提供标题，显式空标题不得回退为内部键名。
+                // [GameHTML] settingsview.html:411-416 SubCategoryItem #SubCategoryText: long text may use only the section heading; an explicitly empty title must not fall back to an internal key.
+                const std::string rawTitle = (item.control_type == CRIMSON_CONTROL_LONG_TEXT || !item.title.empty())
+                    ? item.title : item.key;
                 if (hasSearchQuery && !secMatched &&
                     !ContainsCaseInsensitive(rawTitle, search.query) &&
                     !ContainsCaseInsensitive(item.key, search.query) &&

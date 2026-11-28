@@ -16,6 +16,18 @@
 #include <vector>
 
 namespace {
+// 一次连接复用函数表，模组对象绑定 ID。
+// Connect once and reuse the table through a mod object with a bound ID.
+crimson::Client g_client;
+crimson::Mod g_mod(g_client, "sample_nav_mod");
+
+void SetRouteOverlayEnabled(bool enabled) {
+    CrimsonOverlayLayer update{};
+    update.fields = CRIMSON_OVERLAY_ENABLED;
+    update.enabled = enabled;
+    g_mod.SetOverlay("sample_route_overlay", &update);
+}
+
 
 // 模组示例状态（模拟各设置项的当前值）
 // Sample mod state (simulated current values of the settings)
@@ -679,7 +691,7 @@ void UpdateDynamicTitle() {
     const std::string title = "Dynamic Status Title [Overlay: " + std::string(g_route_enabled ? "ON" : "OFF") +
                               " | Hits: " + std::to_string(g_dynamic_click_count) + "]";
     auto btn = crimson::Button("General.DynamicTitle", title.c_str(), "Refresh", "Dynamic title button");
-    crimson::UpdateItem("sample_nav_mod", "tab_general", "General.DynamicTitle", btn);
+    g_mod.UpdateItem("tab_general", btn);
 }
 
 // 导出回调：设置变更时同步到全局状态
@@ -688,7 +700,7 @@ void SampleOnSettingChanged(const char*, const char* key, const CrimsonSettingVa
     if (!key || !new_value) return;
     if (std::strcmp(key, "General.Enabled") == 0 && new_value->type == CRIMSON_VALUE_BOOL) {
         g_route_enabled = (new_value->bool_val != 0);
-        crimson::SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", g_route_enabled);
+        SetRouteOverlayEnabled(g_route_enabled);
         UpdateDynamicTitle();
     } else if (std::strcmp(key, "General.Scale") == 0 && new_value->type == CRIMSON_VALUE_INT) {
         g_scale_num = new_value->int_val;
@@ -1083,7 +1095,7 @@ int SampleCustomPageInput(const char*, const CrimsonCustomInputEvent* event, voi
         } else if (idx == 6) {
             // 返回并关闭第三层自绘页面
             // Return and close the third-level custom page
-            crimson::CloseCustomPage("sample_nav_mod");
+            g_mod.ClosePage();
         }
     };
 
@@ -1091,7 +1103,7 @@ int SampleCustomPageInput(const char*, const CrimsonCustomInputEvent* event, voi
     // 1. Normalized navigation action handling (keyboard arrows, Enter, Esc, and gamepad stick/dpad/buttons)
     if (event->kind == CRIMSON_INPUT_ACTION) {
         if (event->action == CRIMSON_NAV_BACK) {
-            crimson::CloseCustomPage("sample_nav_mod");
+            g_mod.ClosePage();
             return 1;
         }
         if (event->action == CRIMSON_NAV_UP) {
@@ -1332,7 +1344,7 @@ int SampleCustomRowInput(const char*, const char*, const CrimsonCustomInputEvent
         cbs.on_render = &SampleCustomPageRender;
         cbs.on_input = &SampleCustomPageInput;
         cbs.on_exit = &SampleCustomPageExit;
-        crimson::OpenCustomPage("sample_nav_mod", "sample_custom_page", &cbs, nullptr);
+        g_mod.OpenPage("sample_custom_page", cbs);
         return 1;
     }
 
@@ -1366,7 +1378,8 @@ void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext* ctx, vo
         CrimsonColorRGBA white{ 242, 242, 242, 255 };
         CrimsonColorRGBA green{ 115, 217, 115, 255 };
 
-        crimson::DrawText(ctx->d2d1_render_target, "[Sample Nav Mod] Route Overlay Active", 65.0f, 60.0f, 360.0f, 26.0f, 18.0f, &gold, true);
+        CrimsonDrawTextParams textStyle{18.0f, &gold, 1, 0, 1, nullptr};
+        g_client.DrawText(ctx->d2d1_render_target, "[Sample Nav Mod] Route Overlay Active", 65.0f, 60.0f, 360.0f, 26.0f, &textStyle);
 
         // 显示 HDR 颜色模式信息（0=SDR, 1=scRGB, 2=HDR10 PQ）
         // Display HDR color mode information (0=SDR, 1=scRGB, 2=HDR10 PQ)
@@ -1376,11 +1389,13 @@ void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext* ctx, vo
         } else if (ctx->hdr_mode == 2) {
             hdrDesc = "Color Space: HDR10 PQ (10-bit UNORM)";
         }
-        crimson::DrawText(ctx->d2d1_render_target, hdrDesc, 65.0f, 92.0f, 360.0f, 22.0f, 15.0f, &white, true);
+        textStyle.font_size = 15.0f; textStyle.color = &white;
+        g_client.DrawText(ctx->d2d1_render_target, hdrDesc, 65.0f, 92.0f, 360.0f, 22.0f, &textStyle);
 
         char nitsBuf[64];
         std::snprintf(nitsBuf, sizeof(nitsBuf), "Paper White: %.0f nits | Style: %d", ctx->paper_white_nits, g_route_style);
-        crimson::DrawText(ctx->d2d1_render_target, nitsBuf, 65.0f, 120.0f, 360.0f, 22.0f, 14.0f, &green, true);
+        textStyle.font_size = 14.0f; textStyle.color = &green;
+        g_client.DrawText(ctx->d2d1_render_target, nitsBuf, 65.0f, 120.0f, 360.0f, 22.0f, &textStyle);
 
         // 演示通过扩展参数绘制无阴影原生文字（shadowed = 0）
         // Demonstrate native font text rendering with shadow disabled via extended parameters (shadowed = 0)
@@ -1392,7 +1407,7 @@ void SampleOverlayRender(const char*, const CrimsonOverlayRenderContext* ctx, vo
         // Turn off shadow
         noShadowParams.text_alignment = 0; // 左对齐
         // Left alignment
-        crimson::DrawText(ctx->d2d1_render_target, "Overlay Text Engine: Native Font (Shadow Disabled)", 65.0f, 148.0f, 360.0f, 20.0f, noShadowParams);
+        g_client.DrawText(ctx->d2d1_render_target, "Overlay Text Engine: Native Font (Shadow Disabled)", 65.0f, 148.0f, 360.0f, 20.0f, &noShadowParams);
 
         // 绘制高亮路径示意线（验证 D2D 矢量图元在 HDR 全屏合成管线下的正确合成）
         // Draw highlighted route line (verifies correct compositing of D2D vector primitives under HDR fullscreen pipeline)
@@ -1422,14 +1437,14 @@ void SampleOnButtonClicked(const char*, const char* key, void*) {
                                           75.0f, 0.0f, 100.0f, 2.5f, "%.1f",
                                           "已通过 UpdateItem 彻底修改为滑块类型与全新数值约束！");
             slider.current_value = crimson::Value(75.0f);
-            crimson::UpdateItem("sample_nav_mod", "tab_general", "General.DynamicItem", slider);
+            g_mod.UpdateItem("tab_general", slider);
         } else {
             auto drop = crimson::Dropdown("General.DynamicItem",
                                           "动态选项 (已实时变更为下拉枚举)",
                                           1, kDynamicOptions,
                                           "已通过 UpdateItem 彻底修改为下拉框类型与枚举选项！");
             drop.current_value = crimson::Value(1);
-            crimson::UpdateItem("sample_nav_mod", "tab_general", "General.DynamicItem", drop);
+            g_mod.UpdateItem("tab_general", drop);
         }
     } else if (std::strcmp(key, "General.OpenCustomPage") == 0) {
         CrimsonModCustomPageCallbacks cbs{};
@@ -1437,18 +1452,18 @@ void SampleOnButtonClicked(const char*, const char* key, void*) {
         cbs.on_render = &SampleCustomPageRender;
         cbs.on_input = &SampleCustomPageInput;
         cbs.on_exit = &SampleCustomPageExit;
-        crimson::OpenCustomPage("sample_nav_mod", "sample_custom_page", &cbs, nullptr);
+        g_mod.OpenPage("sample_custom_page", cbs);
     }
 }
 
-// 通过 RegisterButton 注册的按钮回调（仅计数）
-// Button callback registered via RegisterButton (counter only)
+// 通过回调组注册的按钮回调（仅计数）
+// Button callback registered through the callback group (counter only)
 void SampleRegisteredButtonCb(const char*, const char*, void*) {
     ++g_button_handler_count;
 }
 
-// 通过 RegisterItemActivated 注册的激活回调（仅计数）
-// Item-activated callback registered via RegisterItemActivated (counter only)
+// 通过回调组注册的激活回调（仅计数）
+// Item activation callback registered through the callback group (counter only)
 void SampleRegisteredActivatedCb(const char*, const char*, const char*, void*) {
     ++g_activated_handler_count;
 }
@@ -1458,7 +1473,7 @@ void SampleRegisteredActivatedCb(const char*, const char*, const char*, void*) {
 void SampleResetDefaults(const char* tab_key, void*) {
     if (!tab_key || std::strcmp(tab_key, "tab_general") == 0) {
         g_route_enabled = false;
-        crimson::SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", false);
+        SetRouteOverlayEnabled(false);
         g_scale_num = 100;
         g_preset_mode = 0;
         g_label = "Crimson";
@@ -1523,18 +1538,20 @@ DWORD WINAPI RegisterWorker(void*) {
     // Retry up to 100 times with a 100ms interval
     bool registered = false;
     for (int i = 0; i < 100; ++i) {
-        if (crimson::Register(&reg)) {
+        if (g_client.Connect() && g_mod.Register(reg)) {
             // 示例：键盘快捷键接受功能键，保留菜单开关键 F5；宿主复制名单，可使用局部数组。
             // Example: accept function keys for the shortcut but reserve menu-toggle F5; the host copies local lists.
             const uint32_t reservedKeys[]={VK_F5};
             CrimsonBindingFilter filter{sizeof(CrimsonBindingFilter),CRIMSON_BIND_FUNCTION,nullptr,0,reservedKeys,1};
-            crimson::SetBindingFilter("sample_nav_mod","","General.RouteHotkey",&filter);
-            crimson::RegisterButton("sample_nav_mod", "General.ResetAll", &SampleRegisteredButtonCb);
-            crimson::RegisterItemActivated("sample_nav_mod", "General.Enabled", &SampleRegisteredActivatedCb);
-            crimson::RegisterOverlayLayer("sample_nav_mod", "sample_route_overlay", "Route Overlay", 10, &SampleOverlayRender, nullptr);
+            g_mod.SetBindingFilter("","General.RouteHotkey",&filter);
+            CrimsonItemCallbacks buttonCallbacks{&SampleRegisteredButtonCb, nullptr, nullptr, nullptr};
+            g_mod.SetItemCallbacks("General.ResetAll", &buttonCallbacks);
+            CrimsonItemCallbacks activationCallbacks{nullptr, nullptr, &SampleRegisteredActivatedCb, nullptr};
+            g_mod.SetItemCallbacks("General.Enabled", &activationCallbacks);
+            CrimsonOverlayLayer layer{CRIMSON_OVERLAY_ALL, "Route Overlay", &SampleOverlayRender, nullptr, 10, g_route_enabled};
+            g_mod.SetOverlay("sample_route_overlay", &layer);
             // 初始与 g_route_enabled=false 保持一致，避免空闲时常驻合成叠加层
             // Match initial g_route_enabled=false so the overlay layer does not composite while disabled
-            crimson::SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", g_route_enabled);
             registered = true;
             break;
         }
@@ -1550,14 +1567,14 @@ DWORD WINAPI RegisterWorker(void*) {
     while (WaitForSingleObject(g_stop_event, 25) == WAIT_TIMEOUT) {
         // 菜单打开时不响应独立叠加层热键
         // Do not respond to standalone overlay hotkeys while the menu is open
-        if (crimson::IsMenuOpen()) {
+        if (g_client.IsMenuOpen()) {
             prevKeyDown = false;
             continue;
         }
         const bool keyDown = (GetAsyncKeyState(VK_F2) & 0x8000) != 0;
         if (keyDown && !prevKeyDown) {
             g_route_enabled = !g_route_enabled;
-            crimson::SetOverlayLayerEnabled("sample_nav_mod", "sample_route_overlay", g_route_enabled);
+            SetRouteOverlayEnabled(g_route_enabled);
             UpdateDynamicTitle();
         }
         prevKeyDown = keyDown;
@@ -1621,7 +1638,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             CloseHandle(g_reg_thread);
         }
         if (g_stop_event) CloseHandle(g_stop_event);
-        crimson::Unregister("sample_nav_mod");
+        g_mod.Unregister();
     }
     return TRUE;
 }

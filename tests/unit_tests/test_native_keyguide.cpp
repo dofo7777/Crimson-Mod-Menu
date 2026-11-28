@@ -15,6 +15,7 @@
 namespace cmm::ui {
 struct NativeInputTestAccess {
     static void Edit(UiController& c, const MouseState& mouse) { c.ProcessTextEditInput(ComputeViewportMetrics(320,200),{},mouse); }
+    static void Key(UiController& c, VirtualKeyKind kind) { VirtualKeyCell key{}; key.kind=kind; c.ActivateVirtualKey(key,1024); }
     static UiModel& Model(UiController& c) { return c.m_model; }
     static void Process(UiController& c, std::vector<OverlayAction>& a, MouseState& m, ULONGLONG t) { c.ProcessHoldInputs(a,m,t); }
 };
@@ -256,6 +257,29 @@ int TestNativeKeyguideAndTabs() {
         NATIVE_CHECK(SUCCEEDED(bitmap->CopyPixels(nullptr,320*4,UINT(partial.size()),partial.data())));
         const int hx=int(hit.left),hy=int(hit.top);
         NATIVE_CHECK(partial[(hy*320+hx)*4+3]>0 && partial[(hy*320+hx-1)*4+3]==0 && partial[((hy-1)*320+hx)*4+3]==0);
+        // 页数变化不能再影响候选宽度或像素；长词优先，后续候选只在完整放得下时显示。
+        // Page counts must no longer affect candidate widths or pixels; long entries take priority and later candidates appear only when they fit completely.
+        model.imeCandidates.pageCount=33;
+        target->BeginDraw();target->Clear(D2D1::ColorF(0,0,0,0));
+        Widgets::RenderImeCandidatePopup(ctx);
+        NATIVE_CHECK(SUCCEEDED(target->EndDraw()));
+        NATIVE_CHECK(SUCCEEDED(bitmap->CopyPixels(nullptr,320*4,UINT(full.size()),full.data())) && full==partial);
+        ImeCandidateSnapshot lengths{};lengths.visible=true;lengths.pageStart=9;
+        lengths.candidates={std::string(65,'W'),"i","short"};
+        auto sized=Widgets::LayoutImeCandidates(theme,lengths,1800,true);
+        NATIVE_CHECK(sized.size()==3 && sized[0].width>760 && sized[0].width>sized[1].width);
+        const float firstWidth=sized[0].width;
+        sized=Widgets::LayoutImeCandidates(theme,lengths,firstWidth+1,true);
+        NATIVE_CHECK(sized.size()==1 && sized[0].width==firstWidth && sized[0].index==9);
+        lengths.candidates[0]=std::string(400,'W');
+        sized=Widgets::LayoutImeCandidates(theme,lengths,1200,true);
+        NATIVE_CHECK(sized.size()==1 && sized[0].width==1200 && sized[0].index==9);
+        lengths.selectedInPage=1;
+        sized=Widgets::LayoutImeCandidates(theme,lengths,1200,true);
+        NATIVE_CHECK(sized.size()==2 && sized[0].index==10 && sized[0].width<1200);
+        lengths.candidates={"i"};lengths.selectedInPage=0;
+        sized=Widgets::LayoutImeCandidates(theme,lengths,1200,true);
+        NATIVE_CHECK(sized.size()==1 && sized[0].width<100);
         const HWND candidateWindow=CreateWindowExW(0,L"STATIC",L"CMM candidate routing test",0,0,0,1,1,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
         NATIVE_CHECK(candidateWindow!=nullptr);
         input.AttachToWindow(candidateWindow);input.SetTextEditing(true);
@@ -265,6 +289,18 @@ int TestNativeKeyguideAndTabs() {
         MSG candidateMessage{};
         NATIVE_CHECK(PeekMessageW(&candidateMessage,candidateWindow,WM_APP+0x436,WM_APP+0x436,PM_REMOVE) && candidateMessage.wParam==0);
         NATIVE_CHECK(model.isEditingText && model.Editor().text=="unchanged");
+        // 有候选时底部箭头翻页，没有候选时仍移动编辑光标。
+        // Bottom arrows page candidates while visible and otherwise move the editor caret.
+        for (const auto kind : {VirtualKeyKind::MoveLeft,VirtualKeyKind::MoveRight}) {
+            NativeInputTestAccess::Key(controller,kind);
+            NATIVE_CHECK(PeekMessageW(&candidateMessage,candidateWindow,WM_APP+0x435,WM_APP+0x435,PM_REMOVE));
+            NATIVE_CHECK((candidateMessage.wParam&0xff)==(kind==VirtualKeyKind::MoveLeft ? VK_PRIOR : VK_NEXT));
+        }
+        model.imeCandidates={};model.imeActive=false;model.Editor().caret=model.Editor().anchor=3;
+        NativeInputTestAccess::Key(controller,VirtualKeyKind::MoveLeft);
+        NATIVE_CHECK(model.Editor().caret==2);
+        NativeInputTestAccess::Key(controller,VirtualKeyKind::MoveRight);
+        NATIVE_CHECK(model.Editor().caret==3);
         input.SetTextEditing(false);input.DetachFromWindow();DestroyWindow(candidateWindow);input.Reset();
         model.isEditingText=false;model.imeCandidates={};
         theme.Release();

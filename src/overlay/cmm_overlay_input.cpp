@@ -291,7 +291,7 @@ SHORT WINAPI HookGetAsyncKeyState(int vKey) {
 SHORT WINAPI HookGetKeyState(int nVirtKey) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     if (g_suppressGameInput.load(std::memory_order_acquire)) return 0;
-    if (nVirtKey == VK_ESCAPE && g_closeEscapeGuard.SuppressState(GetTickCount64(), ReadPhysicalEscapeDown())) return 0;
+    if (nVirtKey == VK_ESCAPE && g_closeEscapeGuard.SuppressQueuedState(GetTickCount64(), ReadPhysicalEscapeDown())) return 0;
     return g_origGetKeyState ? g_origGetKeyState(nVirtKey) : ::GetKeyState(nVirtKey);
 }
 
@@ -739,8 +739,8 @@ unsigned OverlayInput::HeldTextConfirmSources() const noexcept {
 }
 
 unsigned OverlayInput::HeldActionSources(OverlayAction action) const noexcept {
-    const unsigned key = action == OverlayAction::SaveSettings ? 1u : action == OverlayAction::ResetDefault ? 2u : action == OverlayAction::Activate ? 12u : 0u;
-    const unsigned pad = action == OverlayAction::SaveSettings ? XINPUT_GAMEPAD_START : action == OverlayAction::ResetDefault ? XINPUT_GAMEPAD_Y : action == OverlayAction::Activate ? XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X : 0u;
+    const unsigned key = action == OverlayAction::SaveSettings ? 1u : action == OverlayAction::ResetDefault ? 2u : action == OverlayAction::Activate ? 12u : action == OverlayAction::BackOrClose ? 32u : 0u;
+    const unsigned pad = action == OverlayAction::SaveSettings ? XINPUT_GAMEPAD_START : action == OverlayAction::ResetDefault ? XINPUT_GAMEPAD_Y : action == OverlayAction::Activate ? XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X : action == OverlayAction::BackOrClose ? XINPUT_GAMEPAD_B : 0u;
     return ((m_holdKeys.load() & key) ? 1u : 0u) | ((m_holdPad.load() & pad) ? 2u : 0u);
 }
 
@@ -1408,7 +1408,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             (wParam==VK_SHIFT || wParam==VK_LSHIFT || wParam==VK_RSHIFT) ? (rightShift ? 8u : 4u) : 0u;
         if (msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) m_editModifiers.fetch_or(modifier);
         else m_editModifiers.fetch_and(~modifier);
-        const unsigned bit = wParam == VK_SPACE ? 1u : wParam == 'R' ? 2u : wParam == VK_RETURN ? 4u : wParam == 'F' ? 8u : wParam == VK_TAB ? 16u : 0u;
+        const unsigned bit = wParam == VK_SPACE ? 1u : wParam == 'R' ? 2u : wParam == VK_RETURN ? 4u : wParam == 'F' ? 8u : wParam == VK_TAB ? 16u : wParam == VK_ESCAPE ? 32u : 0u;
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) m_holdKeys.fetch_or(bit);
         else m_holdKeys.fetch_and(~bit);
     }
