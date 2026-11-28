@@ -70,6 +70,8 @@ void RememberRestartBaseline(RegisteredMod& mod, const std::string& tab, const R
 void ApplyTableCellStyles(const RegisteredMod& mod, const std::string& tab, RegisteredItem& item) {
     const auto presentation = mod.item_presentations.find(tab + "\n" + item.key);
     item.presentation = presentation == mod.item_presentations.end() ? 0u : presentation->second;
+    const auto icon = mod.item_icons.find(tab + "\n" + item.key);
+    item.icon = icon == mod.item_icons.end() ? nullptr : icon->second;
     item.table_text_colors.clear();
     if (item.control_type != CRIMSON_CONTROL_TABLE) return;
     const auto found = mod.table_cell_styles.find(tab + "\n" + item.key);
@@ -685,7 +687,7 @@ std::string ModRegistry::GetModHomepageUrl(const std::string& mod_id, const std:
         for (std::size_t i = 0; i < m_mods.size(); ++i) {
             const auto& mod = m_mods[i];
             if (mod.mod_id != mod_id) continue;
-            if (!mod.has_homepage || !mod.get_homepage) return {};
+            if (!mod.get_homepage) return {};
             if (mod.homepage.loaded && mod.homepage.loaded_lang_code == lang_code) return mod.homepage.url;
             index = i;
             break;
@@ -723,7 +725,9 @@ void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& 
         user_data = m.user_data;
         callbackModule = m.callbackModule;
         need_tabs = (!m.tabs_loaded || m.tabs_lang_code != lang_code);
-        need_home = has_homepage && home_fn && (!m.homepage.loaded || m.homepage.loaded_lang_code != lang_code);
+        // 外部链接可以独立提供；has_homepage 只控制是否插入简介页签。
+        // External links may be supplied independently; has_homepage only controls the introduction tab.
+        need_home = home_fn && (!m.homepage.loaded || m.homepage.loaded_lang_code != lang_code);
     }
 
     if (!need_tabs && !need_home) return;
@@ -986,6 +990,59 @@ bool ModRegistry::SetItemPresentation(const std::string& mod_id, const std::stri
         for (auto& page : mod.tabs) if (page.key == tab)
             for (auto& section : page.sections) for (auto& item : section.items)
                 if (item.key == key) item.presentation = flags;
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
+bool ModRegistry::SetItemIcon(const std::string& mod_id, const std::string& tab, const std::string& key, const CrimsonItemIcon* input) {
+    if (!SafeModId(mod_id) || !SafeIniName(tab) || !SafeIniName(key)) return false;
+    std::shared_ptr<ItemIcon> owned;
+    if (input) {
+        if (input->struct_size != sizeof(CrimsonItemIcon) || !input->pixels_rgba8 ||
+            !input->width || !input->height || input->width > 256u || input->height > 256u ||
+            input->stride_bytes < input->width * 4u) return false;
+        const auto required = static_cast<std::uint64_t>(input->height - 1u) * input->stride_bytes + input->width * 4u;
+        if (input->byte_count < required || required > SIZE_MAX) return false;
+        owned = std::make_shared<ItemIcon>();
+        owned->width = input->width;
+        owned->height = input->height;
+        owned->bgra_with_shadow.resize(static_cast<std::size_t>(input->width) * input->height * 8u);
+        // [GameCSS] cdcommon_font.css:10 .font-text-main 的 #181818 阴影沿用文件图标；像素转换仅在提交图标时执行。
+        // [GameCSS] cdcommon_font.css:10 .font-text-main supplies the file icon's #181818 shadow; pixel conversion occurs only when publishing an icon.
+        for (std::uint32_t y = 0; y < input->height; ++y) {
+            const auto* src = input->pixels_rgba8 + static_cast<std::size_t>(y) * input->stride_bytes;
+            auto* dst = owned->bgra_with_shadow.data() + static_cast<std::size_t>(y) * input->width * 8u;
+            auto* shadow = dst + input->width * 4u;
+            for (std::uint32_t x = 0; x < input->width; ++x) {
+                const unsigned alpha = src[x * 4u + 3u];
+                dst[x * 4u] = static_cast<std::uint8_t>((src[x * 4u + 2u] * alpha + 127u) / 255u);
+                dst[x * 4u + 1u] = static_cast<std::uint8_t>((src[x * 4u + 1u] * alpha + 127u) / 255u);
+                dst[x * 4u + 2u] = static_cast<std::uint8_t>((src[x * 4u] * alpha + 127u) / 255u);
+                dst[x * 4u + 3u] = static_cast<std::uint8_t>(alpha);
+                shadow[x * 4u] = shadow[x * 4u + 1u] = shadow[x * 4u + 2u] = static_cast<std::uint8_t>((24u * alpha + 127u) / 255u);
+                shadow[x * 4u + 3u] = static_cast<std::uint8_t>(alpha);
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
+        const auto id = tab + "\n" + key;
+        const auto old = mod.item_icons.find(id);
+        const auto previousBytes = old == mod.item_icons.end() ? 0u : old->second->bgra_with_shadow.size();
+        const auto nextBytes = owned ? owned->bgra_with_shadow.size() : 0u;
+        if (owned && ((old == mod.item_icons.end() && mod.item_icons.size() >= 4096u) ||
+            mod.item_icon_bytes - previousBytes + nextBytes > 32u * 1024u * 1024u)) return false;
+        if (owned && old != mod.item_icons.end() && old->second->width == owned->width &&
+            old->second->height == owned->height && old->second->bgra_with_shadow == owned->bgra_with_shadow) return true;
+        if (owned) mod.item_icons[id] = owned;
+        else if (old != mod.item_icons.end()) mod.item_icons.erase(old);
+        else return true;
+        mod.item_icon_bytes = mod.item_icon_bytes - previousBytes + nextBytes;
+        for (auto& page : mod.tabs) if (page.key == tab)
+            for (auto& section : page.sections) for (auto& item : section.items)
+                if (item.key == key) item.icon = owned;
         ++m_revision;
         return true;
     }

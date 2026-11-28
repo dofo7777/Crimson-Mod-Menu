@@ -595,6 +595,7 @@ CrimsonModSettingItem MakeCounterRow() {
     item.key = "Counter";
     item.title = "Counter";
     item.control_type = CRIMSON_CONTROL_CUSTOM_ROW;
+    item.read_only = 0;
     item.constraints.custom_height = 80;
     return item;
 }

@@ -5,8 +5,10 @@
 #include "overlay/cmm_font_loader.h"
 #include "overlay/cmm_key_icons.h"
 #include "overlay/ui/cmm_ui_widgets.h"
+#include "crimson_mod_menu.hpp"
 
 #include <wrl/client.h>
+#include <algorithm>
 #include <cstdio>
 #include <cmath>
 #include <filesystem>
@@ -14,6 +16,13 @@
 
 namespace cmm::ui {
 struct NativeInputTestAccess {
+    static void Frame(UiController& c, ULONGLONG now) {
+        auto actions = OverlayInput::Instance().ConsumePendingActions();
+        MouseState mouse{};
+        if (c.ProcessTabActions(actions, mouse)) actions.clear();
+        c.ProcessHoldInputs(actions, mouse, now);
+        c.ProcessInputs(ComputeViewportMetrics(1920,1080), actions, mouse, "eng");
+    }
     static void Edit(UiController& c, const MouseState& mouse) { c.ProcessTextEditInput(ComputeViewportMetrics(320,200),{},mouse); }
     static void Key(UiController& c, VirtualKeyKind kind) { VirtualKeyCell key{}; key.kind=kind; c.ActivateVirtualKey(key,1024); }
     static UiModel& Model(UiController& c) { return c.m_model; }
@@ -31,6 +40,157 @@ struct NativeInputTestAccess {
     }
     static void Expire(UiController& c) { for (auto& exit : c.m_modalExits) exit.started=GetTickCount64()-151; }
 };
+}
+
+// [GameHTML] settingsview.html:217-224：真实手柄输入经过长按与设置回调，验证 A 应用不改变侧向选项。
+// [GameHTML] settingsview.html:217-224: exercise real gamepad input through holds and setting callbacks to verify A applies without changing side selections.
+int TestGamepadApply() {
+    using namespace cmm;
+    using namespace cmm::ui;
+#define APPLY_CHECK(x) do { if (!(x)) { std::fprintf(stderr,"Gamepad apply failed at %d: %s\n",__LINE__,#x); return 1; } } while (false)
+    auto& input = OverlayInput::Instance();
+    auto& registry = ModRegistry::Instance();
+    auto& config = HostConfigStore::Instance();
+    struct Probe { int changes = 0, saves = 0, actions = 0; std::vector<double> saved; } probe;
+    struct Restore {
+        bool autoSave;
+        ~Restore() {
+            OverlayInput::Instance().Reset();
+            ModRegistry::Instance().Clear();
+            HostConfigStore::Instance().UpdateAutoSave(autoSave);
+        }
+    } restore{config.GetSnapshot().auto_save};
+    config.UpdateAutoSave(false);
+    input.Reset(); input.SetMenuOpen(true); registry.Clear();
+    CrimsonModRegistration reg{};
+    reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.struct_size = sizeof(reg);
+    reg.mod_id = "gamepad_apply"; reg.fallback_name = "Gamepad Apply"; reg.user_data = &probe;
+    reg.get_tabs = [](const char*, CrimsonModTabList* out, void*) -> int {
+        static CrimsonModTabDescriptor tabs[] = {{"settings", "Settings"}};
+        out->tabs = tabs; out->tab_count = 1; return 1;
+    };
+    reg.get_tab_content = [](const char*, const char*, CrimsonModTabContent* out, void*) -> int {
+        static const char* options[] = {"Low", "Medium", "High"};
+        static CrimsonModSettingItem items[] = {
+            crimson::Dropdown("dropdown", "Dropdown", 1, options),
+            crimson::EnumButton("enum", "Enum", 1, options),
+            crimson::Toggle("toggle", "Toggle", false),
+            crimson::Slider("slider", "Slider", 5, 0, 10, 1),
+            crimson::Number("number", "Number", 5, 0, 10, 1)
+        };
+        static CrimsonModSection section{"values", "Values", items, 5};
+        out->sections = &section; out->section_count = 1; return 1;
+    };
+    reg.on_setting_changed = [](const char*, const char*, const CrimsonSettingValue*, void* data) {
+        ++static_cast<Probe*>(data)->changes;
+    };
+    reg.on_save_config = [](const CrimsonModConfigEntry* entries, uint32_t count, void* data) {
+        auto& p = *static_cast<Probe*>(data); ++p.saves; p.saved.clear();
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& v = entries[i].value;
+            p.saved.push_back(v.type == CRIMSON_VALUE_BOOL ? v.bool_val : v.type == CRIMSON_VALUE_INT ? v.int_val : v.float_val);
+        }
+    };
+    reg.on_button_clicked = [](const char*, const char*, void* data) { ++static_cast<Probe*>(data)->actions; };
+    APPLY_CHECK(registry.RegisterMod(&reg));
+    UiController controller;
+    auto& model = NativeInputTestAccess::Model(controller);
+    model.inDetail = true; model.activeModId = reg.mod_id;
+    const auto layout = [&] {
+        model.Rebuild("eng");
+        NativeInputTestAccess::Layout(controller, InputDevice::Gamepad);
+    };
+    const auto pad = [&](WORD buttons) { XINPUT_GAMEPAD state{}; state.wButtons = buttons; input.SetVirtualGamepadState(state); };
+    const auto frame = [&](ULONGLONG now) { NativeInputTestAccess::Frame(controller, now); layout(); };
+    layout(); frame(100);
+    const char* keys[] = {"dropdown", "enum", "toggle", "slider", "number"};
+    const double expected[] = {2, 2, 1, 6, 6};
+    for (std::size_t i = 0; i < std::size(keys); ++i) {
+        const auto row = std::find_if(model.rows.begin(), model.rows.end(), [&](const auto& r) { return r.item.key == keys[i]; });
+        APPLY_CHECK(row != model.rows.end());
+        model.selectedRowIndex = static_cast<std::size_t>(row - model.rows.begin());
+        layout();
+        const auto save = std::find_if(model.keyguides.begin(), model.keyguides.end(), [](const auto& k) { return k.action == OverlayAction::SaveSettings; });
+        const auto icon = PadIconRectForBit(12);
+        APPLY_CHECK(save != model.keyguides.end() && save->iconSrc.left == icon.x && save->iconSrc.top == icon.y);
+        const ULONGLONG now = 1000 + i * 3000;
+        const int changed = probe.changes, saved = probe.saves;
+        pad(XINPUT_GAMEPAD_DPAD_RIGHT); frame(now);
+        APPLY_CHECK(probe.changes == changed + 1 && registry.HasUnsavedChanges(model.activeModIndex));
+        pad(0); frame(now + 1);
+        // 强制键盘提示仍须接受真实手柄保存；A 短按取消，长按仅保存一次。
+        // Forced keyboard prompts still accept physical gamepad saves; a short A press cancels and a long hold saves once.
+        NativeInputTestAccess::Layout(controller, InputDevice::KeyboardMouse);
+        pad(XINPUT_GAMEPAD_A); frame(now + 10);
+        APPLY_CHECK(input.HeldActionSources(OverlayAction::SaveSettings) == 2 && input.HeldActionSources(OverlayAction::Activate) == 0);
+        APPLY_CHECK(model.saveHold.running && probe.changes == changed + 1 && probe.saves == saved);
+        pad(0); frame(now + 200); frame(now + 800);
+        APPLY_CHECK(probe.saves == saved && !model.saveHold.running);
+        pad(XINPUT_GAMEPAD_A); frame(now + 900); frame(now + 900 + kSaveHoldMs);
+        APPLY_CHECK(probe.saves == saved + 1 && probe.changes == changed + 1 && probe.actions == 0);
+        APPLY_CHECK(probe.saved.size() == 5 && probe.saved[i] == expected[i] && !registry.HasUnsavedChanges(model.activeModIndex));
+        pad(XINPUT_GAMEPAD_A); frame(now + 1900);
+        APPLY_CHECK(probe.saves == saved + 1);
+        pad(0); frame(now + 1901);
+    }
+    // 空格和 Start 继续走相同保存流程，X 与左右方向仍能操作枚举。
+    // Space and Start keep the same save flow, while X and the directions still operate the enum.
+    const auto dropdown = std::find_if(model.rows.begin(), model.rows.end(), [](const auto& r) { return r.item.key == "dropdown"; });
+    model.selectedRowIndex = static_cast<std::size_t>(dropdown - model.rows.begin());
+    int changed = probe.changes, saved = probe.saves;
+    pad(XINPUT_GAMEPAD_DPAD_LEFT); frame(20000); pad(0); frame(20001);
+    pad(XINPUT_GAMEPAD_X); frame(20100);
+    APPLY_CHECK(probe.changes == changed + 2 && probe.saves == saved && !model.saveHold.running);
+    pad(0); frame(20101);
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_SPACE, 0); frame(20200); frame(20200 + kSaveHoldMs);
+    APPLY_CHECK(probe.saves == saved + 1 && probe.changes == changed + 2);
+    input.HandleWin32Message(nullptr, WM_KEYUP, VK_SPACE, 0); frame(20800);
+    pad(XINPUT_GAMEPAD_START); frame(21000); frame(21000 + kSaveHoldMs);
+    APPLY_CHECK(probe.saves == saved + 2);
+    pad(0); frame(21600);
+
+    // 绑定 A 的自定义保存独占输入，同时保留 X 的行选择功能。
+    // A custom save bound to A owns its input while X remains available for row selection.
+    CrimsonTabAction custom{"apply", "Apply", 0, XINPUT_GAMEPAD_A, 1};
+    APPLY_CHECK(registry.SetTabActions(reg.mod_id, "settings", &custom, 1));
+    layout(); changed = probe.changes; saved = probe.saves;
+    APPLY_CHECK(std::none_of(model.keyguides.begin(), model.keyguides.end(), [](const auto& k) { return k.action == OverlayAction::SaveSettings || k.action == OverlayAction::ResetDefault; }));
+    pad(XINPUT_GAMEPAD_A); frame(22000); frame(23000);
+    APPLY_CHECK(probe.actions == 1 && probe.changes == changed && probe.saves == saved);
+    pad(0); frame(23001); pad(XINPUT_GAMEPAD_X); frame(23100);
+    APPLY_CHECK(probe.changes == changed + 1 && probe.actions == 1);
+    pad(0); frame(23101);
+
+    // 普通确认框仍接受 A；保存提示中的 A 只保存，即使焦点在放弃按钮。
+    // Ordinary confirmation still accepts A; in the save prompt A only saves even when Discard is focused.
+    for (bool savePrompt : {false, true}) {
+        model.confirmModal.active = !savePrompt; model.savePrompt.active = savePrompt;
+        auto& bar = savePrompt ? static_cast<ModalActionBar&>(model.savePrompt) : static_cast<ModalActionBar&>(model.confirmModal);
+        layout(); bar.selectedButton = savePrompt ? 1 : 0;
+        std::vector<OverlayAction> actions;
+        MouseState mouse{};
+        NativeInputTestAccess::Process(controller, actions, mouse, 24000);
+        pad(XINPUT_GAMEPAD_A); actions = input.ConsumePendingActions();
+        NativeInputTestAccess::Process(controller, actions, mouse, 24010);
+        actions.clear();
+        NativeInputTestAccess::Process(controller, actions, mouse, 24010 + (savePrompt ? kSaveHoldMs : kResetHoldMs));
+        APPLY_CHECK(bar.pendingChoice == 0);
+        pad(0); model.confirmModal = {}; model.savePrompt = {};
+    }
+    input.Reset(); input.SetMenuOpen(true); input.SetTextEditing(true);
+    pad(XINPUT_GAMEPAD_A);
+    APPLY_CHECK(input.ConsumePendingActions() == std::vector<OverlayAction>{OverlayAction::Activate});
+    APPLY_CHECK(input.HeldActionSources(OverlayAction::Activate) == 2 && input.HeldActionSources(OverlayAction::SaveSettings) == 0 && input.HeldTextConfirmSources() == 0);
+    pad(0); pad(XINPUT_GAMEPAD_X);
+    APPLY_CHECK(input.ConsumePendingActions() == std::vector<OverlayAction>{OverlayAction::VirtualBackspace});
+    APPLY_CHECK(input.HeldActionSources(OverlayAction::Activate) == 0);
+    pad(0); pad(XINPUT_GAMEPAD_START);
+    APPLY_CHECK(input.ConsumePendingActions() == std::vector<OverlayAction>{OverlayAction::SaveSettings});
+    APPLY_CHECK(input.HeldTextConfirmSources() == 2);
+    std::printf("[PASS] TestGamepadApply\n");
+#undef APPLY_CHECK
+    return 0;
 }
 
 // [GameCSS] cdcommon.css:148-188,262-296：验证整套原生映射、运行时提示与弹窗统一切换，输入绑定保持原值。

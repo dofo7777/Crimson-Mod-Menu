@@ -456,31 +456,30 @@ HRESULT STDMETHODCALLTYPE Present1Hook(
     return result;
 }
 
-// IDXGISwapChain3::SetColorSpace1 钩子：成功时记录颜色空间提示，并为已绑定链安排重绑
-// IDXGISwapChain3::SetColorSpace1 hook: on success record the color-space hint and schedule a rebind for the bound chain
+// IDXGISwapChain3::SetColorSpace1 钩子：记录成功请求，颜色状态实际改变时才为已绑定链安排重绑。
+// IDXGISwapChain3::SetColorSpace1 hook: record successful requests and rebind the bound chain only when its color state changes.
 HRESULT STDMETHODCALLTYPE SetColorSpace1Hook(
     IDXGISwapChain3* swapChain, DXGI_COLOR_SPACE_TYPE colorSpace) {
     ScopedRuntimeHookCall hookCall;
     const DxgiSetColorSpaceFn original = g_originalSetColorSpace;
     const HRESULT result = original ? original(swapChain, colorSpace) : E_FAIL;
-    if (swapChain) {
-        if (SUCCEEDED(result) && IsSupportedPresentColorSpace(colorSpace)) {
-            g_presentColorSpaceHintSwapChain.store(swapChain,
-                                                   std::memory_order_release);
-            g_presentColorSpaceHint.store(static_cast<int>(colorSpace),
-                                          std::memory_order_release);
-            g_presentColorSpaceHintValid.store(1, std::memory_order_release);
-        } else if (FAILED(result)) {
-            g_presentColorSpaceHintValid.store(
-                g_presentColorSpaceHintSwapChain.load(
-                    std::memory_order_acquire) == swapChain
-                    ? 1
-                    : 0,
-                std::memory_order_release);
-        } else {
-            g_presentColorSpaceHintValid.store(0, std::memory_order_release);
-        }
-        if (SUCCEEDED(result) && g_backend.GetBoundSwapChain() == swapChain) {
+    if (swapChain && SUCCEEDED(result)) {
+        const bool supported = IsSupportedPresentColorSpace(colorSpace);
+        const bool sameChain = g_presentColorSpaceHintSwapChain.load(std::memory_order_acquire) == swapChain;
+        const bool wasSupported = g_presentColorSpaceHintValid.load(std::memory_order_acquire) != 0;
+        const bool hintChanged = !sameChain || wasSupported != supported ||
+            (supported && g_presentColorSpaceHint.load(std::memory_order_acquire) != static_cast<int>(colorSpace));
+        // 首次颜色通知也可能等于绑定时从缓冲格式推断的实际状态。
+        // The first color notification may also match the effective state inferred from the buffer format at bind time.
+        const bool changed = supported ? !g_backend.MatchesBoundColorSpace(swapChain, colorSpace) : hintChanged;
+        // 切回前台时可能重复设置原有颜色空间；同值通知保留纹理、字体和命令槽，避免空帧。
+        // Returning to the foreground may repeat the current color space; keep textures, fonts and command slots on identical notifications to avoid blank frames.
+        // 失败请求不会改变 DXGI 状态，也不应覆盖之前已接受的提示。
+        // Failed requests do not change DXGI state and must not overwrite the previously accepted hint.
+        g_presentColorSpaceHintSwapChain.store(swapChain, std::memory_order_release);
+        g_presentColorSpaceHint.store(static_cast<int>(colorSpace), std::memory_order_release);
+        g_presentColorSpaceHintValid.store(supported ? 1 : 0, std::memory_order_release);
+        if (changed && g_backend.GetBoundSwapChain() == swapChain) {
             g_presentRendererResizeState.store(
                 PresentRendererResizeState::RebindAfterSuccess,
                 std::memory_order_release);

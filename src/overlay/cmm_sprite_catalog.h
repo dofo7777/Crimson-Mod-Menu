@@ -80,6 +80,9 @@ enum class SpriteId : std::uint16_t {
     Function_Clear,
     Function_Confirm,
     Function_Cancel,
+    // 用户要求的原创字体符号；[GameCSS] keyguide.css:96 为 27px，settingsview.css:40-45 提供现有图标配色。
+    // Original font symbol requested by the user; [GameCSS] keyguide.css:96 supplies 27px sizing and settingsview.css:40-45 supplies existing icon colors.
+    Function_Font,
 
     // cd_common_bg_00
     // common background atlas (cd_common_bg_00)
@@ -232,7 +235,7 @@ inline SpriteInfo GetSpriteInfo(SpriteId id) {
     if (id == SpriteId::PadProgressBg) return {AtlasId::Keyguide00, {83, 575, 163, 655}};
     // 原创 UV：generate-ui-icons.py 每种颜色输出 4×4 个 128px 单元；[GameCSS] keyguide.css:96 为尺度参考，settingsview.css:40-45 为预烘焙 multiply 配色参考。
     // Original UVs: generate-ui-icons.py outputs 4x4 cells of 128px per color; [GameCSS] keyguide.css:96 references sizing and settingsview.css:40-45 references baked multiply tint.
-    if (id >= SpriteId::Function_Back && id <= SpriteId::Function_Cancel) {
+    if (id >= SpriteId::Function_Back && id <= SpriteId::Function_Font) {
         const auto index = static_cast<unsigned>(id) - static_cast<unsigned>(SpriteId::Function_Back);
         const float x = static_cast<float>(index % 4) * 128.0f;
         const float y = static_cast<float>(index / 4) * 128.0f;

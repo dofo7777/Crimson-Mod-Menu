@@ -12,7 +12,7 @@ register_mod accepts a CrimsonModRegistration descriptor and returns 1 when acce
 | fallback_name | const char* | Display name used before localized metadata is available; a null pointer uses mod_id |
 | mod_version | const char* | The participating mod's version string |
 | mod_author | const char* | Author or team display name |
-| has_homepage | uint8_t | Set to 1 to provide the optional homepage |
+| has_homepage | uint8_t | Set to 1 to show the optional homepage tab; 0 keeps only the mod's own tabs |
 | reserved | Three bytes | Initialize to zero |
 | user_data | void* | Mod owned state passed to the registration callbacks |
 
@@ -43,7 +43,7 @@ The menu requests content on demand and retains its own copies. Keep response st
 | CrimsonModHomepage | version | Optional version display |
 | CrimsonModHomepage | url | Full HTTP or HTTPS address with a host; null or empty keeps the homepage within the menu |
 
-Provide has_homepage together with get_homepage. The external homepage action uses the player's default browser when a valid web address is supplied.
+Provide get_homepage and a valid url to show the localized Mod Page action, which opens the player's default browser. Set has_homepage to 1 to also display the built in introduction tab, or leave it at 0 to keep the mod's own tab layout. Hosts that require has_homepage to be 1 show external links only with the introduction tab.
 
 ## Event callbacks
 
@@ -59,7 +59,7 @@ All callbacks in this table return void except on_custom_row_input, whose result
 | on_custom_row_enter | CrimsonModCustomRowEnterFn | tab_key, item_key | Enter an interactive custom row |
 | on_custom_row_exit | CrimsonModCustomRowExitFn | tab_key, item_key | Leave an interactive custom row |
 | on_custom_row_render | CrimsonModCustomRowRenderFn | tab_key, item_key, ctx | Draw within the supplied row region |
-| on_custom_row_input | CrimsonModCustomRowInputFn | tab_key, item_key, ev | Consume input with a positive result, or return 0 for host handling |
+| on_custom_row_input | CrimsonModCustomRowInputFn | tab_key, item_key, ev | Consume input with a nonzero result, or return 0 for host handling |
 
 Registration callbacks are optional according to the features a mod supplies. A settings integration typically supplies get_tabs, get_tab_content, on_setting_changed, and on_save_config. A custom page integration can register identity and page callbacks independently of ordinary settings content.
 

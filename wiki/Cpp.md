@@ -87,7 +87,7 @@ All helpers below belong to crimson. They produce API values or descriptors; the
 | GamepadBind | Controller assignment, default empty |
 | Color | RGBA setting |
 | LongText | Descriptive row |
-| CustomRow | Custom content, default height 64 |
+| CustomRow | Custom content, default height 64 and display-only; pass true as the final focusable argument for input |
 | EmptyRow | Activation or spacing row |
 | ReorderItem | Enabled value plus order index and total |
 

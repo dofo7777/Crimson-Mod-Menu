@@ -742,7 +742,12 @@ unsigned OverlayInput::HeldTextConfirmSources() const noexcept {
 
 unsigned OverlayInput::HeldActionSources(OverlayAction action) const noexcept {
     const unsigned key = action == OverlayAction::SaveSettings ? 1u : action == OverlayAction::ResetDefault ? 2u : action == OverlayAction::Activate ? 12u : action == OverlayAction::BackOrClose ? 32u : 0u;
-    const unsigned pad = action == OverlayAction::SaveSettings ? XINPUT_GAMEPAD_START : action == OverlayAction::ResetDefault ? XINPUT_GAMEPAD_Y : action == OverlayAction::Activate ? XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X : action == OverlayAction::BackOrClose ? XINPUT_GAMEPAD_B : 0u;
+    // [GameHTML] settingsview.html:217-224：A 应用与 X 选择分离；虚拟键盘保留 A 输入与 Start 确认。
+    // [GameHTML] settingsview.html:217-224: separate A Apply from X Select; the virtual keyboard retains A input and Start confirmation.
+    const bool editing = m_textEditing.load(std::memory_order_acquire);
+    const unsigned savePad = editing ? XINPUT_GAMEPAD_START : XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_START;
+    const unsigned activatePad = editing ? XINPUT_GAMEPAD_A : XINPUT_GAMEPAD_X;
+    const unsigned pad = action == OverlayAction::SaveSettings ? savePad : action == OverlayAction::ResetDefault ? XINPUT_GAMEPAD_Y : action == OverlayAction::Activate ? activatePad : action == OverlayAction::BackOrClose ? XINPUT_GAMEPAD_B : 0u;
     return ((m_holdKeys.load() & key) ? 1u : 0u) | ((m_holdPad.load() & pad) ? 2u : 0u);
 }
 
@@ -2097,11 +2102,11 @@ void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
             if (pressed & (1u << bit)) m_shortcutPresses[m_shortcutPressCount++] = {1u << bit, true};
     }
     if (pressed & XINPUT_GAMEPAD_B)              PushAction(OverlayAction::BackOrClose);
-    // 对齐游戏 SettingViewUiCommonA / SettingViewUiCommonX：手柄 A 或 X 均可确认/触发按钮
-    // Aligned with the game's SettingViewUiCommonA / SettingViewUiCommonX: gamepad A or X both confirm/activate
-    if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X)) PushAction(OverlayAction::Activate);
+    // [GameHTML] settingsview.html:217-224、subsettingsview.html:128-130：X 选择，A 与空格同为应用；Start 保留为保存别名。
+    // [GameHTML] settingsview.html:217-224, subsettingsview.html:128-130: X selects, A applies like Space; Start remains a save alias.
+    if (pressed & XINPUT_GAMEPAD_X)             PushAction(OverlayAction::Activate);
     if (pressed & XINPUT_GAMEPAD_Y)              PushAction(OverlayAction::ResetDefault);
-    if (pressed & XINPUT_GAMEPAD_START)          PushAction(OverlayAction::SaveSettings);
+    if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_START)) PushAction(OverlayAction::SaveSettings);
     // 右摇杆按下（RS / R3）打开设置搜索
     // Right stick click (RS / R3) opens settings search
     if (pressed & XINPUT_GAMEPAD_RIGHT_THUMB)    PushAction(OverlayAction::Search);

@@ -129,6 +129,13 @@ int TestModDialogs() {
     DIALOG_CHECK(render() && modal.holds[0].running);
     input.HandleWin32Message(nullptr, WM_KILLFOCUS, 0, 0);
     DIALOG_CHECK(render() && !modal.holds[0].running && registry.GetActiveDialog());
+    // A 映射为应用后，独立弹窗仍须接受长按确认并在松开时取消。
+    // After A maps to Apply, standalone dialogs still accept hold confirmation and cancel it on release.
+    XINPUT_GAMEPAD confirmPad{}; confirmPad.wButtons = XINPUT_GAMEPAD_A;
+    input.SetVirtualGamepadState(confirmPad);
+    DIALOG_CHECK(render() && modal.holds[0].running);
+    input.SetVirtualGamepadState({});
+    DIALOG_CHECK(render() && !modal.holds[0].running && registry.GetActiveDialog());
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
     DIALOG_CHECK(render() && modal.holds[1].running && registry.GetActiveDialog());
     modal.holds[1].started = GetTickCount64() - 301;

@@ -510,7 +510,7 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
                                             zh ? "自绘波形条目" : "Custom Waveform Row",
                                             80.0f,
                                             zh ? "本条目高度由模组决定，内容完全由模组自绘。"
-                                               : "Height determined by mod, contents fully custom-rendered."));
+                                               : "Height determined by mod, contents fully custom-rendered.", true));
 
         // 可变形动态设置项测试（初始为开关）
         // Thoroughly transformable dynamic setting item demo (toggle initially)
@@ -559,14 +559,15 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
             btnConfirm.constraints.confirm_no_text = zh ? "暂不清理" : "Keep Cache";
             s_items.push_back(btnConfirm);
 
-            // 2. 多选/复选组
+            // 2. 多选复选组演示，只修改示例状态。
             // 2. Multi-select checkbox group
             static const char* kMultiOptsZh[] = { "显示主线标记", "显示支线标记", "显示采集点", "显示传送点" };
             static const char* kMultiOptsEn[] = { "Main Quests", "Side Quests", "Gathering Nodes", "Fast Travel" };
             CrimsonModSettingItem multi{};
             multi.key = "General.MultiFlags";
-            multi.title = zh ? "地图标记过滤（多选复选）" : "Map Marker Filter (Multi-Select)";
-            multi.description = zh ? "展开后可多选多个复选框，采用位掩码存储。" : "Expands to native checkboxes stored as a bitmask.";
+            multi.title = zh ? "地图标记（多选演示）" : "Map Markers (Multi-select Demo)";
+            multi.description = zh ? "展开后点击选项行可勾选或取消；键盘或手柄可用确认键切换。此项仅演示多选交互，不会改变游戏地图。"
+                                   : "Expand and click an option row to select or clear it, or use the keyboard or gamepad confirm button. This demonstrates selection only and does not change the game map.";
             multi.control_type = CRIMSON_CONTROL_MULTI_SELECT;
             multi.default_value = crimson::Value(5);
             multi.current_value = crimson::Value(g_multi_flags);

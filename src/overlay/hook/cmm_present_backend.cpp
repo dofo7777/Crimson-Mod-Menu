@@ -247,6 +247,8 @@ bool PresentBackend::TryReleaseGpuResourcesWithoutWait() {
 // 释放全部 GPU/D2D/DIB 资源；waitForGpu=true 时先等待 D3D12 GPU 空闲（仅卸载阶段使用）
 // Release all GPU/D2D/DIB resources; when waitForGpu is true, wait for the D3D12 GPU to go idle first (unload phase only)
 void PresentBackend::ReleaseGpuResources(bool waitForGpu) {
+    m_colorSpaceChain.store(nullptr, std::memory_order_release);
+    m_boundColorSpace.store(-1, std::memory_order_release);
     if (m_isD3D12 && waitForGpu) {
         WaitD3D12Idle();
     }
@@ -336,6 +338,7 @@ void PresentBackend::ConfigureColorSpace(DXGI_FORMAT fmt, HWND wnd,
         cs = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
     }
 
+    m_boundColorSpace.store(static_cast<int>(cs), std::memory_order_release);
     if (cs == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709) {
         m_colorMode = 1.0f;
         QueryMonitorSdrWhiteNits(wnd, &m_sdrWhiteNits);
@@ -846,6 +849,7 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
 
     m_isD3D12 = true;
     m_bound = true;
+    m_colorSpaceChain.store(m_swapChain, std::memory_order_release);
     LogInfo("Present backend bound (D3D12): %ux%u buffers=%u format=%u hdr_mode=%.0f white=%.1f",
             m_width, m_height, m_bufferCount, static_cast<unsigned>(m_format), m_colorMode, m_sdrWhiteNits);
     return true;
@@ -950,6 +954,7 @@ bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
     if (FAILED(hr)) { ReleaseGpuResources(false); return false; }
     m_isD3D12 = false;
     m_bound = true;
+    m_colorSpaceChain.store(m_swapChain, std::memory_order_release);
     LogInfo("Present backend bound (D3D11): %ux%u format=%u", m_width, m_height, static_cast<unsigned>(m_format));
     return true;
 }

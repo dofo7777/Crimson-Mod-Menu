@@ -100,7 +100,9 @@ void UiController::RenderDialog(ID2D1RenderTarget* dc, float width, float height
         if (PointInRect(mouse.x, mouse.y, modal.buttonBounds[i])) modal.selectedButton = i;
     int choice = -1;
     for (int i = 0; !m_dialogExitStarted && i < buttonCount; ++i) {
-        auto state = Widgets::ReadKeyguideInput(m_dialogModel, modal.keyguides[i], actions, mouse, i == modal.selectedButton);
+        // [GameHTML] modalmessage.thtml:126 .cpp-modal-confirm：独立弹窗继续接受 A 的应用动作来确认当前按钮。
+        // [GameHTML] modalmessage.thtml:126 .cpp-modal-confirm: standalone dialogs accept the A apply action to confirm the selected button.
+        auto state = Widgets::ReadKeyguideInput(m_dialogModel, modal.keyguides[i], actions, mouse, i == modal.selectedButton, true);
         if (newDialog || m_dialogExitStarted) state={};
         if (Widgets::UpdateKeyguideHold(modal.keyguides[i], modal.holds[i], state,
             previous != modal.selectedButton || mouse.wheelDelta != 0 || (mouse.leftClicked && !state.hovered), now)) choice = i;

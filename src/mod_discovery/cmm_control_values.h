@@ -51,6 +51,14 @@ inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
         // 下拉框/枚举按钮：必须是有效的选项下标
         // Dropdown/enum button: must be a valid option index
         return v.type==CRIMSON_VALUE_INT && integer>=0 && static_cast<size_t>(integer)<item.options.size();
+    case CRIMSON_CONTROL_MULTI_SELECT: {
+        // 选项对应整数的低 32 位；最高位允许使用负数表示，空选项只接受零。
+        // Options map to the low 32 bits; signed values may carry the top bit, and an empty list accepts only zero.
+        if (v.type != CRIMSON_VALUE_INT) return false;
+        const auto count = std::min<std::size_t>(item.options.size(), 32u);
+        const auto allowed = count == 32u ? UINT32_MAX : ((std::uint32_t{1} << count) - 1u);
+        return (static_cast<std::uint32_t>(integer) & ~allowed) == 0u;
+    }
     case CRIMSON_CONTROL_COLOR: return v.type==CRIMSON_VALUE_COLOR; // 颜色选择器必须是颜色值
                                                                     // Color picker must be a color value
     default: break;

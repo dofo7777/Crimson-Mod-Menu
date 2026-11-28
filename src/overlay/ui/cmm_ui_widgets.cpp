@@ -41,6 +41,17 @@ void DrawArrow(const RenderContext& ctx, SpriteId id, const D2D1_RECT_F& r,
     OverlayAssets::Instance().DrawSpriteTinted(ctx.dc, id, r, tint);
 }
 
+// [GameCSS] cdcommon_font.css:10 .font-text-main 的 2px #181818 阴影，文件图标与模组图标共用线性采样和绘制顺序。
+// [GameCSS] cdcommon_font.css:10 .font-text-main supplies the 2px #181818 shadow; file and mod icons share linear sampling and draw order.
+void DrawIconBitmap(const RenderContext& ctx, ID2D1Bitmap* bitmap, const D2D1_RECT_F& source,
+                    const D2D1_RECT_F& shadow, const D2D1_RECT_F& destination) {
+    if (!bitmap) return;
+    const D2D1_RECT_F offset{destination.left + 2.0f, destination.top + 2.0f,
+        destination.right + 2.0f, destination.bottom + 2.0f};
+    ctx.dc->DrawBitmap(bitmap, offset, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &shadow);
+    ctx.dc->DrawBitmap(bitmap, destination, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
+}
+
 // 原创功能贴图；[GameCSS] keyguide.css:96 参考 27px 尺度，settingsview.css:40-45 参考米白、暖金与禁用色。
 // Original function textures; [GameCSS] keyguide.css:96 references 27px sizing, settingsview.css:40-45 references ivory, gold and disabled colors.
 // [GameCSS] cdcommon_font.css:6-45 参考 2px #181818 阴影；settingsview.css:40-45 的 multiply 着色预烘焙到 RGB，保留颗粒和连续 alpha。
@@ -54,11 +65,45 @@ void DrawFunctionIcon(const RenderContext& ctx, SpriteId id, const D2D1_RECT_F& 
     auto shadow = info.rect;
     shadow.left += 1536.0f;
     shadow.right += 1536.0f;
-    assets.DrawAtlasRegion(ctx.dc, info.atlas, shadow, {x + 2.0f, y + 2.0f, x + size + 2.0f, y + size + 2.0f});
     const float variant = disabled ? 1024.0f : highlighted ? 512.0f : 0.0f;
     info.rect.left += variant;
     info.rect.right += variant;
-    assets.DrawAtlasRegion(ctx.dc, info.atlas, info.rect, {x, y, x + size, y + size});
+    DrawIconBitmap(ctx, assets.GetAtlas(info.atlas), info.rect, shadow, {x, y, x + size, y + size});
+}
+
+// [GameCSS] settingsview.css:64 .setting-button-item-name 与 keyguide.css:96：两种列表使用同一图标框，模组图片等比居中且保留原色。
+// [GameCSS] settingsview.css:64 .setting-button-item-name and keyguide.css:96: both lists share one icon slot, fitting mod images centrally with their original colors.
+void DrawLeadingIcon(const RenderContext& ctx, const D2D1_RECT_F& rowBounds, SpriteId sprite,
+                     ID2D1Bitmap* bitmap = nullptr, const ItemIcon* image = nullptr) {
+    const D2D1_RECT_F bounds{rowBounds.left + RowIconLayout::kInset, rowBounds.top,
+        rowBounds.left + RowIconLayout::kInset + RowIconLayout::kSize, rowBounds.bottom};
+    if (!image) {
+        DrawFunctionIcon(ctx, sprite, bounds, false, false, RowIconLayout::kSize);
+        return;
+    }
+    if (!bitmap) return;
+    const float scale = RowIconLayout::kSize / static_cast<float>(std::max(image->width, image->height));
+    const float width = image->width * scale, height = image->height * scale;
+    const float x = std::floor((bounds.left + bounds.right - width) * 0.5f);
+    const float y = std::floor((bounds.top + bounds.bottom - height) * 0.5f);
+    const float sourceWidth = static_cast<float>(image->width), sourceHeight = static_cast<float>(image->height);
+    DrawIconBitmap(ctx, bitmap, {0.0f, 0.0f, sourceWidth, sourceHeight},
+        {sourceWidth, 0.0f, sourceWidth * 2.0f, sourceHeight}, {x, y, x + width, y + height});
+}
+
+ID2D1Bitmap* AcquireRowIconBitmap(const RenderContext& ctx, const DisplayRow& row) {
+    if (!row.item.icon) return nullptr;
+    if (row.icon_target != ctx.dc || row.icon_bitmap_source != row.item.icon) {
+        row.icon_bitmap.Reset();
+        row.icon_target = ctx.dc;
+        row.icon_bitmap_source = row.item.icon;
+        const auto& image = *row.item.icon;
+        const auto properties = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        ctx.dc->CreateBitmap(D2D1::SizeU(image.width * 2u, image.height), image.bgra_with_shadow.data(),
+            image.width * 8u, &properties, row.icon_bitmap.ReleaseAndGetAddressOf());
+    }
+    return row.icon_bitmap.Get();
 }
 
 // 绘制分页圆点（Toggle 开关 / Dropdown 选项）：激活点放大且为白色，其余为灰色
@@ -447,8 +492,8 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
                          !ctx.model->search.editing && (ctx.model->editingRowIndex == index);
     const bool multilinePreview = row.is_multiline_text;
 
-    // 严格对齐 cdcommon.css .builtin_editbox.noborder-editbox：无背景框（#18181800）、无边框（#18181800）
-    // Strictly aligned with cdcommon.css .builtin_editbox.noborder-editbox: transparent background (#18181800) and no border (#18181800)
+    // [GameCSS] templatecommon.css:2994 .builtin_editbox.modal-message-input-text：透明背景与零边框，按用户要求复用设置行底板。
+    // [GameCSS] templatecommon.css:2994 .builtin_editbox.modal-message-input-text: transparent background and zero borders, reusing the setting row surface as requested.
     const float ebLeft = std::floor(row.controlBounds.left + 20.0f);
     const float ebRight = std::floor(row.controlBounds.right - 24.0f);
     const float ebTop = std::floor(row.bounds.top + 4.0f);
@@ -510,11 +555,9 @@ void RenderEditBox(const RenderContext& ctx, std::size_t index, const DisplayRow
         return;
     }
 
-    // 编辑态绘制细腻内嵌输入槽并复用全局统一输入框渲染框架
-    // Active editing draws a sleek recessed input well and delegates to DrawUnifiedTextField
+    // [GameCSS] templatecommon.css:2994、cdcommon.css:95：编辑态仅叠加文字、选区和光标，避免重复输入槽。
+    // [GameCSS] templatecommon.css:2994, cdcommon.css:95: editing adds only text, selection and caret, avoiding a duplicate input well.
     ctx.dc->PopAxisAlignedClip();
-    const D2D1_RECT_F wellRect = D2D1::RectF(ebLeft - 6.0f, ebTop + 2.0f, ebRight + 6.0f, ebBottom - 2.0f);
-    DrawNativeInputWell(ctx, wellRect, true);
     DrawUnifiedTextField(ctx, tr, ctx.model->Editor().text, ctx.model->Editor().caret,
                          ctx.model->Editor().anchor, false, nullptr);
 }
@@ -630,8 +673,8 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         crCtx.bottom = row.bounds.bottom;
         crCtx.mouse_x = ctx.mouseX;
         crCtx.mouse_y = ctx.mouseY;
-        crCtx.focused = (index == ctx.model->selectedRowIndex) ? 1 : 0;
-        crCtx.hovered = PointInRect(ctx.mouseX, ctx.mouseY, row.bounds) ? 1 : 0;
+        crCtx.focused = row.IsFocusable() && (index == ctx.model->selectedRowIndex) ? 1 : 0;
+        crCtx.hovered = row.IsFocusable() && PointInRect(ctx.mouseX, ctx.mouseY, row.bounds) ? 1 : 0;
         crCtx.input_device = (ctx.device == InputDevice::Gamepad ? 1 : 0);
         crCtx.lang_code = ctx.langCode.c_str();
 
@@ -660,14 +703,17 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     const bool actionRow = row.kind == RowKind::Button && (row.item.presentation & CRIMSON_PRESENTATION_ACTION_ROW);
     const bool below = (row.item.presentation & CRIMSON_PRESENTATION_DESCRIPTION_BELOW) != 0;
     const float titleRight = actionRow ? row.bounds.right - 15.0f : row.controlBounds.left - 16.0f;
-    const D2D1_RECT_F titleRect = D2D1::RectF(row.bounds.left + 25.0f, row.bounds.top + (below ? 10.0f : 0.0f),
+    const bool hasIcon = row.HasLeadingIcon();
+    if (hasIcon) DrawLeadingIcon(ctx, row.bounds, row.item.control_type == CRIMSON_CONTROL_FONT ? SpriteId::Function_Font : SpriteId::None,
+        AcquireRowIconBitmap(ctx, row), row.item.icon.get());
+    const D2D1_RECT_F titleRect = D2D1::RectF(row.bounds.left + (hasIcon ? RowIconLayout::kTextInset : RowIconLayout::kInset), row.bounds.top + (below ? 10.0f : 0.0f),
         titleRight, below ? row.bounds.top + 10.0f + row.presentation_title_height : row.bounds.bottom);
     // [GameCSS] cdcommon_font.css:26 .font-text-minor-white：进度条与状态标题使用正常白色，只读属性仍由输入逻辑处理。
     // [GameCSS] cdcommon_font.css:26 .font-text-minor-white: progress and status titles retain normal white; input handling still enforces read-only state.
     ID2D1Brush* tfg = UsesDisabledAppearance(row)
                           ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
                           : static_cast<ID2D1Brush*>(ctx.theme->White());
-    ctx.theme->DrawTextShadowed(ctx.dc, title, row.item.presentation ? ctx.theme->FormatTable() : ctx.theme->FormatItem(), titleRect, tfg);
+    ctx.theme->DrawTextShadowed(ctx.dc, title, (row.item.presentation || hasIcon) ? ctx.theme->FormatTable() : ctx.theme->FormatItem(), titleRect, tfg);
     if (below) ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.desc_utf8), ctx.theme->FormatDescBody(),
         {titleRect.left, titleRect.bottom, titleRight, row.bounds.bottom - 10.0f}, ctx.theme->TextDim());
     if (actionRow) return;
@@ -988,14 +1034,15 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             break;
 
         case RowKind::MultiSelectHeader: {
-            // 多选/复选组头部：右侧显示已选摘要与展开/收起箭头
-            // Multi-select header: shows selected summary and expand/collapse chevron on the right
+            // [GameCSS] settingsview.css:46-47 #EnumItemWrap 与 #SettingControlNameWrap：摘要在 400px 控件区居中。
+            // [GameCSS] settingsview.css:46-47 #EnumItemWrap and #SettingControlNameWrap: center the summary in the 400px control area.
+            // [GameCSS] cdcommon_font.css:26 .font-text-minor-white：聚焦时仍保持原生白色正文。
+            // [GameCSS] cdcommon_font.css:26 .font-text-minor-white: keep native white value text while focused.
             const std::wstring summary = Utf8ToWide(FormatItemValueText(row.item));
-            const D2D1_RECT_F vr = D2D1::RectF(row.controlBounds.left + 16.0f, row.bounds.top,
-                                               row.controlBounds.right - 46.0f, row.bounds.bottom);
-            ctx.theme->DrawTextShadowed(ctx.dc, summary, ctx.theme->FormatValue(), vr,
-                                        focused ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
-                                                : pickValueBrush(row.item.read_only));
+            ctx.theme->DrawTextShadowed(ctx.dc, summary, ctx.theme->FormatValue(), row.controlBounds,
+                                        pickValueBrush(row.item.read_only));
+            // [GameCSS] settingsview.css:40-45 控件箭头靠右；keyguide.css:96 为现有折叠图标的尺寸参考。
+            // [GameCSS] settingsview.css:40-45 align the control arrow to the right; keyguide.css:96 references the existing fold icon size.
             const D2D1_RECT_F ar = D2D1::RectF(row.controlBounds.right - 44.0f, row.bounds.top,
                                                row.controlBounds.right - 14.0f, row.bounds.bottom);
             // 原创多选折叠贴图；[GameCSS] keyguide.css:96、settingsview.css:40-45 为尺度和着色参考。
@@ -1006,23 +1053,29 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         }
 
         case RowKind::MultiSelectOption: {
-            // [GameCSS] selection.css:15 #CheckboxSelectedBox (25x25, 1px solid #f6f0f0, border-radius: 1px) + Checkbox_Check 原生勾选
-            // [GameCSS] selection.css:15 #CheckboxSelectedBox (25x25, 1px solid #f6f0f0, 1px radius) + native Checkbox_Check sprite
+            // [GameCSS] selection.css:15 #CheckboxSelectedBox：25px 方框、1px 白色边框与圆角，透明底，位于距右端 200px 的中心线。
+            // [GameCSS] selection.css:15 #CheckboxSelectedBox: 25px box, 1px white border and radius, transparent fill, centered 200px from the right edge.
             const std::uint32_t mask = static_cast<std::uint32_t>(row.item.current_value.int_val);
             const bool checked = (row.sub_index < 32u) && ((mask & (1u << row.sub_index)) != 0u);
-            const float boxS = 24.0f;
+            const float boxS = 25.0f;
             const float cx = (row.controlBounds.left + row.controlBounds.right) * 0.5f;
             const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
-            const D2D1_RECT_F cb = D2D1::RectF(std::floor(cx - boxS * 0.5f) + 0.5f, std::floor(cy - boxS * 0.5f) + 0.5f,
-                                               std::floor(cx + boxS * 0.5f) - 0.5f, std::floor(cy + boxS * 0.5f) - 0.5f);
-            ID2D1SolidColorBrush* cbg = ctx.theme->BrushByColor(D2D1::ColorF(0x16 / 255.0f, 0x15 / 255.0f, 0x14 / 255.0f, 0.72f));
-            if (cbg) ctx.dc->FillRectangle(cb, cbg);
-            ID2D1Brush* cbr = focused ? static_cast<ID2D1Brush*>(ctx.theme->Gold())
-                                      : static_cast<ID2D1Brush*>(ctx.theme->White());
-            if (cbr) ctx.dc->DrawRectangle(cb, cbr, 1.0f);
+            const float boxLeft = std::floor(cx - boxS * 0.5f);
+            const float boxTop = std::floor(cy - boxS * 0.5f);
+            const auto cb = D2D1::RectF(boxLeft + 0.5f, boxTop + 0.5f, boxLeft + boxS - 0.5f, boxTop + boxS - 0.5f);
+            // [GameCSS] settingsview.css:44-45 .cpp-uneditable：禁用时沿用 #515151，普通边框保持 #ffff。
+            // [GameCSS] settingsview.css:44-45 .cpp-uneditable: use #515151 when disabled and #ffff for the normal border.
+            auto* border = row.item.read_only ? ctx.theme->Disabled() : ctx.theme->BrushByColor(D2D1::ColorF(D2D1::ColorF::White));
+            if (border) ctx.dc->DrawRoundedRectangle(D2D1::RoundedRect(cb, 1.0f, 1.0f), border, 1.0f);
             if (checked) {
-                const D2D1_RECT_F inner = D2D1::RectF(cb.left + 2.0f, cb.top + 2.0f, cb.right - 2.0f, cb.bottom - 2.0f);
-                assets.DrawSprite(ctx.dc, SpriteId::Checkbox_Check, inner, 1.0f);
+                // [GameCSS] settingsview.css:70 .setting-checkbox-selected-icon：20px 任务完成勾选，右距 3px，垂直居中。
+                // [GameCSS] settingsview.css:70 .setting-checkbox-selected-icon: 20px quest-complete check, 3px right inset, vertically centered.
+                // [GameCSS] cd_icon_common_00.xml:46 cd_icon_common_category_quest_complete：使用独立勾选纹理，避免叠入圆形图标。
+                // [GameCSS] cd_icon_common_00.xml:46 cd_icon_common_category_quest_complete: use the standalone check texture without a circular icon.
+                const auto inner = D2D1::RectF(boxLeft + boxS - 23.0f, cy - 10.0f, boxLeft + boxS - 3.0f, cy + 10.0f);
+                // [GameCSS] cdcommon_font.css:27 .font-text-minor-white-alpha：只读勾选沿用 0.5 透明度。
+                // [GameCSS] cdcommon_font.css:27 .font-text-minor-white-alpha: use 0.5 opacity for read-only checks.
+                assets.DrawSprite(ctx.dc, SpriteId::Quest_Complete, inner, row.item.read_only ? 0.5f : 1.0f);
             }
             break;
         }
@@ -1374,8 +1427,13 @@ void RenderDetailsPanel(const RenderContext& ctx) {
     }
 
     const float footerY = ctx.viewport.ListBottom() - 60.0f;
-    if (ctx.model->inDetail && row.kind != RowKind::Section && row.kind != RowKind::LongText &&
-        row.kind != RowKind::Button && row.item.default_value.type != CRIMSON_VALUE_NONE) {
+    // [GameHTML] settingsview.html:264-271 #SettingDescWrap 说明区；按产品规则，仅可编辑设置项显示默认值。
+    // [GameHTML] settingsview.html:264-271 #SettingDescWrap description area; product rules show defaults only for editable settings.
+    if (ctx.model->inDetail && !row.item.read_only &&
+        row.kind != RowKind::ModHeader && row.kind != RowKind::Section && row.kind != RowKind::LongText &&
+        row.kind != RowKind::Button && row.kind != RowKind::EmptyRow && row.kind != RowKind::CustomRow &&
+        row.kind != RowKind::ProgressBar && row.kind != RowKind::StatusBadge && row.kind != RowKind::Table &&
+        row.item.default_value.type != CRIMSON_VALUE_NONE) {
         RegisteredItem defCopy = row.item;
         defCopy.current_value = row.item.default_value;
         const std::string defVal = FormatItemValueText(defCopy);
@@ -1447,8 +1505,12 @@ KeyguideInputState ReadKeyguideInput(const UiModel& model, const KeyguideButton&
     if (selected && saveAlias) result.down|=input.HeldActionSources(OverlayAction::SaveSettings);
     if (result.hovered && mouse.leftDown) result.down|=4;
     if (model.virtualGamepad.active && mouse.valid && mouse.leftDown) for (const auto& button:model.virtualGamepad.buttons) {
-        const bool matches=(selected && (button.id==VirtualPadButtonId::A || button.id==VirtualPadButtonId::X)) ||
-            (key.action==OverlayAction::SaveSettings && button.id==VirtualPadButtonId::Start) ||
+        // [GameHTML] settingsview.html:217-224：虚拟手柄同步 A 应用与 X 选择，保存提示中的 A 不得续接放弃计时。
+        // [GameHTML] settingsview.html:217-224: virtual A applies and X selects; A must not sustain a discard hold in the save prompt.
+        const bool activates=button.id==(input.IsTextEditing() ? VirtualPadButtonId::A : VirtualPadButtonId::X);
+        const bool saves=button.id==VirtualPadButtonId::Start || (!input.IsTextEditing() && button.id==VirtualPadButtonId::A);
+        const bool matches=(selected && activates) ||
+            ((key.action==OverlayAction::SaveSettings || (selected && saveAlias)) && saves) ||
             (key.action==OverlayAction::ResetDefault && button.id==VirtualPadButtonId::Y);
         if (matches && PointInRect(mouse.x,mouse.y,button.bounds)) result.down|=8;
     }
@@ -1656,7 +1718,9 @@ void LayoutMessageModal(UiTheme& theme, const ViewportMetrics& vp, InputDevice d
         bar.keyguides.clear();
         for (std::size_t i=0;i<labels.size();++i) {
             const bool pad=dev==InputDevice::Gamepad;
-            const auto icon=pad ? PadIconRectForBit(i==labels.size()-1 ? 13 : savePrompt ? (i==0 ? 4 : 15) : 12)
+            // [GameHTML] settingsview.html:222-224 #OptionPresetKeyguideApplySet：保存提示显示与实际应用动作一致的 A 图标。
+            // [GameHTML] settingsview.html:222-224 #OptionPresetKeyguideApplySet: show A for the save prompt to match its apply action.
+            const auto icon=pad ? PadIconRectForBit(i==labels.size()-1 ? 13 : savePrompt ? (i==0 ? 12 : 15) : 12)
                 : KeyIconRectForVK(i==labels.size()-1 ? VK_ESCAPE : savePrompt ? (i==0 ? VK_SPACE : 'R') : VK_RETURN);
             KeyguideButton key;
             key.iconAtlas=pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01;
@@ -2036,8 +2100,8 @@ void RenderConfirmModal(const RenderContext& ctx) {
     RenderMessageModal(ctx,cm,cm.panelBounds,Utf8ToWide(cm.title_utf8),Utf8ToWide(cm.message_utf8));
 }
 
-// 渲染全屏游戏设置风格文件浏览器（去除无用页签栏，顶部紧凑驱动器枚举器 + 路径面包屑，左侧 53px 原生列表与可拖拽滚动条，右侧检查器与统一文件名输入框）
-// Renders the full-screen game-settings-styled file browser (no redundant tabbar; compact top drive enum + breadcrumb, left 53px native list + draggable scrollbar, right inspector + unified filename box)
+// 渲染全屏文件浏览器：顶部路径、左侧原生列表、右侧详情与文件名输入框。
+// Render the full-screen file browser: top path, native list on the left, details and filename input on the right.
 void RenderFileBrowserModal(const RenderContext& ctx) {
     const auto& fb = ctx.model->fileBrowser;
     if (!fb.active) return;
@@ -2053,21 +2117,13 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     ctx.theme->DrawHorizontalFadeLine(ctx.dc, vp.DecoHorRight() - Layout::kDecoHorWidth, vp.DecoHorY(),
                                       Layout::kDecoHorWidth, 1.0f, D2D1::ColorF(246.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 0.08f));
 
-    // 原创导航图标；[GameCSS] keyguide.css:96、settingsview.css:40-45 为尺寸及颜色参考；用户要求盘符下拉与左向返回。
-    // Original navigation icons; [GameCSS] keyguide.css:96 and settingsview.css:40-45 reference size and color; requested drive dropdown and left-facing back.
-    const bool driveHover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, fb.driveButtonBounds);
-    const auto& db = fb.driveButtonBounds;
-    // 用户指定仅保留方形磁盘图标；[GameCSS] keyguide.css:96 使用现有 27px 图标及悬停着色。
-    // User-requested square drive icon only; [GameCSS] keyguide.css:96 keeps the existing 27px icon and hover tint.
-    if (!fb.fontPicker) DrawFunctionIcon(ctx, SpriteId::Function_Drive, db, driveHover || fb.driveMenuOpen, fb.drives.empty());
-    // [GameCSS] settingsview.css:40-44 #SettingControlArrowLeft：返回与磁盘图标共用白色常态、黄色悬停及灰色禁用态。
-    // [GameCSS] settingsview.css:40-44 #SettingControlArrowLeft: back and drive icons share white normal, yellow hover and gray disabled states.
+    // [GameCSS] settingsview.css:40-44 #SettingControlArrowLeft：返回图标保留原生颜色；按用户要求，盘符仅通过快捷键打开。
+    // [GameCSS] settingsview.css:40-44 #SettingControlArrowLeft: retain native back-icon colors; drives open only by shortcut as requested.
     const bool upHover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, fb.upBtnBounds);
     DrawFunctionIcon(ctx, SpriteId::Function_Back, fb.upBtnBounds, upHover, !fb.fontPicker && !fb.canGoParent);
 
-    // [GameCSS] cdcommon.css:88-95 .builtin_editbox 与 .builtin_text_caret；路径输入复用全局编辑框绘制、横向滚动及 IME 锚点。
-    // [GameCSS] cdcommon.css:88-95 .builtin_editbox and .builtin_text_caret; the path uses shared editing, horizontal scrolling and IME anchoring.
-    DrawNativeInputWell(ctx, fb.pathBounds, fb.editingPath);
+    // [GameCSS] templatecommon.css:2994 .builtin_editbox.modal-message-input-text：透明背景、四边宽度为零；路径保留共用编辑与 IME。
+    // [GameCSS] templatecommon.css:2994 .builtin_editbox.modal-message-input-text: transparent background and zero border widths; retain shared path editing and IME.
     if (fb.editingPath) {
         DrawUnifiedTextField(ctx, fb.pathTextBounds, ctx.model->Editor().text, ctx.model->Editor().caret, ctx.model->Editor().anchor, false, nullptr);
     } else {
@@ -2093,11 +2149,10 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
         fakeRow.bounds = e.bounds;
         RenderRowBackground(ctx, fakeRow, sel, hov);
 
-        // 原创文件类型贴图；[GameCSS] settingsview.css:67 的 25px 左留白与 keyguide.css:96 的 27px 图标为参考。
-        // Original file-type textures; [GameCSS] settingsview.css:67 references 25px left padding and keyguide.css:96 references 27px icons.
-        DrawFunctionIcon(ctx, e.is_dir ? SpriteId::Function_Folder : SpriteId::Function_File,
-            {e.bounds.left + 25.0f, e.bounds.top, e.bounds.left + 52.0f, e.bounds.bottom}, false);
-        const D2D1_RECT_F er = D2D1::RectF(e.bounds.left + 67.0f, e.bounds.top, e.bounds.right - 160.0f, e.bounds.bottom);
+        // [GameCSS] settingsview.css:64 的 25px 留白与 15px 间隔、keyguide.css:96 的 27px 图标与普通模组行完全共用。
+        // [GameCSS] settingsview.css:64 provides 25px inset and 15px spacing; keyguide.css:96 supplies the same 27px icon used by ordinary mod rows.
+        DrawLeadingIcon(ctx, e.bounds, fb.fontPicker ? SpriteId::Function_Font : e.is_dir ? SpriteId::Function_Folder : SpriteId::Function_File);
+        const D2D1_RECT_F er = D2D1::RectF(e.bounds.left + RowIconLayout::kTextInset, e.bounds.top, e.bounds.right - 160.0f, e.bounds.bottom);
         // 用户要求文件夹与文件同色；[GameCSS] cdcommon_font.css:10 .font-text-main 的 #f6f0f0。
         // The user requests identical folder/file colors; [GameCSS] cdcommon_font.css:10 .font-text-main uses #f6f0f0.
         ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(e.name_utf8), ctx.theme->FormatItem(), er, ctx.theme->White());
@@ -2209,26 +2264,37 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
         ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.error_utf8), ctx.theme->FormatSmall(),
             {dLeft, y, dRight, y + 30.0f}, ctx.theme->BrushByColor(D2D1::ColorF(0xd14d45)));
     }
-    if (fb.driveMenuOpen) {
-        // [GameCSS] cdcommon.css:87 .dark-editbox、settingsview.css:64-67：下拉面板使用深色底与独立设置行，覆盖底层列表。
-        // [GameCSS] cdcommon.css:87 .dark-editbox and settingsview.css:64-67: the dropdown uses a dark background and independent setting rows above the list.
-        ctx.dc->FillRectangle(fb.driveMenuBounds, ctx.theme->BrushByColor(D2D1::ColorF(0x282828)));
-        ctx.dc->DrawRectangle(fb.driveMenuBounds, ctx.theme->EditBorder(), 1.0f);
-        for (std::size_t i = 0; i < fb.driveOptionBounds.size(); ++i) {
-            const auto& r = fb.driveOptionBounds[i];
-            if (r.bottom <= r.top) continue;
-            DisplayRow option{};
-            option.bounds = r;
-            const bool highlighted = i == fb.highlightedDrive;
-            RenderRowBackground(ctx, option, highlighted, false);
-            DrawFunctionIcon(ctx, SpriteId::Function_Drive, {r.left + 15.0f, r.top, r.left + 42.0f, r.bottom}, highlighted);
-            ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.drives[i] + "\\"), ctx.theme->FormatValueLeft(),
-                {r.left + 57.0f, r.top, r.right - 42.0f, r.bottom}, ctx.theme->White());
-            if (i == fb.currentDriveIndex) DrawFunctionIcon(ctx, SpriteId::Function_Confirm,
-                {r.right - 42.0f, r.top, r.right - 15.0f, r.bottom}, true);
-        }
-    }
+}
 
+// [GameHTML] modalmessage.thtml:18-60；[GameCSS] templatecommon.css:2865,2972：盘符复用搜索弹窗底板、标题与操作区，不放输入框。
+// [GameHTML] modalmessage.thtml:18-60; [GameCSS] templatecommon.css:2865,2972: drives share the search ribbon, title and actions without an input field.
+void RenderDriveModal(const RenderContext& ctx) {
+    const auto& fb = ctx.model->fileBrowser;
+    if (!fb.driveMenuOpen) return;
+    const auto& panel = fb.driveMenuBounds;
+    DrawNativeModalRibbon(ctx, panel, true);
+    ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(I18nManager::Instance().GetText("cmm_file_drives", "Drives")),
+        ctx.theme->FormatValue(), {panel.left, panel.top + 15.0f, panel.right, panel.top + 45.0f}, ctx.theme->White());
+    ctx.dc->PushAxisAlignedClip(fb.driveListBounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    for (std::size_t i = 0; i < fb.driveOptionBounds.size(); ++i) {
+        const auto& r = fb.driveOptionBounds[i];
+        if (r.bottom <= r.top) continue;
+        DisplayRow option{};
+        option.bounds = r;
+        const bool highlighted = i == fb.highlightedDrive;
+        RenderRowBackground(ctx, option, highlighted, false);
+        // [GameCSS] settingsview.css:64、keyguide.css:96：盘符与文件列表共用 25px 留白、27px 图标和 15px 间距。
+        // [GameCSS] settingsview.css:64, keyguide.css:96: drive and file lists share 25px inset, 27px icons and 15px spacing.
+        DrawLeadingIcon(ctx, r, SpriteId::Function_Drive);
+        ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.drives[i] + "\\"), ctx.theme->FormatValueLeft(),
+            {r.left + RowIconLayout::kTextInset, r.top, r.right - 42.0f, r.bottom}, ctx.theme->White());
+        if (i == fb.currentDriveIndex) DrawFunctionIcon(ctx, SpriteId::Function_Confirm,
+            {r.right - 42.0f, r.top, r.right - 15.0f, r.bottom}, true);
+    }
+    ctx.dc->PopAxisAlignedClip();
+    auto actionContext = ctx;
+    actionContext.keyguideHoverAlpha = ctx.modalBtnAlpha;
+    for (const auto& key : fb.driveActions.keyguides) RenderKeyguideButton(actionContext, key);
 }
 
 // [GameCSS] clickeffectpanel.html:8-9,28-35 .mouse-click-effect2：抗锯齿白色圆环，复用画刷且不创建图层。

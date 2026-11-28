@@ -117,12 +117,12 @@ int TestModHomepage() {
         }
     } cleanup;
     HomepageData linked{"  HTTPS://example.com/mod?q=1&lang=en  "}, empty, invalid{"file:///C:/example.exe"}, failed{"https://example.org", 0, false};
-    auto add = [&](const char* id, HomepageData& data) {
+    auto add = [&](const char* id, HomepageData& data, bool homepageTab = true) {
         CrimsonModRegistration reg{};
         reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
         reg.struct_size = sizeof(reg);
         reg.mod_id = id;
-        reg.has_homepage = 1;
+        reg.has_homepage = homepageTab ? 1 : 0;
         reg.get_homepage = Homepage;
         reg.user_data = &data;
         return registry.RegisterMod(&reg);
@@ -150,7 +150,7 @@ int TestModHomepage() {
     HOME_CHECK(guide()->iconAtlas == AtlasId::Keyguide01 && guide()->iconSrc.left == KeyIconRectForVK('H').x);
     ModHomepageTestAccess::Layout(controller);
     HOME_CHECK(linked.calls == 1);
-    HOME_CHECK(I18nManager::Instance().GetTextForLanguage("zho-cn", "cmm_key_open_homepage") == "浏览器打开");
+    HOME_CHECK(I18nManager::Instance().GetTextForLanguage("zho-cn", "cmm_key_open_homepage") == "模组主页");
     opened.clear();
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'H', 0);
     auto actions = input.ConsumePendingActions();
@@ -232,6 +232,15 @@ int TestModHomepage() {
     HOME_CHECK(registry.UnregisterMod("linked"));
     ModHomepageTestAccess::Input(controller, {OverlayAction::OpenModHomepage});
     HOME_CHECK(opened.size() == 4);
+
+    // 只提供外部链接时仍显示入口，但不插入简介页签。
+    // A link-only registration still exposes the action without inserting an introduction tab.
+    HOME_CHECK(add("linked", linked, false));
+    HOME_CHECK(registry.GetModHomepageUrl("linked", "eng") == "HTTPS://example.com/mod?q=1&lang=en");
+    const auto linkOnlyMods = registry.GetModsSnapshot();
+    const auto linkOnly = std::find_if(linkOnlyMods.begin(), linkOnlyMods.end(), [](const auto& mod) { return mod.mod_id == "linked"; });
+    HOME_CHECK(linkOnly != linkOnlyMods.end() && linkOnly->tabs.empty());
+    HOME_CHECK(registry.UnregisterMod("linked"));
 
     // 经过真实 H 输入链路阻塞系统启动，验证菜单继续导航且资源销毁无需等待浏览器。
     // Block shell dispatch through the real H input path and verify menu navigation and resource teardown continue without waiting.

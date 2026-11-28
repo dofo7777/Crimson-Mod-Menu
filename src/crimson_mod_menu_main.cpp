@@ -12,6 +12,7 @@
 #include "overlay/cmm_overlay.h"
 #include "overlay/cmm_overlay_input.h"
 #include "overlay/cmm_overlay_assets.h"
+#include "overlay/cmm_about_puzzle.h"
 
 #include <windows.h>
 
@@ -495,12 +496,6 @@ const LangText kSelfIconCredit[] = {
     { "ara", "شكرًا لـ Ahplla على رسم أيقونة Crimson Mod Menu." }
 };
 
-// [GameCSS] subsettingsview.css:59-60 #SettingHDRImagePeakLuminance：复用 256px 正方形；settingsview.css:91 内边距为 14px。
-// [GameCSS] subsettingsview.css:59-60 #SettingHDRImagePeakLuminance: reuse the 256px square; settingsview.css:91 supplies 14px padding.
-constexpr float kAboutIconSize = 256.0f;
-constexpr float kAboutIconPadding = 14.0f;
-constexpr float kAboutIconRowHeight = kAboutIconSize + 2.0f * kAboutIconPadding;
-
 // 按语言代码挑选关于页标签；缺省回退到首行（英语）
 // Pick About-page labels by language code, falling back to the first row (English) when empty
 const AboutLabels& PickAboutLabels(const char* lang_code) {
@@ -828,8 +823,11 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
 
         // [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance：图标单独成行，随关于页内容滚动。
         // [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance: keep the icon in a separate row that scrolls with the About content.
-        s_about_items[0] = crimson::CustomRow("About.Icon", "", kAboutIconRowHeight);
-        s_about_items[0].read_only = 1;
+        s_about_items[0] = crimson::CustomRow("About.Icon", "", cmm::about_puzzle::kRowHeight, nullptr, true);
+        cmm::about_puzzle::descriptionDirty.store(true, std::memory_order_release);
+        const auto shuffleLabel = cmm::I18nManager::Instance().GetTextForLanguage(activeCode, "cmm_puzzle_shuffle");
+        const CrimsonTabAction shuffleAction{"About.Shuffle", shuffleLabel.c_str(), 'R', XINPUT_GAMEPAD_Y, 1};
+        cmm::ModRegistry::Instance().SetTabActions("CDModMenu", "About", &shuffleAction, 1);
         s_about_sections[0] = {
             "sec_self_icon",
             "",
@@ -873,18 +871,23 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
     return 0;
 }
 
-// [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance；[GameCSS] settingsview.css:64 左侧文字缩进为 25px。
-// [GameHTML] subsettingsview.html:68 #SettingHDRImagePeakLuminance; [GameCSS] settingsview.css:64 supplies the 25px left text inset.
+// 自绘行复用已有徽记图集；玩法与输入状态在渲染线程内维护。
+// The custom row reuses the existing emblem atlas; gameplay and input state stay on the rendering thread.
 void SelfRenderCustomRow(const char* tab_key, const char* item_key, const CrimsonCustomRenderContext* ctx, void*) {
-    if (!ctx || !ctx->d2d1_render_target || !tab_key || !item_key ||
-        std::strcmp(tab_key, "About") != 0 || std::strcmp(item_key, "About.Icon") != 0) return;
-    auto* dc = static_cast<ID2D1RenderTarget*>(ctx->d2d1_render_target);
-    const float left = ctx->left + 25.0f;
-    const float top = ctx->top + kAboutIconPadding;
-    // [GameCSS] subsettingsview.css:59-60：静态 256px 图标；SVG 遮罩在离线合成时应用，逐帧仅绘制缓存位图。
-    // [GameCSS] subsettingsview.css:59-60: static 256px icon; bake the SVG mask offline and draw only the cached bitmap each frame.
-    cmm::OverlayAssets::Instance().DrawSprite(dc, cmm::SpriteId::AboutIcon,
-        D2D1::RectF(left, top, left + kAboutIconSize, top + kAboutIconSize));
+    if (ctx && cmm::about_puzzle::Matches(tab_key, item_key)) cmm::about_puzzle::Render(*ctx);
+}
+
+int SelfCustomRowInput(const char* tab_key, const char* item_key, const CrimsonCustomInputEvent* event, void*) {
+    return event && cmm::about_puzzle::Matches(tab_key, item_key) ? cmm::about_puzzle::Input(*event) : 0;
+}
+
+void SelfCustomRowExit(const char* tab_key, const char* item_key, void*) {
+    if (cmm::about_puzzle::Matches(tab_key, item_key)) cmm::about_puzzle::StopPlaying();
+}
+
+void SelfButtonClicked(const char* tab_key, const char* item_key, void*) {
+    if (tab_key && item_key && std::strcmp(tab_key, "About") == 0 && std::strcmp(item_key, "About.Shuffle") == 0)
+        cmm::about_puzzle::Shuffle();
 }
 
 // 宿主回调：设置项变化时同步到配置存储与输入系统
@@ -1005,6 +1008,9 @@ void RegisterMenu() {
     reg.get_tabs = &SelfGetTabs;
     reg.get_tab_content = &SelfGetTabContent;
     reg.on_custom_row_render = &SelfRenderCustomRow;
+    reg.on_custom_row_input = &SelfCustomRowInput;
+    reg.on_custom_row_exit = &SelfCustomRowExit;
+    reg.on_button_clicked = &SelfButtonClicked;
     reg.on_setting_changed = &SelfOnSettingChanged;
     reg.reset_defaults = &SelfResetDefaults;
     reg.on_save_config = &SelfSaveConfig;

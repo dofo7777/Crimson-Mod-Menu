@@ -118,7 +118,7 @@ Call after registration, including before a tab is loaded. A return value of 1 m
 
 ## File selection
 
-For wide buttons, descriptions beneath titles, and actions in the bottom keyguide bar, see [Actions and layout](Actions-and-Layout.md).
+For leading row icons, wide buttons, descriptions beneath titles, and actions in the bottom keyguide bar, see [Actions and layout](Actions-and-Layout.md).
 
 | Field | Meaning |
 | --- | --- |

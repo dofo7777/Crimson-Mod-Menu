@@ -133,6 +133,9 @@ namespace Widgets {
     // 绘制游戏设置风格文件浏览 / 保存模态框
     // Draw the game-settings-styled file browser / save dialog modal
     void RenderFileBrowserModal(const RenderContext& ctx);
+    // [GameHTML] modalmessage.thtml:18-60：带图标的盘符列表复用搜索弹窗底板与按键组。
+    // [GameHTML] modalmessage.thtml:18-60: the drive icon list shares the search modal ribbon and keyguides.
+    void RenderDriveModal(const RenderContext& ctx);
     // 绘制多行文本编辑模态框
     // Draw the multiline text editor modal
     void RenderMultilineEditModal(const RenderContext& ctx);

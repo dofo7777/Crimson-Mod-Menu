@@ -254,26 +254,17 @@ std::string FormatItemValueText(const RegisteredItem& item) {
         case CRIMSON_CONTROL_CUSTOM_ROW:
         case CRIMSON_CONTROL_TABLE:
             return {};
-        // 多选/复选组：显示已选数量或逗号拼接的已选项
-        // Multi-select / checkbox group: show selected count or comma-joined selected labels
+        // 多选组统一显示本地化计数，避免文字长度和语言影响摘要格式。
+        // Use a localized count consistently so label length and language do not change the summary format.
         case CRIMSON_CONTROL_MULTI_SELECT: {
             const std::uint32_t mask = static_cast<std::uint32_t>(item.current_value.int_val);
-            std::string joined;
             std::size_t count = 0;
             for (std::size_t i = 0; i < item.options.size() && i < 32u; ++i) {
                 if ((mask & (1u << i)) != 0u) {
-                    if (!joined.empty()) joined += ", ";
-                    joined += item.options[i];
                     ++count;
                 }
             }
-            if (count == 0) {
-                return I18nManager::Instance().GetText("cmm_val_empty", "(Empty)");
-            }
-            if (count <= 2 && joined.size() <= 28u) {
-                return joined;
-            }
-            return std::to_string(count) + " / " + std::to_string(item.options.size());
+            return I18nManager::Instance().GetText("cmm_val_selected_count", "Selected: ") + std::to_string(count);
         }
         // 范围双滑块：格式化为 "low ~ high"
         // Range slider: format as "low ~ high"
@@ -405,9 +396,18 @@ void UiModel::Rebuild(const std::string& langCode) {
         tabs.push_back(std::move(rootTab));
         activeTabIndex = 0;
 
+        // 宿主固定置顶；显示顺序与注册索引分离，避免点选后打开错误模组。
+        // Pin the host first while retaining registry indices so selection opens the correct mod.
+        std::vector<std::size_t> modOrder;
+        modOrder.reserve(mods.size());
+        const auto host = std::find_if(mods.begin(), mods.end(), [](const auto& mod) { return mod.mod_id == "CDModMenu"; });
+        if (host != mods.end()) modOrder.push_back(static_cast<std::size_t>(host - mods.begin()));
+        for (std::size_t mi = 0; mi < mods.size(); ++mi)
+            if (mods[mi].mod_id != "CDModMenu") modOrder.push_back(mi);
+
         // 每个模组一行：名称 + 描述，副标题为版本号与作者
         // One row per mod: name + description, subtitle with version and author
-        for (std::size_t mi = 0; mi < mods.size(); ++mi) {
+        for (const auto mi : modOrder) {
             const auto& mod = mods[mi];
             const std::string displayName = !mod.mod_name.empty() ? mod.mod_name : (!mod.fallback_name.empty() ? mod.fallback_name : mod.mod_id);
             DisplayRow row;
@@ -429,7 +429,7 @@ void UiModel::Rebuild(const std::string& langCode) {
         // When the search modal is active, populate its dedicated result list with matching mods
         if (search.active) {
             search.results.clear();
-            for (std::size_t mi = 0; mi < mods.size(); ++mi) {
+            for (const auto mi : modOrder) {
                 const auto& mod = mods[mi];
                 const std::string displayName = !mod.mod_name.empty() ? mod.mod_name : (!mod.fallback_name.empty() ? mod.fallback_name : mod.mod_id);
                 if (!search.query.empty() &&
@@ -756,7 +756,9 @@ void UiModel::Rebuild(const std::string& langCode) {
                     orow.item_index = ii;
                     orow.sub_index = static_cast<std::uint8_t>(oi);
                     orow.item = item;
-                    orow.title_utf8 = "    " + item.options[oi];
+                    // [GameCSS] settingsview.css:69 .setting-checkbox-item-name：复用设置行的 25px 左边距，名称不额外补空格。
+                    // [GameCSS] settingsview.css:69 .setting-checkbox-item-name: reuse the setting row's 25px left margin without padding labels with spaces.
+                    orow.title_utf8 = item.options[oi];
                     orow.desc_utf8 = row.desc_utf8;
                     orow.row_height = Layout::kRowHeight;
                     rows.push_back(std::move(orow));
@@ -808,10 +810,10 @@ void UiModel::Rebuild(const std::string& langCode) {
 // Move selectedRowIndex to the nearest focusable row; preferDir picks the search direction (+1 down, -1 up)
 void UiModel::EnsureValidFocus(int preferDir) {
     if (rows.empty()) {
-        selectedRowIndex = 0;
+        selectedRowIndex = SIZE_MAX;
         return;
     }
-    if (selectedRowIndex >= rows.size()) selectedRowIndex = rows.size() - 1;
+    if (selectedRowIndex >= rows.size()) selectedRowIndex = preferDir >= 0 ? 0 : rows.size() - 1;
     if (rows[selectedRowIndex].IsFocusable()) return;
 
     // 按 preferDir 方向寻找最近的可聚焦行
@@ -823,12 +825,63 @@ void UiModel::EnsureValidFocus(int preferDir) {
             return;
         }
     }
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        if (rows[i].IsFocusable()) {
-            selectedRowIndex = i;
+    for (int i = static_cast<int>(selectedRowIndex) - step; i >= 0 && i < static_cast<int>(rows.size()); i -= step) {
+        if (rows[static_cast<std::size_t>(i)].IsFocusable()) {
+            selectedRowIndex = static_cast<std::size_t>(i);
             return;
         }
     }
+    selectedRowIndex = SIZE_MAX;
+}
+
+// [GameHTML] settingsview.html:261 focus-scroll-mode="follow" 与 [GameCSS] settingsview.css:60 的 53px 行高：展示块参与滚动，不成为输入焦点。
+// [GameHTML] settingsview.html:261 focus-scroll-mode="follow" and [GameCSS] settingsview.css:60's 53px rows: display blocks participate in scrolling without taking input focus.
+void UiModel::MoveFocus(int direction) {
+    const int step = direction < 0 ? -1 : 1;
+    const float distance = Layout::kRowHeight + Layout::kRowGap;
+    const float listH = std::max(100.0f, visibleListHeight);
+    const float maxScroll = std::max(0.0f, totalContentHeight - listH);
+    const auto scrollStep = [&] {
+        targetScrollOffset = std::clamp(targetScrollOffset + step * distance, 0.0f, maxScroll);
+    };
+    if (selectedRowIndex >= rows.size()) { scrollStep(); return; }
+    float top = 0.0f;
+    for (std::size_t i = 0; i < selectedRowIndex; ++i) top += rows[i].row_height + Layout::kRowGap;
+    const auto& current = rows[selectedRowIndex];
+    const float bottom = top + current.row_height;
+    if ((step < 0 && targetScrollOffset > bottom && targetScrollOffset > 0.0f) ||
+        (step > 0 && targetScrollOffset + listH < top && targetScrollOffset < maxScroll)) {
+        scrollStep();
+        return;
+    }
+    const bool scrollable = current.kind == RowKind::LongText || current.kind == RowKind::Table || current.kind == RowKind::CustomRow;
+    if (scrollable && ((step < 0 && targetScrollOffset > std::max(0.0f, top - distance) + 0.5f) ||
+        (step > 0 && targetScrollOffset < std::min(maxScroll, bottom + distance - listH) - 0.5f))) {
+        scrollStep();
+        return;
+    }
+    bool crossesDisplay = false;
+    float candidateTop = top;
+    for (int i = static_cast<int>(selectedRowIndex) + step; i >= 0 && i < static_cast<int>(rows.size()); i += step) {
+        const auto index = static_cast<std::size_t>(i);
+        if (step > 0) candidateTop += rows[index - 1].row_height + Layout::kRowGap;
+        else candidateTop -= rows[index].row_height + Layout::kRowGap;
+        const auto& candidate = rows[index];
+        if (!candidate.IsFocusable()) {
+            crossesDisplay = crossesDisplay || candidate.kind == RowKind::CustomRow;
+            continue;
+        }
+        const float candidateBottom = candidateTop + candidate.row_height;
+        if (crossesDisplay && ((step > 0 && candidateTop + distance > targetScrollOffset + listH && targetScrollOffset < maxScroll) ||
+            (step < 0 && candidateBottom - distance < targetScrollOffset && targetScrollOffset > 0.0f))) {
+            scrollStep();
+            return;
+        }
+        selectedRowIndex = index;
+        ScrollFocusIntoView();
+        return;
+    }
+    scrollStep();
 }
 
 // 计算让焦点行进入可视区所需的滚动偏移，并夹紧到 [0, maxScroll]

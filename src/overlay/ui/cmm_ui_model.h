@@ -15,6 +15,7 @@
 #include <string>
 #include <unordered_set>
 #include <vector>
+#include <wrl/client.h>
 
 // 本文件：UiModel 视图状态模型与显示数据声明 —— 行/页签/按键提示快照、焦点滚动、文本编辑光标选区、IME 与动画状态
 // This file: declares the UiModel view-state model and display data — row/tab/keyguide snapshots, focus & scrolling, text caret/selection, IME and animation state.
@@ -107,6 +108,15 @@ enum class RowKind : std::uint8_t {
     FilePath
 };
 
+// [GameCSS] settingsview.css:64 .setting-button-item-name 的 25px 留白与 15px 间隔、keyguide.css:96 的 27px 图标供文件行及模组行共用。
+// [GameCSS] settingsview.css:64 .setting-button-item-name provides 25px inset and 15px spacing; keyguide.css:96 supplies the shared 27px file and mod row icon.
+namespace RowIconLayout {
+    constexpr float kInset = 25.0f;
+    constexpr float kSize = 27.0f;
+    constexpr float kGap = 15.0f;
+    constexpr float kTextInset = kInset + kSize + kGap;
+}
+
 // 单行显示数据（含命中区，坐标基于 1920x1080 设计坐标系）
 // One display row (including hit-test rects, in 1920x1080 design coordinates)
 struct DisplayRow {
@@ -124,6 +134,11 @@ struct DisplayRow {
     std::string    desc_utf8;
     std::string    subtitle_utf8;
     RegisteredItem item;
+    // 图标位图只在可见行首次绘制或目标重建后上传；不可变像素随行快照保留。
+    // Upload icon bitmaps only on first visible draw or target recreation; immutable pixels stay alive with the row snapshot.
+    mutable Microsoft::WRL::ComPtr<ID2D1Bitmap> icon_bitmap;
+    mutable ID2D1RenderTarget* icon_target = nullptr;
+    mutable std::shared_ptr<const ItemIcon> icon_bitmap_source;
     bool           is_modified = false;
     bool           expanded = false;
     // 分组行是否允许折叠（允许折叠时该行可聚焦、可点击切换展开/收起）
@@ -163,10 +178,19 @@ struct DisplayRow {
     int            order_index = 0;
     int            order_total = 0;
 
-    // [GameHTML] itemlist.thtml: 普通 Section 行不可聚焦；可折叠 Section 行与其它控件均可聚焦
-    // [GameHTML] itemlist.thtml: non-collapsible Section rows are not focusable; collapsible Sections and all other controls are focusable
+    // [GameCSS] settingsview.css:64、keyguide.css:96：普通行共用图标留白；字体行使用用户要求的默认字体图标。
+    // [GameCSS] settingsview.css:64, keyguide.css:96: ordinary rows share icon spacing; font rows use the requested default font icon.
+    bool HasLeadingIcon() const noexcept {
+        return (item.icon || item.control_type == CRIMSON_CONTROL_FONT) && kind != RowKind::Section && kind != RowKind::LongText &&
+            kind != RowKind::CustomRow && kind != RowKind::Table && kind != RowKind::ColorChannel &&
+            kind != RowKind::ColorHex && kind != RowKind::MultiSelectOption && kind != RowKind::ReorderItem;
+    }
+
+    // [GameHTML] settingsview.html:261 的列表焦点跳过普通分组；纯展示自绘行按模组声明同样跳过。
+    // [GameHTML] settingsview.html:261 list focus skips plain sections; mod-declared display-only custom rows are skipped as well.
     bool IsFocusable() const noexcept {
-        return kind != RowKind::Section || collapsible;
+        return (kind != RowKind::Section || collapsible) &&
+            (kind != RowKind::CustomRow || !item.read_only);
     }
 };
 
@@ -464,6 +488,7 @@ struct FileBrowserModal {
     std::vector<std::string>      drives;
     std::size_t                   currentDriveIndex = 0;
     bool                          driveMenuOpen = false;
+    ModalActionBar                driveActions;
     std::size_t                   highlightedDrive = 0;
     std::size_t                   driveFirstVisible = 0;
     std::vector<D2D1_RECT_F>        driveOptionBounds;
@@ -476,8 +501,8 @@ struct FileBrowserModal {
     float                         scrollbarDragAnchorY = 0.0f;
     float                         scrollbarDragStartOffset = 0.0f;
     D2D1_RECT_F                   panelBounds{0, 0, 0, 0};
-    D2D1_RECT_F                   driveButtonBounds{0, 0, 0, 0};
     D2D1_RECT_F                   driveMenuBounds{0, 0, 0, 0};
+    D2D1_RECT_F                   driveListBounds{0, 0, 0, 0};
     D2D1_RECT_F                   upBtnBounds{0, 0, 0, 0};
     D2D1_RECT_F                   pathBounds{0, 0, 0, 0};
     D2D1_RECT_F                   pathTextBounds{0, 0, 0, 0};
@@ -615,7 +640,7 @@ struct UiModel {
     // 模态弹窗与按钮高亮动画状态（按弹窗位掩码独立记录淡入起点，避免多弹窗叠加关闭时底层弹窗重新淡入闪烁）
     // Modal appear and button highlight animation state (per-modal start ticks prevent underlying modals from re-fading/flickering when a top modal closes)
     std::uint32_t                   animModalPrevMask = 0;
-    ULONGLONG                       animModalStartTicks[6]{};
+    ULONGLONG                       animModalStartTicks[7]{};
     int                             animLastModalId = 0;
     ULONGLONG                       modalAnimStartTick = 0;
     int                             animLastModalBtn = -1;
@@ -666,6 +691,9 @@ struct UiModel {
     // 校验并修正焦点行（跳过不可聚焦行）
     // Validate and fix the focused row (skipping non-focusable rows)
     void EnsureValidFocus(int preferDir = 1);
+    // [GameHTML] settingsview.html:261 focus-scroll-mode="follow"：非交互内容可逐行滚过，焦点仅落在可交互目标上。
+    // [GameHTML] settingsview.html:261 focus-scroll-mode="follow": scroll through noninteractive content by row steps, focusing only eligible targets.
+    void MoveFocus(int direction);
     // 滚动使焦点行进入可视区
     // Scroll so the focused row becomes visible
     void ScrollFocusIntoView();

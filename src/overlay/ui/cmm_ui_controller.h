@@ -152,7 +152,10 @@ private:
     void SetSliderFromMouseX(DisplayRow& row, float virtualMouseX);
     // 激活行（进入详情、触发按钮、开始绑定捕获等）
     // Activate a row (enter details, fire a button, start bind capture, etc.)
-    void ActivateRow(DisplayRow& row);
+    void ActivateRow(DisplayRow& row, bool dispatchCustomInput = true);
+    // 已选中的交互自绘行可消费导航；纯展示行不进入此分发路径。
+    // Selected interactive custom rows may consume navigation; display-only rows never enter this dispatch path.
+    bool DispatchFocusedCustomRowAction(OverlayAction action);
     // 提交文本编辑结果
     // Commit the text-edit result
     void CommitTextEdit();
@@ -207,6 +210,9 @@ private:
     void ClearSearchQuery();
     void CaptureModalExit(unsigned id);
     void CloseFileBrowser();
+    // [GameHTML] modalmessage.thtml:18-26：盘符弹窗沿用共用退出快照与淡出。
+    // [GameHTML] modalmessage.thtml:18-26: the drive modal shares exit snapshots and fading.
+    void CloseDriveMenu();
 
     // 只在关闭时保存弹窗所需内容，避免逐帧复制整个设置列表。
     // Capture only the modal's required content on close, avoiding per-frame copies of the settings list.
@@ -217,7 +223,7 @@ private:
         MouseState mouse;
         float buttonAlpha = 1;
     };
-    ModalExit m_modalExits[6];
+    ModalExit m_modalExits[7];
 
     IDWriteFactory* m_dwriteFactory = nullptr;
     HMODULE         m_selfModule = nullptr;

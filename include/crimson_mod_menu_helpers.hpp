@@ -194,12 +194,13 @@ inline CrimsonModSettingItem LongText(const char* key, const char* title, const 
     return i;
 }
 
-// 构造完全自绘配置行（初始高度可调，之后可由模组实时修改）
-// Build a fully custom-drawn row (adjustable initial height, changeable at runtime)
-inline CrimsonModSettingItem CustomRow(const char* key, const char* title, float height = 64.0f, const char* desc = nullptr) {
+// 构造自绘行，默认纯展示；交互行需显式启用 focusable，初始高度之后可实时修改。
+// Build a display-only custom row by default; interactive rows explicitly enable focusable and may update their height later.
+inline CrimsonModSettingItem CustomRow(const char* key, const char* title, float height = 64.0f, const char* desc = nullptr, bool focusable = false) {
     auto i = Item(CRIMSON_CONTROL_CUSTOM_ROW, key, title);
     i.description = desc;
     i.constraints.custom_height = height;
+    i.read_only = focusable ? 0 : 1;
     return i;
 }
 

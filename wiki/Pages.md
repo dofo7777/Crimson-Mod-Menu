@@ -47,6 +47,16 @@ Expose a CRIMSON_CONTROL_CUSTOM_ROW item with constraints.custom_height. Supply 
 
 Row callbacks receive tab_key and item_key before the context or event. Use those keys to select the row's state. Change custom_height through update_item when the row's content expands or collapses.
 
+Set read_only to 1 for a display-only row. It is drawn and contributes to the page's scroll range, while focus, input, enter and exit callbacks are skipped. Its render context reports focused and hovered as zero. Keyboard and gamepad navigation can scroll through a large display block or a page containing only display blocks without selecting them.
+
+Set read_only to 0 for an interactive row. The C++ helper is CustomRow(key, title, height = 64.0f, desc = nullptr, focusable = false). Pass true as the final argument for interactive content. Existing helper calls default to display-only behavior; existing C descriptors retain their declared read_only value.
+
+An interactive selected row receives normalized Up, Down, Left, Right, Activate, Back and Reset actions before the corresponding ordinary page behavior. Return nonzero to consume an action and zero to allow host handling. Explicit page shortcuts retain their normal precedence. The menu toggle, normally F5, and tab changes remain available. A selected interactive row has a Select keyguide; clicking it sends the same Activate action as the keyboard or gamepad. Custom rows alone do not add Save or Restore defaults guides.
+
+A direct left click sends CRIMSON_INPUT_MOUSE_DOWN with mouse_button equal to 1 and virtual mouse coordinates. When the callback returns zero, the host follows with a normalized Activate action. Handle the mouse event and return nonzero when coordinates determine the action, so that the fallback does not execute it again. Direction and activation events are delivered once. The mouse wheel continues scrolling the list. A focused interactive row receives exit when focus leaves, the tab changes or the menu closes.
+
+Keep interaction state in the mod's owned model and initialize it before publishing the row. Rendering and input callbacks must stay short; queue persistence and decoding on a worker. Only consume navigation while the row needs it, and return zero for Back when the player is ready to leave. Stop worker updates before unregistering, retain callback state until unregister returns, and release drawing resources when their render target changes. See [Examples](Examples.md) for a complete input callback.
+
 ## Input events
 
 CrimsonCustomInputEvent identifies its payload through kind. action contains a normalized navigation value for CRIMSON_INPUT_ACTION.

@@ -24,6 +24,10 @@ extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetItemPresentation(const char* m
     if (!mod || !tab || !item) return 0;
     try { return cmm::ModRegistry::Instance().SetItemPresentation(mod, tab, item, flags); } catch (...) { return 0; }
 }
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetItemIcon(const char* mod, const char* tab, const char* item, const CrimsonItemIcon* icon) {
+    if (!mod || !tab || !item) return 0;
+    try { return cmm::ModRegistry::Instance().SetItemIcon(mod, tab, item, icon); } catch (...) { return 0; }
+}
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetTableCellStyles(const char* mod_id, const char* tab_key,
     const char* item_key, const CrimsonTableCellStyle* styles, uint32_t count) {

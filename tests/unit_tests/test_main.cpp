@@ -2166,9 +2166,48 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(lo == 15.0f && hi == 65.0f);
     CMM_EXPECT(crimson::FormatRangeValue(20.0f, 80.0f, true) == "20,80");
 
+    // 多选必须接受整数位掩码，并拒绝错误类型和超出选项范围的位。
+    // Multi-select must accept integer masks and reject wrong types and bits outside the available options.
+    cmm::RegisteredItem multiItem;
+    multiItem.control_type = CRIMSON_CONTROL_MULTI_SELECT;
+    multiItem.options = {"A", "B", "C", "D"};
+    cmm::OwnedSettingValue multiValue;
+    multiValue.type = CRIMSON_VALUE_INT;
+    for (int mask : {0, 1, 5, 15}) {
+        multiValue.int_val = mask;
+        CMM_EXPECT(cmm::ValidValue(multiItem, multiValue));
+    }
+    for (int mask : {16, -1}) {
+        multiValue.int_val = mask;
+        CMM_EXPECT(!cmm::ValidValue(multiItem, multiValue));
+    }
+    multiValue.type = CRIMSON_VALUE_STRING;
+    multiValue.str_val = "5";
+    CMM_EXPECT(!cmm::ValidValue(multiItem, multiValue));
+    multiValue.type = CRIMSON_VALUE_INT;
+    multiItem.options.clear();
+    multiValue.int_val = 0;
+    CMM_EXPECT(cmm::ValidValue(multiItem, multiValue));
+    multiValue.int_val = 1;
+    CMM_EXPECT(!cmm::ValidValue(multiItem, multiValue));
+    multiItem.options.resize(32, "Option");
+    multiValue.int_val = INT32_MIN;
+    CMM_EXPECT(cmm::ValidValue(multiItem, multiValue));
+    multiValue.int_val = -1;
+    CMM_EXPECT(cmm::ValidValue(multiItem, multiValue));
+    multiItem.current_value = multiValue;
+    CMM_EXPECT(cmm::ui::FormatItemValueText(multiItem) ==
+        cmm::I18nManager::Instance().GetText("cmm_val_selected_count", "Selected: ") + "32");
+    multiItem.current_value.int_val = 0;
+    CMM_EXPECT(cmm::ui::FormatItemValueText(multiItem) ==
+        cmm::I18nManager::Instance().GetText("cmm_val_selected_count", "Selected: ") + "0");
+    CMM_EXPECT(cmm::I18nManager::Instance().GetTextForLanguage("zho-cn", "cmm_val_selected_count") == "已选：");
+    CMM_EXPECT(cmm::I18nManager::Instance().GetTextForLanguage("eng", "cmm_val_selected_count") == "Selected: ");
+
     struct AdvState {
         int btnClicks = 0;
         int multiMask = 5;
+        int savedMultiMask = -1;
         std::string rangeVal = "15,65";
         std::string notes = "Line1\nLine2";
         std::string filePath;
@@ -2294,6 +2333,11 @@ int TestNewControlsAndFileBrowser() {
         else if (std::strcmp(key, "Adv.Notes") == 0 && val->type == CRIMSON_VALUE_STRING && val->str_val) s_st.notes = val->str_val;
         else if (std::strcmp(key, "Adv.File") == 0 && val->type == CRIMSON_VALUE_STRING && val->str_val) { s_st.filePath = val->str_val; ++s_st.fileChanges; }
     };
+    reg.on_save_config = [](const CrimsonModConfigEntry* entries, std::uint32_t count, void*) {
+        for (std::uint32_t i = 0; i < count; ++i)
+            if (std::strcmp(entries[i].item_key, "Adv.Multi") == 0 && entries[i].value.type == CRIMSON_VALUE_INT)
+                s_st.savedMultiMask = entries[i].value.int_val;
+    };
     CMM_EXPECT(registry.RegisterMod(&reg));
 
     ID2D1Factory* d2dFactory = nullptr;
@@ -2361,11 +2405,56 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(renderOnce());
     CMM_EXPECT(s_st.btnClicks == 1);
 
-    // 3. 下移至范围双滑块（跳过 MultiSelect）：右移调整下界 15 -> 20，再按 F 切换上界，右移调整上界 65 -> 70
-    // 3. Navigate to range slider: Right adjusts low 15 -> 20; Activate switches to high; Right adjusts high 65 -> 70
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // MultiSelect
+    // 多选回归：确认键、鼠标整行点击与手柄均更新回调，重建后保持焦点和勾选状态。
+    // Multi-select regression: keyboard, full-row mouse clicks and gamepad update callbacks and preserve focus and values across rebuilds.
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0);
     CMM_EXPECT(renderOnce() == true);
-    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0); // RangeSlider
+    const auto multiHeader = ctrl.GetModelForTests().selectedRowIndex;
+    auto pressMulti = [&](unsigned key) {
+        input.HandleWin32Message(nullptr, WM_KEYDOWN, key, 0);
+        input.HandleWin32Message(nullptr, WM_KEYUP, key, 0);
+        return renderOnce();
+    };
+    CMM_EXPECT(pressMulti('F'));
+    CMM_EXPECT(ctrl.GetModelForTests().rows[multiHeader].expanded);
+    CMM_EXPECT(pressMulti('S') && pressMulti('F'));
+    CMM_EXPECT(s_st.multiMask == 4);
+    CMM_EXPECT(ctrl.GetModelForTests().selectedRowIndex == multiHeader + 1);
+    CMM_EXPECT(ctrl.GetModelForTests().rows[multiHeader + 1].item.current_value.int_val == 4);
+    const auto optionBounds = ctrl.GetModelForTests().rows[multiHeader + 2].bounds;
+    const auto multiVp = cmm::ui::ComputeViewportMetrics(1920.0f, 1200.0f);
+    const auto optionPoint = MAKELPARAM(multiVp.VirtualToClientX(optionBounds.left + 80),
+        multiVp.VirtualToClientY((optionBounds.top + optionBounds.bottom) * 0.5f));
+    input.HandleWin32Message(nullptr, WM_MOUSEMOVE, 0, optionPoint);
+    input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, optionPoint);
+    input.HandleWin32Message(nullptr, WM_LBUTTONUP, 0, optionPoint);
+    CMM_EXPECT(renderOnce() && s_st.multiMask == 6);
+    CMM_EXPECT(ctrl.GetModelForTests().selectedRowIndex == multiHeader + 2);
+    CMM_EXPECT(registry.SaveMod(0) && s_st.savedMultiMask == 6);
+    CMM_EXPECT(registry.RefreshTab("test_adv_mod", "tab_adv"));
+    CMM_EXPECT(renderOnce() && ctrl.GetModelForTests().selectedRowIndex == multiHeader + 2);
+    CMM_EXPECT(ctrl.GetModelForTests().rows[multiHeader + 2].item.current_value.int_val == 6);
+    XINPUT_GAMEPAD multiPad{};
+    multiPad.wButtons = XINPUT_GAMEPAD_X;
+    input.SetVirtualGamepadState(multiPad);
+    CMM_EXPECT(renderOnce() && s_st.multiMask == 4);
+    input.SetVirtualGamepadState({});
+    CMM_EXPECT(renderOnce());
+    CMM_EXPECT(pressMulti('W') && pressMulti('F') && s_st.multiMask == 5);
+    CMM_EXPECT(pressMulti('W') && pressMulti('F'));
+    CMM_EXPECT(!ctrl.GetModelForTests().rows[multiHeader].expanded);
+    CMM_EXPECT(pressMulti('F'));
+    CMM_EXPECT(ctrl.GetModelForTests().rows[multiHeader + 1].item.current_value.int_val == 5);
+    if (std::getenv("CMM_DUMP_FRAMES")) {
+        Sleep(180);
+        CMM_EXPECT(renderOnce());
+        DumpDibAsPng("build/multiselect-fixed.png", bits, 1920, 1200);
+    }
+    CMM_EXPECT(pressMulti('F'));
+
+    // 3. 下移至范围双滑块：右移调整下界，再按确认键切换并调整上界。
+    // 3. Navigate to the range slider: adjust the low value, then activate and adjust the high value.
+    input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0);
     CMM_EXPECT(renderOnce() == true);
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'D', 0);
     CMM_EXPECT(renderOnce() == true);
@@ -2376,8 +2465,8 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(s_st.rangeVal == "20,70");
 
-    // 文件浏览：鼠标和键盘下拉不穿透、文件名编辑保存触发覆盖、取消保留状态、确认只提交一次。
-    // File browser: mouse/keyboard dropdown isolation, overwrite from filename editing, cancel state retention and exactly-once confirmation.
+    // 文件浏览：盘符弹窗输入不穿透、文件名编辑保存触发覆盖、取消保留状态、确认只提交一次。
+    // File browser: drive modal input isolation, overwrite from filename editing, cancel state retention and exactly-once confirmation.
     for (int i = 0; i < 4; ++i) input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0);
     CMM_EXPECT(renderOnce());
     auto press = [&](unsigned key) {
@@ -2424,11 +2513,9 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(model.fileBrowser.active);
     CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
     CMM_EXPECT(model.fileBrowser.fileNameBounds.bottom < model.fileBrowser.confirmBtnBounds.top);
-    CMM_EXPECT(model.fileBrowser.driveButtonBounds.right - model.fileBrowser.driveButtonBounds.left ==
-               model.fileBrowser.driveButtonBounds.bottom - model.fileBrowser.driveButtonBounds.top);
-    CMM_EXPECT(model.fileBrowser.upBtnBounds.right < model.fileBrowser.driveButtonBounds.left);
+    CMM_EXPECT(model.keyguides.empty());
     CMM_EXPECT((model.fileBrowser.upBtnBounds.left+model.fileBrowser.upBtnBounds.right)*0.5f == model.fileBrowser.listBounds.left+38.5f);
-    CMM_EXPECT(model.fileBrowser.pathBounds.left > model.fileBrowser.driveButtonBounds.right && model.fileBrowser.pathBounds.right == model.fileBrowser.listBounds.right);
+    CMM_EXPECT(model.fileBrowser.pathBounds.left > model.fileBrowser.upBtnBounds.right && model.fileBrowser.pathBounds.right == model.fileBrowser.listBounds.right);
     // 路径编辑支持粘贴长 Unicode 路径、相对目录、取消和无效目录，不提交文件选择。
     // Path editing supports pasted long Unicode paths, relative directories, cancellation and invalid directories without submitting a file selection.
     auto replacePath=[&](const std::wstring& path) {
@@ -2470,16 +2557,24 @@ int TestNewControlsAndFileBrowser() {
     dump("file-browser-preview.png");
     CMM_EXPECT(press('V'));
     CMM_EXPECT(model.fileBrowser.driveMenuOpen);
+    CMM_EXPECT(!model.isEditingText && !input.IsTextEditing() && model.keyguides.empty());
+    CMM_EXPECT(model.fileBrowser.driveActions.keyguides.size() == 2);
+    const auto driveViewport = cmm::ui::ComputeViewportMetrics(1920, 1200);
+    CMM_EXPECT(std::fabs((model.fileBrowser.driveMenuBounds.left + model.fileBrowser.driveMenuBounds.right) * 0.5f - driveViewport.viewW * 0.5f) <= 1.0f);
+    CMM_EXPECT(std::fabs((model.fileBrowser.driveMenuBounds.top + model.fileBrowser.driveMenuBounds.bottom) * 0.5f - driveViewport.ContentHeight() * 0.5f) <= 1.0f);
     input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
     CMM_EXPECT(renderOnce() && model.fileBrowser.driveMenuOpen);
     CMM_EXPECT(press(VK_DOWN));
     CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
     CMM_EXPECT(press(VK_ESCAPE));
     CMM_EXPECT(model.fileBrowser.active && !model.fileBrowser.driveMenuOpen);
-    CMM_EXPECT(click(model.fileBrowser.driveButtonBounds));
+    CMM_EXPECT(press('V'));
     CMM_EXPECT(model.fileBrowser.driveMenuOpen);
-    dump("drive-dropdown-preview.png");
-    CMM_EXPECT(click(model.fileBrowser.entries[0].bounds));
+    dump("drive-modal-preview.png");
+    CMM_EXPECT(click({model.fileBrowser.driveMenuBounds.left, model.fileBrowser.driveMenuBounds.top,
+        model.fileBrowser.driveMenuBounds.right, model.fileBrowser.driveListBounds.top}));
+    CMM_EXPECT(model.fileBrowser.driveMenuOpen && model.fileBrowser.currentDir == s_st.initialDirectory);
+    CMM_EXPECT(click({0, 0, 1, 1}));
     CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
     CMM_EXPECT(!model.fileBrowser.driveMenuOpen);
     CMM_EXPECT(press('V'));
@@ -2490,8 +2585,10 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(press('F'));
     CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
     CMM_EXPECT(press('V'));
-    CMM_EXPECT(click(model.fileBrowser.cancelBtnBounds));
+    CMM_EXPECT(click(model.fileBrowser.driveActions.buttonBounds[1]));
     CMM_EXPECT(model.fileBrowser.active && !model.fileBrowser.driveMenuOpen);
+    CMM_EXPECT(press('V') && press('V') && !model.fileBrowser.driveMenuOpen);
+    CMM_EXPECT(model.fileBrowser.currentDir == s_st.initialDirectory);
     CMM_EXPECT(s_st.fileChanges == 0);
     // 重复点击和双击仅选择文件，不打开覆盖框或提交路径。
     // Repeated clicks and double-clicks select a file without opening overwrite or submitting a path.
@@ -2654,9 +2751,9 @@ int TestNewControlsAndFileBrowser() {
         }
         if (mode==CRIMSON_FILE_OPEN) CMM_EXPECT(holdFileKey(VK_SPACE));
         else {
-            const auto confirm=std::find_if(model.keyguides.begin(),model.keyguides.end(),[](const auto& key){return key.action==cmm::OverlayAction::SaveSettings;});
-            CMM_EXPECT(confirm!=model.keyguides.end() && confirm->holdMs==cmm::ui::kSaveHoldMs);
-            CMM_EXPECT(holdFileMouse(confirm->bounds));
+            const auto& confirm=model.fileBrowser.confirmation.button;
+            CMM_EXPECT(confirm.action==cmm::OverlayAction::SaveSettings && confirm.holdMs==cmm::ui::kSaveHoldMs);
+            CMM_EXPECT(holdFileMouse(confirm.bounds));
         }
         CMM_EXPECT(!model.fileBrowser.active && s_st.fileChanges==changes+1);
         CMM_EXPECT(std::filesystem::equivalent(std::filesystem::path(cmm::ui::Utf8ToWide(s_st.filePath)),
@@ -2760,6 +2857,7 @@ int TestExternalTextEditorRendering();
 
 int TestNativeKeyguideAndTabs();
 int TestGamepadIconStyles();
+int TestGamepadApply();
 int TestModHomepage();
 int TestBackgroundFontPreview();
 int TestNativeRowMaterial();
@@ -2815,6 +2913,7 @@ int main() {
     if (TestVirtualInputQueue() != 0) return 1;
     if (TestNativeKeyguideAndTabs() != 0) return 1;
     if (TestGamepadIconStyles() != 0) return 1;
+    if (TestGamepadApply() != 0) return 1;
     if (TestModHomepage() != 0) return 1;
     if (TestBackgroundFontPreview() != 0) return 1;
     if (TestNativeRowMaterial() != 0) return 1;

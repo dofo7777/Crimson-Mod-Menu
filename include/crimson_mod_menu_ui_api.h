@@ -21,6 +21,19 @@ enum CrimsonItemPresentation {
 
 typedef int (*CrimsonModMenuSetTabActionsFn)(const char*, const char*, const CrimsonTabAction*, uint32_t);
 typedef int (*CrimsonModMenuSetItemPresentationFn)(const char*, const char*, const char*, uint32_t);
+// 普通设置行的图标使用从上到下、非预乘的 RGBA8；宿主在返回前复制像素，传空指针清除。
+// Ordinary setting-row icons use top-down straight RGBA8; the host copies pixels before returning, and a null descriptor clears the icon.
+// 宽高各为 1..256，stride_bytes 至少为 width*4，byte_count 覆盖最后一行；struct_size 必须等于 sizeof(CrimsonItemIcon)。
+// Width and height are 1..256, stride_bytes is at least width*4, byte_count covers the last row, and struct_size must equal sizeof(CrimsonItemIcon).
+typedef struct CrimsonItemIcon {
+    uint32_t struct_size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride_bytes;
+    const uint8_t* pixels_rgba8;
+    uint64_t byte_count;
+} CrimsonItemIcon;
+typedef int (*CrimsonModMenuSetItemIconFn)(const char*, const char*, const char*, const CrimsonItemIcon*);
 // 自主管理页签由模组负责保存和确认，宿主不把这些值加入未保存状态或配置快照。
 // Managed tabs own saving and confirmation; the host excludes their values from dirty state and config snapshots.
 typedef int (*CrimsonModMenuSetTabManagedFn)(const char*, const char*, int);
@@ -29,6 +42,7 @@ extern "C" {
 #endif
 CRIMSON_HOST_API int CrimsonModMenu_SetTabActions(const char* mod_id, const char* tab_key, const CrimsonTabAction* actions, uint32_t count);
 CRIMSON_HOST_API int CrimsonModMenu_SetItemPresentation(const char* mod_id, const char* tab_key, const char* item_key, uint32_t presentation);
+CRIMSON_HOST_API int CrimsonModMenu_SetItemIcon(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonItemIcon* icon);
 CRIMSON_HOST_API int CrimsonModMenu_SetTabManaged(const char* mod_id, const char* tab_key, int managed);
 #ifdef __cplusplus
 }

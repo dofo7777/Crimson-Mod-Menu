@@ -75,10 +75,18 @@ struct RestartSettingChange {
     std::uint64_t revision = 0;
 };
 
+// 不可变图标像素由宿主持有；左右两块分别为预乘 BGRA8 原图和阴影。
+// The host owns immutable icon pixels; the two horizontal tiles contain premultiplied BGRA8 color and shadow.
+struct ItemIcon {
+    std::uint32_t width = 0, height = 0;
+    std::vector<std::uint8_t> bgra_with_shadow;
+};
+
 // 已注册的单个设置项（宿主侧持久化副本，含约束与可见性状态）
 // A registered setting item (host-side persistent copy, including constraints and visibility state)
 struct RegisteredItem {
     std::uint32_t presentation = 0;
+    std::shared_ptr<const ItemIcon> icon;
     // 唯一键
     // Unique key
     std::string              key;
@@ -271,6 +279,8 @@ struct RegisteredMod {
     std::unordered_map<std::string, std::vector<TabAction>> tab_actions;
     std::unordered_set<std::string> managed_tabs;
     std::unordered_map<std::string, std::uint32_t> item_presentations;
+    std::unordered_map<std::string, std::shared_ptr<const ItemIcon>> item_icons;
+    std::size_t item_icon_bytes = 0;
     // 模组唯一 ID
     // Unique mod ID
     std::string                  mod_id;
@@ -458,6 +468,7 @@ public:
     std::vector<TabAction> GetTabActions(const std::string& mod_id, const std::string& tab) const;
     bool InvokeTabAction(const std::string& mod_id, const std::string& tab, const std::string& key);
     bool SetItemPresentation(const std::string& mod_id, const std::string& tab, const std::string& item, std::uint32_t flags);
+    bool SetItemIcon(const std::string& mod_id, const std::string& tab, const std::string& item, const CrimsonItemIcon* icon);
     int OverlayState(const std::string& mod_id, const std::string& layer_id) const;
     bool SetTableCellStyles(const std::string& mod_id, const std::string& tab_key,
         const std::string& item_key, const CrimsonTableCellStyle* styles, std::uint32_t count);

@@ -308,8 +308,8 @@ typedef struct CrimsonModSettingItem {
     // 控件约束
     // Control constraints
     CrimsonSettingConstraints constraints;
-    uint8_t                   read_only;    // 1 为只读，不参与恢复默认
-                                          // 1 = read-only, excluded from reset-to-default
+    uint8_t                   read_only;    // 1 为只读，不参与恢复默认；CUSTOM_ROW 同时跳过焦点及输入、进入和退出回调
+                                          // 1 = read-only, excluded from reset; CUSTOM_ROW also skips focus, input, enter and exit callbacks
     uint8_t                   hidden;       // 1 为隐藏（不渲染且跳过焦点）
                                           // 1 = hidden (not rendered, skipped for focus)
     // 重启标记复用首个保留字节；零初始化后设置为 1，保存更改后提示重启游戏。
@@ -696,6 +696,8 @@ typedef void (*CrimsonModCustomRowExitFn)(const char* tab_key, const char* item_
 typedef void (*CrimsonModCustomRowRenderFn)(const char* tab_key, const char* item_key, const CrimsonCustomRenderContext* ctx, void* user_data);
 // 自绘行输入分发，返回非 0 表示事件已被消费
 // Custom row input dispatch; return non-zero if the event was consumed
+// 交互行优先处理上下左右、确认、返回与重置；返回 0 交给宿主。菜单开关和页签切换始终由宿主管理。
+// Interactive rows handle directions, activate, back and reset first; zero defers to the host. Menu toggle and tab switching remain host-owned.
 typedef int  (*CrimsonModCustomRowInputFn)(const char* tab_key, const char* item_key, const CrimsonCustomInputEvent* ev, void* user_data);
 
 // 独立注册按钮与激活事件的回调函数签名
@@ -740,8 +742,8 @@ typedef struct CrimsonModRegistration {
     // 查询页签内容的回调
     // Callback to query tab content
     CrimsonModGetTabContentFn    get_tab_content;
-    CrimsonModGetHomepageFn      get_homepage;       // has_homepage == 1 时有效
-                                                      // Valid only when has_homepage == 1
+    CrimsonModGetHomepageFn      get_homepage;       // 可独立提供外部链接；has_homepage 控制页签显示
+                                                      // May provide an external link independently; has_homepage controls the tab
     CrimsonModOnSettingChangedFn on_setting_changed; // 可选：单项配置 x 被修改时通知
                                                       // Optional: notified when a single setting changes
     CrimsonModOnItemActivatedFn  on_item_activated;  // 配置项激活事件

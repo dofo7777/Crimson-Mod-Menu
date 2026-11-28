@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 CELL = 128
 SCALE = 4
 NAMES = ['back', 'forward', 'expand', 'collapse', 'folder', 'file', 'drive',
-         'keyboard', 'shift', 'backspace', 'space', 'newline', 'clear', 'confirm', 'cancel']
+         'keyboard', 'shift', 'backspace', 'space', 'newline', 'clear', 'confirm', 'cancel', 'font']
 
 
 def icon_mask(index):
@@ -89,6 +89,15 @@ def icon_mask(index):
     elif index == 14:
         polygon([(25, 32), (33, 24), (65, 57), (96, 24), (104, 32), (73, 65),
                  (104, 98), (96, 106), (65, 73), (33, 106), (25, 98), (57, 65)])
+    elif index == 15:
+        # 用户要求原创字体图标：手绘大小写 Tt 衬线轮廓，不依赖已选字体；沿用上方游戏配色与材质溯源。
+        # Requested original font icon: hand-drawn serif Tt contours independent of the selected font, using the game colors and materials cited above.
+        polygon([(13, 25), (78, 25), (80, 46), (73, 46), (69, 33), (52, 33),
+                 (52, 94), (64, 98), (64, 104), (28, 104), (28, 98), (40, 94),
+                 (40, 33), (23, 33), (19, 46), (12, 46)])
+        polygon([(91, 43), (101, 38), (101, 58), (117, 58), (117, 66), (101, 66),
+                 (101, 91), (104, 97), (110, 97), (116, 92), (120, 97),
+                 (111, 105), (100, 105), (91, 98), (91, 66), (80, 66), (80, 59), (91, 56)])
 
     mask = mask.resize((CELL, CELL), Image.Resampling.LANCZOS)
     return mask
@@ -118,18 +127,19 @@ def textured_icon(index, color, shadow=False):
 # 定向更新时保留其他图标的现有压缩像素，避免重写无关资源。
 # A targeted update preserves existing compressed pixels for unrelated icons.
 back_only = '--back-only' in sys.argv
+font_only = '--font-only' in sys.argv
 atlas_path = ROOT / 'src/resources/textures/cmm_function_icons.png'
-atlas = Image.open(atlas_path).convert('RGBA') if back_only else Image.new('RGBA', (CELL * 16, CELL * 4))
+atlas = Image.open(atlas_path).convert('RGBA') if back_only or font_only else Image.new('RGBA', (CELL * 16, CELL * 4))
 for variant, color in enumerate(COLORS):
     for i in range(len(NAMES)):
-        if back_only and i != 0:
+        if (back_only and i != 0) or (font_only and i != 15):
             continue
         atlas.paste(textured_icon(i, color, variant == 3), (variant * 512 + (i % 4) * CELL, (i // 4) * CELL))
 atlas.save(atlas_path, optimize=True)
 
 # 预览展示实际 16px 折叠、27px 功能图标及放大轮廓，全部取自最终图集。
 # Preview shows actual 16px folds, 27px function icons and magnified contours, all sampled from the final atlas.
-preview = Image.new('RGBA', (960, 590), '#171717')
+preview = Image.new('RGBA', (960, 780), '#171717')
 d = ImageDraw.Draw(preview)
 font = ImageFont.truetype('C:/Windows/Fonts/segoeui.ttf', 17)
 for i, name in enumerate(NAMES):

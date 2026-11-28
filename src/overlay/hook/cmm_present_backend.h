@@ -98,6 +98,12 @@ public:
                                 HMODULE selfModule, const PresentRenderCallback& renderCb);
 
     bool IsBound() const noexcept { return m_bound; }
+    // 颜色通知线程只读取已发布的绑定状态，不访问正在重建的渲染资源。
+    // The color notification thread only reads published bind state, never resources being rebuilt.
+    bool MatchesBoundColorSpace(IDXGISwapChain* chain, DXGI_COLOR_SPACE_TYPE color) const noexcept {
+        return m_colorSpaceChain.load(std::memory_order_acquire) == chain &&
+            m_boundColorSpace.load(std::memory_order_acquire) == static_cast<int>(color);
+    }
     bool IsD3D12() const noexcept { return m_isD3D12; }
     IDXGISwapChain* GetBoundSwapChain() const noexcept { return m_swapChain; }
     HWND GetBoundWindow() const noexcept { return m_hwnd; }
@@ -136,6 +142,8 @@ private:
     // 绑定状态
     // Bind state
     bool                  m_bound = false;
+    std::atomic<IDXGISwapChain*> m_colorSpaceChain{nullptr};
+    std::atomic<int> m_boundColorSpace{-1};
     bool                  m_isD3D12 = false;
     IDXGISwapChain*       m_swapChain = nullptr;
     IDXGISwapChain3*      m_swapChain3 = nullptr;

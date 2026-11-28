@@ -5,6 +5,7 @@
 #include "cmm_ui_widgets.h"
 #include "../cmm_font_loader.h"
 #include "../cmm_key_icons.h"
+#include "../cmm_about_puzzle.h"
 #include "../cmm_overlay_assets.h"
 #include "../../bridge/cmm_i18n.h"
 #include "../../core/cmm_config.h"
@@ -26,10 +27,10 @@ namespace {
 OverlayAction ShortcutDefaultAction(std::uint32_t code, bool pad) {
     if (pad) {
         switch (code) {
-            case XINPUT_GAMEPAD_A: case XINPUT_GAMEPAD_X: return OverlayAction::Activate;
+            case XINPUT_GAMEPAD_X: return OverlayAction::Activate;
             case XINPUT_GAMEPAD_B: return OverlayAction::BackOrClose;
             case XINPUT_GAMEPAD_Y: return OverlayAction::ResetDefault;
-            case XINPUT_GAMEPAD_START: return OverlayAction::SaveSettings;
+            case XINPUT_GAMEPAD_A: case XINPUT_GAMEPAD_START: return OverlayAction::SaveSettings;
             case XINPUT_GAMEPAD_LEFT_THUMB: return OverlayAction::OpenModHomepage;
             case XINPUT_GAMEPAD_RIGHT_THUMB: return OverlayAction::Search;
             case XINPUT_GAMEPAD_LEFT_SHOULDER: return OverlayAction::PrevTab;
@@ -130,7 +131,13 @@ bool UiController::Initialize(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFacto
 // 释放控制器持有的主题资源、贴图资源与 COM 引用
 // Release theme resources, sprite assets and COM references held by the controller
 void UiController::Release() {
+    about_puzzle::ReleaseRenderResources();
     for (auto& exit : m_modalExits) exit = {};
+    for (auto* model : {&m_model, &m_dialogModel}) for (auto& row : model->rows) {
+        row.icon_bitmap.Reset();
+        row.icon_target = nullptr;
+        row.icon_bitmap_source.reset();
+    }
     m_model.fileBrowser.fontPreview = {};
     m_dialogModel.fileBrowser.fontPreview = {};
     m_clickEffect = {};
@@ -181,6 +188,12 @@ void UiController::NotifyOpened() {
 // 菜单关闭时调用：记录关闭淡出动画起始节拍（若已在淡出中则保持当前进度，避免重复触发导致闪烁）
 // Called when the menu begins closing: record the close fade-out start tick (idempotent if already closing so progress never resets)
 void UiController::NotifyClosing() {
+    if (!m_model.focusedCustomRowItemKey.empty()) {
+        ModRegistry::Instance().NotifyCustomRowExit(m_model.focusedCustomRowModId, m_model.focusedCustomRowTabKey, m_model.focusedCustomRowItemKey);
+        m_model.focusedCustomRowModId.clear();
+        m_model.focusedCustomRowTabKey.clear();
+        m_model.focusedCustomRowItemKey.clear();
+    }
     // [GameCSS] cdcommon.css:8 #MainMenuDimmedView.cpp-hide-panel：只在关闭状态转换时播放。
     // [GameCSS] cdcommon.css:8 #MainMenuDimmedView.cpp-hide-panel: play only on the closing transition.
     if (!m_model.isClosing) audio::Play(CRIMSON_SOUND_MENU_CLOSE);
@@ -665,7 +678,7 @@ std::size_t UiController::HitTestTextByteOffset(const std::string& utf8, const D
 // 打开居中弹窗式设置搜索
 // Open the centered spotlight-style settings search modal
 void UiController::CaptureModalExit(unsigned id) {
-    if (id<1 || id>5 || m_modalExits[id].model) return;
+    if (id<1 || id>6 || m_modalExits[id].model) return;
     const auto now=GetTickCount64();
     auto& exit=m_modalExits[id];
     exit.model=std::make_unique<UiModel>();
@@ -674,7 +687,7 @@ void UiController::CaptureModalExit(unsigned id) {
     if (id==2) snapshot.confirmModal=m_model.confirmModal;
     if (id==3) snapshot.search=m_model.search;
     if (id==4) snapshot.multilineModal=m_model.multilineModal;
-    if (id==5) snapshot.fileBrowser=m_model.fileBrowser;
+    if (id==5 || id==6) snapshot.fileBrowser=m_model.fileBrowser;
     snapshot.textEditor=m_model.Editor();
     snapshot.editScroll=m_model.EditScroll();
     snapshot.isEditingText=m_model.isEditingText;
@@ -689,10 +702,16 @@ void UiController::CaptureModalExit(unsigned id) {
 }
 
 void UiController::CloseFileBrowser() {
+    CloseDriveMenu();
     if (m_model.fileBrowser.active) CaptureModalExit(5);
     m_model.fileBrowser.active=false;
     m_model.fileBrowser.editingFileName=false;
     m_model.fileBrowser.editingPath=false;
+}
+
+void UiController::CloseDriveMenu() {
+    if (m_model.fileBrowser.driveMenuOpen) CaptureModalExit(6);
+    m_model.fileBrowser.driveMenuOpen = false;
 }
 
 void UiController::ClearSearchQuery() {
@@ -1891,16 +1910,7 @@ void UiController::AdjustRowValue(DisplayRow& row, int direction) {
         return;
     }
 
-    if (row.kind == RowKind::CustomRow) {
-        // 自绘行按左右方向调整：转发为归一化导航输入动作
-        // Custom row adjusted left/right: forward as normalized navigation input action
-        const std::string tabKey = (row.tab_index < m_model.tabs.size()) ? m_model.tabs[row.tab_index].tab_key : std::string();
-        CrimsonCustomInputEvent ev{};
-        ev.kind = CRIMSON_INPUT_ACTION;
-        ev.action = (direction < 0 ? CRIMSON_NAV_LEFT : CRIMSON_NAV_RIGHT);
-        ModRegistry::Instance().DispatchCustomRowInput(row.mod_id, tabKey, row.item.key, ev);
-        return;
-    }
+    if (row.kind == RowKind::CustomRow) return;
 
     if (row.kind == RowKind::MultiSelectOption) {
         auto val = row.item.current_value;
@@ -2007,7 +2017,27 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
 
 // 激活（确认）当前行：模组头进入详情页，其余按行类型触发对应的交互/编辑模式
 // Activate the current row: a mod header enters its detail page, other row kinds trigger their own interaction or edit mode
-void UiController::ActivateRow(DisplayRow& row) {
+bool UiController::DispatchFocusedCustomRowAction(OverlayAction action) {
+    if (m_model.isClosing || m_model.selectedRowIndex >= m_model.rows.size()) return false;
+    const auto& row = m_model.rows[m_model.selectedRowIndex];
+    if (row.kind != RowKind::CustomRow || !row.IsFocusable()) return false;
+    CrimsonCustomInputEvent event{};
+    event.kind = CRIMSON_INPUT_ACTION;
+    switch (action) {
+        case OverlayAction::NavUp: event.action = CRIMSON_NAV_UP; break;
+        case OverlayAction::NavDown: event.action = CRIMSON_NAV_DOWN; break;
+        case OverlayAction::NavLeft: event.action = CRIMSON_NAV_LEFT; break;
+        case OverlayAction::NavRight: event.action = CRIMSON_NAV_RIGHT; break;
+        case OverlayAction::Activate: event.action = CRIMSON_NAV_ACTIVATE; break;
+        case OverlayAction::BackOrClose: event.action = CRIMSON_NAV_BACK; break;
+        case OverlayAction::ResetDefault: event.action = CRIMSON_NAV_RESET; break;
+        default: return false;
+    }
+    const std::string tabKey = row.tab_index < m_model.tabs.size() ? m_model.tabs[row.tab_index].tab_key : std::string();
+    return ModRegistry::Instance().DispatchCustomRowInput(row.mod_id, tabKey, row.item.key, event);
+}
+
+void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
     // [GameHTML] settingsview.html:217,286,376：激活有效设置控件；只读项、文字和自绘行不补播。
     // [GameHTML] settingsview.html:217,286,376: activate valid settings controls; read-only, text and custom rows stay silent.
     switch (row.kind) {
@@ -2110,13 +2140,9 @@ void UiController::ActivateRow(DisplayRow& row) {
             break;
 
         case RowKind::CustomRow: {
-            // 自绘行激活：转发为归一化导航确认输入动作
-            // Custom row activated: forward as normalized navigation confirm input action
-            const std::string tabKey = (row.tab_index < m_model.tabs.size()) ? m_model.tabs[row.tab_index].tab_key : std::string();
-            CrimsonCustomInputEvent ev{};
-            ev.kind = CRIMSON_INPUT_ACTION;
-            ev.action = CRIMSON_NAV_ACTIVATE;
-            ModRegistry::Instance().DispatchCustomRowInput(row.mod_id, tabKey, row.item.key, ev);
+            // 底栏点击复用确认分发；键盘及手柄已经预先分发，避免单次确认执行两次。
+            // Footer clicks reuse activation dispatch; keyboard and gamepad actions were dispatched first and must not execute twice.
+            if (dispatchCustomInput) DispatchFocusedCustomRowAction(OverlayAction::Activate);
             break;
         }
 
@@ -2389,11 +2415,14 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                 }
             }
         }
-        if (row.item.presentation && !row.height_computed) {
+        if ((row.item.presentation || row.HasLeadingIcon()) && !row.height_computed) {
             // [GameCSS] settingsview.css:60,64：保持53px最小高度与25px留白，说明采用实际字体度量自适应换行。
             // [GameCSS] settingsview.css:60,64: keep the 53px minimum and 25px inset, measuring wrapped descriptions with the actual font.
             const bool whole = row.kind == RowKind::Button && (row.item.presentation & CRIMSON_PRESENTATION_ACTION_ROW);
-            const float width = Layout::kListWidth - (whole ? 40.0f : Layout::kControlColW + 41.0f);
+            // [GameCSS] settingsview.css:64 与 keyguide.css:96：文件行与模组行都为图标及图文间隔预留相同宽度。
+            // [GameCSS] settingsview.css:64 and keyguide.css:96: file and mod rows reserve the same icon width and text gap.
+            const float width = Layout::kListWidth - (whole ? 40.0f : Layout::kControlColW + 41.0f) -
+                (row.HasLeadingIcon() ? RowIconLayout::kSize + RowIconLayout::kGap : 0.0f);
             const auto measure = [&](const std::string& text, IDWriteTextFormat* format) {
                 const auto wide = Utf8ToWide(text);
                 float result = 0;
@@ -2525,13 +2554,14 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         std::string newFocusedItemKey;
         if (m_model.selectedRowIndex < m_model.rows.size()) {
             const auto& sr = m_model.rows[m_model.selectedRowIndex];
-            if (sr.kind == RowKind::CustomRow) {
+            if (sr.kind == RowKind::CustomRow && sr.IsFocusable() && !m_model.isClosing) {
                 newFocusedModId = sr.mod_id;
                 newFocusedTabKey = curTabKey;
                 newFocusedItemKey = sr.item.key;
             }
         }
-        if (m_model.focusedCustomRowItemKey != newFocusedItemKey || m_model.focusedCustomRowModId != newFocusedModId) {
+        if (m_model.focusedCustomRowItemKey != newFocusedItemKey || m_model.focusedCustomRowModId != newFocusedModId ||
+            m_model.focusedCustomRowTabKey != newFocusedTabKey) {
             if (!m_model.focusedCustomRowItemKey.empty()) {
                 ModRegistry::Instance().NotifyCustomRowExit(m_model.focusedCustomRowModId, m_model.focusedCustomRowTabKey, m_model.focusedCustomRowItemKey);
             }
@@ -2607,41 +2637,45 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             {text("cmm_key_save","Save"),text("cmm_prompt_discard","Discard"),text("cmm_prompt_cancel","Cancel")},true);
     }
 
-    // 游戏设置风格全屏文件浏览器布局（去除无用页签栏，顶部驱器枚举 + 路径条，左栏与设置列表完全对齐含平滑滚动与原生可拖拽滚动条）
-    // Full-screen game-settings-styled file browser layout (no redundant tabbar; top drive enum + path bar, left list aligned to settings list with smooth scroll & draggable scrollbar)
+    // 文件浏览器采用顶部路径与两栏布局，盘符作为独立弹窗。
+    // The file browser uses a top path and two columns, with drives in a separate modal.
     if (m_model.fileBrowser.active) {
         auto& fb = m_model.fileBrowser;
         fb.panelBounds = D2D1::RectF(0.0f, 0.0f, vp.viewW, vp.ContentHeight());
 
-        // [GameCSS] settingsview.css:14,64、keyguide.css:96 为导航高度与独立行参考；原创 V 下拉和 < 返回由用户指定。
-        // [GameCSS] settingsview.css:14,64 and keyguide.css:96 reference navigation sizing and independent rows; original V dropdown and < back are user-requested.
+        // [GameCSS] settingsview.css:14,64、keyguide.css:96：沿用导航高度与列表图标中心，按用户要求移除重复盘符按钮。
+        // [GameCSS] settingsview.css:14,64, keyguide.css:96: retain navigation height and list icon alignment, removing the duplicate drive button as requested.
         const float headerTop = Layout::kTabbarTop;
         const float headerH = Layout::kTabbarHeight;
-        // 用户指定 1:1 磁盘图标入口；[GameCSS] settingsview.css:14 导航栏高度作为正方形边长。
-        // User-requested square drive icon entry; [GameCSS] settingsview.css:14 supplies the navigation height as its side length.
         // [GameCSS] settingsview.css:68 .setting-button-item-name 的 25px 左留白与 keyguide.css:96 的 27px 图标；用户要求返回在前并对齐列表图标中心。
         // [GameCSS] settingsview.css:68 .setting-button-item-name supplies 25px left spacing and keyguide.css:96 uses 27px icons; requested back-first layout aligns with list icon centers.
         const float iconCenterX = Layout::kListLeft + 25.0f + 27.0f * 0.5f;
         fb.upBtnBounds = {iconCenterX - headerH * 0.5f, headerTop, iconCenterX + headerH * 0.5f, headerTop + headerH};
-        fb.driveButtonBounds = {fb.upBtnBounds.right + 15.0f, headerTop, fb.upBtnBounds.right + 15.0f + headerH, headerTop + headerH};
         // [GameCSS] cdcommon.css:88-92 .builtin_editbox；用户要求可编辑路径，沿用文件名框的 14px 横向和 2px 纵向内边距。
         // [GameCSS] cdcommon.css:88-92 .builtin_editbox; requested editable path retains the filename field's 14px horizontal and 2px vertical insets.
-        fb.pathBounds = {fb.driveButtonBounds.right + 16.0f, headerTop, Layout::kListLeft + Layout::kListWidth, headerTop + headerH};
+        fb.pathBounds = {fb.upBtnBounds.right + 16.0f, headerTop, Layout::kListLeft + Layout::kListWidth, headerTop + headerH};
         fb.pathTextBounds = {fb.pathBounds.left + 14.0f, headerTop + 2.0f, fb.pathBounds.right - 14.0f, fb.pathBounds.bottom - 2.0f};
         const std::filesystem::path directory(fb.fontPicker ? std::wstring{} : Utf8ToWide(fb.currentDir));
         fb.canGoParent = directory.has_parent_path() && directory.parent_path() != directory;
         if (fb.fontPicker) fb.canGoParent = false;
-        // [GameCSS] settingsview.css:64 height:53px、margin:2px；盘符列表视口按可用高度自动裁定，并保持键盘焦点可见。
-        // [GameCSS] settingsview.css:64 height:53px, margin:2px; available height limits the drive list and keeps keyboard focus visible.
+        // [GameCSS] templatecommon.css:2849,2865,2972：居中弹窗、60px 标题及操作区；按用户要求复用搜索的 780px 宽度和 520px 最大高度。
+        // [GameCSS] templatecommon.css:2849,2865,2972: centered modal with 60px title and action areas; share search's 780px width and 520px maximum height as requested.
         const float driveStride = Layout::kRowHeight + Layout::kRowGap;
-        const std::size_t visibleDrives = std::min(fb.drives.size(), static_cast<std::size_t>(std::max(1.0f, std::floor((listBottom - listTop) / driveStride))));
+        const float maxDriveHeight = std::min(520.0f, vp.ContentHeight());
+        const std::size_t visibleDrives = std::min(fb.drives.size(), static_cast<std::size_t>(std::max(1.0f, std::floor((maxDriveHeight - 120.0f) / driveStride))));
         if (fb.highlightedDrive < fb.driveFirstVisible) fb.driveFirstVisible = fb.highlightedDrive;
         if (fb.highlightedDrive >= fb.driveFirstVisible + visibleDrives && visibleDrives > 0) fb.driveFirstVisible = fb.highlightedDrive - visibleDrives + 1;
-        fb.driveMenuBounds = {Layout::kListLeft, listTop, Layout::kListLeft + 250.0f, listTop + visibleDrives * driveStride};
+        const float driveHeight = visibleDrives * driveStride + 120.0f;
+        const float driveLeft = std::floor((vp.viewW - 780.0f) * 0.5f);
+        const float driveTop = std::floor((vp.ContentHeight() - driveHeight) * 0.5f);
+        fb.driveMenuBounds = {driveLeft, driveTop, driveLeft + 780.0f, driveTop + driveHeight};
+        fb.driveListBounds = {driveLeft + 22.0f, driveTop + 60.0f, driveLeft + 758.0f, driveTop + driveHeight - 60.0f};
+        // [GameCSS] settingsview.css:64 height:53px、margin:2px：独立盘符行与文件行共用高度，滚动时保留可见焦点。
+        // [GameCSS] settingsview.css:64 height:53px, margin:2px: drive and file rows share their height and keep focus visible while scrolling.
         fb.driveOptionBounds.assign(fb.drives.size(), D2D1_RECT_F{});
         for (std::size_t i = fb.driveFirstVisible; i < fb.drives.size() && i < fb.driveFirstVisible + visibleDrives; ++i) {
-            const float y = listTop + (i - fb.driveFirstVisible) * driveStride;
-            fb.driveOptionBounds[i] = {fb.driveMenuBounds.left, y, fb.driveMenuBounds.right, y + Layout::kRowHeight};
+            const float y = fb.driveListBounds.top + (i - fb.driveFirstVisible) * driveStride;
+            fb.driveOptionBounds[i] = {fb.driveListBounds.left, y, fb.driveListBounds.right, y + Layout::kRowHeight};
         }
 
         // 左栏主体：与主设置列表完全一致的 y = listTop..listBottom 区域 + 平滑滚动 + 原生可拖拽滚动条
@@ -2744,7 +2778,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     auto addHomepageGuide = [&] {
         if (CurrentModHomepageUrl(langCode).empty()) return;
         const auto icon = makeKey('H', 6);
-        const auto label = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_open_homepage", "Open in Browser"));
+        const auto label = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_open_homepage", "Mod Page"));
         m_model.keyguides.push_back({icon.first, icon.second, label, OverlayAction::OpenModHomepage, {}});
     };
 
@@ -2766,6 +2800,17 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         bar.keyguides={{clear.first,clear.second,lblClear,OverlayAction::ResetDefault,{}},
             {close.first,close.second,lblClose,OverlayAction::BackOrClose,{}}};
         Widgets::LayoutModalKeyguides(m_theme,bar,m_model.search.panelBounds);
+    } else if (m_model.fileBrowser.active) {
+        // [GameHTML] modalmessage.thtml:34-60：文件页仅保留就地操作；盘符弹窗复用搜索的按键区，避免底栏重复。
+        // [GameHTML] modalmessage.thtml:34-60: retain local file actions only; the drive modal shares search's action area without a duplicate footer.
+        auto& fb = m_model.fileBrowser;
+        fb.driveActions.keyguides.clear();
+        if (fb.driveMenuOpen) {
+            const auto select = makeKey(VK_RETURN, 12), cancel = makeKey(VK_ESCAPE, 13);
+            fb.driveActions.keyguides = {{select.first, select.second, lblSelect, OverlayAction::Activate, {}},
+                {cancel.first, cancel.second, lblCancel, OverlayAction::BackOrClose, {}}};
+            Widgets::LayoutModalKeyguides(m_theme, fb.driveActions, fb.driveMenuBounds);
+        }
     } else if (m_model.isEditingText) {
         // 文本编辑态：虚拟键盘激活时显示完整手柄操作提示，否则显示标准保存/换行/取消
         // Text editing state: show full gamepad virtual-keyboard prompts when active, else standard save/newline/cancel
@@ -2799,34 +2844,6 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             m_model.keyguides.push_back({ kSel.first, kSel.second, m_model.fileBrowser.editingFileName ? lblSave : lblConfirm, OverlayAction::Activate, {} });
             m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
         }
-    } else if (m_model.fileBrowser.active) {
-        // [GameHTML] keyguide.thtml:48-63 独立图标加文本；盘符 V/RS、返回 A/左方向、打开 F/X、编辑 R/Y。
-        // [GameHTML] keyguide.thtml:48-63 separate icon and label; drives V/RS, parent A/left, open F/X, edit R/Y.
-        auto addGuide = [&](unsigned key, unsigned bit, const std::wstring& label, OverlayAction action) {
-            const auto icon = makeKey(key, bit);
-            m_model.keyguides.push_back({icon.first, icon.second, label, action, {}});
-        };
-        if (m_model.fileBrowser.driveMenuOpen) {
-            addGuide(VK_RETURN, 12, lblSelect, OverlayAction::Activate);
-            addGuide(VK_ESCAPE, 13, lblCancel, OverlayAction::BackOrClose);
-        } else if (m_model.fileBrowser.fontPicker) {
-            // [GameHTML] keyguide.thtml:48-63：字体选择器复用搜索、确认和返回按键提示。
-            // [GameHTML] keyguide.thtml:48-63: reuse search, confirm and back keyguides for fonts.
-            addGuide('V', 7, Utf8ToWide(I18nManager::Instance().GetText("cmm_font_search")), OverlayAction::Search);
-            addGuide(VK_SPACE, 4, lblConfirm, OverlayAction::SaveSettings);
-            addGuide(VK_ESCAPE, 13, lblCancel, OverlayAction::BackOrClose);
-        } else {
-            addGuide('V', 7, Utf8ToWide(I18nManager::Instance().GetText("cmm_file_drives", "Drives")), OverlayAction::Search);
-            addGuide('A', 2, Utf8ToWide(I18nManager::Instance().GetText("cmm_key_parent", "Parent")), OverlayAction::NavLeft);
-            // [GameHTML] keyguide.thtml:48-63：路径入口复用原生 F2 与 L3 图标。
-            // [GameHTML] keyguide.thtml:48-63: the path action reuses native F2 and L3 icons.
-            addGuide(VK_F2, 6, Utf8ToWide(I18nManager::Instance().GetText("cmm_file_path", "Path")), OverlayAction::EditPath);
-            addGuide('F', 14, lblSelect, OverlayAction::Activate);
-            if (m_model.fileBrowser.mode != CRIMSON_FILE_SELECT_FOLDER)
-                addGuide('R', 15, Utf8ToWide(I18nManager::Instance().GetText("cmm_file_name", "File Name")), OverlayAction::ResetDefault);
-            addGuide(VK_SPACE, 4, m_model.fileBrowser.mode == CRIMSON_FILE_SAVE ? lblSave : lblConfirm, OverlayAction::SaveSettings);
-            addGuide(VK_ESCAPE, 13, lblCancel, OverlayAction::BackOrClose);
-        }
     } else if (ModRegistry::Instance().GetActiveCustomPage().active) {
         // 第三层页面始终常驻显示返回/ESC 按键提示与操作引导
         // Third-level page always displays the Back/ESC keyguide persistently
@@ -2844,12 +2861,12 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         addHomepageGuide();
         m_model.keyguides.push_back({ kCls.first, kCls.second, lblClose, OverlayAction::BackOrClose, {} });
     } else {
-        // [GameHTML] settingsview.html：动态显示当前焦点控件专属操作提示 + 搜索 (V / RS) + 恢复 (R / Y) + 保存 (Space / Start) + 返回 (Esc / B)
-        // [GameHTML] settingsview.html: dynamically show focused-control hint + Search (V / RS) + Restore (R / Y) + Save (Space / Start) + Back (Esc / B)
+        // [GameHTML] settingsview.html:205-229 #OptionPresetKeyguideApplySet：控件操作使用 X，保存使用空格与 A，恢复使用 R 与 Y。
+        // [GameHTML] settingsview.html:205-229 #OptionPresetKeyguideApplySet: controls use X, saving uses Space and A, restoring uses R and Y.
         const auto kRes = makeKey('R', 15);
         const auto kSel = makeKey('F', 14);
         const auto kSch = makeKey('V', 7);
-        const auto kSav = makeKey(VK_SPACE, 4);
+        const auto kSav = makeKey(VK_SPACE, 12);
         const auto kBck = makeKey(VK_ESCAPE, 13);
         const SpriteInfo lrSp = GetSpriteInfo(pad ? SpriteId::Pad_Dpad_LeftRight : SpriteId::Key_A_D);
 
@@ -2912,6 +2929,11 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                 case RowKind::EmptyRow:
                     m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
                     break;
+                case RowKind::CustomRow:
+                    // [GameHTML] settingsview.html:217 确认提示：仅交互自绘行复用原生选择按钮。
+                    // [GameHTML] settingsview.html:217 activation guide: only interactive custom rows reuse the native Select button.
+                    if (row.IsFocusable()) m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
+                    break;
                 default:
                     break;
             }
@@ -2929,7 +2951,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     if (actionPage) {
         const bool editable = std::any_of(m_model.rows.begin(), m_model.rows.end(), [](const auto& row) {
             return !row.item.read_only && row.kind != RowKind::Section && row.kind != RowKind::Button &&
-                row.kind != RowKind::EmptyRow && row.kind != RowKind::LongText && row.kind != RowKind::Table;
+                row.kind != RowKind::EmptyRow && row.kind != RowKind::LongText && row.kind != RowKind::Table && row.kind != RowKind::CustomRow;
         });
         if (!editable || m_model.tabManaged || HasCustomSave(m_model)) std::erase_if(m_model.keyguides, [](const auto& guide) {
             return guide.action == OverlayAction::ResetDefault || guide.action == OverlayAction::SaveSettings;
@@ -2939,7 +2961,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             if (!action.enabled || (action.keyboard_vk && OverlayInput::Instance().MatchesToggleKey(action.keyboard_vk))) continue;
             const auto code = pad ? action.gamepad_button : action.keyboard_vk;
             if (!code) continue;
-            const auto standard = pad && code == XINPUT_GAMEPAD_A ? OverlayAction::None : ShortcutDefaultAction(code, pad);
+            const auto standard = ShortcutDefaultAction(code, pad);
             if (standard != OverlayAction::None) std::erase_if(m_model.keyguides, [&](const auto& guide) { return guide.action == standard; });
             unsigned bit = 0;
             if (pad) while (bit < 16 && !(code & (1u << bit))) ++bit;
@@ -2954,7 +2976,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     // [GameHTML] keyguide.thtml:40-63,530：文件与编辑弹窗复用同一组件，确认半秒，空闲不绘制进度。
     // [GameHTML] keyguide.thtml:40-63,530: file/editor modals reuse the component with a half-second confirmation and no idle progress.
     auto layoutEditorActions=[&](auto& modal,const D2D1_RECT_F& area,const std::wstring& label,unsigned key) {
-        const auto icon=makeKey(key,4), cancel=makeKey(VK_ESCAPE,13);
+        // [GameHTML] subsettingsview.html:128-130 #OptionPresetKeyguideApplySet：文件选择使用 A 应用，文本编辑保留 Start 确认。
+        // [GameHTML] subsettingsview.html:128-130 #OptionPresetKeyguideApplySet: file selection applies with A; text editing retains Start confirmation.
+        const auto icon=makeKey(key,m_model.isEditingText ? 4 : 12), cancel=makeKey(VK_ESCAPE,13);
         auto& state=modal.confirmation;
         state.button={icon.first,icon.second,label,OverlayAction::SaveSettings,{}};
         modal.cancelButton={cancel.first,cancel.second,lblCancel,OverlayAction::BackOrClose,{}};
@@ -3289,6 +3313,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
             audio::Play(CRIMSON_SOUND_DEFAULT);
             if (fb.fontPicker) { BeginFileBrowserTextEdit(true); m_model.Editor().SelectAll(); return; }
             if (fb.drives.empty()) return;
+            m_modalExits[6] = {};
             fb.driveMenuOpen = true;
             fb.highlightedDrive = std::min(fb.currentDriveIndex, fb.drives.size() - 1);
             fb.isDraggingScrollbar = false;
@@ -3299,16 +3324,16 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
             const std::string destination = fb.drives[index] + "\\";
             if (!std::filesystem::is_directory(std::filesystem::path(Utf8ToWide(destination)), ec) || ec) {
                 fb.error_utf8 = I18nManager::Instance().GetText("cmm_file_unavailable", "The file or folder is unavailable.");
-                fb.driveMenuOpen = false;
+                CloseDriveMenu();
                 return;
             }
+            CloseDriveMenu();
             fb.currentDriveIndex = index;
             fb.currentDir = destination;
-            fb.driveMenuOpen = false;
             RefreshFileBrowserEntries();
         };
-        // 下拉展开时独占输入；关闭下拉的点击和按键不得穿透至文件列表。
-        // The open dropdown owns input; closing clicks and keys must never reach the file list.
+        // [GameHTML] modalmessage.thtml:18 #ModalBackGroundClick：盘符弹窗独占输入，取消点击不得穿透到底层文件列表。
+        // [GameHTML] modalmessage.thtml:18 #ModalBackGroundClick: the drive modal owns input so cancellation clicks never reach the file list.
         if (fb.driveMenuOpen) {
             auto moveDrive = [&](int direction) {
                 if (fb.drives.empty()) return;
@@ -3319,7 +3344,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                 if (action == OverlayAction::NavUp || action == OverlayAction::PrevTab) moveDrive(-1);
                 else if (action == OverlayAction::NavDown || action == OverlayAction::NextTab) moveDrive(1);
                 else if (action == OverlayAction::Activate || action == OverlayAction::SaveSettings) { selectDrive(fb.highlightedDrive); return true; }
-                else if (action == OverlayAction::BackOrClose || action == OverlayAction::ToggleOpen || action == OverlayAction::Search) { fb.driveMenuOpen = false; return true; }
+                else if (action == OverlayAction::BackOrClose || action == OverlayAction::ToggleOpen || action == OverlayAction::Search) { CloseDriveMenu(); return true; }
             }
             if (mouse.valid) {
                 if (PointInRect(mouse.x, mouse.y, fb.driveMenuBounds) && std::fabs(mouse.wheelDelta) > 0.01f) moveDrive(mouse.wheelDelta > 0.0f ? -1 : 1);
@@ -3331,13 +3356,14 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                     }
                 }
                 if (mouse.leftClicked) {
-                    for (const auto& guide : m_model.keyguides) {
-                        if (Widgets::HitTestKeyguide(guide,mouse.x,mouse.y) && guide.action == OverlayAction::Activate) {
-                            selectDrive(fb.highlightedDrive);
+                    for (const auto& guide : fb.driveActions.keyguides) {
+                        if (Widgets::HitTestKeyguide(guide,mouse.x,mouse.y)) {
+                            if (guide.action == OverlayAction::Activate) selectDrive(fb.highlightedDrive);
+                            else CloseDriveMenu();
                             return true;
                         }
                     }
-                    fb.driveMenuOpen = false;
+                    if (!PointInRect(mouse.x, mouse.y, fb.driveMenuBounds)) CloseDriveMenu();
                 }
             }
             return true;
@@ -3445,7 +3471,6 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                     }
                     return true;
                 }
-                if (PointInRect(mouse.x, mouse.y, fb.driveButtonBounds)) { openDriveMenu(); return true; }
                 if (PointInRect(mouse.x, mouse.y, fb.upBtnBounds)) { goParentDir(); return true; }
                 if (PointInRect(mouse.x, mouse.y, fb.pathBounds)) {
                     BeginFileBrowserTextEdit(true);
@@ -3544,7 +3569,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
             }
             if (mouse.leftClicked) {
                 ev.kind = CRIMSON_INPUT_MOUSE_DOWN;
-                ev.mouse_button = 0;
+                ev.mouse_button = 1;
                 ModRegistry::Instance().DispatchCustomPageInput(ev);
             }
             if (std::fabs(mouse.wheelDelta) > 0.01f) {
@@ -3557,6 +3582,9 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
     }
 
     for (OverlayAction act : actions) {
+        // 自绘行只消费声明的导航动作；菜单开关与切页不转交模组。
+        // Custom rows consume only declared navigation actions; menu toggle and tab switching stay with the host.
+        if (DispatchFocusedCustomRowAction(act)) continue;
         switch (act) {
             case OverlayAction::ToggleOpen:
                 // 开关热键（默认 F5）：打开后 200ms 内忽略残余关闭请求，防止连按抖动
@@ -3590,60 +3618,11 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                 return true;
 
             case OverlayAction::NavUp:
-                if (m_model.selectedRowIndex < m_model.rows.size() &&
-                    (m_model.rows[m_model.selectedRowIndex].kind == RowKind::LongText ||
-                    m_model.rows[m_model.selectedRowIndex].kind == RowKind::Table)) {
-                    float rowTop = 0.0f;
-                    for (std::size_t k = 0; k < m_model.selectedRowIndex; ++k) {
-                        rowTop += m_model.rows[k].row_height + Layout::kRowGap;
-                    }
-                    const float kMargin = Layout::kRowHeight + Layout::kRowGap;
-                    if (m_model.targetScrollOffset > rowTop - kMargin + 10.0f) {
-                        // 长文本内部平滑向上滚动一行高度
-                        // Smoothly scroll up by one row height within long text
-                        m_model.targetScrollOffset = std::max(0.0f, m_model.targetScrollOffset - (Layout::kRowHeight + Layout::kRowGap));
-                        break;
-                    }
-                }
-                if (m_model.selectedRowIndex > 0) {
-                    --m_model.selectedRowIndex;
-                    m_model.EnsureValidFocus(-1);
-                    m_model.ScrollFocusIntoView();
-                } else if (m_model.targetScrollOffset > 0.0f) {
-                    m_model.targetScrollOffset = std::max(0.0f, m_model.targetScrollOffset - (Layout::kRowHeight + Layout::kRowGap));
-                }
+                m_model.MoveFocus(-1);
                 break;
 
             case OverlayAction::NavDown:
-                if (m_model.selectedRowIndex < m_model.rows.size() &&
-                    (m_model.rows[m_model.selectedRowIndex].kind == RowKind::LongText ||
-                    m_model.rows[m_model.selectedRowIndex].kind == RowKind::Table)) {
-                    float rowTop = 0.0f;
-                    for (std::size_t k = 0; k < m_model.selectedRowIndex; ++k) {
-                        rowTop += m_model.rows[k].row_height + Layout::kRowGap;
-                    }
-                    const float rowBottom = rowTop + m_model.rows[m_model.selectedRowIndex].row_height;
-                    const float listH = std::max(100.0f, m_model.visibleListHeight);
-                    const float kMargin = Layout::kRowHeight + Layout::kRowGap;
-                    if (m_model.targetScrollOffset + listH < rowBottom + kMargin - 10.0f) {
-                        // 长文本内部平滑向下滚动一行高度
-                        // Smoothly scroll down by one row height within long text
-                        const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listH);
-                        m_model.targetScrollOffset = std::min(maxScroll, m_model.targetScrollOffset + (Layout::kRowHeight + Layout::kRowGap));
-                        break;
-                    }
-                }
-                if (m_model.selectedRowIndex + 1 < m_model.rows.size()) {
-                    ++m_model.selectedRowIndex;
-                    m_model.EnsureValidFocus(1);
-                    m_model.ScrollFocusIntoView();
-                } else {
-                    const float listH = std::max(100.0f, m_model.visibleListHeight);
-                    const float maxScroll = std::max(0.0f, m_model.totalContentHeight - listH);
-                    if (m_model.targetScrollOffset < maxScroll) {
-                        m_model.targetScrollOffset = std::min(maxScroll, m_model.targetScrollOffset + (Layout::kRowHeight + Layout::kRowGap));
-                    }
-                }
+                m_model.MoveFocus(1);
                 break;
 
             case OverlayAction::NavLeft:
@@ -3660,7 +3639,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
 
             case OverlayAction::Activate:
                 if (m_model.selectedRowIndex < m_model.rows.size()) {
-                    ActivateRow(m_model.rows[m_model.selectedRowIndex]);
+                    ActivateRow(m_model.rows[m_model.selectedRowIndex], false);
                 }
                 break;
 
@@ -3777,13 +3756,17 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
         for (const auto& kg : m_model.keyguides) {
             if (Widgets::HitTestKeyguide(kg,mouse.x,mouse.y)) {
                 if (kg.action == OverlayAction::BackOrClose) {
+                    if (DispatchFocusedCustomRowAction(kg.action)) return true;
                     if (m_model.inDetail) { ReturnToModList(); return true; }
                     return false;
                 }
                 if (kg.action == OverlayAction::ToggleOpen) {
                     return RequestCloseMenu();
                 }
-                if (kg.action == OverlayAction::ResetDefault) { ResetCurrentPageDefaults(langCode); return true; }
+                if (kg.action == OverlayAction::ResetDefault) {
+                    if (!DispatchFocusedCustomRowAction(kg.action)) ResetCurrentPageDefaults(langCode);
+                    return true;
+                }
                 if (kg.action == OverlayAction::SaveSettings) { SaveCurrentMod(langCode); return true; }
                 if (kg.action == OverlayAction::OpenModHomepage) { OpenCurrentModHomepage(langCode); return true; }
                 if (kg.action == OverlayAction::Search) {
@@ -3803,16 +3786,15 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
             m_model.selectedRowIndex = i;
 
             if (row.kind == RowKind::CustomRow) {
-                // 自绘行鼠标点击：向 Mod 分发鼠标按下与确认输入动作
-                // Custom row mouse click: dispatch mouse down and activation actions to the mod
+                // 自绘行点击只派发一次左键按下，未消费时再按普通确认处理。
+                // A custom-row click dispatches one left-button press, falling back to ordinary activation only when unconsumed.
                 const std::string tabKey = (row.tab_index < m_model.tabs.size()) ? m_model.tabs[row.tab_index].tab_key : std::string();
                 CrimsonCustomInputEvent ev{};
                 ev.kind = CRIMSON_INPUT_MOUSE_DOWN;
-                ev.action = CRIMSON_NAV_ACTIVATE;
                 ev.mouse_x = mouse.x;
                 ev.mouse_y = mouse.y;
-                ev.mouse_button = 0;
-                ModRegistry::Instance().DispatchCustomRowInput(row.mod_id, tabKey, row.item.key, ev);
+                ev.mouse_button = 1;
+                if (!ModRegistry::Instance().DispatchCustomRowInput(row.mod_id, tabKey, row.item.key, ev)) ActivateRow(row);
                 return true;
             }
 
@@ -4030,7 +4012,9 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         // 关闭请求仍绘制当前帧；调用方在提交完整帧后切换淡出状态。
         // Draw the current frame even on close; the caller begins fading after submitting a complete frame.
         const bool tabAction = ProcessTabActions(actions, virtualMouse);
-        if (tabAction) actions.clear();
+        if (tabAction) std::erase_if(actions, [](OverlayAction action) {
+            return action != OverlayAction::ToggleOpen && action != OverlayAction::PrevTab && action != OverlayAction::NextTab;
+        });
         ProcessHoldInputs(actions, virtualMouse, nowTick);
         if (!ProcessInputs(vp, actions, virtualMouse, currentLanguage)) {
             if (HostConfigStore::Instance().GetSnapshot().auto_save) {
@@ -4091,7 +4075,10 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         m_model.animLastHoveredRow = curHover;
         m_model.hoverAnimStartTick = nowTick;
     }
-    if (curHover != SIZE_MAX && curHover < m_model.rows.size() && m_model.rows[curHover].kind == RowKind::CustomRow && virtualMouse.moved) {
+    if (!m_model.isClosing && !inputBlocked && !m_model.isEditingText && m_model.capturingRowIndex == SIZE_MAX &&
+        !m_model.savePrompt.active && !m_model.confirmModal.active && !m_model.fileBrowser.active && !m_model.search.active &&
+        !ModRegistry::Instance().GetActiveCustomPage().active && curHover != SIZE_MAX && curHover < m_model.rows.size() &&
+        m_model.rows[curHover].kind == RowKind::CustomRow && virtualMouse.moved) {
         // 鼠标在自绘行上方移动：实时向模组分发坐标与移动事件
         // Mouse moved over custom row: dispatch coordinates and move event to the mod in real time
         const auto& crRow = m_model.rows[curHover];
@@ -4156,8 +4143,9 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     if (m_model.search.active) modalMask |= (1u << 3);
     if (m_model.multilineModal.active && m_model.isEditingText) modalMask |= (1u << 4);
     if (m_model.fileBrowser.active) modalMask |= (1u << 5);
+    if (m_model.fileBrowser.active && m_model.fileBrowser.driveMenuOpen) modalMask |= (1u << 6);
 
-    for (int id = 1; id <= 5; ++id) {
+    for (int id = 1; id <= 6; ++id) {
         const std::uint32_t bit = (1u << id);
         if ((modalMask & bit) || (m_modalExits[id].model && ModalOpacity(nowTick,m_modalExits[id].started,true)==0)) m_modalExits[id]={};
         if ((modalMask & bit) && !(m_model.animModalPrevMask & bit)) {
@@ -4171,7 +4159,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     auto getModalAlpha = [&](int id) -> float {
         const auto& exit=m_modalExits[id];
         if (exit.model) return ModalOpacity(nowTick,exit.started,true,exit.initialAlpha);
-        const ULONGLONG st = (id >= 1 && id <= 5) ? m_model.animModalStartTicks[id] : 0;
+        const ULONGLONG st = (id >= 1 && id <= 6) ? m_model.animModalStartTicks[id] : 0;
         if (st == 0) return 1.0f;
         // [GameSeq] cd_seq_ui_modalmessage_appear.paseq ModalMessageWrap _opacity：0→1@600，默认线性，每秒 3600 time pieces。
         // [GameSeq] cd_seq_ui_modalmessage_appear.paseq ModalMessageWrap _opacity: 0→1 at 600, default linear, 3600 time pieces per second.
@@ -4196,6 +4184,10 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         curModalId = 3;
         for (std::size_t i=0;i<m_model.search.actions.keyguides.size();++i)
             if (virtualMouse.valid && Widgets::HitTestKeyguide(m_model.search.actions.keyguides[i],virtualMouse.x,virtualMouse.y)) curModalBtn=static_cast<int>(i);
+    } else if (m_model.fileBrowser.active && m_model.fileBrowser.driveMenuOpen) {
+        curModalId = 6;
+        for (std::size_t i = 0; i < m_model.fileBrowser.driveActions.keyguides.size(); ++i)
+            if (virtualMouse.valid && Widgets::HitTestKeyguide(m_model.fileBrowser.driveActions.keyguides[i], virtualMouse.x, virtualMouse.y)) curModalBtn = static_cast<int>(i);
     } else if (m_model.fileBrowser.active) {
         curModalId = 5;
         if (virtualMouse.valid) {
@@ -4290,7 +4282,8 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     // [GameHTML] modalmessage.thtml:18：底层页面与提示栏共享遮挡状态，弹窗关闭后再恢复悬停。
     // [GameHTML] modalmessage.thtml:18: underlying pages and guides share occlusion state, restoring hover after the modal closes.
     auto baseContext=ctx;
-    baseContext.keyguidesInteractive=footerInteractive && !(m_model.multilineModal.active && m_model.isEditingText);
+    baseContext.keyguidesInteractive=footerInteractive && !(m_model.multilineModal.active && m_model.isEditingText) &&
+        !m_model.fileBrowser.driveMenuOpen && !m_modalExits[6].model;
     if (!baseContext.keyguidesInteractive) { baseContext.mouseValid=false;baseContext.mouseX=baseContext.mouseY=-100000.0f; }
     // [GameHTML] keyguide.thtml:49-63：编辑中的底栏提示属于当前编辑器，仍保留自己的悬停与输入。
     // [GameHTML] keyguide.thtml:49-63: editing footer guides belong to the active editor and retain their own hover and input.
@@ -4305,7 +4298,8 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         // 全屏原生风格文件浏览器页面：直接替换设置列表，保持与游戏设置页一致的全屏两栏视觉
         // Full-screen native file browser page: replaces the settings list with matching full-screen two-column layout
         renderWithFade(getModalAlpha(5), [&] { Widgets::RenderFileBrowserModal(baseContext); });
-        Widgets::RenderKeyguideBar(footerContext);
+        // [GameHTML] keyguide.thtml:49-63：按用户要求仅显示右侧操作组，隐藏最底部整排提示及其渐变背景。
+        // [GameHTML] keyguide.thtml:49-63: show only the right-side actions as requested, hiding the entire footer and its gradient background.
     } else {
         Widgets::RenderChromeAndTabbar(baseContext);
         const float tabListAlpha = 0.35f + 0.65f * (1.0f - (1.0f - tabInProgress) * (1.0f - tabInProgress));
@@ -4319,11 +4313,16 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     if (m_modalExits[5].model) renderWithFade(getModalAlpha(5), [&] {
         auto modal=modalContext(5);
         Widgets::RenderFileBrowserModal(modal);
-        Widgets::RenderKeyguideBar(modal);
     });
     float dimAlpha = 0.0f;
-    for (int id = 1; id <= 4; ++id) if ((modalMask & (1u << id)) || m_modalExits[id].model) dimAlpha = std::max(dimAlpha, getModalAlpha(id));
+    for (int id : {1, 2, 3, 4, 6}) if ((modalMask & (1u << id)) || m_modalExits[id].model) dimAlpha = std::max(dimAlpha, getModalAlpha(id));
     if (dimAlpha > 0) Widgets::RenderModalBackdrop(ctx, dimAlpha);
+    // [GameHTML] modalmessage.thtml:18-26：盘符作为独立模态层共享搜索遮罩和原生淡入淡出。
+    // [GameHTML] modalmessage.thtml:18-26: drives share the search backdrop and native fades as a separate modal layer.
+    if ((m_model.fileBrowser.active && m_model.fileBrowser.driveMenuOpen) || m_modalExits[6].model) {
+        const auto modal = modalContext(6);
+        renderWithFade(getModalAlpha(6), [&] { Widgets::RenderDriveModal(modal); }, modal.model->fileBrowser.driveMenuBounds);
+    }
     // 若居中搜索弹窗激活，绘制在主内容之上（虚拟键盘与 IME 候选窗之下）
     // If the centered search modal is active, draw it above main content (below virtual keyboard and IME popup)
     if (m_model.search.active || m_modalExits[3].model) {

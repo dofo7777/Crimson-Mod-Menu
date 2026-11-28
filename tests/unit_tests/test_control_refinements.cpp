@@ -109,13 +109,14 @@ int TestControlRefinements() {
     model.fileBrowser.currentDir = "C:\\";
     model.fileBrowser.drives = {"C:", "D:"};
     ControlRefinementTestAccess::Layout(controller, vp);
-    const auto driveBounds = model.fileBrowser.driveButtonBounds;
-    CONTROL_CHECK(driveBounds.right - driveBounds.left == driveBounds.bottom - driveBounds.top);
+    CONTROL_CHECK(model.fileBrowser.pathBounds.left > model.fileBrowser.upBtnBounds.right);
+    CONTROL_CHECK(model.keyguides.empty());
     CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp) && model.fileBrowser.active);
     model.fileBrowser.driveMenuOpen = true;
     CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp) && model.fileBrowser.driveMenuOpen);
     model.fileBrowser.active = false;
     model.savePrompt.active = true;
+    model.fileBrowser.driveMenuOpen = false;
     ControlRefinementTestAccess::Layout(controller, vp);
     CONTROL_CHECK(ControlRefinementTestAccess::RightClick(controller, vp) && model.savePrompt.active);
     model.savePrompt.active = false;
