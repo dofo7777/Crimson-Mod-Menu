@@ -1312,7 +1312,7 @@ void DxgiPresentHookEngine::Stop() {
 
     // 消费者 → 提供者逆序卸载（对齐 CrimsonRoute UninstallPresentHooks）
     // Uninstall hooks in reverse consumer-to-provider order (aligned with CrimsonRoute UninstallPresentHooks)
-    const bool hooksRemoved = RemoveFunctionHooks({
+    const std::vector<FunctionHook*> runtimeHooks = {
         &g_resizeBuffers1EntryHook,
         &g_resizeBuffersEntryHook,
         &g_setColorSpaceEntryHook,
@@ -1328,9 +1328,14 @@ void DxgiPresentHookEngine::Stop() {
         &g_createDxgiFactory2ExportHook,
         &g_createDxgiFactory1ExportHook,
         &g_createDxgiFactoryExportHook,
-    });
-    if (!hooksRemoved) {
-        LogError("runtime_hook_remove_failed=1; unload_safe=0");
+    };
+    // 先禁用（不再有新调用进入），再等在途回调排空，最后才释放 trampoline：
+    // 在途的 Present 回调在渲染后仍会经 trampoline 调用原函数，提前释放会跳进已释放内存。
+    // Disable first (no new entries), then drain in-flight callbacks, and only then free the trampolines:
+    // an in-flight Present callback still calls the original through its trampoline after rendering, so freeing early jumps into freed memory.
+    const bool hooksDisabled = DisableFunctionHooks(runtimeHooks);
+    if (!hooksDisabled) {
+        LogError("runtime_hook_disable_failed=1; unload_safe=0");
     }
 
     const bool callbacksDrained = WaitForRuntimeHookCallsToDrain(5000);
@@ -1340,9 +1345,32 @@ void DxgiPresentHookEngine::Stop() {
                  GetActiveRuntimeHookCallCount());
     }
 
+    // 未排空时保留已禁用的 trampoline（宁可泄漏也不在运行线程下释放）
+    // If not drained, keep the disabled trampolines allocated (leak rather than free under a running thread)
+    bool hooksRemoved = false;
+    if (hooksDisabled && callbacksDrained) {
+        hooksRemoved = RemoveFunctionHooks(runtimeHooks);
+        if (!hooksRemoved) {
+            LogError("runtime_hook_remove_failed=1; unload_safe=0");
+        }
+    } else {
+        LogError("runtime_hook_trampolines_kept=1; unload_safe=0");
+    }
+
     {
-        std::lock_guard<std::mutex> lock(g_overlayRenderMutex);
-        g_backend.ReleaseAll();
+        // 渲染锁限时获取：未排空时在途渲染可能仍持锁，拿不到就跳过释放，避免关闭无限阻塞
+        // Take the render lock with a bound: an in-flight render may still hold it when not drained, so skip the release instead of blocking shutdown forever
+        std::unique_lock<std::mutex> lock(g_overlayRenderMutex, std::defer_lock);
+        const ULONGLONG lockStart = GetTickCount64();
+        while (!lock.try_lock()) {
+            if (GetTickCount64() - lockStart >= 2000) break;
+            Sleep(1);
+        }
+        if (lock.owns_lock()) {
+            g_backend.ReleaseAll();
+        } else {
+            LogError("overlay_backend_release_skipped=1; render_lock_busy=1");
+        }
     }
     {
         std::lock_guard<std::mutex> lock(g_capturedD3D12QueueMutex);

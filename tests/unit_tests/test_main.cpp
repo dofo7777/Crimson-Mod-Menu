@@ -745,6 +745,49 @@ int TestFontLoaderLanguageResolution() {
     return 0;
 }
 
+// 测试关闭期间的窗口附加：关闭开始后拒绝子类化；窗口过程已是自身时不得把自身记为原过程
+// Tests window attach around shutdown: subclassing is refused once shutdown started; a window already using our proc must never be chained to itself
+int TestOverlayInputAttachDuringShutdown() {
+    auto& input = cmm::OverlayInput::Instance();
+    const HWND window = CreateWindowExW(0, L"STATIC", L"CMM shutdown attach test", 0, 0, 0, 1, 1,
+                                        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    const HWND other = CreateWindowExW(0, L"STATIC", L"CMM self chain test", 0, 0, 0, 1, 1,
+                                       HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CMM_EXPECT(window != nullptr && other != nullptr);
+    const LONG_PTR original = GetWindowLongPtrW(window, GWLP_WNDPROC);
+
+    input.SetShuttingDown(true);
+    input.AttachToWindow(window);
+    const bool refused = input.GetAttachedWindow() == nullptr &&
+        GetWindowLongPtrW(window, GWLP_WNDPROC) == original;
+    input.SetShuttingDown(false);
+    CMM_EXPECT(refused);
+
+    input.AttachToWindow(window);
+    CMM_EXPECT(input.GetAttachedWindow() == window);
+    const LONG_PTR subclass = GetWindowLongPtrW(window, GWLP_WNDPROC);
+    CMM_EXPECT(subclass != original);
+
+    // 另一窗口的过程已经是我们的子类过程（如摘除进行中）：附加必须拒绝，原过程保持不变
+    // Another window already routes to our subclass proc (as during a detach): the attach must be refused and the original kept
+    const LONG_PTR otherOriginal = SetWindowLongPtrW(other, GWLP_WNDPROC, subclass);
+    input.AttachToWindow(other);
+    const bool selfChainRefused = input.GetAttachedWindow() == window;
+    SetWindowLongPtrW(other, GWLP_WNDPROC, otherOriginal);
+    CMM_EXPECT(selfChainRefused);
+    CMM_EXPECT(SendMessageW(window, WM_GETTEXTLENGTH, 0, 0) ==
+               static_cast<LRESULT>(wcslen(L"CMM shutdown attach test")));
+
+    input.DetachFromWindow();
+    CMM_EXPECT(input.GetAttachedWindow() == nullptr);
+    CMM_EXPECT(GetWindowLongPtrW(window, GWLP_WNDPROC) == original);
+    DestroyWindow(other);
+    DestroyWindow(window);
+    input.Reset();
+    std::printf("[PASS] TestOverlayInputAttachDuringShutdown\n");
+    return 0;
+}
+
 // 测试覆盖层输入状态机：Win32 消息到 OverlayAction 的映射、文本编辑事件、键盘/手柄绑定录制互斥与鼠标状态
 // Tests the overlay input state machine: Win32 message to OverlayAction mapping, text-edit events, keyboard/gamepad capture mutual exclusion, and mouse state
 int TestOverlayInputStateMachine() {
@@ -2942,6 +2985,7 @@ int main() {
     if (TestOverlaySpriteCatalog() != 0) return 1;
     if (TestFontLoaderLanguageResolution() != 0) return 1;
     if (TestOverlayInputStateMachine() != 0) return 1;
+    if (TestOverlayInputAttachDuringShutdown() != 0) return 1;
     if (TestTextEditMultilineAndViewportScaling() != 0) return 1;
     if (TestNativeUiMaterialKernels() != 0) return 1;
     if (TestFourWayBorderPixels() != 0) return 1;

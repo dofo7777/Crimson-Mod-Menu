@@ -173,6 +173,9 @@ public:
     // 恢复原 WndProc 并解除子类化
     // Restore the original WndProc and remove the subclass
     void DetachFromWindow();
+    // 关闭开始后拒绝 AttachToWindow（Present 线程仍可能每帧请求附加）
+    // Refuse AttachToWindow once shutdown has started (the Present thread may still request an attach every frame)
+    void SetShuttingDown(bool shuttingDown) noexcept { m_shuttingDown.store(shuttingDown, std::memory_order_release); }
 
     // 设置菜单开启状态（开启时屏蔽游戏输入）
     // Set menu-open state (game input is suppressed while open)
@@ -334,6 +337,7 @@ private:
     std::atomic<unsigned>        m_holdKeys{0};
     std::atomic<unsigned>        m_holdPad{0};
     std::atomic<HWND>            m_attachedHwnd{nullptr};
+    std::atomic<bool>            m_shuttingDown{false};
     // 原始窗口过程与保存的光标
     // Original window procedure and saved cursor
     WNDPROC                      m_origWndProc = nullptr;

@@ -137,6 +137,7 @@ void Overlay::WorkerLoop() {
 bool Overlay::Start(HMODULE selfModule) {
     m_selfModule = selfModule;
     m_stopping.store(false, std::memory_order_release);
+    OverlayInput::Instance().SetShuttingDown(false);
     audio::Initialize(selfModule);
 
     // 每帧准备回调：附加输入、消费待处理动作，返回 true 表示本帧需要绘制菜单
@@ -233,6 +234,9 @@ bool Overlay::Start(HMODULE selfModule) {
 // Stop the overlay: runs only once, then stops the thread, input subsystem, Present hook, and font loader in order
 void Overlay::Stop() {
     if (m_stopping.exchange(true, std::memory_order_acq_rel)) return;
+    // 先拒绝新的窗口附加：Present 每帧的准备回调会调用 AttachToWindow，否则会在摘除期间重新子类化
+    // Refuse new window attaches first: every Present's prepare callback calls AttachToWindow, which would otherwise re-subclass during detach
+    OverlayInput::Instance().SetShuttingDown(true);
     ModRegistry::Instance().ClearDialogs();
     OverlayRenderer::Instance().Controller().SetDialogBlocking(false);
     Close();
@@ -250,6 +254,9 @@ void Overlay::Stop() {
 
     OverlayInput::Instance().DetachFromWindow();
     hook::DxgiPresentHookEngine::Instance().Stop();
+    // Present 钩子排空后再摘一次：兜底在关闭标志生效前已越过检查的附加
+    // Detach once more after the Present hooks drained: catches an attach that passed the check before the flag was visible
+    OverlayInput::Instance().DetachFromWindow();
     FontLoader::Instance().Shutdown();
     audio::Shutdown();
 }

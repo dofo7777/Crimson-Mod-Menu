@@ -618,15 +618,29 @@ void OverlayInput::UninstallGameInputSuppression() {
 // Subclass the game window and install input suppression
 void OverlayInput::AttachToWindow(HWND gameHwnd) {
     if (!gameHwnd || !IsWindow(gameHwnd)) return;
+    // 关闭已开始：不再子类化
+    // Shutdown has started: never subclass again
+    if (m_shuttingDown.load(std::memory_order_acquire)) return;
     // 已附加到同一窗口则直接返回
     // Already attached to this window
     if (m_attachedHwnd.load(std::memory_order_acquire) == gameHwnd) return;
+
+    // 窗口过程已是我们自己（另一线程正在摘除）：不能把自己记成原过程，也不能清掉对方待恢复的原过程
+    // The window procedure is already ours (another thread is detaching): never record ourselves as the original, nor clear the original it is about to restore
+    const LONG_PTR self = reinterpret_cast<LONG_PTR>(&OverlayInput::SubclassWndProc);
+    if (GetWindowLongPtrW(gameHwnd, GWLP_WNDPROC) == self) return;
 
     // 先摘掉旧窗口
     // Detach the previous window first
     DetachFromWindow();
 
-    LONG_PTR prev = SetWindowLongPtrW(gameHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&OverlayInput::SubclassWndProc));
+    LONG_PTR prev = SetWindowLongPtrW(gameHwnd, GWLP_WNDPROC, self);
+    if (prev == self) {
+        // 竞争中被我们自己的子类抢先：不保存自身，避免转发时无限递归
+        // Lost a race to our own subclass: do not store ourselves, which would recurse forever when forwarding
+        LogWarn("Game window 0x%p already uses our WndProc; refusing to chain to ourselves", gameHwnd);
+        return;
+    }
     if (prev != 0) {
         // 保存原 WndProc 供后续转发
         // Save the original WndProc for forwarding
