@@ -2867,6 +2867,7 @@ int TestScrollingTextRendering();
 int BenchmarkMenuScrolling();
 int TestControlRefinements();
 int TestCloseEscapeIsolation();
+int TestXInputHooksAndCursorClip();
 int TestBindingFiltersAndNumericSteps();
 int TestApiVersionNegotiation();
 int TestApiClientNegotiation();
@@ -2916,6 +2917,7 @@ int main() {
         return TestOverlayTwoLevelNavigationAndMouseHitTest();
     }
     if (TestCloseEscapeIsolation() != 0) return 1;
+    if (TestXInputHooksAndCursorClip() != 0) return 1;
     if (TestVirtualInputQueue() != 0) return 1;
     if (TestNativeKeyguideAndTabs() != 0) return 1;
     if (TestGamepadIconStyles() != 0) return 1;

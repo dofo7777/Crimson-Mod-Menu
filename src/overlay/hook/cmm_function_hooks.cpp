@@ -555,6 +555,27 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
     return true;
 }
 
+// 批量禁用函数 Hook（QueueDisable + ApplyQueued），保留安装记录与跳板，之后仍由 RemoveFunctionHooks 移除
+// Batch-disable function hooks (QueueDisable + ApplyQueued), keeping the install records and trampolines; RemoveFunctionHooks still removes them later
+bool DisableFunctionHooks(const std::vector<FunctionHook*>& hooks) {
+    std::lock_guard<std::mutex> lock(g_functionHooksMutex);
+    MH_STATUS result = MH_OK;
+    bool any = false;
+    for (FunctionHook* hook : hooks) {
+        if (!hook || !hook->installed || !hook->target) continue;
+        any = true;
+        result = MH_QueueDisableHook(hook->target);
+        if (result != MH_OK) break;
+    }
+    if (!any) return true;
+    if (result == MH_OK) result = MH_ApplyQueued();
+    if (result != MH_OK) {
+        LogFunctionHookFailure("disable_only", -1, nullptr, result);
+        return false;
+    }
+    return true;
+}
+
 // 批量卸载函数 Hook：先 QueueDisable + ApplyQueued 禁用，再逐个 RemoveHook 并清空描述
 // Batch-remove function hooks: QueueDisable + ApplyQueued first, then RemoveHook each and clear the descriptor
 bool RemoveFunctionHooks(const std::vector<FunctionHook*>& hooks) {

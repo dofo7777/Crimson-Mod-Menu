@@ -93,6 +93,9 @@ FunctionHookTargetState GetFunctionHookTargetState(const FunctionHook* hook, con
 // 批量排队安装（MH_QueueEnableHook + MH_ApplyQueued），失败时原子回滚
 // Batched queued install (MH_QueueEnableHook + MH_ApplyQueued) with atomic rollback on failure
 bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests);
+// 批量禁用但不移除（跳板保持分配），供调用方在移除前排空在途调用
+// Batched disable without removal (trampolines stay allocated), so callers can drain in-flight calls before removing
+bool DisableFunctionHooks(const std::vector<FunctionHook*>& hooks);
 // 批量卸载（MH_DisableHook + 移除），按消费者到提供者的逆序安全执行
 // Batched removal (MH_DisableHook + remove), executed safely in reverse consumer-to-provider order
 bool RemoveFunctionHooks(const std::vector<FunctionHook*>& hooks);

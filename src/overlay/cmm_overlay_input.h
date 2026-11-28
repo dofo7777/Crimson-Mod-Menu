@@ -185,6 +185,12 @@ public:
     // 测试叠加层使用真实 XInput 状态处理器，包括按住、录制和文本编辑。
     // The test overlay uses the real XInput state processor, including holds, binding capture and text editing.
     void SetVirtualGamepadState(const XINPUT_GAMEPAD& gamepad);
+#ifdef CMM_UNIT_TESTS
+    // 测试替换真实手柄读取（nullptr 恢复），并单独驱动一次手柄轮询
+    // Tests replace the physical pad read (nullptr restores it) and drive one gamepad poll on its own
+    static void SetXInputReaderForTests(DWORD (WINAPI* reader)(DWORD, XINPUT_STATE*));
+    void UpdateGamepadForTests() { UpdateGamepad(); }
+#endif
     // 处理一条 Win32 消息；返回 true 表示已消费该消息
     // Handle one Win32 message; returns true when the message was consumed
     bool HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

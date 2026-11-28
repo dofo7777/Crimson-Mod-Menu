@@ -2,6 +2,8 @@
 // cmm_overlay_input.cpp — Overlay input subsystem: game window subclassing, IAT/XInput input suppression, clipboard & IME text input
 #include "cmm_overlay_input.h"
 #include "cmm_close_escape_guard.h"
+#include "cmm_cursor_clip_tracker.h"
+#include "cmm_xinput_hook_table.h"
 #include "hook/cmm_function_hooks.h"
 #include "../core/cmm_log.h"
 #include "../mod_discovery/cmm_registry.h"
@@ -90,7 +92,6 @@ using GetKeyStateFn       = SHORT(WINAPI*)(int);
 using GetKeyboardStateFn  = BOOL(WINAPI*)(PBYTE);
 using SetCursorPosFn      = BOOL(WINAPI*)(int, int);
 using ClipCursorFn        = BOOL(WINAPI*)(const RECT*);
-using XInputGetStateFn    = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 
 // 保存游戏原始的 API 指针，供 Hook 透传调用
 // Saved original API pointers for transparent forwarding from the hooks
@@ -109,6 +110,9 @@ std::atomic<bool>         g_suppressGameInput{false};
 // 所有关闭后键盘入口共享释放守卫；原始状态读取绕过本模块的游戏 IAT 屏蔽。
 // All post-close keyboard paths share a release guard; physical reads bypass this module's game IAT suppression.
 CloseEscapeGuard g_closeEscapeGuard;
+// 菜单打开期间游戏光标裁剪的保存与恢复
+// Saves and restores the game's cursor clip around the menu
+CursorClipTracker g_cursorClip;
 
 bool ReadPhysicalEscapeDown() {
     const auto read = g_origGetAsyncKeyState ? g_origGetAsyncKeyState : &::GetAsyncKeyState;
@@ -121,29 +125,47 @@ struct XInputModuleHook {
     // 被 Hook 的 xinput 模块句柄
     // Handle of the hooked xinput module
     HMODULE mod = nullptr;
+    // 在 kXInputDlls 中的下标：决定本模块专用的 Detour 与跳板槽
+    // Index in kXInputDlls: selects this module's own detours and trampoline slot
+    std::size_t slot = 0;
+    // 卸载时在途调用未排空：Hook 已禁用但不移除，跳板保持分配
+    // In-flight calls did not drain on uninstall: the hook is disabled but not removed, its trampoline stays allocated
+    bool retired = false;
     cmm::hook::FunctionHook stateHook{};
     cmm::hook::FunctionHook stateExHook{};
     XInputGetStateFn origState = nullptr;
     XInputGetStateFn origStateEx = nullptr;
 };
-// 保护 g_xinputModuleHooks 的互斥锁与已安装模块列表
-// Mutex guarding g_xinputModuleHooks plus the list of hooked modules
+// 游戏可能动态加载的全部 xinput DLL 名；下标即跳板表槽位
+// All xinput DLL names the game may load dynamically; the index is the trampoline-table slot
+constexpr const wchar_t* kXInputDlls[] = {
+    L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll", L"xinputuap.dll"
+};
+static_assert(std::size(kXInputDlls) == XInputTrampolineTable::kSlots);
+// 保护 g_xinputModuleHooks 的互斥锁与已安装模块列表（只用于安装/卸载，Hook 调用路径不取此锁）
+// Mutex guarding g_xinputModuleHooks plus the list of hooked modules (install/uninstall only; the hook call path never takes it)
 std::mutex g_xinputHookMutex;
 std::vector<XInputModuleHook> g_xinputModuleHooks;
+// 逐模块跳板与在途计数；未连接槽的降频轮询门
+// Per-module trampolines with in-flight counting; poll gate for disconnected slots
+XInputTrampolineTable g_xinputTrampolines;
+XInputDisconnectedPollGate g_xinputPollGate;
+// 卸载时等待在途跳板调用的上限
+// Upper bound for waiting on in-flight trampoline calls during uninstall
+constexpr DWORD kXInputHookDrainTimeoutMs = 500;
+#ifdef CMM_UNIT_TESTS
+std::atomic<XInputGetStateFn> g_testXInputReader{nullptr};
+#endif
 
-// XInputGetState 的内联 Hook：菜单打开时清零手柄状态
-// Inline hook of XInputGetState: zero the gamepad state while the menu is open
+// 内联 Hook：只转发到本模块（Slot）自己的跳板，菜单打开时清零手柄状态
+// Inline hook: forwards only to this module's (Slot) own trampoline and zeroes the gamepad state while the menu is open
+template <std::size_t Slot, bool Ex>
 DWORD WINAPI HookXInputGetStateInline(DWORD dwUserIndex, XINPUT_STATE* pState) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
-    XInputGetStateFn orig = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_xinputHookMutex);
-        if (!g_xinputModuleHooks.empty()) orig = g_xinputModuleHooks[0].origState;
-    }
+    DWORD res = ERROR_DEVICE_NOT_CONNECTED;
     // 无原函数时报告设备未连接
     // Report "device not connected" when no original function exists
-    if (!orig) return ERROR_DEVICE_NOT_CONNECTED;
-    const DWORD res = orig(dwUserIndex, pState);
+    if (!g_xinputTrampolines.CallSlot(Slot, Ex, dwUserIndex, pState, &res)) return ERROR_DEVICE_NOT_CONNECTED;
     // 成功读取后清空 Gamepad，使游戏收不到任何手柄输入
     // Zero Gamepad after a successful read so the game receives no gamepad input
     if (res == ERROR_SUCCESS && pState && g_suppressGameInput.load(std::memory_order_acquire)) {
@@ -152,91 +174,103 @@ DWORD WINAPI HookXInputGetStateInline(DWORD dwUserIndex, XINPUT_STATE* pState) {
     return res;
 }
 
-// XInputGetStateEx（导出序号 100）的内联 Hook，行为同 HookXInputGetStateInline
-// Inline hook of XInputGetStateEx (export ordinal 100), same behavior as HookXInputGetStateInline
-DWORD WINAPI HookXInputGetStateExInline(DWORD dwUserIndex, XINPUT_STATE* pState) {
-    cmm::hook::ScopedRuntimeHookCall hookCall;
-    XInputGetStateFn orig = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_xinputHookMutex);
-        if (!g_xinputModuleHooks.empty()) orig = g_xinputModuleHooks[0].origStateEx;
-    }
-    if (!orig) return ERROR_DEVICE_NOT_CONNECTED;
-    const DWORD res = orig(dwUserIndex, pState);
-    if (res == ERROR_SUCCESS && pState && g_suppressGameInput.load(std::memory_order_acquire)) {
-        std::memset(&pState->Gamepad, 0, sizeof(pState->Gamepad));
-    }
-    return res;
-}
+// 每个槽一对 Detour：XInputGetState 与 XInputGetStateEx（导出序号 100）
+// One detour pair per slot: XInputGetState and XInputGetStateEx (export ordinal 100)
+constexpr XInputGetStateFn kXInputStateDetours[XInputTrampolineTable::kSlots] = {
+    &HookXInputGetStateInline<0, false>, &HookXInputGetStateInline<1, false>,
+    &HookXInputGetStateInline<2, false>, &HookXInputGetStateInline<3, false>,
+};
+constexpr XInputGetStateFn kXInputStateExDetours[XInputTrampolineTable::kSlots] = {
+    &HookXInputGetStateInline<0, true>, &HookXInputGetStateInline<1, true>,
+    &HookXInputGetStateInline<2, true>, &HookXInputGetStateInline<3, true>,
+};
 
 // 枚举并钩住进程中已加载的所有 XInput DLL
 // Enumerate and hook every XInput DLL already loaded in the process
 void InstallXInputInlineHooks() {
     std::lock_guard<std::mutex> lock(g_xinputHookMutex);
-    // 游戏可能动态加载的全部 xinput DLL 名
-    // All xinput DLL names the game may load dynamically
-    static constexpr const wchar_t* kXInputDlls[] = {
-        L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll", L"xinputuap.dll"
-    };
-    for (const wchar_t* dllName : kXInputDlls) {
+    for (std::size_t slot = 0; slot < std::size(kXInputDlls); ++slot) {
+        const wchar_t* dllName = kXInputDlls[slot];
         HMODULE mod = GetModuleHandleW(dllName);
         // 未加载则跳过
         // Skip when not loaded
         if (!mod) continue;
-        // 下面检查是否重复安装
-        // Duplicate-install check below
+        // 下面检查是否重复安装（同一模块或同一槽只装一次）
+        // Duplicate-install check below (one install per module and per slot)
         bool already = false;
         for (const auto& h : g_xinputModuleHooks) {
-            if (h.mod == mod) { already = true; break; }
+            if (h.mod == mod || h.slot == slot) { already = true; break; }
         }
         if (already) continue;
 
         XInputModuleHook entry{};
         entry.mod = mod;
+        entry.slot = slot;
         void* pState = reinterpret_cast<void*>(GetProcAddress(mod, "XInputGetState"));
         // XInputGetStateEx 以序号 100 导出
         // XInputGetStateEx is exported as ordinal 100
         void* pStateEx = reinterpret_cast<void*>(GetProcAddress(mod, reinterpret_cast<LPCSTR>(100)));
         std::vector<cmm::hook::FunctionHookRequest> reqs;
         if (pState) {
-            reqs.push_back({ &entry.stateHook, pState, reinterpret_cast<void*>(&HookXInputGetStateInline),
+            reqs.push_back({ &entry.stateHook, pState, reinterpret_cast<void*>(kXInputStateDetours[slot]),
                              reinterpret_cast<PVOID*>(&entry.origState) });
         }
         if (pStateEx && pStateEx != pState) {
-            reqs.push_back({ &entry.stateExHook, pStateEx, reinterpret_cast<void*>(&HookXInputGetStateExInline),
+            reqs.push_back({ &entry.stateExHook, pStateEx, reinterpret_cast<void*>(kXInputStateExDetours[slot]),
                              reinterpret_cast<PVOID*>(&entry.origStateEx) });
         }
         if (!reqs.empty() && cmm::hook::InstallFunctionHooks(reqs)) {
             g_xinputModuleHooks.push_back(entry);
+            g_xinputTrampolines.Publish(slot, entry.origState, entry.origStateEx);
             cmm::LogInfo("Installed XInput inline hooks on %ls (state=%d, stateEx=%d)",
                          dllName, pState != nullptr ? 1 : 0, (pStateEx && pStateEx != pState) ? 1 : 0);
         }
     }
 }
 
-// 移除所有 XInput 内联 Hook 并清空记录
-// Remove all XInput inline hooks and clear the records
+// 移除所有 XInput 内联 Hook：先禁用、撤下跳板、等待在途调用排空，再移除（释放跳板）
+// Remove all XInput inline hooks: disable, withdraw the trampolines, wait for in-flight calls to drain, then remove (freeing the trampolines)
 void UninstallXInputInlineHooks() {
     std::lock_guard<std::mutex> lock(g_xinputHookMutex);
     std::vector<cmm::hook::FunctionHook*> toRemove;
     for (auto& h : g_xinputModuleHooks) {
+        if (h.retired) continue;
         if (h.stateHook.installed) toRemove.push_back(&h.stateHook);
         if (h.stateExHook.installed) toRemove.push_back(&h.stateExHook);
     }
+    if (!toRemove.empty() && !cmm::hook::DisableFunctionHooks(toRemove)) {
+        // 禁用失败时 Hook 仍会被调用，保留跳板让游戏继续读到手柄
+        // When disabling fails the hooks are still being called; keep the trampolines so the game still reads its pads
+        cmm::LogWarn("xinput_hook_disable_failed=1; hooks_kept=1");
+        return;
+    }
+    g_xinputTrampolines.ClearAll();
+    if (!g_xinputTrampolines.WaitForCallsToDrain(kXInputHookDrainTimeoutMs)) {
+        // 仍有调用在使用跳板：不移除已禁用的 Hook，跳板保持分配（少量内存泄漏，换取不执行已释放代码）
+        // A call is still using a trampoline: keep the disabled hooks so their trampolines stay allocated (a small leak instead of running freed code)
+        cmm::LogWarn("xinput_hook_calls_not_drained=1; active=%u; trampolines_retained=1",
+                     g_xinputTrampolines.InFlightCalls());
+        for (auto& h : g_xinputModuleHooks) h.retired = true;
+        return;
+    }
     if (!toRemove.empty()) cmm::hook::RemoveFunctionHooks(toRemove);
-    g_xinputModuleHooks.clear();
+    std::erase_if(g_xinputModuleHooks, [](const XInputModuleHook& h) { return !h.retired; });
 }
 
-// 读取真实手柄状态（绕过我们自己的 Hook，供菜单内部使用）
-// Read the real gamepad state, bypassing our own hooks (for the menu itself)
+// 读取真实手柄状态（绕过我们自己的 Hook，供菜单内部使用）；未连接的槽每秒只重试一次
+// Read the real gamepad state, bypassing our own hooks (for the menu itself); disconnected slots are retried once per second
 DWORD ReadXInputStateBypass(DWORD userIndex, XINPUT_STATE* outState) {
-    {
-        std::lock_guard<std::mutex> lock(g_xinputHookMutex);
-        for (const auto& h : g_xinputModuleHooks) {
-            if (h.origState) return h.origState(userIndex, outState);
-        }
-    }
-    return ::XInputGetState(userIndex, outState);
+#ifdef CMM_UNIT_TESTS
+    if (const XInputGetStateFn reader = g_testXInputReader.load(std::memory_order_acquire)) return reader(userIndex, outState);
+#endif
+    const ULONGLONG now = GetTickCount64();
+    if (!g_xinputPollGate.ShouldPoll(userIndex, now)) return ERROR_DEVICE_NOT_CONNECTED;
+    DWORD res = ERROR_DEVICE_NOT_CONNECTED;
+    // 跳板在锁外调用，不阻塞游戏自己的 XInput 调用
+    // The trampoline is called outside the lock, so the game's own XInput calls are never blocked
+    if (!g_xinputTrampolines.CallFirstState(userIndex, outState, &res)) res = ::XInputGetState(userIndex, outState);
+    g_xinputPollGate.Record(userIndex, res, now);
+    return res;
 }
 
 // 记录一个被改写的 IAT 槽：槽地址、Hook 入口、原始函数
@@ -315,12 +349,13 @@ BOOL WINAPI HookSetCursorPos(int X, int Y) {
     return g_origSetCursorPos ? g_origSetCursorPos(X, Y) : ::SetCursorPos(X, Y);
 }
 
-// 菜单打开时阻止游戏把光标重新裁剪到游戏窗口
-// Block the game from re-clipping the cursor to its window while the menu is open
+// 菜单打开时阻止游戏把光标重新裁剪到游戏窗口；记录游戏最近要求的裁剪，关闭菜单时恢复
+// Block the game from re-clipping the cursor to its window while the menu is open; record the game's latest requested clip and restore it on close
 BOOL WINAPI HookClipCursor(const RECT* lpRect) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
-    if (g_suppressGameInput.load(std::memory_order_acquire) && lpRect != nullptr) return TRUE;
-    return g_origClipCursor ? g_origClipCursor(lpRect) : ::ClipCursor(lpRect);
+    return g_cursorClip.OnGameClip(lpRect, g_suppressGameInput.load(std::memory_order_acquire), [](const RECT* rect) {
+        return g_origClipCursor ? g_origClipCursor(rect) : ::ClipCursor(rect);
+    });
 }
 
 // IAT 版 XInputGetState Hook：成功读取后清零手柄状态
@@ -676,6 +711,17 @@ void OverlayInput::SetMenuOpen(bool open) {
     // Arm the closing guard before publishing menu closure and releasing game input, eliminating the transition leak window.
     if (!open && m_menuOpen.load(std::memory_order_acquire))
         g_closeEscapeGuard.Arm(GetTickCount64(), ReadPhysicalEscapeDown());
+    if (open && !m_menuOpen.load(std::memory_order_acquire)) {
+        // 屏蔽开始前保存游戏当前的光标裁剪（仅游戏在前台时；等于整个虚拟屏幕即未裁剪）
+        // Save the game's current cursor clip before suppression starts (only while the game is foreground; the whole virtual screen means no clip)
+        const HWND hwnd = m_attachedHwnd.load(std::memory_order_acquire);
+        RECT current{};
+        const int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        const RECT virtualScreen{ left, top, left + GetSystemMetrics(SM_CXVIRTUALSCREEN), top + GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+        const bool saveClip = hwnd && GetForegroundWindow() == hwnd && GetClipCursor(&current);
+        g_cursorClip.BeginMenu(saveClip ? &current : nullptr, virtualScreen);
+    }
     if (open) g_suppressGameInput.store(true, std::memory_order_release);
     const bool prev = m_menuOpen.exchange(open, std::memory_order_acq_rel);
     // 菜单打开期间游戏收不到输入
@@ -693,6 +739,10 @@ void OverlayInput::SetMenuOpen(bool open) {
         SetTextEditing(false, false);
         m_capturingKeybind.store(false, std::memory_order_release);
         Reset();
+        // 恢复游戏最近要求的光标裁剪（菜单期间被吞掉的请求或打开时保存的裁剪），仅当游戏窗口仍在前台
+        // Restore the game's latest requested cursor clip (a request swallowed while open, or the clip saved at open), only while the game window is still foreground
+        const HWND clipWindow = m_attachedHwnd.load(std::memory_order_acquire);
+        g_cursorClip.EndMenu(clipWindow && GetForegroundWindow() == clipWindow, [](const RECT& clip) { ::ClipCursor(&clip); });
         if (HWND hwnd = m_attachedHwnd.load(std::memory_order_acquire); hwnd && IsWindow(hwnd)) {
             PostMessageW(hwnd, kMsgRestoreCursor, 0, 0);
         }
@@ -1961,8 +2011,29 @@ void OverlayInput::UpdateGamepad() {
         return;
     }
 
+    // 游戏窗口不在前台时手柄不驱动菜单：只同步历史状态，回到前台时仍按住的键不会被当成新按下
+    // The gamepad never drives the menu while the game window is not foreground: only sync history, so buttons still held on refocus are not new presses
+    if (const HWND attached = GetAttachedWindow(); attached && GetForegroundWindow() != attached) {
+        const std::uint32_t padMask = m_togglePadMask.load(std::memory_order_acquire);
+        m_holdPad.store(0);
+        m_prevGamepadButtons = state.Gamepad.wButtons;
+        m_prevLeftTrigger = state.Gamepad.bLeftTrigger;
+        m_prevRightTrigger = state.Gamepad.bRightTrigger;
+        m_prevToggleComboDown = padMask != 0u && (crimson::PadButtons(state.Gamepad) & padMask) == padMask;
+        m_lastNavDir = 0;
+        m_navHoldStartTick = 0;
+        m_lastNavRepeatTick = 0;
+        return;
+    }
+
     ProcessGamepadState(state);
 }
+
+#ifdef CMM_UNIT_TESTS
+void OverlayInput::SetXInputReaderForTests(DWORD (WINAPI* reader)(DWORD, XINPUT_STATE*)) {
+    g_testXInputReader.store(reader, std::memory_order_release);
+}
+#endif
 
 void OverlayInput::SetVirtualGamepadState(const XINPUT_GAMEPAD& gamepad) {
     const bool active = gamepad.wButtons || gamepad.bLeftTrigger || gamepad.bRightTrigger ||
