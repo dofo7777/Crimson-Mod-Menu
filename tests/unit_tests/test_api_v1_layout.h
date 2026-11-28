@@ -66,6 +66,7 @@ static_assert(offsetof(CrimsonModSettingItem, constraints) == 64);
 static_assert(offsetof(CrimsonModSettingItem, read_only) == 232);
 static_assert(offsetof(CrimsonModSettingItem, hidden) == 233);
 static_assert(offsetof(CrimsonModSettingItem, reserved) == 234);
+static_assert(offsetof(CrimsonModSettingItem, requires_restart) == 234);
 static_assert(sizeof(CrimsonModSection) == 32);
 static_assert(alignof(CrimsonModSection) == 8);
 static_assert(offsetof(CrimsonModSection, key) == 0);

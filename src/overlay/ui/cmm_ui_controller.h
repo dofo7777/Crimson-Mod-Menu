@@ -64,6 +64,7 @@ public:
 #ifdef CMM_UNIT_TESTS
     friend struct NativeInputTestAccess;
     friend struct DialogExitTestAccess;
+    friend struct RestartRequiredTestAccess;
     friend struct BindingStepTestAccess;
     friend struct NativeClickEffectTestAccess;
     friend struct ControlRefinementTestAccess;

@@ -445,7 +445,8 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         s_items.push_back(it2);
 
         auto it3 = crimson::Dropdown("General.Preset", zh ? "预设模式" : "Preset Mode", 0, kPresetModes,
-                                     zh ? "枚举选项切换示例。" : "Enum option selector.");
+                                     zh ? "保存后提示重启游戏生效的示例。" : "Demonstrates a game restart notice after saving changes.");
+        it3.requires_restart = 1;
         it3.current_value = crimson::Value(g_preset_mode);
         s_items.push_back(it3);
         s_items.push_back(crimson::Button("General.ApplyPreset", zh ? "应用预设" : "Apply Preset", zh ? "应用" : "Apply",

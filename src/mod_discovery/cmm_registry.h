@@ -27,6 +27,9 @@ struct DialogRequest {
     std::uint32_t yes_hold_ms = 0, no_hold_ms = 0;
     CrimsonDialogResultFn on_result = nullptr;
     void* user_data = nullptr;
+    // 宿主重启通知仅提供关闭操作，不调用模组结果回调。
+    // Host restart notices offer only dismissal and never invoke mod result callbacks.
+    bool restart_notice = false;
 };
 
 struct TabAction {
@@ -63,6 +66,13 @@ struct OwnedSettingValue {
     // 转换回 C ABI 值（str_val 指向内部字符串）
     // Convert back to a C ABI value (str_val points at the internal string)
     CrimsonSettingValue ToC() const;
+};
+
+// 编辑序号用于区分保存快照与保存回调期间发生的新修改。
+// Edit revisions distinguish a save snapshot from new edits made during its callback.
+struct RestartSettingChange {
+    OwnedSettingValue baseline;
+    std::uint64_t revision = 0;
 };
 
 // 已注册的单个设置项（宿主侧持久化副本，含约束与可见性状态）
@@ -153,6 +163,9 @@ struct RegisteredItem {
     // 是否隐藏
     // Whether hidden
     bool                     hidden = false;
+    // 保存此设置的更改后提示重启游戏。
+    // Notify the player to restart the game after saving changes to this setting.
+    bool                     requires_restart = false;
 };
 
 // 已注册的设置分组
@@ -298,6 +311,10 @@ struct RegisteredMod {
     // 是否有未保存的修改
     // Whether there are unsaved changes
     bool                         has_unsaved_changes = false;
+    // 按页签与设置键保留修改前的值；刷新内容不会抹去尚未保存的重启需求。
+    // Keep values before edits by tab and item key; content refreshes preserve pending restart requirements.
+    std::unordered_map<std::string, RestartSettingChange> restart_baselines;
+    std::uint64_t restart_revision = 0;
     // 主页信息
     // Homepage info
     RegisteredHomepage           homepage;

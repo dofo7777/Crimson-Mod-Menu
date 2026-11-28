@@ -40,6 +40,13 @@ inline CrimsonModSettingItem Item(CrimsonControlType kind, const char* key, cons
     return i;
 }
 
+// 标记设置项在保存更改后需要重启游戏；实际延迟应用由模组负责。
+// Mark an item as requiring a game restart after saving changes; the mod owns deferred application.
+inline CrimsonModSettingItem RequiresRestart(CrimsonModSettingItem item, bool required = true) {
+    item.requires_restart = required ? 1 : 0;
+    return item;
+}
+
 // 构造布尔开关项
 // Build a toggle (bool switch) item
 inline CrimsonModSettingItem Toggle(const char* key, const char* title, bool def_val, const char* desc = nullptr) {

@@ -71,6 +71,7 @@ All helpers below belong to crimson. They produce API values or descriptors; the
 | --- | --- |
 | Value | Create STRING, INT, FLOAT, BOOL, or COLOR from the corresponding argument |
 | Item | Create a descriptor from kind, key, title, and optional value |
+| RequiresRestart(item, required = true) | Return a descriptor with the restart notice property set; see [Settings](Settings.md#settings-that-require-a-restart) |
 | Toggle | Boolean setting |
 | Slider | Floating slider, default step 0.05 and format %.2f |
 | IntSlider | Integer slider, default step 1 and format %d |

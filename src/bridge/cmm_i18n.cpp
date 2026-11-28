@@ -321,6 +321,34 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
+        "cmm_restart_title",
+        {
+            "Restart Required", "需要重启", "需要重新啟動", "재시작 필요", "再起動が必要です",
+            "Neustart erforderlich", "Redémarrage nécessaire", "Reinicio necesario", "Reinicio necesario", "Reinicialização necessária",
+            "Требуется перезапуск", "Riavvio necessario", "Wymagane ponowne uruchomienie", "Yeniden başlatma gerekli", "إعادة التشغيل مطلوبة"
+        }
+    },
+    {
+        "cmm_restart_saved",
+        {
+            "Settings saved. Some changes will take effect after restarting the game.",
+            "设置已保存。部分更改将在重启游戏后生效。",
+            "設定已儲存。部分變更將在重新啟動遊戲後生效。",
+            "설정이 저장되었습니다. 일부 변경 사항은 게임을 재시작한 후 적용됩니다.",
+            "設定を保存しました。一部の変更はゲームの再起動後に反映されます。",
+            "Einstellungen gespeichert. Einige Änderungen werden nach einem Neustart des Spiels wirksam.",
+            "Paramètres enregistrés. Certains changements prendront effet après le redémarrage du jeu.",
+            "Ajustes guardados. Algunos cambios se aplicarán después de reiniciar el juego.",
+            "Ajustes guardados. Algunos cambios se aplicarán después de reiniciar el juego.",
+            "Configurações salvas. Algumas alterações entrarão em vigor após reiniciar o jogo.",
+            "Настройки сохранены. Некоторые изменения вступят в силу после перезапуска игры.",
+            "Impostazioni salvate. Alcune modifiche avranno effetto dopo il riavvio del gioco.",
+            "Ustawienia zapisane. Niektóre zmiany zaczną obowiązywać po ponownym uruchomieniu gry.",
+            "Ayarlar kaydedildi. Bazı değişiklikler oyun yeniden başlatıldıktan sonra geçerli olacak.",
+            "تم حفظ الإعدادات. ستسري بعض التغييرات بعد إعادة تشغيل اللعبة."
+        }
+    },
+    {
         "cmm_status_reset",
         {
             "Default settings restored.", "已恢复当前分页默认设置。", "已恢復目前分頁預設值。", "현재 탭의 기본 설정이 복원되었습니다.", "現在のタブを初期設定に戻しました。",

@@ -1402,11 +1402,14 @@ void DrawKeyguideHighlight(const RenderContext& ctx, const D2D1_RECT_F& bounds, 
     anim = std::clamp(anim, 0.0f, 1.0f);
     const float cx = (bounds.left + bounds.right) * .5f;
     const float halfWidth = (bounds.right - bounds.left) * anim * .5f;
-    const float height = bounds.bottom - bounds.top;
+    // [GameCSS] templatecommon.css:2975、keyguide.css:319：按键与遮罩均为 40px 高，较高操作区不能拉伸并截掉下划线。
+    // [GameCSS] templatecommon.css:2975, keyguide.css:319: keys and masks are 40px high; taller action areas must not stretch and crop the underline.
+    const float height = Layout::kKeyguideBarH;
+    const float top = (bounds.top + bounds.bottom - height) * .5f;
     OverlayAssets::Instance().DrawNativeGlow(ctx.dc, OverlayAssets::NativeGlow::Keyguide,
         // [GameCSS] gamecommon.css:13 self-center：40% 锚点还需减去自身高度的 50%。
         // [GameCSS] gamecommon.css:13 self-center: subtract 50% of the element height from the 40% anchor.
-        {cx-halfWidth, bounds.top-height*.1f, cx+halfWidth, bounds.bottom-height*.1f}, shader::NativeTextureOpacity(anim,.8f),
+        {cx-halfWidth, top-height*.1f, cx+halfWidth, top+height*.9f}, shader::NativeTextureOpacity(anim,.8f),
         cx-halfWidth-bounds.left);
 }
 
@@ -1433,7 +1436,7 @@ void RenderKeyguideBar(const RenderContext& ctx) {
 KeyguideInputState ReadKeyguideInput(const UiModel& model, const KeyguideButton& key,
     const std::vector<OverlayAction>& actions, const MouseState& mouse, bool selected, bool saveAlias) {
     KeyguideInputState result;
-    result.hovered=mouse.valid && PointInRect(mouse.x,mouse.y,key.bounds);
+    result.hovered=mouse.valid && HitTestKeyguide(key,mouse.x,mouse.y);
     for (auto action:actions) result.pressed=result.pressed ||
         (action==key.action && action!=OverlayAction::Activate) ||
         (selected && (action==OverlayAction::Activate || (saveAlias && action==OverlayAction::SaveSettings)));
@@ -1470,7 +1473,54 @@ float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& kg) {
 void LayoutKeyguideButton(const UiTheme& theme, KeyguideButton& key, const D2D1_RECT_F& area) {
     const float width=MeasureKeyguideButton(theme,key);
     const float left=(area.left+area.right-width)*.5f;
-    key.bounds={left,area.top,left+width,area.bottom};
+    // [GameCSS] templatecommon.css:2972,2975：40px 按键在操作区垂直居中，保留原生遮罩的完整底边。
+    // [GameCSS] templatecommon.css:2972,2975: vertically center 40px keys in the action area to retain the complete native mask underline.
+    const float top=(area.top+area.bottom-Layout::kKeyguideBarH)*.5f;
+    key.bounds={left,top,left+width,top+Layout::kKeyguideBarH};
+}
+
+// [GameHTML] keyguide.thtml:49-50；[GameCSS] templatecommon.css:519：外边距不属于可见按钮或拾取区域。
+// [GameHTML] keyguide.thtml:49-50; [GameCSS] templatecommon.css:519: outer margins belong to neither visible buttons nor their pick regions.
+D2D1_RECT_F KeyguideContentBounds(const KeyguideButton& key) {
+    auto bounds=key.bounds;
+    bounds.right=std::max(bounds.left,bounds.right-Layout::kKeyguideGroupRightMargin);
+    return bounds;
+}
+
+bool HitTestKeyguide(const KeyguideButton& key, float x, float y) {
+    const auto bounds=KeyguideContentBounds(key);
+    return bounds.right>bounds.left && bounds.bottom>bounds.top && PointInRect(x,y,bounds);
+}
+
+// [GameCSS] templatecommon.css:2972,2975,2978：双按键按内容宽度居中排列，首项无左外边距，次项间隔 25px。
+// [GameCSS] templatecommon.css:2972,2975,2978: center content-sized pairs with no first-item left margin and a 25px gap before the second.
+void LayoutKeyguidePair(const UiTheme& theme, KeyguideButton& first, KeyguideButton& second, const D2D1_RECT_F& area) {
+    const float firstWidth=MeasureKeyguideButton(theme,first), secondWidth=MeasureKeyguideButton(theme,second);
+    const float left=(area.left+area.right-firstWidth-secondWidth-25)*.5f;
+    LayoutKeyguideButton(theme,first,{left,area.top,left+firstWidth,area.bottom});
+    LayoutKeyguideButton(theme,second,{left+firstWidth+25,area.top,left+firstWidth+25+secondWidth,area.bottom});
+}
+
+// [GameHTML] keyguide.thtml:50 .keyguide-hover：鼠标移动退出方向键焦点，导航或激活操作恢复方向键焦点。
+// [GameHTML] keyguide.thtml:50 .keyguide-hover: pointer motion leaves navigation focus; navigation or activation restores it.
+void UpdateModalKeyguideFocus(ModalActionBar& bar, const std::vector<OverlayAction>& actions, const MouseState& mouse) {
+    if (mouse.valid && (mouse.moved || mouse.leftClicked)) bar.keyboardFocus=false;
+    for (auto action:actions) if (action==OverlayAction::NavLeft || action==OverlayAction::NavRight ||
+        action==OverlayAction::Activate || action==OverlayAction::SaveSettings || action==OverlayAction::ResetDefault)
+        bar.keyboardFocus=true;
+}
+
+int ModalKeyguideHighlightIndex(const ModalActionBar& bar, const MouseState& mouse) {
+    if (!bar.keyboardFocus && mouse.valid) for (std::size_t i=0;i<bar.keyguides.size();++i)
+        if (HitTestKeyguide(bar.keyguides[i],mouse.x,mouse.y)) return static_cast<int>(i);
+    return bar.keyboardFocus ? bar.selectedButton : -1;
+}
+
+// [GameCSS] keyguide.css:317,327-329：目标改变时重新开始 150ms 线性展开，移出立即隐藏。
+// [GameCSS] keyguide.css:317,327-329: target changes restart the 150ms linear reveal; leaving hides it immediately.
+float UpdateKeyguideHighlight(int target, ULONGLONG now, int& previous, ULONGLONG& started) {
+    if (target!=previous) { previous=target;started=now; }
+    return target<0 ? 0.0f : std::clamp(static_cast<float>(now>=started ? now-started : 0)/150.0f,0.0f,1.0f);
 }
 
 void LayoutModalKeyguides(const UiTheme& theme, ModalActionBar& actions, const D2D1_RECT_F& panel) {
@@ -1483,7 +1533,7 @@ void LayoutModalKeyguides(const UiTheme& theme, ModalActionBar& actions, const D
     for (std::size_t i=0;i<actions.keyguides.size();++i) {
         auto& key=actions.keyguides[i];
         key.bounds={left,panel.bottom-50,left+MeasureKeyguideButton(theme,key),panel.bottom-10};
-        actions.buttonBounds[i]=key.bounds;
+        actions.buttonBounds[i]=KeyguideContentBounds(key);
         key.holding=actions.holds[i].running;
         key.holdProgress=actions.holds[i].progress;
         left=key.bounds.right+25;
@@ -1491,7 +1541,8 @@ void LayoutModalKeyguides(const UiTheme& theme, ModalActionBar& actions, const D
 }
 
 void RenderKeyguideButton(const RenderContext& ctx, const KeyguideButton& kg, bool focused) {
-    const bool hover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, kg.bounds);
+    const bool hover = ctx.keyguidesInteractive && ctx.mouseValid && HitTestKeyguide(kg,ctx.mouseX,ctx.mouseY);
+    focused=focused && ctx.keyguidesInteractive;
     const float cy = (kg.bounds.top + kg.bounds.bottom) * 0.5f;
     const auto icon = Layout::ComputeBottomKeyguideIconMetrics(kg.iconAtlas == AtlasId::Keyguide01, kg.iconSrc);
     // [GameCSS] cdcommon.css:369,371 宽键四边 margin:2px；templatecommon.css:519 的组右 margin:10px 不属于可见内容。
@@ -1499,17 +1550,18 @@ void RenderKeyguideButton(const RenderContext& ctx, const KeyguideButton& kg, bo
     const float iconLeft = kg.bounds.left + icon.margin;
     const D2D1_RECT_F iconRect = D2D1::RectF(iconLeft, cy - icon.height * 0.5f,
                                           iconLeft + icon.width, cy + icon.height * 0.5f);
-    if (hover || focused || kg.holding) {
-        const float anim = kg.holding ? std::min(1.0f, kg.holdProgress * kg.holdMs / 150.0f) : ctx.keyguideHoverAlpha;
+    if (ctx.keyguidesInteractive && (hover || focused || kg.holding)) {
+        // [GameHTML] keyguide.thtml:40-50：长按计时与悬停层独立，按下不能令已展开的高光消失后重播。
+        // [GameHTML] keyguide.thtml:40-50: hold timing and hover layers are independent; pressing must not erase and restart an established highlight.
+        const float holdAlpha=kg.holding ? std::min(1.0f,kg.holdProgress*kg.holdMs/150.0f) : 0.0f;
+        const float anim=std::max(holdAlpha,(hover || focused) ? ctx.keyguideHoverAlpha : 0.0f);
         // [GameHTML] keyguide.thtml:49-50 高亮位于组内容内；templatecommon.css:519 外边距不参与高亮宽度。
         // [GameHTML] keyguide.thtml:49-50 places the highlight inside group content; templatecommon.css:519 excludes the margin from its width.
-        auto contentBounds = kg.bounds;
-        contentBounds.right -= Layout::kKeyguideGroupRightMargin;
-        DrawKeyguideHighlight(ctx, contentBounds, anim);
+        DrawKeyguideHighlight(ctx, KeyguideContentBounds(kg), anim);
     }
     // [GameHTML] keyguide.thtml:40-46 Set/ResetProgressElementVisible 同时切换进度和底图；仅按住时显示。
     // [GameHTML] keyguide.thtml:40-46 Set/ResetProgressElementVisible toggles both fill and background; show them only while held.
-    if (kg.holdMs && kg.holding) {
+    if (ctx.keyguidesInteractive && kg.holdMs && kg.holding) {
         OverlayAssets::Instance().DrawKeyProgress(ctx.dc,
             iconRect,
             kg.iconAtlas == AtlasId::Keyguide00, kg.holdProgress);
@@ -1585,20 +1637,6 @@ void DrawNativeModalRibbon(const RenderContext& ctx, const D2D1_RECT_F& pb, bool
     assets.DrawNativeGlow(ctx.dc, Surface::ModalLine, {cx-550,pb.bottom-1,cx+550,pb.bottom}, opacity);
 }
 
-// [GameHTML] modalmessage.thtml:34-60 使用同一 KeyGuideButton；其余编辑弹窗只适配调用参数，不再独立绘制。
-// [GameHTML] modalmessage.thtml:34-60 uses the same KeyGuideButton; editor modals adapt arguments without separate rendering.
-void DrawNativeModalKeyguideButton(const RenderContext& ctx, const D2D1_RECT_F& bounds,
-                                   const std::wstring& label, bool pad, const KeyIconRect& icon, bool highlighted) {
-    KeyguideButton key;
-    key.iconAtlas=pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01;
-    key.iconSrc={icon.x,icon.y,icon.x+icon.w,icon.y+icon.h};
-    key.label=label;
-    LayoutKeyguideButton(*ctx.theme,key,bounds);
-    auto actionContext=ctx;
-    actionContext.keyguideHoverAlpha=ctx.modalBtnAlpha;
-    RenderKeyguideButton(actionContext,key,highlighted);
-}
-
 // [GameHTML] modalmessage.thtml:28-60；[GameCSS] templatecommon.css:2857,2865,3167：标题、正文和操作栏共用结构。
 // [GameHTML] modalmessage.thtml:28-60; [GameCSS] templatecommon.css:2857,2865,3167: share title, message and action-strip structure.
 // [GameHTML] modalmessage.thtml:28-60；[GameCSS] templatecommon.css:2849,2857,2865,2974：菜单与独立模组弹窗共享布局。
@@ -1643,8 +1681,13 @@ void RenderMessageModal(const RenderContext& ctx, const ModalActionBar& actions,
         {cx-300,panel.top+65,cx+300,panel.bottom-75},ctx.theme->White());
     auto actionContext=ctx;
     actionContext.keyguideHoverAlpha=ctx.modalBtnAlpha;
+    // [GameHTML] keyguide.thtml:50 .keyguide-hover：只绘制当前输入方式对应的一个目标，避免鼠标与旧焦点同时高亮。
+    // [GameHTML] keyguide.thtml:50 .keyguide-hover: draw one target for the current input mode, avoiding simultaneous pointer and stale focus highlights.
+    MouseState mouse{};mouse.valid=ctx.mouseValid;mouse.x=ctx.mouseX;mouse.y=ctx.mouseY;
+    const int highlighted=ModalKeyguideHighlightIndex(actions,mouse);
+    actionContext.mouseValid=false;
     for (std::size_t i=0;i<actions.keyguides.size();++i)
-        RenderKeyguideButton(actionContext,actions.keyguides[i],actions.selectedButton==static_cast<int>(i));
+        RenderKeyguideButton(actionContext,actions.keyguides[i],highlighted==static_cast<int>(i));
 }
 
 void RenderSavePromptModal(const RenderContext& ctx) {
@@ -1976,25 +2019,12 @@ void RenderMultilineEditModal(const RenderContext& ctx) {
     DrawUnifiedTextField(ctx, tr, ctx.model->Editor().text, ctx.model->Editor().caret, ctx.model->Editor().anchor,
                          true, &ctx.model->EditScroll().y, L"", &contentH, &maxScroll);
 
-    // 底部原生无框键位提示操作按钮（确认 / 取消）
-    // Bottom native boxless keyguide action buttons (Confirm / Cancel)
-    const std::wstring btnLabels[2] = {
-        Utf8ToWide(I18nManager::Instance().GetText("cmm_key_confirm", "Confirm")),
-        Utf8ToWide(I18nManager::Instance().GetText("cmm_key_cancel", "Cancel"))
-    };
-    const D2D1_RECT_F btnRects[2] = { mm.confirmBtnBounds, mm.cancelBtnBounds };
-    const bool pad = (ctx.device == InputDevice::Gamepad);
-    const KeyIconRect icons[2] = {
-        pad ? PadIconRectForBit(4) : KeyIconRectForVK(VK_TAB),
-        pad ? PadIconRectForBit(13) : KeyIconRectForVK(VK_ESCAPE)
-    };
-    for (int i = 0; i < 2; ++i) {
-        const bool hov = PointInRect(ctx.mouseX, ctx.mouseY, btnRects[i]);
-        auto actionContext=ctx;
-        actionContext.keyguideHoverAlpha=ctx.modalBtnAlpha;
-        if (i==0) RenderKeyguideButton(actionContext,mm.confirmation.button,hov);
-        else DrawNativeModalKeyguideButton(ctx,btnRects[i],btnLabels[i],pad,icons[i],hov);
-    }
+    // [GameHTML] keyguide.thtml:49-63：绘制布局阶段保存的按键，悬停与点击共用同一个内容区域。
+    // [GameHTML] keyguide.thtml:49-63: draw the laid-out keys so hover and clicks share the same content bounds.
+    auto actionContext=ctx;
+    actionContext.keyguideHoverAlpha=ctx.modalBtnAlpha;
+    RenderKeyguideButton(actionContext,mm.confirmation.button);
+    RenderKeyguideButton(actionContext,mm.cancelButton);
 }
 
 // 渲染通用游戏原生风格确认弹窗（对齐 ModalMessageView 宽幅横带 + 点状装饰线 + 无框键位提示操作栏）
@@ -2166,26 +2196,12 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
         }
     }
 
-    const std::wstring confirmLbl = (fb.mode == CRIMSON_FILE_SAVE)
-        ? Utf8ToWide(I18nManager::Instance().GetText("cmm_key_save", "Save"))
-        : Utf8ToWide(I18nManager::Instance().GetText("cmm_key_select", "Select"));
-    const std::wstring cancelLbl = Utf8ToWide(I18nManager::Instance().GetText("cmm_key_cancel", "Cancel"));
-    const std::wstring btnLabels[2] = { confirmLbl, cancelLbl };
-    const D2D1_RECT_F btnRects[2] = { fb.confirmBtnBounds, fb.cancelBtnBounds };
-    const bool pad = (ctx.device == InputDevice::Gamepad);
-    const KeyIconRect btnIcons[2] = {
-        // 编辑态 Enter 提交文件名，浏览态 Space 保存，与输入映射一致。
-        // Enter submits the filename during editing; Space saves while browsing, matching input routing.
-        pad ? PadIconRectForBit(4) : KeyIconRectForVK(fb.editingFileName ? VK_RETURN : VK_SPACE),
-        pad ? PadIconRectForBit(13) : KeyIconRectForVK(VK_ESCAPE)
-    };
-    for (int i = 0; i < 2; ++i) {
-        const bool hov = PointInRect(ctx.mouseX, ctx.mouseY, btnRects[i]);
-        auto actionContext=ctx;
-        actionContext.keyguideHoverAlpha=ctx.modalBtnAlpha;
-        if (i==0) RenderKeyguideButton(actionContext,fb.confirmation.button,hov);
-        else DrawNativeModalKeyguideButton(ctx,btnRects[i],btnLabels[i],pad,btnIcons[i],hov);
-    }
+    // [GameHTML] keyguide.thtml:49-63：文件与字体选择器使用相同的确认、取消组件及悬停区域。
+    // [GameHTML] keyguide.thtml:49-63: file and font pickers share confirmation and cancellation components and hover regions.
+    auto actionContext=ctx;
+    actionContext.keyguideHoverAlpha=ctx.modalBtnAlpha;
+    RenderKeyguideButton(actionContext,fb.confirmation.button);
+    RenderKeyguideButton(actionContext,fb.cancelButton);
     if (!fb.error_utf8.empty()) {
         // [GameCSS] cdcommon_font.css:24 .font-text-sub-red-negative：文件错误在输入区上方显示。
         // [GameCSS] cdcommon_font.css:24 .font-text-sub-red-negative: file errors appear above the input region.

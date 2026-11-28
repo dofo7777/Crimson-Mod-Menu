@@ -13,6 +13,9 @@ static void CConsumerHotkey(const CrimsonHotkeyEvent* event, void* user_data) {
 }
 
 int TestApiFromC(void) {
+    CrimsonModSettingItem restart_item = {0};
+    restart_item.requires_restart = 1;
+    if (sizeof(restart_item) != 240 || restart_item.reserved[0] != 1 || restart_item.reserved[1] != 0) return 1;
     CrimsonAudioApiV1 audio = {0};
     if (!CrimsonModMenu_GetAudioApi(CRIMSON_AUDIO_API_VERSION_1, &audio, sizeof(audio)) ||
         !audio.event_name(CRIMSON_SOUND_CONFIRM) || !audio.play(CRIMSON_SOUND_SILENT,1.0f)) return 1;

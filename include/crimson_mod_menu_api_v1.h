@@ -312,9 +312,14 @@ typedef struct CrimsonModSettingItem {
                                           // 1 = read-only, excluded from reset-to-default
     uint8_t                   hidden;       // 1 为隐藏（不渲染且跳过焦点）
                                           // 1 = hidden (not rendered, skipped for focus)
-    // 保留字节，用于结构体对齐
-    // Reserved bytes for struct alignment
-    uint8_t                   reserved[2];
+    // 重启标记复用首个保留字节；零初始化后设置为 1，保存更改后提示重启游戏。
+    // The restart flag reuses the first reserved byte; set to 1 after zero initialization to request a game restart notice on saving changes.
+    union {
+        // 保留旧名称与二进制布局；第二字节保持为零。
+        // Preserve the legacy name and binary layout; keep the second byte zero.
+        uint8_t               reserved[2];
+        uint8_t               requires_restart;
+    };
 } CrimsonModSettingItem;
 
 // 设置分组

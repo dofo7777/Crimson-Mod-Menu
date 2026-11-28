@@ -36,6 +36,8 @@ The participating mod determines how live gameplay changes and stored settings r
 
 Restore defaults applies to the current settings page. Save afterward to persist the restored configuration. Enabling AutoSave requests saving as settings change.
 
+Some settings take effect after restarting the game. When a mod marks these settings, saving a changed value displays a Restart Required notice naming the mod. Choose Close to dismiss it, then restart the game to apply the saved changes.
+
 ## Search
 
 Use V or Ctrl+F where the search action is available. Enter the setting or mod name you want to locate, then navigate the matching results. The current search prompt offers a clear action to restore the full list.

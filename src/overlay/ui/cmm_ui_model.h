@@ -354,6 +354,9 @@ struct VirtualGamepadState {
 // [GameHTML] modalmessage.thtml:34-60: all confirmation modals share action buttons, focus and hold state.
 struct ModalActionBar {
     int selectedButton = 0;
+    // [GameHTML] keyguide.thtml:50 .keyguide-hover：鼠标悬停与方向键焦点分开，移出后不残留选中高光。
+    // [GameHTML] keyguide.thtml:50 .keyguide-hover: separate pointer hover from navigation focus so leaving a button clears its highlight.
+    bool keyboardFocus = true;
     int pendingChoice = -1;
     D2D1_RECT_F buttonBounds[3]{};
     std::vector<KeyguideButton> keyguides;
@@ -382,6 +385,7 @@ struct ProtectedConfirmation {
 
 struct MultilineEditModal {
     ProtectedConfirmation confirmation;
+    KeyguideButton cancelButton;
     bool        active = false;
     std::string title_utf8;
     D2D1_RECT_F panelBounds{0, 0, 0, 0};
@@ -443,6 +447,7 @@ struct FileBrowserModal {
     bool fontCatalogApplied = false;
     ProtectedConfirmation confirmation;
     bool                          active = false;
+    KeyguideButton cancelButton;
     std::uint8_t                  mode = CRIMSON_FILE_OPEN;
     bool                          confirmOverwrite = true;
     std::string                   title_utf8;
@@ -605,7 +610,7 @@ struct UiModel {
     ULONGLONG                       tabAnimStartTick = 0;
     std::size_t                     animLastHoveredTab = SIZE_MAX;
     ULONGLONG                       tabHoverAnimStartTick = 0;
-    std::size_t                     animLastHoveredKeyguide = SIZE_MAX;
+    int                             animLastHoveredKeyguide = -1;
     ULONGLONG                       keyguideHoverAnimTick = 0;
     // 模态弹窗与按钮高亮动画状态（按弹窗位掩码独立记录淡入起点，避免多弹窗叠加关闭时底层弹窗重新淡入闪烁）
     // Modal appear and button highlight animation state (per-modal start ticks prevent underlying modals from re-fading/flickering when a top modal closes)

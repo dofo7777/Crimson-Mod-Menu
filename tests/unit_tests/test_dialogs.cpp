@@ -171,6 +171,43 @@ int TestModDialogs() {
     DIALOG_CHECK(render() && !controller.HasDialogVisual());
     DIALOG_CHECK(mod.ClosePage());
     overlay.Close(); overlay.FinishClose();
+    // 重启通知在菜单关闭时仍显示；只有一个关闭按键组，鼠标、回车及 Esc 都能关闭。
+    // Restart notices remain visible with the menu closed; the single dismissal keyguide accepts mouse, Enter and Esc.
+    registry.Clear();
+    CrimsonModRegistration restartReg{};
+    restartReg.get_tabs = [](const char*, CrimsonModTabList* out, void*) -> int {
+        static CrimsonModTabDescriptor tab{"settings", "Settings"};
+        out->tabs = &tab; out->tab_count = 1; return 1;
+    };
+    restartReg.get_tab_content = [](const char*, const char*, CrimsonModTabContent* out, void*) -> int {
+        static auto item = crimson::RequiresRestart(crimson::Toggle("startup", "Startup", false));
+        static CrimsonModSection section{"settings", "Settings", &item, 1};
+        out->sections = &section; out->section_count = 1; return 1;
+    };
+    restartReg.on_save_config = [](const CrimsonModConfigEntry*, uint32_t, void*) {};
+    DIALOG_CHECK(mod.Register(restartReg));
+    registry.EnsureModTabsLoaded(0, "eng");
+    registry.EnsureTabContentLoaded(0, 0, "eng");
+    for (const auto key : {VK_ESCAPE, VK_RETURN, 0}) {
+        input.Reset();
+        DIALOG_CHECK(registry.InteractWithItem(0, 0, 0, 0, 0) && registry.SaveMod(0));
+        DIALOG_CHECK(render() && !client.IsMenuOpen() && modal.keyguides.size() == 1);
+        DIALOG_CHECK(modal.keyguides[0].action == OverlayAction::BackOrClose && modal.keyguides[0].holdMs == 0);
+        if (key) input.HandleWin32Message(nullptr, WM_KEYDOWN, key, 0);
+        else {
+            const auto close = modal.buttonBounds[0];
+            const auto click = MAKELPARAM(int((close.left + close.right) * .5f), int((close.top + close.bottom) * .5f));
+            input.HandleWin32Message(nullptr, WM_MOUSEMOVE, 0, click);
+            input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, click);
+        }
+        DIALOG_CHECK(render() && !registry.GetActiveDialog());
+        if (key) input.HandleWin32Message(nullptr, WM_KEYUP, key, 0);
+        else input.HandleWin32Message(nullptr, WM_LBUTTONUP, 0, 0);
+        ui::DialogExitTestAccess::Finish(controller);
+        DIALOG_CHECK(render() && !controller.HasDialogVisual());
+        overlay.PrepareDialogs();
+        DIALOG_CHECK(!input.IsMenuOpen());
+    }
     registry.Clear(); overlay.PrepareDialogs(); input.Reset();
     renderer.Release(); OverlayAssets::Instance().ReleaseResources();
     target.Reset(); dwrite.Reset(); bitmap.Reset(); d2d.Reset(); wic.Reset();

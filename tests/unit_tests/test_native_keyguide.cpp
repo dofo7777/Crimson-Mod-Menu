@@ -342,6 +342,73 @@ int TestNativeKeyguideAndTabs() {
             NATIVE_CHECK(render(partial));
             button.holdMs=0;
             NATIVE_CHECK(render(full) && partial==full);
+            // [GameHTML] keyguide.thtml:40-50：长按起始保持既有下划线，遮挡时恢复空闲画面，外边距不响应悬停。
+            // [GameHTML] keyguide.thtml:40-50: starting a hold preserves the underline; occlusion restores idle pixels and margins never hover.
+            button.holdMs=kSaveHoldMs;button.holding=true;button.holdProgress=0;
+            NATIVE_CHECK(render(partial));
+            for (int y=70;y<76;++y) for (int x=100;x<190;++x) for (int c=0;c<4;++c)
+                NATIVE_CHECK(partial[(y*320+x)*4+c]==full[(y*320+x)*4+c]);
+            ctx.keyguidesInteractive=false;
+            NATIVE_CHECK(render(partial) && partial==empty);
+            ctx.keyguidesInteractive=true;button.holding=false;
+            ctx.mouseX=button.bounds.right-2;
+            NATIVE_CHECK(render(partial) && partial==empty);
+            MouseState marginMouse{};marginMouse.valid=true;marginMouse.leftClicked=true;marginMouse.leftDown=true;
+            marginMouse.x=ctx.mouseX;marginMouse.y=ctx.mouseY;
+            const auto marginInput=Widgets::ReadKeyguideInput(model,button,{},marginMouse);
+            NATIVE_CHECK(!marginInput.hovered && !marginInput.pressed && marginInput.down==0);
+        }
+        // [GameCSS] keyguide.css:319、templatecommon.css:2975：40px、44px、60px 操作槽应生成相同完整下划线。
+        // [GameCSS] keyguide.css:319, templatecommon.css:2975: 40px, 44px and 60px action slots must produce the same complete underline.
+        for (const float height : {40.0f,44.0f,60.0f}) {
+            target->BeginDraw();target->Clear(D2D1::ColorF(0,0,0,0));
+            Widgets::DrawKeyguideHighlight(ctx,{40,60-height*.5f,200,60+height*.5f},1);
+            NATIVE_CHECK(SUCCEEDED(target->EndDraw()));
+            NATIVE_CHECK(SUCCEEDED(bitmap->CopyPixels(nullptr,320*4,UINT(partial.size()),partial.data())));
+            if (height==40) full=partial;
+            else NATIVE_CHECK(partial==full);
+        }
+        unsigned underlinePixels=0;
+        for (int y=73;y<76;++y) for (int x=70;x<170;++x) if (full[(y*320+x)*4+3]>50) ++underlinePixels;
+        NATIVE_CHECK(underlinePixels>20);
+        {
+            UiController layoutController;
+            NativeInputTestAccess::Theme(layoutController,target.Get(),dwrite.Get());
+            auto& layoutModel=NativeInputTestAccess::Model(layoutController);
+            for (bool file : {false,true}) for (auto dev : {InputDevice::KeyboardMouse,InputDevice::Gamepad}) {
+                layoutModel.multilineModal.active=!file;layoutModel.fileBrowser.active=file;
+                NativeInputTestAccess::Layout(layoutController,dev);
+                const auto& confirm=file ? layoutModel.fileBrowser.confirmation.button : layoutModel.multilineModal.confirmation.button;
+                const auto& cancel=file ? layoutModel.fileBrowser.cancelButton : layoutModel.multilineModal.cancelButton;
+                const auto hit=file ? layoutModel.fileBrowser.confirmBtnBounds : layoutModel.multilineModal.confirmBtnBounds;
+                NATIVE_CHECK(confirm.bounds.bottom-confirm.bounds.top==40 && cancel.bounds.bottom-cancel.bounds.top==40);
+                NATIVE_CHECK(std::abs(cancel.bounds.left-confirm.bounds.right-25)<.01f);
+                NATIVE_CHECK(hit.left==confirm.bounds.left && hit.right==confirm.bounds.right-Layout::kKeyguideGroupRightMargin);
+                NATIVE_CHECK(Widgets::HitTestKeyguide(confirm,(hit.left+hit.right)*.5f,(hit.top+hit.bottom)*.5f));
+            }
+        }
+        {
+            // [GameCSS] keyguide.css:317,327-329：移入、移出、重入及键鼠切换沿用同一目标与 150ms 动画。
+            // [GameCSS] keyguide.css:317,327-329: entry, exit, reentry and navigation switching share one target and the 150ms animation.
+            ModalActionBar bar;
+            KeyguideButton first,second;first.bounds={10,10,110,50};second.bounds={135,10,235,50};
+            bar.keyguides={first,second};
+            MouseState pointer{};pointer.valid=true;pointer.moved=true;pointer.x=150;pointer.y=30;
+            Widgets::UpdateModalKeyguideFocus(bar,{},pointer);
+            NATIVE_CHECK(Widgets::ModalKeyguideHighlightIndex(bar,pointer)==1);
+            int previous=-1;ULONGLONG started=0;
+            NATIVE_CHECK(Widgets::UpdateKeyguideHighlight(1,100,previous,started)==0);
+            NATIVE_CHECK(Widgets::UpdateKeyguideHighlight(1,175,previous,started)==.5f);
+            NATIVE_CHECK(Widgets::UpdateKeyguideHighlight(1,250,previous,started)==1);
+            pointer.x=250;
+            NATIVE_CHECK(Widgets::ModalKeyguideHighlightIndex(bar,pointer)==-1);
+            NATIVE_CHECK(Widgets::UpdateKeyguideHighlight(-1,260,previous,started)==0);
+            NATIVE_CHECK(Widgets::UpdateKeyguideHighlight(1,270,previous,started)==0);
+            pointer.moved=false;pointer.x=150;
+            Widgets::UpdateModalKeyguideFocus(bar,{OverlayAction::NavLeft},pointer);
+            NATIVE_CHECK(Widgets::ModalKeyguideHighlightIndex(bar,pointer)==0);
+            pointer.valid=false;
+            NATIVE_CHECK(Widgets::ModalKeyguideHighlightIndex(bar,pointer)==0);
         }
         // 紧凑候选条首项贴合背景，并将鼠标命中交给窗口线程；点击不提交或关闭底层编辑器。
         // The compact strip starts flush with its first item and routes clicks to the window thread without committing or closing the editor.

@@ -14,6 +14,7 @@ add_executable(cmm_unit_tests
     test_api_versions.cpp
     test_ui_audio.cpp
     test_dialogs.cpp
+    test_restart_required.cpp
     test_api_c.c
     ${CMAKE_SOURCE_DIR}/src/api/cmm_api_dispatch.cpp
     ${CMAKE_SOURCE_DIR}/src/api/cmm_api_v1.cpp

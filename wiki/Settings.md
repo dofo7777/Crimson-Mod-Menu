@@ -32,7 +32,8 @@ Use concise stable keys such as General, Display, and OverlayEnabled. Item keys 
 | constraints | CrimsonSettingConstraints describing the control's behavior |
 | read_only | 1 makes the item informational and excludes it from ordinary reset and save processing |
 | hidden | 1 removes the item from display and focus navigation |
-| reserved | Two bytes initialized to zero |
+| requires_restart | 1 requests a restart notice after saving a changed value; 0 is the default |
+| reserved | Legacy storage shared with requires_restart; zero initialize the descriptor before setting the flag |
 
 Initialize every descriptor with zero values, then populate the fields relevant to the selected control. Provide valid initial and default values as well as valid values in later updates.
 
@@ -66,6 +67,23 @@ The snapshot includes eligible settings from currently loaded tabs. Eligible ite
 Merge the supplied entries into your complete mod configuration, then persist that configuration. This preserves settings belonging to tabs the player has yet to visit. Copy the snapshot before passing it to a background save task.
 
 The callback returns void. Provide any desired save status or error feedback through a status item or [dialog](Dialogs.md).
+
+## Settings that require a restart
+
+Set requires_restart to 1 on any writable setting whose saved value takes effect after restarting the game. The host shows a localized Restart Required dialog naming the mod after its save callback completes. The message reads, “Settings saved. Some changes will take effect after restarting the game.” Close dismisses the notice. Manual saving, saving before leaving, and AutoSave use the same behavior.
+
+Only marked values edited through the menu participate. Saving unchanged values, returning to the previous saved value before saving, and discarding edits produce no new notice. Restoring defaults can produce a notice when it changes a marked value. A pending notice is shared by the mod's affected settings. Read only items and tabs with mod managed saving are excluded; a mod with its own save workflow should provide its own [dialog](Dialogs.md).
+
+The flag is available in both C and C++. Zero initialize CrimsonModSettingItem, fill its usual fields, then assign item.requires_restart = 1. C++ can also wrap any setting helper:
+
+```cpp
+auto item = crimson::RequiresRestart(
+    crimson::Toggle("StartupCache", "Enable startup cache", false));
+```
+
+The mod author loads the saved configuration during initialization and keeps separate working and active values. Set current_value from the working value when supplying content. In on_setting_changed, validate the keys and value type, copy the new value into owned working state, and keep the active value until the next game restart. In on_save_config, merge and persist the supplied values with error handling; copy callback data before scheduling background work. The notice means the save callback returned normally, so the mod remains responsible for reporting disk errors or later asynchronous failures. [Examples](Examples.md) and [Safety](Safety.md) describe persistence and callback ownership. Stop callbacks and workers before unregistering and releasing state during cleanup.
+
+This property is additive within API v1 and registration ABI 1. Existing descriptors initialized to zero keep their previous behavior. Earlier hosts ignore the property, so include essential restart instructions in the setting description when supporting them. The host displays the notice, the player restarts the game, and the mod applies the saved values during initialization.
 
 ## Restoring defaults
 

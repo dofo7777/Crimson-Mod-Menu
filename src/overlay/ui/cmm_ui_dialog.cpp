@@ -50,6 +50,8 @@ void UiController::RenderDialog(ID2D1RenderTarget* dc, float width, float height
     if (newDialog) {
         m_dialogHandle = request->handle;
         m_dialogStarted = now;
+        m_dialogModel.animLastModalBtn=-1;
+        m_dialogModel.modalBtnAnimTick=now;
         modal = {};
         modal.active = true;
         modal.title_utf8 = request->title;
@@ -62,8 +64,8 @@ void UiController::RenderDialog(ID2D1RenderTarget* dc, float width, float height
     input.ConsumeTextEditEvents();
     if (newDialog) { actions.clear(); mouse.leftClicked = mouse.rightClicked = false; }
 
-    // [GameCSS] gamecommon.css .ui-scale-center-mid：沿用菜单的全屏缩放与窗口鼠标坐标转换。
-    // [GameCSS] gamecommon.css .ui-scale-center-mid: reuse full-screen menu scaling and window mouse-coordinate conversion.
+    // [GameHTML] modalmessageview.html:49 .ui-scale-center-mid：沿用菜单的全屏缩放与窗口鼠标坐标转换。
+    // [GameHTML] modalmessageview.html:49 .ui-scale-center-mid: reuse full-screen menu scaling and window mouse-coordinate conversion.
     float clientW = width, clientH = height;
     RECT client{};
     if (const auto window = input.GetAttachedWindow(); window && GetClientRect(window, &client) && client.right > 0 && client.bottom > 0) {
@@ -73,25 +75,31 @@ void UiController::RenderDialog(ID2D1RenderTarget* dc, float width, float height
     mouse.x = vp.ScreenToVirtualX(mouse.x); mouse.y = vp.ScreenToVirtualY(mouse.y);
     const auto config = HostConfigStore::Instance().GetSnapshot();
     const auto device = config.force_gamepad_ui ? InputDevice::Gamepad : input.GetActiveDevice();
+    // [GameHTML] modalmessage.thtml:34,57-60 #ModalMessageCancelKeyguideSet：通知只显示一个关闭按键组，沿用原生布局。
+    // [GameHTML] modalmessage.thtml:34,57-60 #ModalMessageCancelKeyguideSet: notices show one dismissal keyguide using the native layout.
     if (!m_dialogExitStarted) Widgets::LayoutMessageModal(m_theme, vp, device, modal, modal.panelBounds, modal.message_utf8,
-        {modal.yes_text_utf8, modal.no_text_utf8}, false);
+        request && request->restart_notice ? std::vector<std::string>{modal.yes_text_utf8} :
+            std::vector<std::string>{modal.yes_text_utf8, modal.no_text_utf8}, false);
+    const int buttonCount = static_cast<int>(modal.keyguides.size());
     // [GameHTML] modalmessage.thtml:126 progress-time：按调用方指定的毫秒数驱动原生进度组件。
     // [GameHTML] modalmessage.thtml:126 progress-time: drive the native progress component with caller-supplied milliseconds.
     if (request && !m_dialogExitStarted) {
         modal.keyguides[0].holdMs = request->yes_hold_ms;
-        modal.keyguides[1].holdMs = request->no_hold_ms;
+        if (buttonCount > 1) modal.keyguides[1].holdMs = request->no_hold_ms;
     }
     if (m_dialogExitStarted) { actions.clear();mouse={}; }
+    Widgets::UpdateModalKeyguideFocus(modal,actions,mouse);
     const auto previous = modal.selectedButton;
     for (auto& action : actions) {
         if (action == OverlayAction::ToggleOpen) action = OverlayAction::None;
-        if (action == OverlayAction::NavLeft || action == OverlayAction::NavRight) modal.selectedButton ^= 1;
-        if (action == OverlayAction::BackOrClose) modal.selectedButton = 1;
+        if (action == OverlayAction::NavLeft || action == OverlayAction::NavRight)
+            modal.selectedButton = (modal.selectedButton + 1) % buttonCount;
+        if (action == OverlayAction::BackOrClose) modal.selectedButton = buttonCount - 1;
     }
-    if (mouse.valid && (mouse.moved || mouse.leftClicked)) for (int i = 0; i < 2; ++i)
+    if (mouse.valid && (mouse.moved || mouse.leftClicked)) for (int i = 0; i < buttonCount; ++i)
         if (PointInRect(mouse.x, mouse.y, modal.buttonBounds[i])) modal.selectedButton = i;
     int choice = -1;
-    for (int i = 0; !m_dialogExitStarted && i < 2; ++i) {
+    for (int i = 0; !m_dialogExitStarted && i < buttonCount; ++i) {
         auto state = Widgets::ReadKeyguideInput(m_dialogModel, modal.keyguides[i], actions, mouse, i == modal.selectedButton);
         if (newDialog || m_dialogExitStarted) state={};
         if (Widgets::UpdateKeyguideHold(modal.keyguides[i], modal.holds[i], state,
@@ -103,6 +111,10 @@ void UiController::RenderDialog(ID2D1RenderTarget* dc, float width, float height
     if (!m_dialogExitStarted) m_dialogMouse=mouse;
     ctx.mouseX = m_dialogMouse.x; ctx.mouseY = m_dialogMouse.y; ctx.mouseValid = m_dialogMouse.valid; ctx.forceShowCursor = config.force_gamepad_ui;
     ctx.frozen=m_dialogExitStarted!=0;
+    // [GameCSS] keyguide.css:317,327-329：独立弹窗沿用菜单的悬停计时，退出期间冻结当前展开进度。
+    // [GameCSS] keyguide.css:317,327-329: standalone dialogs reuse menu hover timing and freeze the current reveal during exit.
+    ctx.modalBtnAlpha=Widgets::UpdateKeyguideHighlight(Widgets::ModalKeyguideHighlightIndex(modal,m_dialogMouse),
+        m_dialogExitStarted ? m_dialogExitStarted : now,m_dialogModel.animLastModalBtn,m_dialogModel.modalBtnAnimTick);
     D2D1_MATRIX_3X2_F previousTransform;
     dc->GetTransform(&previousTransform);
     dc->SetTransform(D2D1::Matrix3x2F::Scale(vp.scale, vp.scale) * D2D1::Matrix3x2F::Translation(vp.originX, vp.originY));
@@ -123,7 +135,7 @@ void UiController::RenderDialog(ID2D1RenderTarget* dc, float width, float height
         // [GameHTML] modalmessage.thtml:126：长按确认完成使用 tick。
         // [GameHTML] modalmessage.thtml:126: completed hold confirmation uses tick.
         audio::Play(modal.keyguides[choice].holdMs ? CRIMSON_SOUND_TICK :
-            choice == 0 ? CRIMSON_SOUND_CONFIRM : CRIMSON_SOUND_CANCEL);
+            request->restart_notice || choice != 0 ? CRIMSON_SOUND_CANCEL : CRIMSON_SOUND_CONFIRM);
         m_dialogExitStarted=now;m_dialogExitAlpha=alpha;
         ModRegistry::Instance().CompleteDialog(request->handle, choice == 0 ? CRIMSON_DIALOG_YES : CRIMSON_DIALOG_NO);
     }

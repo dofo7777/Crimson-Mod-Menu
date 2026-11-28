@@ -56,6 +56,9 @@ struct RenderContext {
     // Tab highlight pulse (default 0.20)
     float              tabLightPulse = 0.20f;
     float              keyguideHoverAlpha = 1.0f;
+    // [GameHTML] modalmessage.thtml:18 #ModalBackGroundClick：上层弹窗阻止底层按键的悬停及焦点反馈。
+    // [GameHTML] modalmessage.thtml:18 #ModalBackGroundClick: an upper modal blocks hover and focus feedback on underlying keyguides.
+    bool               keyguidesInteractive = true;
     // 模态弹窗淡入进度与弹窗按钮高亮展开进度
     // Modal appear fade progress and modal button highlight expand progress
     float              modalAlpha = 1.0f;
@@ -80,6 +83,16 @@ namespace Widgets {
     bool UpdateKeyguideHold(KeyguideButton& key, HoldGesture& hold, const KeyguideInputState& input, bool interrupted, ULONGLONG now);
     float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& keyguide);
     void LayoutKeyguideButton(const UiTheme& theme, KeyguideButton& key, const D2D1_RECT_F& area);
+    // [GameCSS] templatecommon.css:519,2972,2975,2978：内容命中区排除外边距，双按键使用 40px 高度及 25px 间距。
+    // [GameCSS] templatecommon.css:519,2972,2975,2978: content hit bounds exclude margins; button pairs use a 40px height and 25px gap.
+    D2D1_RECT_F KeyguideContentBounds(const KeyguideButton& key);
+    bool HitTestKeyguide(const KeyguideButton& key, float x, float y);
+    void LayoutKeyguidePair(const UiTheme& theme, KeyguideButton& first, KeyguideButton& second, const D2D1_RECT_F& area);
+    // [GameCSS] keyguide.css:316-329 .keyguide-hover：菜单和独立弹窗共用悬停目标、导航焦点与 150ms 展开。
+    // [GameCSS] keyguide.css:316-329 .keyguide-hover: menu and standalone dialogs share hover targets, navigation focus and the 150ms reveal.
+    void UpdateModalKeyguideFocus(ModalActionBar& bar, const std::vector<OverlayAction>& actions, const MouseState& mouse);
+    int ModalKeyguideHighlightIndex(const ModalActionBar& bar, const MouseState& mouse);
+    float UpdateKeyguideHighlight(int target, ULONGLONG now, int& previous, ULONGLONG& started);
     void LayoutModalKeyguides(const UiTheme& theme, ModalActionBar& actions, const D2D1_RECT_F& panel);
     // [GameHTML] modalmessage.thtml:28-60：复用标题、正文、双按钮结构及原生布局。
     // [GameHTML] modalmessage.thtml:28-60: reuse the title, body, two-button structure and native layout.

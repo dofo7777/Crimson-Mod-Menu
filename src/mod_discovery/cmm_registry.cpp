@@ -38,6 +38,33 @@ std::string SafeStr(const char* s) {
     return s ? std::string(s) : std::string();
 }
 
+// 只比较活动值字段，忽略联合体转换留下的无关数据。
+// Compare only active value fields, ignoring unrelated data left by value conversions.
+bool SameSettingValue(const OwnedSettingValue& a, const OwnedSettingValue& b) {
+    if (a.type != b.type) return false;
+    switch (a.type) {
+        case CRIMSON_VALUE_NONE: return true;
+        case CRIMSON_VALUE_BOOL: return a.bool_val == b.bool_val;
+        case CRIMSON_VALUE_INT: return a.int_val == b.int_val;
+        case CRIMSON_VALUE_FLOAT: return a.float_val == b.float_val;
+        case CRIMSON_VALUE_STRING: return a.str_val == b.str_val;
+        case CRIMSON_VALUE_COLOR: return a.color_val.r == b.color_val.r && a.color_val.g == b.color_val.g &&
+            a.color_val.b == b.color_val.b && a.color_val.a == b.color_val.a;
+        default: return false;
+    }
+}
+
+// 在首次编辑前复制基线，使改回原值、内容刷新和字符串生命周期均得到正确处理。
+// Copy the baseline before the first edit to handle reverted values, content refreshes and string lifetimes.
+void RememberRestartBaseline(RegisteredMod& mod, const std::string& tab, const RegisteredItem& item) {
+    if (item.requires_restart && !item.read_only && item.current_value.type != CRIMSON_VALUE_NONE &&
+        !mod.managed_tabs.contains(tab)) {
+        auto [change, inserted] = mod.restart_baselines.try_emplace(tab + "\n" + item.key,
+            RestartSettingChange{item.current_value});
+        change->second.revision = ++mod.restart_revision;
+    }
+}
+
 // 样式按模组、页签和条目保存；加载或替换内容时映射到当前表格的数据单元格。
 // Store styles by mod, tab and item, mapping them to current data cells when loading or replacing content.
 void ApplyTableCellStyles(const RegisteredMod& mod, const std::string& tab, RegisteredItem& item) {
@@ -189,12 +216,14 @@ void SafeInvokeResetDefaults(CrimsonModResetDefaultsFn fn, const char* tab_key, 
 
 // 安全调用 on_save_config 批量保存回调
 // Safely invoke the on_save_config bulk-save callback
-void SafeInvokeSaveConfig(CrimsonModSaveConfigFn fn, const CrimsonModConfigEntry* entries, std::uint32_t count, void* user_data) noexcept {
-    if (!fn) return;
+bool SafeInvokeSaveConfig(CrimsonModSaveConfigFn fn, const CrimsonModConfigEntry* entries, std::uint32_t count, void* user_data) noexcept {
+    if (!fn) return false;
     __try {
         fn(entries, count, user_data);
+        return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         LogError("Mod on_save_config raised an exception");
+        return false;
     }
 }
 
@@ -387,6 +416,7 @@ bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) 
     item.initial_directory = SafeStr(c_item.constraints.initial_directory);
     item.read_only = (c_item.read_only != 0);
     item.hidden = (c_item.hidden != 0);
+    item.requires_restart = (c_item.requires_restart != 0);
 
     if (!SafeIniName(item.key) || !ValidControlType(item.control_type)) return false;
     if (!SafeFormat(item.value_format, item.is_integer)) item.value_format.clear();
@@ -1078,6 +1108,7 @@ bool ModRegistry::ApplySettingChange(const std::string& mod_id,
                             // 只读项或非法值直接拒绝
                             // Reject read-only items or invalid values
                             if (item.read_only || !ValidValue(item, new_value) || !AllowedBinding(mod,tab.key,item,new_value.str_val)) return false;
+                            RememberRestartBaseline(mod, tab.key, item);
                             item.current_value = new_value;
                             if (!mod.managed_tabs.contains(tab.key)) mod.has_unsaved_changes = true;
                             ++m_revision;
@@ -1190,6 +1221,7 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
             btn_handler = it->second;
         }
 
+        RememberRestartBaseline(mod, tab_key, item);
         switch (item.control_type) {
             // 开关：取反布尔值
             // Toggle: flip the boolean value
@@ -1339,6 +1371,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
         if (item.control_type == CRIMSON_CONTROL_FILE_PATH && new_text.size() > item.max_length) return false;
         // 写入字符串值并按 max_length 截断
         // Store the string value, truncated to max_length
+        RememberRestartBaseline(mod, tab_key, item);
         item.current_value.type = CRIMSON_VALUE_STRING;
         item.current_value.str_val = new_text.substr(0, item.max_length);
         if (!mod.managed_tabs.contains(tab_key)) mod.has_unsaved_changes = true;
@@ -1418,6 +1451,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
                     }
                     // 当前值回退为默认值
                     // Restore the current value from the default value
+                    RememberRestartBaseline(mod, mod.tabs[t].key, item);
                     item.current_value = item.default_value;
                     mod.has_unsaved_changes = true;
                     ++m_revision;
@@ -1456,6 +1490,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
 // Save the mod: bulk-export full config entry snapshots via on_save_config
 bool ModRegistry::SaveMod(std::size_t mod_index, const char* expected_mod) {
     std::string mod_id;
+    std::string mod_name;
     CrimsonModSaveConfigFn save_cfg_fn = nullptr;
     void* user_data = nullptr;
     std::shared_ptr<void> callbackModule;
@@ -1464,8 +1499,10 @@ bool ModRegistry::SaveMod(std::size_t mod_index, const char* expected_mod) {
         std::string       tab_key;
         std::string       item_key;
         OwnedSettingValue val;
+        std::uint64_t restart_revision = 0;
     };
     std::vector<OwnedEntry> snapshot;
+    bool requires_restart = false;
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -1474,10 +1511,13 @@ bool ModRegistry::SaveMod(std::size_t mod_index, const char* expected_mod) {
         mod_id = mod.mod_id;
         save_cfg_fn = mod.on_save_config;
         if (expected_mod && mod_id != expected_mod) return false;
+        if (!save_cfg_fn) return false;
+        mod_name = mod.mod_name.empty() ? mod.fallback_name : mod.mod_name;
+        if (mod_name.empty()) mod_name = mod_id;
         user_data = mod.user_data;
         callbackModule = mod.callbackModule;
-        // 先清掉未保存标记，即使回调失败也不再重复提示
-        // Clear the unsaved flag first so it doesn't repeatedly prompt even on callback failure
+        // 先清除已有修改标记，保留回调中产生的新修改；失败时恢复标记。
+        // Clear previous edits while preserving edits made inside the callback; restore the flag on failure.
         mod.has_unsaved_changes = false;
         ++m_revision;
 
@@ -1497,14 +1537,16 @@ bool ModRegistry::SaveMod(std::size_t mod_index, const char* expected_mod) {
                             item.control_type == CRIMSON_CONTROL_CUSTOM_ROW) {
                             continue;
                         }
-                        snapshot.push_back({ tab.key, item.key, item.current_value });
+                        const auto baseline = mod.restart_baselines.find(tab.key + "\n" + item.key);
+                        snapshot.push_back({ tab.key, item.key, item.current_value,
+                            baseline != mod.restart_baselines.end() ? baseline->second.revision : 0 });
+                        if (item.requires_restart && baseline != mod.restart_baselines.end() &&
+                            !SameSettingValue(baseline->second.baseline, item.current_value)) requires_restart = true;
                     }
                 }
             }
         }
     }
-
-    if (!save_cfg_fn) return false;
 
     // 批量导出：把快照转换成 C 结构数组交给 Mod 持久化
     // Bulk export: convert the snapshot to a C array and hand it to the mod for persistence
@@ -1515,10 +1557,40 @@ bool ModRegistry::SaveMod(std::size_t mod_index, const char* expected_mod) {
     }
     const bool completed = InvokeModCallback(mod_id, "on_save_config", SafeInvokeSaveConfig, save_cfg_fn,
         c_entries.empty() ? nullptr : c_entries.data(), static_cast<std::uint32_t>(c_entries.size()), user_data);
-    if (!completed) {
+    std::shared_ptr<DialogRequest> notice;
+    if (completed && requires_restart) {
+        notice = std::make_shared<DialogRequest>();
+        notice->mod_id = mod_id;
+        notice->restart_notice = true;
+        notice->title = I18nManager::Instance().GetText("cmm_restart_title", "Restart Required");
+        notice->message = mod_name + "\n\n" + I18nManager::Instance().GetText("cmm_restart_saved",
+            "Settings saved. Some changes will take effect after restarting the game.");
+        notice->yes_text = I18nManager::Instance().GetText("cmm_key_close", "Close");
+    }
+    {
         std::lock_guard<std::mutex> lock(m_mutex);
-        for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
-            mod.has_unsaved_changes = true;
+        for (auto& mod : m_mods) if (mod.mod_id == mod_id &&
+            !mod.callbackModule.owner_before(callbackModule) && !callbackModule.owner_before(mod.callbackModule)) {
+            if (!completed) {
+                mod.has_unsaved_changes = true;
+            } else {
+                // 只确认已交给保存回调的快照；回调中再次编辑的值留待下次保存比较。
+                // Acknowledge only the saved snapshot; values edited inside the callback remain comparable on the next save.
+                for (const auto& entry : snapshot) {
+                    const auto baseline = mod.restart_baselines.find(entry.tab_key + "\n" + entry.item_key);
+                    if (baseline == mod.restart_baselines.end()) continue;
+                    if (baseline->second.revision == entry.restart_revision) mod.restart_baselines.erase(baseline);
+                    else baseline->second.baseline = entry.val;
+                }
+                // 每个模组最多排队一条重启通知，关闭菜单后的保存也能显示。
+                // Queue at most one restart notice per mod, including saves as the menu closes.
+                if (notice && m_next_dialog && std::none_of(m_dialogs.begin(), m_dialogs.end(), [&](const auto& dialog) {
+                    return dialog->restart_notice && dialog->mod_id == mod_id;
+                })) {
+                    notice->handle = m_next_dialog++;
+                    m_dialogs.push_back(std::move(notice));
+                }
+            }
             ++m_revision;
             break;
         }
@@ -1533,6 +1605,7 @@ bool ModRegistry::DiscardModChanges(std::size_t mod_index) {
     if (mod_index >= m_mods.size()) return false;
     auto& mod = m_mods[mod_index];
     mod.has_unsaved_changes = false;
+    mod.restart_baselines.clear();
     ++m_revision;
     for (auto& tab : mod.tabs) {
         if (!tab.is_homepage && !mod.managed_tabs.contains(tab.key)) {
