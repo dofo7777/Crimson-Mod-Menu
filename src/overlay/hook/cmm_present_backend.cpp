@@ -3,6 +3,7 @@
 #include "cmm_present_backend.h"
 #include "../cmm_overlay_renderer.h"
 #include "../../core/cmm_log.h"
+#include "../../core/cmm_com_release.h"
 
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
@@ -14,16 +15,6 @@
 
 namespace cmm::hook {
 namespace {
-
-// 通用 COM 指针安全释放模板（释放后置空，防止重复释放）
-// Generic COM pointer safe-release template (nulls the pointer after Release to avoid double release)
-template <typename T>
-void SafeRelease(T** pp) {
-    if (pp && *pp) {
-        (*pp)->Release();
-        *pp = nullptr;
-    }
-}
 
 // 全屏合成着色器源码（运行时用 D3DCompile 编译；支持 SDR sRGB / scRGB / HDR10 PQ Full & Studio）
 // Fullscreen composite shader source (compiled at runtime via D3DCompile; supports SDR sRGB / scRGB / HDR10 PQ Full & Studio)

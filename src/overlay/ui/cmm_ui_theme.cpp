@@ -5,6 +5,7 @@
 #include "cmm_ui_text_stroke.h"
 #include "../cmm_font_loader.h"
 #include "../cmm_overlay_assets.h"
+#include "../../core/cmm_com_release.h"
 
 #include <algorithm>
 #include <array>
@@ -16,20 +17,6 @@
 #endif
 
 namespace cmm::ui {
-namespace {
-
-// COM 指针安全释放模板（释放后置空）
-// Safe COM pointer release template (nulls the pointer after Release)
-template <typename T>
-void SafeRelease(T** pp) {
-    if (pp && *pp) {
-        (*pp)->Release();
-        *pp = nullptr;
-    }
-}
-
-} // namespace
-
 // [GameCSS] cdcommon_font.css:6-45 text-shadow 与 templatecommon.css:366 text-stroke；仅缓存装饰覆盖率，正文保留原绘制路径。
 // [GameCSS] cdcommon_font.css:6-45 text-shadow and templatecommon.css:366 text-stroke; cache decorative coverage while preserving the foreground draw path.
 struct UiTheme::TextShadowCache {

@@ -3,6 +3,7 @@
 #include "cmm_overlay_assets.h"
 #include "../resources/cmm_resource_ids.h"
 #include "../core/cmm_log.h"
+#include "../core/cmm_com_release.h"
 #include "ui/cmm_ui_texture.h"
 #include "ui/cmm_ui_mask_gradient.h"
 
@@ -14,20 +15,6 @@
 #include <vector>
 
 namespace cmm {
-
-namespace {
-
-// 安全释放 COM 指针并置空
-// Safely release a COM pointer and null it out
-template <typename T>
-void SafeRelease(T** pp) {
-    if (pp && *pp) {
-        (*pp)->Release();
-        *pp = nullptr;
-    }
-}
-
-} // namespace
 
 // 单例访问
 // Singleton accessor

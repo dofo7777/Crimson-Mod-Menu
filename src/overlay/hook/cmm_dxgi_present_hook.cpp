@@ -3,6 +3,7 @@
 #include "cmm_dxgi_present_hook.h"
 #include "cmm_function_hooks.h"
 #include "../../core/cmm_log.h"
+#include "../../core/cmm_com_release.h"
 
 #include <MinHook.h>
 
@@ -15,16 +16,6 @@
 
 namespace cmm::hook {
 namespace {
-
-// 安全释放 COM 指针并置空，防止重复释放
-// Safely release a COM pointer and null it out to prevent double release
-template <typename T>
-void SafeRelease(T** pp) {
-    if (pp && *pp) {
-        (*pp)->Release();
-        *pp = nullptr;
-    }
-}
 
 // 将函数指针按位转换为 void*，用作 MinHook 的目标或替换地址
 // Bit-cast a function pointer to void* for use as a MinHook target/replacement address

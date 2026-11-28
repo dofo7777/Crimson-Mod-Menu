@@ -2,6 +2,7 @@
 // Crimson Mod Menu in-game font loader: parses the game's .pamt/.paz archives and registers ui/fonts fonts as in-memory fonts (DWrite + GDI)
 #include "cmm_font_loader.h"
 #include "../core/cmm_log.h"
+#include "../core/cmm_com_release.h"
 
 #include <algorithm>
 #include <cctype>
@@ -330,16 +331,6 @@ bool ReadFileBounded(const fs::path& path, std::size_t maxBytes, std::vector<std
         return false;
     }
     return true;
-}
-
-// 释放接口指针并置空（COM 安全释放）
-// Release an interface pointer and null it out (safe COM release)
-template <typename T>
-void SafeRelease(T** pp) {
-    if (pp && *pp) {
-        (*pp)->Release();
-        *pp = nullptr;
-    }
 }
 
 } // namespace 匿名命名空间结束
