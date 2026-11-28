@@ -360,6 +360,28 @@ void UiTheme::Release() {
     m_lastFontCollection = nullptr;
 }
 
+// [GameCSS] cdcommon_font.css:10 .font-text-main：预览沿用 24px 白色正文和 2px 2px 1px #181818 阴影。
+// [GameCSS] cdcommon_font.css:10 .font-text-main: previews retain 24px white text and the 2px 2px 1px #181818 shadow.
+bool UiTheme::DrawIsolatedPreviewText(ID2D1RenderTarget* dc, IDWriteFactory* factory,
+                                      IDWriteTextFormat* format, const std::wstring& text, const D2D1_RECT_F& bounds) {
+    UiTheme isolated;
+    isolated.m_dwriteFactory = factory;
+    if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(0xf6f0f0), &isolated.m_whiteBrush)) ||
+        FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(0x181818), &isolated.m_shadowBrush))) return false;
+    // [GameEXE] PE 6B07E5E9 RVA 0x440F377：与主文字路径一致，保留灰阶和既有 OUTLINE 参数。
+    // [GameEXE] PE 6B07E5E9 RVA 0x440F377: match the main text path's grayscale and existing OUTLINE parameters.
+    factory->CreateCustomRenderingParams(1.8f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+        DWRITE_RENDERING_MODE_OUTLINE, &isolated.m_textRenderingParams);
+    dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    if (isolated.m_textRenderingParams) dc->SetTextRenderingParams(isolated.m_textRenderingParams);
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    layout.Attach(isolated.AcquireTextLayout(text, format, bounds.right - bounds.left, bounds.bottom - bounds.top));
+    if (!layout) return false;
+    isolated.DrawTextShadowOnly(dc, text, format, bounds, layout.Get());
+    dc->DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), layout.Get(), isolated.m_whiteBrush);
+    return true;
+}
+
 // 按游戏原版 CSS 配色创建全部纯色画刷与 3 个渐变画刷
 // Create all solid brushes from the game-original CSS palette plus 3 gradient brushes
 void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {

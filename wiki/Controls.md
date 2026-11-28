@@ -100,6 +100,22 @@ The complete table scrolls within the settings page. Mouse scrolling and keyboar
 
 For a table with two columns and three rows, supply six cells in this order: row 1 column 1, row 1 column 2, row 2 column 1, row 2 column 2, row 3 column 1, row 3 column 2.
 
+## Table cell text colors
+
+CrimsonModMenu_SetTableCellStyles is an optional export available separately from the v1 function table. Resolve it as CrimsonModMenuSetTableCellStylesFn. It lets a mod color individual data cells, such as the status column of a diagnostics table, while retaining wrapping and the standard text shadow.
+
+| Parameter | Meaning |
+| --- | --- |
+| mod_id | Registered mod identity |
+| tab_key | Exact tab key |
+| item_key | Table item key |
+| styles | Array of CrimsonTableCellStyle entries, copied before the call returns |
+| count | Number of entries, up to CRIMSON_TABLE_MAX_ROWS multiplied by CRIMSON_TABLE_MAX_COLUMNS; zero clears the styles |
+
+Each entry contains a zero based row, zero based column, and text_color in RGBA bytes. Row numbers address data rows, excluding column headers. An alpha value of zero uses the normal theme text color. The last entry for a repeated coordinate wins. Coordinates must fit the public table limits; entries outside the current table dimensions have no effect.
+
+Call after registration, including before a tab is loaded. A return value of 1 means the complete style list was accepted; 0 means an invalid argument or an unknown mod. Each successful call replaces the previous list for that table. Styles survive content refreshes and are removed on unregister. After changing row order, replace the style list to match the new order. The host owns its copy, so the caller can release the input array after return. Keep the host loaded during calls and stop updates before unregistering.
+
 ## File selection
 
 | Field | Meaning |

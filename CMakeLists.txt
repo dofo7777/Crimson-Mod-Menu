@@ -45,18 +45,22 @@ set(CMM_CORE_SOURCES
     src/api/cmm_api_v1.cpp
     src/core/cmm_log.cpp
     src/core/cmm_callback_watchdog.cpp
+    src/core/cmm_browser_launcher.cpp
+    src/core/cmm_background_task.cpp
     src/core/cmm_config.cpp
     src/mod_discovery/cmm_registry.cpp
     src/mod_discovery/cmm_dialogs.cpp
     src/bridge/cmm_i18n.cpp
     src/overlay/cmm_overlay_assets.cpp
     src/overlay/cmm_font_loader.cpp
+    src/overlay/cmm_system_fonts.cpp
     src/overlay/cmm_overlay_input.cpp
     src/overlay/cmm_tsf_ime.cpp
     src/overlay/hook/cmm_function_hooks.cpp
     src/overlay/hook/cmm_present_backend.cpp
     src/overlay/hook/cmm_dxgi_present_hook.cpp
     src/overlay/ui/cmm_ui_theme.cpp
+    src/overlay/ui/cmm_ui_font_preview.cpp
     src/overlay/ui/cmm_ui_fourway.cpp
     src/overlay/ui/cmm_ui_model.cpp
     src/overlay/ui/cmm_ui_widgets.cpp

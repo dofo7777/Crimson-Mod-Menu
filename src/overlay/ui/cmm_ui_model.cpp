@@ -327,6 +327,8 @@ void UiModel::Rebuild(const std::string& langCode) {
         lastBuild.query == search.query && lastBuild.tab == activeTabIndex && lastBuild.detail == inDetail &&
         lastBuild.searching == search.active && lastBuild.colors == expandedColors &&
         lastBuild.multi == expandedMultiSelects && lastBuild.sections == toggledSections) return;
+    const std::string previousTab = inDetail && activeTabIndex < tabs.size() && tabs[activeTabIndex].mod_id == activeModId
+        ? tabs[activeTabIndex].tab_key : std::string();
     lastBuild = {revision, langCode, activeModId, search.query, activeTabIndex,
                  inDetail, search.active, expandedColors, expandedMultiSelects, toggledSections};
     tabs.clear();
@@ -430,6 +432,13 @@ void UiModel::Rebuild(const std::string& langCode) {
     if (activeIdx >= mods.size()) {
         inDetail = false;
         return;
+    }
+    // 功能开关改变页签列表时按稳定键保留当前页；被隐藏的页回到首个可用页。
+    // Preserve the current tab by stable key when feature switches change tabs; a hidden tab returns to the first available tab.
+    if (!previousTab.empty()) {
+        const auto& currentTabs = mods[activeIdx].tabs;
+        const auto found = std::find_if(currentTabs.begin(), currentTabs.end(), [&](const auto& tab) { return tab.key == previousTab; });
+        activeTabIndex = found == currentTabs.end() ? 0 : static_cast<std::size_t>(found - currentTabs.begin());
     }
     if (activeTabIndex >= mods[activeIdx].tabs.size()) activeTabIndex = 0;
     const bool hasSearchQuery = false;

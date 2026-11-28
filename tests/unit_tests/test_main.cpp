@@ -1566,6 +1566,30 @@ int TestOverlayTwoLevelNavigationAndMouseHitTest() {
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
     CMM_EXPECT(renderOnce() == false);
 
+    // 使用真实游戏字体验证后台预览只返回像素，宿主字体集合不跨线程保留。
+    // Verify previews with the real game font return pixels without retaining host font collections across threads.
+    {
+        cmm::ui::FontPreviewState preview;
+        cmm::ui::FontPreviewRequest request;
+        request.family = L"Game";
+        request.sample = L"Aa Bb Cc 0123456789 游戏字体预览";
+        request.language = "zho-cn";
+        request.width = 400;
+        request.height = 180;
+        dcRt->SetTransform(D2D1::Matrix3x2F::Identity());
+        dcRt->BeginDraw();
+        cmm::ui::DrawFontPreview(preview, dcRt, request, D2D1::RectF(100, 100, 500, 280), false);
+        CMM_EXPECT(SUCCEEDED(dcRt->EndDraw()) && preview.task);
+        const auto start = GetTickCount64();
+        while (preview.task->Status() == cmm::BackgroundStatus::Pending && GetTickCount64() - start < 5000) Sleep(1);
+        CMM_EXPECT(preview.task->Get() && !preview.task->Get()->pixels.empty());
+        dcRt->BeginDraw();
+        cmm::ui::DrawFontPreview(preview, dcRt, request, D2D1::RectF(100, 100, 500, 280), false);
+        CMM_EXPECT(SUCCEEDED(dcRt->EndDraw()) && preview.bitmap);
+        while (cmm::IsBackgroundLaneBusy(cmm::BackgroundLane::FontPreview) && GetTickCount64() - start < 5000) Sleep(1);
+        CMM_EXPECT(!cmm::IsBackgroundLaneBusy(cmm::BackgroundLane::FontPreview));
+    }
+
     renderer.Release();
     // 显式释放图集资源与字体加载器，释放 WIC/DWrite 资源，避免在 COM 反初始化后析构崩溃
     // Explicitly release atlas assets and font loader to free WIC/DWrite resources before COM uninitializes
@@ -2735,6 +2759,7 @@ int TestExternalTextEditorRendering();
 int TestNativeKeyguideAndTabs();
 int TestGamepadIconStyles();
 int TestModHomepage();
+int TestBackgroundFontPreview();
 int TestNativeRowMaterial();
 int TestEmbeddedTextureIntegrity();
 int TestNativeMouseClickEffect();
@@ -2776,6 +2801,7 @@ int main() {
     if (TestNativeKeyguideAndTabs() != 0) return 1;
     if (TestGamepadIconStyles() != 0) return 1;
     if (TestModHomepage() != 0) return 1;
+    if (TestBackgroundFontPreview() != 0) return 1;
     if (TestNativeRowMaterial() != 0) return 1;
     if (TestEmbeddedTextureIntegrity() != 0) return 1;
     if (TestNativeMouseClickEffect() != 0) return 1;

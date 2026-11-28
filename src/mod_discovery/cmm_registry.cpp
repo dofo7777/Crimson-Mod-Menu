@@ -38,6 +38,20 @@ std::string SafeStr(const char* s) {
     return s ? std::string(s) : std::string();
 }
 
+// 样式按模组、页签和条目保存；加载或替换内容时映射到当前表格的数据单元格。
+// Store styles by mod, tab and item, mapping them to current data cells when loading or replacing content.
+void ApplyTableCellStyles(const RegisteredMod& mod, const std::string& tab, RegisteredItem& item) {
+    item.table_text_colors.clear();
+    if (item.control_type != CRIMSON_CONTROL_TABLE) return;
+    const auto found = mod.table_cell_styles.find(tab + "\n" + item.key);
+    if (found == mod.table_cell_styles.end()) return;
+    item.table_text_colors.resize(static_cast<std::size_t>(item.table_row_count) * item.table_column_count);
+    for (const auto& style : found->second) {
+        if (style.row < item.table_row_count && style.column < item.table_column_count)
+            item.table_text_colors[static_cast<std::size_t>(style.row) * item.table_column_count + style.column] = style.text_color;
+    }
+}
+
 // 浏览器入口只接受有主机名的网页地址，不把文件路径或自定义协议交给系统执行。
 // The browser action accepts web addresses with a host, keeping file paths and custom protocols out of shell dispatch.
 std::string NormalizeHomepageUrl(const char* value) {
@@ -784,6 +798,8 @@ void ModRegistry::EnsureTabContentLoaded(std::size_t mod_index, std::size_t tab_
         if (m.mod_id != mod_id) continue;
         for (auto& t : m.tabs) {
             if (t.key == tab_key) {
+                for (auto& section : parsed)
+                    for (auto& item : section.items) ApplyTableCellStyles(m, tab_key, item);
                 t.sections = std::move(parsed);
                 t.content_loaded = true;
                 t.loaded_lang_code = lang_code;
@@ -854,6 +870,29 @@ BindingFilter ModRegistry::GetBindingFilter(const std::string& mod_id,const std:
     return {};
 }
 
+bool ModRegistry::SetTableCellStyles(const std::string& mod_id, const std::string& tab_key,
+    const std::string& item_key, const CrimsonTableCellStyle* styles, std::uint32_t count) {
+    if (mod_id.empty() || !SafeIniName(tab_key) || !SafeIniName(item_key) ||
+        count > CRIMSON_TABLE_MAX_ROWS * CRIMSON_TABLE_MAX_COLUMNS || (count && !styles)) return false;
+    std::vector<CrimsonTableCellStyle> owned;
+    if (count) owned.assign(styles, styles + count);
+    for (const auto& style : owned)
+        if (style.row >= CRIMSON_TABLE_MAX_ROWS || style.column >= CRIMSON_TABLE_MAX_COLUMNS) return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& mod : m_mods) {
+        if (mod.mod_id != mod_id) continue;
+        const auto key = tab_key + "\n" + item_key;
+        if (count) mod.table_cell_styles[key] = std::move(owned);
+        else mod.table_cell_styles.erase(key);
+        for (auto& tab : mod.tabs) if (tab.key == tab_key)
+            for (auto& section : tab.sections)
+                for (auto& item : section.items) if (item.key == item_key) ApplyTableCellStyles(mod, tab_key, item);
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
 // 运行时彻底更新条目完整数据（类型、约束、值、标题、说明、可见性等）。
 // Update an item's complete data at runtime (type, constraints, value, title, description, visibility, etc.).
 bool ModRegistry::UpdateItem(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonModSettingItem& new_item) {
@@ -878,6 +917,7 @@ bool ModRegistry::UpdateItem(const std::string& mod_id, const std::string& tab_k
             for (auto& s : t.sections) {
                 for (auto& item : s.items) {
                     if (item.key == item_key) {
+                        ApplyTableCellStyles(m, t.key, parsedItem);
                         item = std::move(parsedItem);
                         ++m_revision;
                         return true;
@@ -1433,6 +1473,8 @@ bool ModRegistry::UpdateTabContent(const std::string& mod_id, const std::string&
         for (auto& tab : mod.tabs) {
             if (tab.key == tab_key) {
                 if (new_content) {
+                    for (auto& section : parsed)
+                        for (auto& item : section.items) ApplyTableCellStyles(mod, tab_key, item);
                     tab.sections = std::move(parsed);
                     tab.content_loaded = true;
                     tab.loaded_lang_code = I18nManager::Instance().GetActiveLanguage();

@@ -582,8 +582,21 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
                 if (!text) continue;
                 const auto rect = D2D1::RectF(tb.left + c * colW + Layout::kTableCellLeft, top,
                     tb.left + (c + 1) * colW - Layout::kTableCellRight, tb.top + row.table_offsets[line + 1]);
-                ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(*text), ctx.theme->FormatTable(), rect,
-                    header ? (tblFocused ? ctx.theme->Gold() : ctx.theme->Beige()) : ctx.theme->White());
+                auto* brush = header ? (tblFocused ? ctx.theme->Gold() : ctx.theme->Beige()) : ctx.theme->White();
+                // [GameCSS] cdcommon_font.css:26,29 保留默认正文和表头；显式单元格颜色由模组提供，复用画刷且保留阴影。
+                // [GameCSS] cdcommon_font.css:26,29 retain default body and headers; mod-supplied cell colors reuse a brush and preserve the shadow.
+                auto* custom = ctx.theme->Swatch();
+                const bool colored = !header && cell < row.item.table_text_colors.size() &&
+                    row.item.table_text_colors[cell].a && custom;
+                D2D1_COLOR_F previous{};
+                if (colored) {
+                    previous = custom->GetColor();
+                    const auto color = row.item.table_text_colors[cell];
+                    custom->SetColor(D2D1::ColorF(color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f));
+                    brush = custom;
+                }
+                ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(*text), ctx.theme->FormatTable(), rect, brush);
+                if (colored) custom->SetColor(previous);
             }
         }
         return;
@@ -2112,27 +2125,18 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     const D2D1_RECT_F infoR = D2D1::RectF(dLeft, dTop + 68.0f, dRight, infoBottom);
     if (fb.fontPicker && fb.selectedEntry < fb.entries.size()) {
         const auto& selected = fb.entries[fb.selectedEntry];
-        const auto selectedFamily = Utf8ToWide(selected.full_path_utf8);
-        const auto revision = FontLoader::Instance().GameFontRevision();
-        if (!fb.fontPreview || fb.previewFamily != selectedFamily || fb.previewRevision != revision) {
-            auto family = selectedFamily;
-            void* copiedCollection = nullptr;
-            wchar_t gameFamily[256]{};
-            if (family == L"Game" || (family == L"Auto" && fb.allowGameFont)) {
-                if (FontLoader::Instance().CopyGameFont(gameFamily, 256, &copiedCollection)) family = gameFamily;
-                else family = FontLoader::Instance().GetFallbackFontFamily(I18nManager::Instance().GetActiveLanguage());
-            } else if (family == L"Auto") family = FontLoader::Instance().GetFallbackFontFamily(I18nManager::Instance().GetActiveLanguage());
-            fb.fontPreview.Reset(); fb.previewFamily = selectedFamily; fb.previewRevision = revision;
-            // [GameCSS] cdcommon_font.css:10 .font-text-main：复用正文 24px 与现有阴影绘制，只有字体族改变。
-            // [GameCSS] cdcommon_font.css:10 .font-text-main: retain body 24px and existing shadow rendering, changing only the family.
-            ctx.dwrite->CreateTextFormat(family.c_str(), static_cast<IDWriteFontCollection*>(copiedCollection),
-                DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                24.0f, L"", &fb.fontPreview);
-            if (copiedCollection) static_cast<IDWriteFontCollection*>(copiedCollection)->Release();
-        }
-        const auto sample = Utf8ToWide(selected.name_utf8) + L"\n\nAa Bb Cc 0123456789\n" +
+        FontPreviewRequest request;
+        request.family = Utf8ToWide(selected.full_path_utf8);
+        request.language = I18nManager::Instance().GetActiveLanguage();
+        request.revision = FontLoader::Instance().GameFontRevision();
+        request.allowGameFont = fb.allowGameFont;
+        request.sample = Utf8ToWide(selected.name_utf8) + L"\n\nAa Bb Cc 0123456789\n" +
             Utf8ToWide(I18nManager::Instance().GetText("cmm_font_preview"));
-        ctx.theme->DrawTextShadowed(ctx.dc, sample, fb.fontPreview ? fb.fontPreview.Get() : ctx.theme->FormatDescBody(), infoR, ctx.theme->White());
+        // [GameCSS] settingsview.css:35 .setting-desc-wrap、cdcommon_font.css:10 .font-text-main：保持原预览区域与文字样式。
+        // [GameCSS] settingsview.css:35 .setting-desc-wrap and cdcommon_font.css:10 .font-text-main: retain the existing preview region and text style.
+        request.width = infoR.right - infoR.left;
+        request.height = infoR.bottom - infoR.top;
+        DrawFontPreview(fb.fontPreview, ctx.dc, std::move(request), infoR, ctx.frozen);
     } else ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(detailInfo), ctx.theme->FormatDescBody(), infoR, ctx.theme->White());
 
     if (!fb.fontPicker && fb.fileNameBounds.right > fb.fileNameBounds.left) {

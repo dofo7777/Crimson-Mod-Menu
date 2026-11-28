@@ -63,6 +63,11 @@ int TestControlRefinements() {
     auto& model = controller.TestModel();
     const auto vp = ComputeViewportMetrics(1920, 1080);
     InitializeSystemFonts();
+    const auto fontCatalog = GetSystemFontCatalog();
+    CONTROL_CHECK(fontCatalog);
+    const auto fontStart = GetTickCount64();
+    while (fontCatalog->Status() == BackgroundStatus::Pending && GetTickCount64() - fontStart < 5000) Sleep(1);
+    CONTROL_CHECK(fontCatalog->Get() && !fontCatalog->Get()->empty());
     DisplayRow fontRow{};
     fontRow.item.control_type = CRIMSON_CONTROL_FONT;
     fontRow.item.current_value.str_val = "Auto";

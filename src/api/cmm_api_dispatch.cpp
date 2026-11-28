@@ -7,8 +7,17 @@
 #include "mod_discovery/cmm_registry.h"
 #include "crimson_mod_menu_overlay_status.h"
 #include "crimson_mod_menu_language_api.h"
+#include "crimson_mod_menu_table_api.h"
 #include "bridge/cmm_i18n.h"
 #include <cstring>
+
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetTableCellStyles(const char* mod_id, const char* tab_key,
+    const char* item_key, const CrimsonTableCellStyle* styles, uint32_t count) {
+    if (!mod_id || !tab_key || !item_key) return 0;
+    try {
+        return cmm::ModRegistry::Instance().SetTableCellStyles(mod_id, tab_key, item_key, styles, count) ? 1 : 0;
+    } catch (...) { return 0; }
+}
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_CopyActiveLanguage(char* code, uint32_t capacity) {
     if (!code || !capacity) return 0;

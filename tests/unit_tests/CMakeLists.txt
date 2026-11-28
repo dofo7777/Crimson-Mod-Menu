@@ -19,6 +19,7 @@ add_executable(cmm_unit_tests
     test_binding_step.cpp
     test_native_keyguide.cpp
     test_mod_homepage.cpp
+    test_font_preview.cpp
     test_row_material.cpp
     test_texture_integrity.cpp
     test_mouse_click_effect.cpp
@@ -33,18 +34,22 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/minhook/src/hde/hde64.c
     ${CMAKE_SOURCE_DIR}/src/core/cmm_log.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cmm_callback_watchdog.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/cmm_browser_launcher.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/cmm_background_task.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cmm_config.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_registry.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_dialogs.cpp
     ${CMAKE_SOURCE_DIR}/src/bridge/cmm_i18n.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_assets.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_font_loader.cpp
+    ${CMAKE_SOURCE_DIR}/src/overlay/cmm_system_fonts.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_input.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_tsf_ime.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_present_backend.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_function_hooks.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_dxgi_present_hook.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_theme.cpp
+    ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_font_preview.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_fourway.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_model.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_widgets.cpp

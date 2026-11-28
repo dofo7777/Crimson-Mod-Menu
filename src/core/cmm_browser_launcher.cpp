@@ -1,0 +1,48 @@
+#include "cmm_browser_launcher.h"
+#include "cmm_background_task.h"
+#include "cmm_log.h"
+#include <windows.h>
+#include <shellapi.h>
+
+namespace cmm {
+namespace {
+using ShellExecuteFn = BOOL (WINAPI*)(SHELLEXECUTEINFOW*);
+#ifdef CMM_UNIT_TESTS
+std::atomic<ShellExecuteFn> g_shellExecute{&ShellExecuteExW};
+#endif
+}
+
+bool OpenBrowserAsync(std::wstring url) {
+    if (url.empty()) return false;
+    ShellExecuteFn execute = &ShellExecuteExW;
+#ifdef CMM_UNIT_TESTS
+    execute = g_shellExecute.load(std::memory_order_acquire);
+#endif
+    return RunBackgroundTask(BackgroundLane::Browser, BackgroundApartment::Sta,
+        [url = std::move(url), execute](bool initialized) {
+            if (!initialized) return;
+            // Shell 的异步标志不保证立即返回；在独立 STA 中完成启动握手后才释放网址。
+            // Shell's async flag does not guarantee an immediate return; finish launch negotiation on a separate STA before releasing the URL.
+            SHELLEXECUTEINFOW request{};
+            request.cbSize = sizeof(request);
+            request.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+            // 不设置游戏窗口所有者，任务只持有网址副本。
+            // Leave the game window owner unset; the task only holds a URL copy.
+            request.lpVerb = L"open";
+            request.lpFile = url.c_str();
+            request.nShow = SW_SHOWNORMAL;
+            LogInfo("Mod homepage browser launch started on worker thread");
+            if (!execute(&request)) LogWarn("Could not open mod homepage (Windows error %lu)", GetLastError());
+            else LogInfo("Mod homepage browser launch completed");
+        });
+}
+
+#ifdef CMM_UNIT_TESTS
+void SetBrowserShellExecuteForTests(ShellExecuteFn execute) {
+    g_shellExecute.store(execute ? execute : &ShellExecuteExW, std::memory_order_release);
+}
+
+bool IsBrowserLaunchPendingForTests() { return IsBackgroundLaneBusy(BackgroundLane::Browser); }
+#endif
+
+}

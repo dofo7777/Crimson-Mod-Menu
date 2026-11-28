@@ -3,6 +3,7 @@
 #pragma once
 
 #include "crimson_mod_menu_api.h"
+#include "crimson_mod_menu_table_api.h"
 #include "../overlay/cmm_binding_filter.h"
 
 #include <cstdint>
@@ -127,6 +128,7 @@ struct RegisteredItem {
     // Table column headers and row-major cell data
     std::vector<std::string> table_headers;
     std::vector<std::string> table_cells;
+    std::vector<CrimsonColorRGBA> table_text_colors;
     std::uint32_t            table_column_count = 0;
     std::uint32_t            table_row_count = 0;
     // 文件浏览/保存模式约束
@@ -242,6 +244,7 @@ struct RegisteredMod {
     // Query and event copies retain the module so extracted callbacks can safely return after unregister.
     std::shared_ptr<void> callbackModule;
     std::unordered_map<std::string,BindingFilter> binding_filters;
+    std::unordered_map<std::string, std::vector<CrimsonTableCellStyle>> table_cell_styles;
     // 模组唯一 ID
     // Unique mod ID
     std::string                  mod_id;
@@ -421,6 +424,8 @@ struct RegisteredOverlayLayer {
 class ModRegistry {
 public:
     int OverlayState(const std::string& mod_id, const std::string& layer_id) const;
+    bool SetTableCellStyles(const std::string& mod_id, const std::string& tab_key,
+        const std::string& item_key, const CrimsonTableCellStyle* styles, std::uint32_t count);
     // 获取全局单例
     // Get the global singleton
     static ModRegistry& Instance();

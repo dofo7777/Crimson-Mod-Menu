@@ -256,6 +256,11 @@ public:
     // Release all brushes and text formats
     void Release();
 
+    // [GameCSS] cdcommon_font.css:10 .font-text-main：后台预览复用原有白色正文与阴影核，使用独立绘图资源。
+    // [GameCSS] cdcommon_font.css:10 .font-text-main: background previews reuse the existing white text and shadow kernel with independent drawing resources.
+    static bool DrawIsolatedPreviewText(ID2D1RenderTarget* dc, IDWriteFactory* factory,
+                                       IDWriteTextFormat* format, const std::wstring& text, const D2D1_RECT_F& bounds);
+
     // 绘制带阴影的文本
     // Draw text with a drop shadow
     void DrawTextShadowed(ID2D1RenderTarget* dc, const std::wstring& text,

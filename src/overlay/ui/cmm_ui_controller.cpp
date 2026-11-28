@@ -9,6 +9,7 @@
 #include "../../bridge/cmm_i18n.h"
 #include "../../core/cmm_config.h"
 #include "../../core/cmm_log.h"
+#include "../../core/cmm_browser_launcher.h"
 #include "crimson_mod_menu.hpp"
 #include "../../mod_discovery/cmm_numeric_step.h"
 
@@ -17,7 +18,6 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
-#include <shellapi.h>
 
 namespace cmm::ui {
 
@@ -35,16 +35,9 @@ void UiController::OpenCurrentModHomepage(const std::string& langCode) {
 #ifdef CMM_UNIT_TESTS
     if (m_openHomepageForTests) { m_openHomepageForTests(url); return; }
 #endif
-    // 使用系统默认网页关联打开网址，并关闭系统错误弹框以免阻断游戏渲染线程。
-    // Open the URL through the default web association and suppress shell error dialogs on the game render thread.
-    SHELLEXECUTEINFOW request{};
-    request.cbSize = sizeof(request);
-    request.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI;
-    request.hwnd = OverlayInput::Instance().GetAttachedWindow();
-    request.lpVerb = L"open";
-    request.lpFile = url.c_str();
-    request.nShow = SW_SHOWNORMAL;
-    if (!ShellExecuteExW(&request)) LogWarn("Could not open mod homepage (Windows error %lu)", GetLastError());
+    // Present 回调只提交独立请求，浏览器启动不得阻塞游戏渲染线程。
+    // The Present callback only submits an independent request; browser startup must not block game rendering.
+    OpenBrowserAsync(url);
 }
 
 // 初始化控制器：保存 DirectWrite 工厂与模块句柄，并加载字体与贴图资源
@@ -61,6 +54,8 @@ bool UiController::Initialize(ID2D1RenderTarget* dc, IDWriteFactory* dwriteFacto
 // Release theme resources, sprite assets and COM references held by the controller
 void UiController::Release() {
     for (auto& exit : m_modalExits) exit = {};
+    m_model.fileBrowser.fontPreview = {};
+    m_dialogModel.fileBrowser.fontPreview = {};
     m_clickEffect = {};
     m_theme.Release();
     OverlayAssets::Instance().ReleaseResources();
@@ -248,9 +243,11 @@ void UiController::OpenFileBrowserForRow(const DisplayRow& row) {
     fb.fontPicker = row.item.control_type == CRIMSON_CONTROL_FONT;
     fb.allowGameFont = std::find(row.item.options.begin(), row.item.options.end(), "Game") != row.item.options.end();
     fb.fontSearch.clear();
-    fb.fontPreview.Reset();
-    fb.previewFamily.clear();
+    fb.fontPreview = {};
+    fb.fontCatalogApplied = false;
     if (fb.fontPicker) {
+        InitializeSystemFonts();
+        fb.fontCatalog = GetSystemFontCatalog();
         fb.currentDir.clear();
         fb.fileNameBuffer = row.item.current_value.str_val;
         fb.mode = CRIMSON_FILE_OPEN;
@@ -321,8 +318,10 @@ void UiController::RefreshFileBrowserEntries() {
         };
         add(I18nManager::Instance().GetText("cmm_font_auto"), "Auto");
         if (fb.allowGameFont) add(I18nManager::Instance().GetText("cmm_font_game"), "Game");
-        if (cmm::g_systemFontsReady.load(std::memory_order_acquire))
-            for (const auto& family : cmm::g_systemFontFamilies) add(WideToUtf8(family.c_str()), WideToUtf8(family.c_str()));
+        if (const auto* catalog = fb.fontCatalog ? fb.fontCatalog->Get() : nullptr) {
+            for (const auto& family : *catalog) add(WideToUtf8(family.c_str()), WideToUtf8(family.c_str()));
+            fb.fontCatalogApplied = true;
+        }
         for (std::size_t i = 0; i < fb.entries.size(); ++i)
             if (fb.entries[i].full_path_utf8 == fb.fileNameBuffer) fb.selectedEntry = i;
         return;
@@ -2097,6 +2096,19 @@ void UiController::ActivateRow(DisplayRow& row) {
 // 计算一帧的全部布局：页签栏、行列表（含视口裁剪剔除）、滚动条与底部按键提示栏的包围盒
 // Compute the full frame layout: tab bar, row list (with viewport culling), scrollbar and bottom keyguide bar bounds
 void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, const std::string& langCode) {
+    auto& browser = m_model.fileBrowser;
+    if (browser.active && browser.fontPicker && !browser.fontCatalogApplied) {
+        if (!browser.fontCatalog) { InitializeSystemFonts(); browser.fontCatalog = GetSystemFontCatalog(); }
+        if (browser.fontCatalog && browser.fontCatalog->Get()) {
+            // 清单到达时沿用当前选择与搜索条件，避免后台完成把焦点跳回初始值。
+            // Preserve the current selection and search when the catalog arrives so completion cannot reset focus.
+            const auto selected = browser.selectedEntry < browser.entries.size()
+                ? browser.entries[browser.selectedEntry].full_path_utf8 : browser.fileNameBuffer;
+            RefreshFileBrowserEntries();
+            for (std::size_t i = 0; i < browser.entries.size(); ++i)
+                if (browser.entries[i].full_path_utf8 == selected) { browser.selectedEntry = i; break; }
+        }
+    }
     m_model.visibleListHeight = vp.ListHeight();
     m_model.prevTabGuideBounds = {0, 0, 0, 0};
     m_model.nextTabGuideBounds = {0, 0, 0, 0};

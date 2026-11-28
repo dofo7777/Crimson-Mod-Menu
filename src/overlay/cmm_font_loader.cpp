@@ -364,6 +364,18 @@ bool FontLoader::CopyGameFont(wchar_t* family, uint32_t capacity, void** collect
     return true;
 }
 
+bool FontLoader::CopyGameFontBytes(std::wstring& family, std::vector<std::uint8_t>& bytes) const {
+    std::unique_lock lock(m_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    for (const auto& [key, font] : m_loadedFonts) {
+        if (font.familyName != m_currentFamily || font.ttfBytes.empty()) continue;
+        family = font.familyName;
+        bytes = font.ttfBytes;
+        return true;
+    }
+    return false;
+}
+
 FontLoader& FontLoader::Instance() {
     static FontLoader s_instance;
     return s_instance;

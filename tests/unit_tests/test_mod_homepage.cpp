@@ -1,8 +1,12 @@
 #include "overlay/ui/cmm_ui_controller.h"
 #include "overlay/cmm_key_icons.h"
 #include "bridge/cmm_i18n.h"
+#include "core/cmm_browser_launcher.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <memory>
+#include <objbase.h>
 
 namespace cmm::ui {
 struct ModHomepageTestAccess {
@@ -31,6 +35,62 @@ int Homepage(const char*, CrimsonModHomepage* page, void* data) {
 }
 std::vector<std::wstring> opened;
 void RecordOpen(const std::wstring& url) { opened.push_back(url); }
+
+struct BrowserProbe {
+    HANDLE entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::atomic<unsigned> calls{0};
+    std::atomic<bool> timedOut{false};
+    DWORD thread = 0;
+    DWORD flags = 0;
+    HWND owner = nullptr;
+    HRESULT apartmentResult = E_FAIL;
+    APTTYPE apartment = APTTYPE_CURRENT;
+    std::wstring url;
+    std::wstring verb;
+    int show = 0;
+    bool fail = false;
+
+    ~BrowserProbe() {
+        SetEvent(release);
+        const auto start = GetTickCount64();
+        while (cmm::IsBrowserLaunchPendingForTests() && GetTickCount64() - start < 10000) Sleep(1);
+        cmm::SetBrowserShellExecuteForTests(nullptr);
+        CloseHandle(entered);
+        CloseHandle(release);
+    }
+};
+BrowserProbe* browserProbe = nullptr;
+
+BOOL WINAPI ProbeShellExecute(SHELLEXECUTEINFOW* request) {
+    auto& probe = *browserProbe;
+    ++probe.calls;
+    probe.thread = GetCurrentThreadId();
+    probe.flags = request->fMask;
+    probe.owner = request->hwnd;
+    probe.verb = request->lpVerb;
+    probe.show = request->nShow;
+    APTTYPEQUALIFIER qualifier{};
+    probe.apartmentResult = CoGetApartmentType(&probe.apartment, &qualifier);
+    SetEvent(probe.entered);
+    // 五秒逃生期限防止错误地恢复同步启动时把测试本身卡死。
+    // A five-second escape deadline keeps a synchronous-launch regression from hanging the test itself.
+    if (WaitForSingleObject(probe.release, 5000) != WAIT_OBJECT_0) probe.timedOut.store(true);
+    // 在调用方释放菜单及回调数据后再读取网址，验证请求拥有自己的字符串。
+    // Read the URL after the caller releases the menu and callback data to verify request-owned string storage.
+    probe.url = request->lpFile;
+    if (probe.fail) { SetLastError(ERROR_NO_ASSOCIATION); return FALSE; }
+    return TRUE;
+}
+
+bool AwaitBrowserIdle() {
+    const auto start = GetTickCount64();
+    while (cmm::IsBrowserLaunchPendingForTests()) {
+        if (GetTickCount64() - start >= 3000) return false;
+        Sleep(1);
+    }
+    return true;
+}
 }
 
 // 验证真实主页回调、输入路由与焦点切换，系统启动用记录器替代以免测试打开浏览器。
@@ -172,6 +232,61 @@ int TestModHomepage() {
     HOME_CHECK(registry.UnregisterMod("linked"));
     ModHomepageTestAccess::Input(controller, {OverlayAction::OpenModHomepage});
     HOME_CHECK(opened.size() == 4);
+
+    // 经过真实 H 输入链路阻塞系统启动，验证菜单继续导航且资源销毁无需等待浏览器。
+    // Block shell dispatch through the real H input path and verify menu navigation and resource teardown continue without waiting.
+    {
+        BrowserProbe probe;
+        HOME_CHECK(probe.entered && probe.release);
+        browserProbe = &probe;
+        SetBrowserShellExecuteForTests(ProbeShellExecute);
+        HOME_CHECK(!OpenBrowserAsync(L"") && !IsBrowserLaunchPendingForTests());
+        std::string ownedUrl = "https://example.org/" + std::string(256, 'x') + "?language=zho-cn&name=\xe6\xb5\x8b\xe8\xaf\x95";
+        const auto expectedUrl = Utf8ToWide(ownedUrl);
+        linked.url = ownedUrl.c_str();
+        HOME_CHECK(add("linked", linked));
+        auto asyncController = std::make_unique<UiController>();
+        asyncController->TestModel().inDetail = true;
+        asyncController->TestModel().activeModId = "linked";
+        asyncController->TestModel().Rebuild("eng");
+        input.SetActiveDevice(InputDevice::KeyboardMouse);
+        input.HandleWin32Message(nullptr, WM_KEYDOWN, 'H', 0);
+        actions = input.ConsumePendingActions();
+        HOME_CHECK(std::count(actions.begin(), actions.end(), OverlayAction::OpenModHomepage) == 1);
+        const auto start = GetTickCount64();
+        ModHomepageTestAccess::Input(*asyncController, actions);
+        HOME_CHECK(GetTickCount64() - start < 1000);
+        HOME_CHECK(WaitForSingleObject(probe.entered, 3000) == WAIT_OBJECT_0);
+        HOME_CHECK(probe.thread != GetCurrentThreadId() && IsBrowserLaunchPendingForTests());
+        // 进程中的首个 STA 会报告 MAINSTA，两者均满足 Shell 的单线程单元要求。
+        // The first STA in the process reports MAINSTA; both satisfy Shell's single-threaded apartment requirement.
+        HOME_CHECK(SUCCEEDED(probe.apartmentResult) && (probe.apartment == APTTYPE_STA || probe.apartment == APTTYPE_MAINSTA));
+        HOME_CHECK(probe.owner == nullptr && probe.verb == L"open" && probe.show == SW_SHOWNORMAL);
+        HOME_CHECK((probe.flags & SEE_MASK_NOASYNC) && (probe.flags & SEE_MASK_FLAG_NO_UI));
+        HOME_CHECK(!(probe.flags & SEE_MASK_ASYNCOK));
+        ModHomepageTestAccess::Input(*asyncController, {OverlayAction::OpenModHomepage});
+        HOME_CHECK(probe.calls.load() == 1);
+        ModHomepageTestAccess::Input(*asyncController, {OverlayAction::BackOrClose});
+        HOME_CHECK(!asyncController->TestModel().inDetail);
+        const auto teardownStart = GetTickCount64();
+        asyncController.reset();
+        HOME_CHECK(GetTickCount64() - teardownStart < 1000 && IsBrowserLaunchPendingForTests());
+        HOME_CHECK(registry.UnregisterMod("linked"));
+        ownedUrl.assign(2048, 'z');
+        linked.url = nullptr;
+        SetEvent(probe.release);
+        HOME_CHECK(AwaitBrowserIdle() && !probe.timedOut.load() && probe.url == expectedUrl);
+
+        // 失败必须释放忙碌状态，下一次请求仍可正常提交。
+        // Failure must release the busy state so a subsequent request can still be submitted.
+        probe.fail = true;
+        HOME_CHECK(OpenBrowserAsync(L"https://example.org/failure"));
+        HOME_CHECK(AwaitBrowserIdle() && probe.calls.load() == 2 && probe.url == L"https://example.org/failure");
+        probe.fail = false;
+        HOME_CHECK(OpenBrowserAsync(L"https://example.org/retry"));
+        HOME_CHECK(AwaitBrowserIdle() && probe.calls.load() == 3 && probe.url == L"https://example.org/retry");
+        input.HandleWin32Message(nullptr, WM_KEYUP, 'H', 0);
+    }
     std::printf("[PASS] TestModHomepage\n");
     return 0;
 #undef HOME_CHECK

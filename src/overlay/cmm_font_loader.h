@@ -41,6 +41,9 @@ public:
     // 原子复制当前已加载游戏字体并持有集合引用；不触发解包或系统回退。
     // Atomically copy the loaded game font and retain its collection without extraction or system fallback.
     bool CopyGameFont(wchar_t* family, uint32_t capacity, void** collection) const;
+    // 后台预览复制字体字节，避免持有宿主字体集合或依赖宿主关闭后的内存。
+    // Background previews copy font bytes without retaining host collections or depending on memory after host shutdown.
+    bool CopyGameFontBytes(std::wstring& family, std::vector<std::uint8_t>& bytes) const;
     uint64_t GameFontRevision() const { return m_revision.load(std::memory_order_acquire); }
 
     // 获取当前活动语言的兜底系统字体族名

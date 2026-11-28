@@ -4,6 +4,8 @@
 #include "cmm_text_editor.h"
 #include "cmm_text_scroll.h"
 #include "cmm_ui_native_motion.h"
+#include "cmm_ui_font_preview.h"
+#include "../cmm_system_fonts.h"
 #include "cmm_external_text_editor.h"
 #include "../cmm_overlay_input.h"
 #include "../../mod_discovery/cmm_registry.h"
@@ -431,11 +433,11 @@ struct FileBrowserModal {
     bool fontPicker = false;
     bool allowGameFont = false;
     std::string fontSearch;
-    // [GameCSS] cdcommon_font.css:10 .font-text-main：预览格式按所选字体缓存，不逐帧创建。
-    // [GameCSS] cdcommon_font.css:10 .font-text-main: cache preview formats per selected family instead of per frame.
-    mutable Microsoft::WRL::ComPtr<IDWriteTextFormat> fontPreview;
-    mutable std::wstring previewFamily;
-    mutable uint64_t previewRevision = 0;
+    // [GameCSS] cdcommon_font.css:10 .font-text-main：后台缓存完整预览，界面只绘制完成的像素。
+    // [GameCSS] cdcommon_font.css:10 .font-text-main: cache complete previews in the background; the UI only draws finished pixels.
+    mutable FontPreviewState fontPreview;
+    BackgroundTask<SystemFontCatalog> fontCatalog;
+    bool fontCatalogApplied = false;
     ProtectedConfirmation confirmation;
     bool                          active = false;
     std::uint8_t                  mode = CRIMSON_FILE_OPEN;
