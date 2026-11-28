@@ -846,7 +846,7 @@ void UiController::CommitTextEdit() {
                 float v = std::stof(m_model.Editor().text);
                 v = std::clamp(v, row.item.min_value, row.item.max_value);
                 OwnedSettingValue val;
-                if (row.item.is_integer || row.item.current_value.type == CRIMSON_VALUE_INT) {
+                if (row.item.is_integer) {
                     // 整数设置项使用 INT 类型存储
                     // Store integer settings as CRIMSON_VALUE_INT
                     val.type = CRIMSON_VALUE_INT;
@@ -1985,7 +1985,7 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
         const float range = row.item.max_value - row.item.min_value;
         const float v=SnapNumericStep(row.item.min_value+ratio*range,row.item.min_value,row.item.max_value,row.item.step);
         auto newVal = row.item.current_value;
-        if (row.item.is_integer || newVal.type == CRIMSON_VALUE_INT) {
+        if (row.item.is_integer) {
             newVal.type = CRIMSON_VALUE_INT;
             newVal.int_val = static_cast<std::int32_t>(std::lround(v));
         } else {

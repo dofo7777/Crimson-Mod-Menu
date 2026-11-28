@@ -206,13 +206,18 @@ std::string FormatItemValueText(const RegisteredItem& item) {
         case CRIMSON_CONTROL_SLIDER:
         case CRIMSON_CONTROL_NUMBER: {
             char buf[64]{};
-            if (item.is_integer || item.current_value.type == CRIMSON_VALUE_INT) {
+            // 格式串按 is_integer 校验过，参数类型必须跟随 is_integer，而不是值的类型标签。
+            // The format was validated against is_integer, so the argument type follows is_integer, not the value's type tag.
+            if (item.is_integer) {
                 const int v = (item.current_value.type == CRIMSON_VALUE_INT)
                                   ? item.current_value.int_val
                                   : static_cast<int>(std::lround(item.current_value.float_val));
                 std::snprintf(buf, sizeof(buf), item.value_format.empty() ? "%d" : item.value_format.c_str(), v);
             } else {
-                std::snprintf(buf, sizeof(buf), item.value_format.empty() ? "%.2f" : item.value_format.c_str(), item.current_value.float_val);
+                const double v = (item.current_value.type == CRIMSON_VALUE_INT)
+                                     ? static_cast<double>(item.current_value.int_val)
+                                     : static_cast<double>(item.current_value.float_val);
+                std::snprintf(buf, sizeof(buf), item.value_format.empty() ? "%.2f" : item.value_format.c_str(), v);
             }
             return buf;
         }

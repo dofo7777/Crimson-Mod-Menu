@@ -2,6 +2,7 @@
 // 文件用途：模组控件取值的安全校验工具（内联函数，供注册表与配置解析复用）
 // File purpose: safety validation helpers for mod control values (inline functions reused by the registry and config parsing)
 #include "mod_discovery/cmm_registry.h"
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <string_view>
@@ -81,6 +82,22 @@ inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
         return true;                                  // 多行文本允许任意内容
                                                      // Multiline text allows any content
     default: return false;
+    }
+}
+// 把滑条/数值框的 INT/FLOAT 值统一为 is_integer 所指的类型，并在范围有效时夹取到 [min, max]。
+// Coerce a slider/number INT/FLOAT value to the type implied by is_integer, clamping to [min, max] when the range is valid.
+inline void CoerceNumericValue(const RegisteredItem& item, OwnedSettingValue& v) {
+    if (v.type!=CRIMSON_VALUE_INT && v.type!=CRIMSON_VALUE_FLOAT) return;
+    double n=v.type==CRIMSON_VALUE_INT ? static_cast<double>(v.int_val) : static_cast<double>(v.float_val);
+    const bool ranged=std::isfinite(item.min_value) && std::isfinite(item.max_value) && item.min_value<item.max_value;
+    if (!std::isfinite(n)) n=ranged ? item.min_value : 0.0;
+    if (ranged) n=std::clamp(n,static_cast<double>(item.min_value),static_cast<double>(item.max_value));
+    if (item.is_integer) {
+        v.type=CRIMSON_VALUE_INT;
+        v.int_val=static_cast<std::int32_t>(std::lround(std::clamp(n,-2147483648.0,2147483647.0)));
+    } else {
+        v.type=CRIMSON_VALUE_FLOAT;
+        v.float_val=static_cast<float>(n);
     }
 }
 // 校验模组自定义格式串：仅允许一个 %d（整数）或 %f/%g（浮点），可带一位精度如 %.2f

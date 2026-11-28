@@ -2,6 +2,7 @@
 // Keep version dispatch separate from version adapters; new versions require distinct types and adapters, never reinterpret v1 data.
 #include "crimson_mod_menu_api_query.h"
 #include "cmm_api_versions.h"
+#include "cmm_api_guard.h"
 #include "crimson_mod_menu_font_api.h"
 #include "overlay/cmm_font_loader.h"
 #include "mod_discovery/cmm_registry.h"
@@ -50,7 +51,7 @@ extern "C" CRIMSON_HOST_API int CrimsonModMenu_CopyActiveLanguage(char* code, ui
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_OverlayState(const char* mod_id, const char* layer_id) {
     if (!mod_id || !layer_id) return 0;
-    return cmm::ModRegistry::Instance().OverlayState(mod_id, layer_id);
+    return cmm::api::Guarded("OverlayState", 0, [&] { return cmm::ModRegistry::Instance().OverlayState(mod_id, layer_id); });
 }
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_CopyGameFont(wchar_t* family, uint32_t capacity, void** collection) {

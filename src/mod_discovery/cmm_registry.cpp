@@ -422,6 +422,12 @@ bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) 
 
     if (!SafeIniName(item.key) || !ValidControlType(item.control_type)) return false;
     if (!SafeFormat(item.value_format, item.is_integer)) item.value_format.clear();
+    // 数值项的初始值必须与 is_integer 一致，否则格式化与编辑校验会按错误类型处理。
+    // Numeric items' initial values must match is_integer, or formatting and edit validation would use the wrong type.
+    if (item.control_type == CRIMSON_CONTROL_SLIDER || item.control_type == CRIMSON_CONTROL_NUMBER) {
+        CoerceNumericValue(item, item.default_value);
+        CoerceNumericValue(item, item.current_value);
+    }
     return true;
 }
 
@@ -2204,12 +2210,17 @@ std::string ModRegistry::FormatItemValue(const RegisteredItem& item) {
         case CRIMSON_CONTROL_SLIDER:
         case CRIMSON_CONTROL_NUMBER: {
             char buf[64]{};
-            if (item.is_integer || item.current_value.type == CRIMSON_VALUE_INT) {
+            // 格式串按 is_integer 校验过，因此按 is_integer 选择参数类型并转换取值。
+            // The format was validated against is_integer, so pick the argument type by is_integer and convert the value.
+            const auto& v = item.current_value;
+            if (item.is_integer) {
                 const char* fmt = item.value_format.empty() ? "%d" : item.value_format.c_str();
-                std::snprintf(buf, sizeof(buf), fmt, item.current_value.int_val);
+                const int n = v.type == CRIMSON_VALUE_FLOAT ? static_cast<int>(std::lround(v.float_val)) : v.int_val;
+                std::snprintf(buf, sizeof(buf), fmt, n);
             } else {
                 const char* fmt = item.value_format.empty() ? "%.2f" : item.value_format.c_str();
-                std::snprintf(buf, sizeof(buf), fmt, item.current_value.float_val);
+                const double n = v.type == CRIMSON_VALUE_INT ? static_cast<double>(v.int_val) : static_cast<double>(v.float_val);
+                std::snprintf(buf, sizeof(buf), fmt, n);
             }
             return buf;
         }

@@ -2868,6 +2868,7 @@ int BenchmarkMenuScrolling();
 int TestControlRefinements();
 int TestCloseEscapeIsolation();
 int TestBindingFiltersAndNumericSteps();
+int TestNumericValueCoercionAndApiGuard();
 int TestApiVersionNegotiation();
 int TestApiClientNegotiation();
 int TestApiOperations();
@@ -2935,6 +2936,7 @@ int main() {
     // Runs all tests in order and returns 1 on the first failure; prints a summary and returns 0 when all pass
     if (TestModSettingsAbiVersionAndRegistrationContract() != 0) return 1;
     if (TestBindingFiltersAndNumericSteps() != 0) return 1;
+    if (TestNumericValueCoercionAndApiGuard() != 0) return 1;
     if (TestModDiscoveryUiAndCallbacks() != 0) return 1;
     if (TestReadableBindings() != 0) return 1;
     if (TestHostConfigPersistence() != 0) return 1;
