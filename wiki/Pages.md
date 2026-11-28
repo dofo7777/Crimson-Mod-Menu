@@ -96,6 +96,8 @@ get_visible_items takes mod_id, out_items, max_count, and out_total_count. A pos
 
 Query the count using a null out_items and zero max_count, then provide an array of CrimsonVisibleItemInfo for up to max_count entries. out_total_count reports the full current total. Each entry contains tab_key, item_key, top, bottom, is_focused, is_hovered, and two reserved bytes.
 
-The geometry uses virtual 1080p coordinates. Item key pointers are borrowed from the current view. Consume them immediately in the render context and copy any identity you retain; later layout changes can replace the view.
+The geometry uses virtual 1080p coordinates. top, bottom, is_focused, and is_hovered are a copy of the frame that was queried; call again for newer layout. is_hovered marks the first focusable row under the mouse pointer.
+
+The tab_key and item_key strings are owned by the menu and are read-only. They remain valid after the call returns, across later frames, and on any thread, until your mod_id is unregistered; the same key returns the same pointer each time. Copy them if you need them after unregistering.
 
 See [Examples](Examples.md) for an editor page with complete entry, rendering, and exit callbacks.

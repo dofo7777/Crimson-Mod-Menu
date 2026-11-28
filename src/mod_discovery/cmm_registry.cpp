@@ -540,6 +540,7 @@ void ModRegistry::Clear() {
     m_custom_page = {};
     m_pending_page_exits.clear();
     m_custom_page_thread = 0;
+    m_visible_key_pool.clear();
     ++m_revision;
 }
 
@@ -626,6 +627,7 @@ bool ModRegistry::UnregisterMod(const std::string& mod_id) {
         m_visible_mod_id.clear();
         m_visible_items.clear();
     }
+    m_visible_key_pool.erase(mod_id);
     if (m_mods.size() != prev) {
         ++m_revision;
         return true;
@@ -1958,12 +1960,15 @@ bool ModRegistry::GetVisibleItems(const std::string& mod_id, CrimsonVisibleItemI
     }
     if (out_total_count) *out_total_count = static_cast<std::uint32_t>(m_visible_items.size());
     if (out_items && max_count > 0) {
-        // 拷贝到调用方缓冲区；字符串指针指向内部存储，调用期间有效
-        // Copy into the caller's buffer; the string pointers refer to internal storage and stay valid during the call
+        // 拷贝到调用方缓冲区；键字符串驻留在按模组的池中（节点地址稳定），快照每帧替换后指针仍有效，直到该模组注销
+        // Copy into the caller's buffer; key strings are interned in a per-mod pool (stable node addresses), so the pointers
+        // survive the per-frame snapshot replacement and stay valid until that mod unregisters
+        auto& pool = m_visible_key_pool[mod_id];
+        const auto intern = [&pool](const std::string& key) { return pool.insert(key).first->c_str(); };
         const std::size_t n = std::min<std::size_t>(max_count, m_visible_items.size());
         for (std::size_t i = 0; i < n; ++i) {
-            out_items[i].tab_key = m_visible_items[i].tab_key.c_str();
-            out_items[i].item_key = m_visible_items[i].item_key.c_str();
+            out_items[i].tab_key = intern(m_visible_items[i].tab_key);
+            out_items[i].item_key = intern(m_visible_items[i].item_key);
             out_items[i].top = m_visible_items[i].top;
             out_items[i].bottom = m_visible_items[i].bottom;
             out_items[i].is_focused = m_visible_items[i].is_focused ? 1 : 0;

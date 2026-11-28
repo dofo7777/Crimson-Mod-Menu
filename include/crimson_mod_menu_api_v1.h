@@ -578,6 +578,9 @@ typedef struct CrimsonModCustomPageCallbacks {
 
 // 当前屏幕上可见配置项信息（由 CrimsonModMenu_GetVisibleItems 返回）
 // Info about a setting item currently visible on screen (returned by CrimsonModMenu_GetVisibleItems)
+// tab_key 与 item_key 指向菜单持有的只读字符串，调用返回后、跨帧及在任意线程上都保持有效，直到该 mod_id 被注销；坐标与标志是所查询帧的拷贝
+// tab_key and item_key point to read-only strings owned by the menu; they stay valid after the call returns, across
+// frames and on any thread, until that mod_id is unregistered. Coordinates and flags are a copy of the frame queried.
 typedef struct CrimsonVisibleItemInfo {
     // 所属页签键
     // Owning tab key

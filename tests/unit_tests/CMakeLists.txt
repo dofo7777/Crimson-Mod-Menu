@@ -23,6 +23,7 @@ add_executable(cmm_unit_tests
     test_hotkeys.cpp
     test_native_keyguide.cpp
     test_mod_homepage.cpp
+    test_visible_items.cpp
     test_font_preview.cpp
     test_row_material.cpp
     test_texture_integrity.cpp

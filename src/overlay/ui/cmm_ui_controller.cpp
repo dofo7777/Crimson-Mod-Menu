@@ -2540,6 +2540,17 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     {
         std::vector<VisibleItemRecord> visibleRecs;
         const std::string curTabKey = (m_model.activeTabIndex < m_model.tabs.size()) ? m_model.tabs[m_model.activeTabIndex].tab_key : "";
+        // 悬停行与渲染帧的命中规则一致：鼠标所在的第一个可聚焦行
+        // The hovered row follows the render frame's hit rule: the first focusable row under the mouse
+        std::size_t hoveredRow = SIZE_MAX;
+        if (m_frameMouse.valid) {
+            for (std::size_t i = 0; i < m_model.rows.size(); ++i) {
+                if (m_model.rows[i].IsFocusable() && PointInRect(m_frameMouse.x, m_frameMouse.y, m_model.rows[i].bounds)) {
+                    hoveredRow = i;
+                    break;
+                }
+            }
+        }
         for (std::size_t i = 0; i < m_model.rows.size(); ++i) {
             const auto& r = m_model.rows[i];
             if (r.bounds.bottom > r.bounds.top && r.bounds.bottom >= listTop && r.bounds.top <= listBottom) {
@@ -2549,7 +2560,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                     r.bounds.top,
                     r.bounds.bottom,
                     (i == m_model.selectedRowIndex),
-                    false
+                    (i == hoveredRow)
                 });
             }
         }

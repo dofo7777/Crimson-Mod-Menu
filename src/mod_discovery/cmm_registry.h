@@ -632,8 +632,8 @@ public:
     // 清空可见项快照
     // Clear the visible-items snapshot
     void ClearVisibleItemsSnapshot();
-    // 查询可见项（写入 out_items，返回是否成功）
-    // Query visible items (fills out_items, returns success)
+    // 查询可见项（写入 out_items，返回是否成功）；键指针在该模组注销前有效
+    // Query visible items (fills out_items, returns success); key pointers stay valid until that mod unregisters
     bool GetVisibleItems(const std::string& mod_id, CrimsonVisibleItemInfo* out_items, std::uint32_t max_count, std::uint32_t* out_total_count) const;
 
     // 游戏叠加层（按 z_order 排序，Mod Menu 自身始终在最顶层）
@@ -725,6 +725,9 @@ private:
     // 当前屏幕上可见的配置项
     // Setting items currently visible on screen
     std::vector<VisibleItemRecord>      m_visible_items;
+    // 按模组驻留的可见项键字符串；只增不删直到该模组注销，使返回给 Mod 的指针跨帧有效
+    // Per-mod interned visible-item key strings; only grown until that mod unregisters, so pointers handed to mods stay valid across frames
+    mutable std::unordered_map<std::string, std::unordered_set<std::string>> m_visible_key_pool;
     // 已注册的叠加层列表
     // Registered overlay layers
     std::vector<RegisteredOverlayLayer> m_overlay_layers;

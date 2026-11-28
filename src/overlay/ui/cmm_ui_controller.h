@@ -69,6 +69,7 @@ public:
     friend struct NativeClickEffectTestAccess;
     friend struct ControlRefinementTestAccess;
     friend struct ModHomepageTestAccess;
+    friend struct VisibleItemsTestAccess;
     friend struct AudioInputTestAccess;
     // 测试只读视图，用于验证输入路由、模态状态与响应式布局。
     // Read-only test view for input routing, modal state and responsive-layout assertions.
