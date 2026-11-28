@@ -142,7 +142,7 @@ namespace Layout {
     // Settings row size (.setting-*-item-wrap height:53px, margin: 2px 0; vertical margins collapse to 2px in CSS)
     constexpr float kRowHeight       = 53.0f;
     constexpr float kMultilineRowH   = 118.0f;
-    constexpr float kRowGap          = 2.0f;
+    constexpr float kRowGap          = 4.0f;  // margin-top: 2px + margin-bottom: 2px（实机 1200p 测量行间距 3.8px）
     constexpr float kControlColW     = 400.0f;
     constexpr float kArrowW          = 24.0f;
     constexpr float kArrowH          = 33.0f;

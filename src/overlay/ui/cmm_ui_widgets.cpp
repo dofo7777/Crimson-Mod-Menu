@@ -146,7 +146,7 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
     // [GameCSS] settingsview.html:55,66,68,69:
     // 1) #SliderBackBg: cd_ink_bg_setting_list_mask x #252423 (opacity 0.6)
     // 2) .setting-slider-list-back-color-wrap: 60px diagonal_03_1 x #3f3b36 masked by RowDiagMaskBrush (start:100px 1.0 -> width:600px 0.3)
-    assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, row.bounds, 0.68f);
+    assets.DrawSprite(ctx.dc, SpriteId::InkRow_Sheet, row.bounds, 0.78f);
     if (ctx.theme->RowDiagMaskBrush()) {
         D2D1_LAYER_PARAMETERS dlp{};
         dlp.contentBounds = row.bounds;
@@ -154,10 +154,15 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
         dlp.opacity = 1.0f;
         dlp.opacityBrush = ctx.theme->RowDiagMaskBrush();
         ctx.dc->PushLayer(dlp, nullptr);
-        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.90f);
+        // 轻量暖灰底色提亮未选中行至实机 RGB(50,49,45)，同时保留斜纹带质感
+        // Subtle warm-grey lift bringing unfocused rows to live RGB(50,49,45) while preserving diagonal bands
+        if (auto* rowLift = ctx.theme->BrushByColor(D2D1::ColorF(62.0f / 255.0f, 60.0f / 255.0f, 56.0f / 255.0f, 0.34f))) {
+            ctx.dc->FillRectangle(row.bounds, rowLift);
+        }
+        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.95f);
         ctx.dc->PopLayer();
     } else {
-        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.68f);
+        assets.DrawTiled(ctx.dc, SpriteId::Tile_Band_Diag, row.bounds, 0.75f);
     }
 
     // 3. 悬停态斜纹叠加（itemlist.css @keyframes hover-list-item-bg 0.15s:
@@ -220,15 +225,15 @@ void RenderRowBackground(const RenderContext& ctx, const DisplayRow& row, bool f
         } else if (ctx.theme->FocusWash()) {
             ctx.dc->FillRectangle(inner, ctx.theme->FocusWash());
         }
-        // 聚焦行内部叠加真实绿通道噪点颗粒，还原游戏 UIMaterialCommon_CD 着色器的纸墨质感
-        // True green-channel noise grain inside the focused row, matching the game's UIMaterialCommon_CD ink-paper shader feel
+        // 聚焦行内部叠加轻量绿通道噪点颗粒（0.035f 避免过度斑驳，贴近实机平滑暖金）
+        // Subtle green-channel noise grain inside the focused row (0.035f avoids heavy mottling, matching live smooth warm gold)
         if (auto* grain = assets.GetNoiseGrainBrush()) {
             const float prevOp = grain->GetOpacity();
-            grain->SetOpacity(0.08f * borderIn);
+            grain->SetOpacity(0.035f * borderIn);
             ctx.dc->FillRectangle(inner, grain);
             grain->SetOpacity(prevOp);
         } else {
-            assets.DrawTiled(ctx.dc, SpriteId::Pattern_Noise01, inner, 0.045f * borderIn);
+            assets.DrawTiled(ctx.dc, SpriteId::Pattern_Noise01, inner, 0.035f * borderIn);
         }
 
         // [GameCSS] settingsview.css:36-39 & itemlist.css:311 (.material-list-item-focus-line, preset-list-item-focus-line):

@@ -268,11 +268,11 @@ void UiTheme::CreateBrushes(ID2D1RenderTarget* dc) {
     // [GameCSS] itemlist.css:37 .list-item-focus-bg.color-long-bg + live screenshot pixel match:
     // Smooth warm-gold wash fading from RGB(115,103,83) on the left to RGB(65,59,50) on the right
     {
-        // 暖金聚焦遮罩断点：0.52 -> 0.14（对齐 itemlist.css:37 .color-long-bg start:0.5 -> end:0.1）
-        // Warm-gold focus mask stops: alpha 0.52 -> 0.14 (aligned with itemlist.css:37 .color-long-bg start:0.5 -> end:0.1)
+        // 暖金聚焦遮罩断点：0.60 -> 0.22（对齐实机聚焦行内部暖金底色 RGB(89,82,66)）
+        // Warm-gold focus mask stops: alpha 0.60 -> 0.22 (matches live game focused-row wash RGB(89,82,66))
         D2D1_GRADIENT_STOP stops[2] = {
-            { 0.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.52f) },
-            { 1.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.14f) }
+            { 0.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.60f) },
+            { 1.0f, D2D1::ColorF(238.0f / 255.0f, 214.0f / 255.0f, 166.0f / 255.0f, 0.22f) }
         };
         ID2D1GradientStopCollection* col = nullptr;
         if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &col)) && col) {

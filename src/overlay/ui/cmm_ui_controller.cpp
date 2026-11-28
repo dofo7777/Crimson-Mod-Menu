@@ -39,6 +39,10 @@ void UiController::Release() {
 // Called when the menu opens: record the open-animation start tick and reset all transient modal/edit/drag states
 void UiController::NotifyOpened() {
     m_model.openAnimStartTick = GetTickCount64();
+    // 关闭淡出途中重新打开时保持当前进度继续淡入，避免亮度跳变
+    // When reopened mid fade-out keep the current progress so brightness never jumps
+    if (!m_model.isClosing) m_model.fadeProgress = 0.0f;
+    m_model.fadeLastTick = 0;
     m_model.isClosing = false;
     m_model.closeAnimStartTick = 0;
     m_model.animModalPrevMask = 0;
@@ -66,6 +70,7 @@ void UiController::NotifyOpened() {
 void UiController::NotifyClosing() {
     m_model.isClosing = true;
     m_model.closeAnimStartTick = GetTickCount64();
+    m_model.fadeLastTick = 0;
     m_model.isDraggingSlider = false;
     m_model.draggedRowIndex = SIZE_MAX;
     m_model.isDraggingScrollbar = false;
@@ -3076,19 +3081,31 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     if (m_model.openAnimStartTick == 0) m_model.openAnimStartTick = nowTick;
     // 打开/关闭透明度动画：160ms 内三次缓出（ease-out）的整体透明度淡入/淡出
     // Open/close opacity animation: 160ms cubic ease-out full-UI fade-in / fade-out
-    float openAlpha = 1.0f;
+    // [GameSeq] cd_seq_ui_logoutview_all_appear.paseq：opacity 0->1 位于 60..959 time piece（1 piece = 1/3600s，约 270ms）；
+    //           cd_seq_ui_logoutview_all_disappear.paseq：整体 359 piece（约 100ms）。
+    // [GameSeq] cd_seq_ui_logoutview_all_appear.paseq: opacity 0->1 over pieces 60..959 (1 piece = 1/3600 s, ~270 ms);
+    //           cd_seq_ui_logoutview_all_disappear.paseq: 359 pieces in total (~100 ms).
+    constexpr float kFadeInMs = 270.0f;
+    constexpr float kFadeOutMs = 110.0f;
+    constexpr float kMaxFrameStepMs = 33.0f;
+    const float frameStepMs = (m_model.fadeLastTick == 0)
+        ? 0.0f
+        : std::min(static_cast<float>(nowTick - m_model.fadeLastTick), kMaxFrameStepMs);
+    m_model.fadeLastTick = nowTick;
     if (m_model.isClosing) {
-        const float closeT = std::clamp(static_cast<float>(nowTick - m_model.closeAnimStartTick) / 160.0f, 0.0f, 1.0f);
-        if (closeT >= 1.0f) {
+        m_model.fadeProgress -= frameStepMs / kFadeOutMs;
+        if (m_model.fadeProgress <= 0.0f) {
+            m_model.fadeProgress = 0.0f;
             m_model.isClosing = false;
             return false;
         }
-        openAlpha = 1.0f - closeT * closeT;
     } else {
-        const float openT = std::clamp(static_cast<float>(nowTick - m_model.openAnimStartTick) / 160.0f, 0.0f, 1.0f);
-        const float inv = 1.0f - openT;
-        openAlpha = 1.0f - inv * inv * inv;
+        m_model.fadeProgress = std::min(1.0f, m_model.fadeProgress + frameStepMs / kFadeInMs);
     }
+    // smoothstep 缓动：起止都平滑，避免三次缓出开头过陡造成的“闪一下”观感
+    // smoothstep easing: smooth at both ends, avoiding the abrupt start of a cubic ease-out that reads as a flash
+    const float fadeT = m_model.fadeProgress;
+    const float openAlpha = fadeT * fadeT * (3.0f - 2.0f * fadeT);
     // [GameCSS] tabbar.css:131-143 @keyframes header-focus-light (1.5s: 0% 0.15 -> 50% 0.30 -> 100% 0.15) 页签光晕呼吸动画
     // [GameCSS] tabbar.css:131-143 @keyframes header-focus-light (1.5s: 0% 0.15 -> 50% 0.30 -> 100% 0.15) tab focus-light breathing pulse
     const float tabPhase = static_cast<float>(nowTick % 1500ull) / 1500.0f;

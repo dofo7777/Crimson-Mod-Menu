@@ -371,10 +371,10 @@ bool OverlayAssets::LoadResources(ID2D1RenderTarget* dc, HMODULE module) {
                 const float g = static_cast<float>(noiseBg[p + 1]) / 255.0f;
                 const float n = std::clamp((g - 0.62f) / 0.34f, 0.0f, 1.0f);
 
-                const float goldA = 0.45f + 0.55f * n;
-                goldPx[p + 0] = static_cast<std::uint8_t>(std::lround(152.0f * goldA));
-                goldPx[p + 1] = static_cast<std::uint8_t>(std::lround(213.0f * goldA));
-                goldPx[p + 2] = static_cast<std::uint8_t>(std::lround(249.0f * goldA));
+                const float goldA = 0.60f + 0.40f * n;
+                goldPx[p + 0] = static_cast<std::uint8_t>(std::lround(170.0f * goldA)); // 提亮暖奶油金 (#fae0aa) 对齐实机 RGB(175,161,135)
+                goldPx[p + 1] = static_cast<std::uint8_t>(std::lround(224.0f * goldA));
+                goldPx[p + 2] = static_cast<std::uint8_t>(std::lround(250.0f * goldA));
                 goldPx[p + 3] = static_cast<std::uint8_t>(std::lround(255.0f * goldA));
 
                 const float thumbMul = 0.52f + 0.48f * n;

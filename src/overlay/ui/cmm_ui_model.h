@@ -488,6 +488,10 @@ struct UiModel {
     ULONGLONG                       openAnimStartTick = 0;
     bool                            isClosing = false;
     ULONGLONG                       closeAnimStartTick = 0;
+    // 淡入淡出进度 0..1：按帧间隔累计推进（单帧限幅），首帧资源加载卡顿不会跳过动画
+    // Fade progress 0..1 advanced by accumulated frame deltas (clamped per frame) so a first-frame resource-load hitch cannot skip the animation
+    float                           fadeProgress = 0.0f;
+    ULONGLONG                       fadeLastTick = 0;
     std::size_t                     animLastSelectedRow = SIZE_MAX;
     ULONGLONG                       focusAnimStartTick = 0;
     std::size_t                     animLastHoveredRow = SIZE_MAX;
