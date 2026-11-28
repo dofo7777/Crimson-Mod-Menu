@@ -28,6 +28,7 @@ add_executable(cmm_unit_tests
     test_texture_integrity.cpp
     test_mouse_click_effect.cpp
     test_render_performance.cpp
+    test_rebuild_cost.cpp
     test_control_refinements.cpp
     test_close_escape.cpp
     test_text_editor.cpp

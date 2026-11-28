@@ -352,6 +352,9 @@ void UiModel::Rebuild(const std::string& langCode) {
     lastBuild = {revision, langCode, activeModId, search.query, activeTabIndex,
                  inDetail, search.active, expandedColors, expandedMultiSelects, toggledSections};
     tabs.clear();
+    // 保留旧行，仅用于在内容不变时沿用表格的逐行测量结果。
+    // Keep the old rows only to reuse per-line table measurements when the content is unchanged.
+    auto previousRows = std::move(rows);
     rows.clear();
     tabActions.clear();
     tabManaged = false;
@@ -361,7 +364,9 @@ void UiModel::Rebuild(const std::string& langCode) {
         registry.EnsureModListInfoLoaded(langCode);
     }
 
-    auto mods = registry.GetModsSnapshot();
+    // 列表只需元信息；详情页另行只拷贝当前模组，避免每次修订都深拷贝所有模组的表格内容。
+    // The list needs only metadata; the detail page copies just the active mod, so a revision no longer deep-copies every mod's tables.
+    auto mods = registry.GetModListSnapshot();
     // 没有任何已注册模组：退回列表态并复位焦点
     // No registered mods: fall back to list view and reset focus
     if (mods.empty()) {
@@ -457,34 +462,40 @@ void UiModel::Rebuild(const std::string& langCode) {
     // Level 2：模组详情页 —— 按需请求页签列表与当前激活页签内容
     // Level 2: mod detail page — lazily request the tab list and the active tab's content
     registry.EnsureModTabsLoaded(activeIdx, langCode);
-    mods = registry.GetModsSnapshot();
+    RegisteredMod active;
+    // 先读修订号再拷贝：加载内容后修订号未变即说明快照仍是最新，无需再次拷贝。
+    // Read the revision before copying: if it is unchanged after loading content, the snapshot is still current and needs no second copy.
+    const auto snapshotRevision = registry.GetRevision();
     // 快照期间模组列表变化导致下标失效：退出详情态
     // Snapshot changed under us and the index is stale: leave detail view
-    if (activeIdx >= mods.size()) {
+    if (!registry.GetModSnapshot(activeIdx, active)) {
         inDetail = false;
         return;
     }
     // 功能开关改变页签列表时按稳定键保留当前页；被隐藏的页回到首个可用页。
     // Preserve the current tab by stable key when feature switches change tabs; a hidden tab returns to the first available tab.
     if (!previousTab.empty()) {
-        const auto& currentTabs = mods[activeIdx].tabs;
+        const auto& currentTabs = active.tabs;
         const auto found = std::find_if(currentTabs.begin(), currentTabs.end(), [&](const auto& tab) { return tab.key == previousTab; });
         activeTabIndex = found == currentTabs.end() ? 0 : static_cast<std::size_t>(found - currentTabs.begin());
     }
-    if (activeTabIndex >= mods[activeIdx].tabs.size()) activeTabIndex = 0;
+    if (activeTabIndex >= active.tabs.size()) activeTabIndex = 0;
     const bool hasSearchQuery = false;
-    if (!mods[activeIdx].tabs.empty()) {
+    if (!active.tabs.empty()) {
         if (search.active) {
             // 搜索弹窗打开时加载当前模组所有页签以构建跨页签搜索结果，但不扰动主列表
             // When the search modal is open, load all tabs to populate cross-tab search results without altering the main list
-            for (std::size_t ti = 0; ti < mods[activeIdx].tabs.size(); ++ti) {
-                if (!mods[activeIdx].tabs[ti].is_homepage) {
+            for (std::size_t ti = 0; ti < active.tabs.size(); ++ti) {
+                if (!active.tabs[ti].is_homepage) {
                     registry.EnsureTabContentLoaded(activeIdx, ti, langCode);
                 }
             }
-            mods = registry.GetModsSnapshot();
+            if (registry.GetRevision() != snapshotRevision && !registry.GetModSnapshot(activeIdx, active)) {
+                inDetail = false;
+                return;
+            }
             search.results.clear();
-            const auto& smod = mods[activeIdx];
+            const auto& smod = active;
             for (std::size_t ti = 0; ti < smod.tabs.size(); ++ti) {
                 const auto& stab = smod.tabs[ti];
                 if (stab.is_homepage) continue;
@@ -518,11 +529,14 @@ void UiModel::Rebuild(const std::string& langCode) {
             if (search.selectedResult >= search.results.size()) search.selectedResult = 0;
         } else {
             registry.EnsureTabContentLoaded(activeIdx, activeTabIndex, langCode);
-            mods = registry.GetModsSnapshot();
+            if (registry.GetRevision() != snapshotRevision && !registry.GetModSnapshot(activeIdx, active)) {
+                inDetail = false;
+                return;
+            }
         }
     }
 
-    const auto& mod = mods[activeIdx];
+    const auto& mod = active;
     activeModIndex = activeIdx;
     activeModName = !mod.mod_name.empty() ? mod.mod_name : mod.fallback_name;
     if (activeModName.empty()) activeModName = mod.mod_id;
@@ -800,6 +814,27 @@ void UiModel::Rebuild(const std::string& langCode) {
             }
         }
     }
+    }
+    // 表格内容未变时沿用逐行测量，避免每次修订都从头分帧重新排版而导致滚动跳动。
+    // Reuse per-line measurements of unchanged tables so a revision does not restart the multi-frame layout and make scrolling jump.
+    for (auto& row : rows) {
+        if (row.kind != RowKind::Table) continue;
+        for (auto& old : previousRows) {
+            if (old.kind != RowKind::Table || old.mod_id != row.mod_id || old.tab_index != row.tab_index ||
+                old.item.key != row.item.key || old.table_heights.empty()) continue;
+            if (old.item.table_column_count == row.item.table_column_count &&
+                old.item.table_row_count == row.item.table_row_count &&
+                old.item.table_headers == row.item.table_headers && old.item.table_cells == row.item.table_cells) {
+                row.table_heights = std::move(old.table_heights);
+                row.table_offsets = std::move(old.table_offsets);
+                row.table_measured = std::move(old.table_measured);
+                row.table_next_measure = old.table_next_measure;
+                row.table_width = old.table_width;
+                row.table_format_revision = old.table_format_revision;
+                row.row_height = old.row_height;
+            }
+            break;
+        }
     }
     // 重建完成：把焦点修正到合法的可聚焦行
     // Rebuild finished: move focus to a valid focusable row

@@ -349,7 +349,7 @@ void UiTheme::ReleaseTextFormats() {
 // 释放主题持有的全部 D2D/DWrite 资源并复位缓存状态
 // Release every D2D/DWrite resource held by the theme and reset cached state
 void UiTheme::Release() {
-    m_layouts.clear();
+    ClearLayoutCache();
     ReleaseBrushes();
     ReleaseTextFormats();
     SafeRelease(&m_textRenderingParams);
@@ -530,7 +530,7 @@ ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float bottomY) const noexcept
 // Resolve the font for the language and create all DWrite text formats
 void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string& langCode) {
     ++m_textFormatRevision;
-    m_layouts.clear();
+    ClearLayoutCache();
     ReleaseTextFormats();
     if (!dwriteFactory) return;
 
@@ -743,15 +743,18 @@ IDWriteTextLayout* UiTheme::AcquireTextLayout(const std::wstring& text, IDWriteT
     const auto align = format->GetTextAlignment();
     const auto paragraph = format->GetParagraphAlignment();
     const auto wrap = format->GetWordWrapping();
-    for (auto& entry : m_layouts) {
-        if (entry.format.Get() == format && entry.width == width && entry.height == height &&
-            entry.align == align && entry.paragraph == paragraph && entry.wrap == wrap && entry.text == text) {
-            entry.used = ++m_layoutClock;
+    // NaN 尺寸无法作为键比较，直接创建不缓存的布局。
+    // NaN sizes cannot be compared as keys, so create an uncached layout.
+    const bool cacheable = !std::isnan(width) && !std::isnan(height);
+    if (cacheable) {
+        const auto found = m_layoutIndex.find(LayoutKey{text, format, width, height, align, paragraph, wrap});
+        if (found != m_layoutIndex.end()) {
+            m_layouts.splice(m_layouts.begin(), m_layouts, found->second);
 #ifdef CMM_UNIT_TESTS
             ++cacheCounters.layoutHits;
 #endif
-            entry.layout->AddRef();
-            return entry.layout.Get();
+            found->second->layout->AddRef();
+            return found->second->layout.Get();
         }
     }
 #ifdef CMM_UNIT_TESTS
@@ -759,13 +762,33 @@ IDWriteTextLayout* UiTheme::AcquireTextLayout(const std::wstring& text, IDWriteT
 #endif
     LayoutEntry entry{};
     entry.text = text; entry.format = format; entry.width = width; entry.height = height;
-    entry.align = align; entry.paragraph = paragraph; entry.wrap = wrap; entry.used = ++m_layoutClock;
+    entry.align = align; entry.paragraph = paragraph; entry.wrap = wrap;
     if (FAILED(m_dwriteFactory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, width, height, &entry.layout))) return nullptr;
     auto* layout = entry.layout.Get();
     layout->AddRef();
-    if (m_layouts.size() < 256) m_layouts.push_back(std::move(entry));
-    else *std::min_element(m_layouts.begin(), m_layouts.end(), [](const auto& a, const auto& b) { return a.used < b.used; }) = std::move(entry);
+    if (!cacheable) return layout;
+    // 容量从 256 提高到 1024，宽表格同屏文字较多时不再反复淘汰。
+    // Capacity rises from 256 to 1024 so wide tables with many visible strings no longer thrash the cache.
+    if (m_layouts.size() >= 1024) {
+        const auto& oldest = m_layouts.back();
+        m_layoutIndex.erase(LayoutKey{oldest.text, oldest.format.Get(), oldest.width, oldest.height, oldest.align, oldest.paragraph, oldest.wrap});
+        m_layouts.pop_back();
+    }
+    m_layouts.push_front(std::move(entry));
+    const auto& stored = m_layouts.front();
+    m_layoutIndex.emplace(LayoutKey{stored.text, stored.format.Get(), stored.width, stored.height, stored.align, stored.paragraph, stored.wrap},
+        m_layouts.begin());
     return layout;
+}
+
+std::size_t UiTheme::LayoutKeyHash::operator()(const LayoutKey& key) const noexcept {
+    std::size_t value = std::hash<std::wstring_view>{}(key.text);
+    const auto mix = [&](std::size_t part) { value ^= part + 0x9e3779b97f4a7c15ull + (value << 6) + (value >> 2); };
+    mix(std::hash<const void*>{}(key.format));
+    mix(std::hash<float>{}(key.width));
+    mix(std::hash<float>{}(key.height));
+    mix(static_cast<std::size_t>(key.align) | (static_cast<std::size_t>(key.paragraph) << 8) | (static_cast<std::size_t>(key.wrap) << 16));
+    return value;
 }
 
 // [GameCSS] cdcommon_font.css:6-45：使用实际字体排版度量，并共享缓存。

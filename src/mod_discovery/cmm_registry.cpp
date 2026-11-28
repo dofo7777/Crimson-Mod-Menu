@@ -1099,6 +1099,9 @@ bool ModRegistry::UpdateItem(const std::string& mod_id, const std::string& tab_k
                 for (auto& item : s.items) {
                     if (item.key == item_key) {
                         ApplyTableCellStyles(m, t.key, parsedItem);
+                        // 内容完全相同（如定时重复推送）时不提升修订号，避免界面整页重建。
+                        // Identical content (e.g. a periodic re-push) keeps the revision so the UI does not rebuild the page.
+                        if (item == parsedItem) return true;
                         item = std::move(parsedItem);
                         ++m_revision;
                         return true;
@@ -1133,6 +1136,29 @@ bool ModRegistry::SetItemCallbacks(const std::string& mod_id, const std::string&
 std::vector<RegisteredMod> ModRegistry::GetModsSnapshot() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_mods;
+}
+
+std::vector<RegisteredMod> ModRegistry::GetModListSnapshot() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<RegisteredMod> result(m_mods.size());
+    for (std::size_t i = 0; i < m_mods.size(); ++i) {
+        const auto& source = m_mods[i];
+        auto& entry = result[i];
+        entry.mod_id = source.mod_id;
+        entry.fallback_name = source.fallback_name;
+        entry.mod_name = source.mod_name;
+        entry.mod_version = source.mod_version;
+        entry.mod_author = source.mod_author;
+        entry.mod_description = source.mod_description;
+    }
+    return result;
+}
+
+bool ModRegistry::GetModSnapshot(std::size_t mod_index, RegisteredMod& out) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (mod_index >= m_mods.size()) return false;
+    out = m_mods[mod_index];
+    return true;
 }
 
 std::size_t ModRegistry::GetModCount() const {
@@ -1715,9 +1741,13 @@ bool ModRegistry::UpdateTabContent(const std::string& mod_id, const std::string&
                 if (new_content) {
                     for (auto& section : parsed)
                         for (auto& item : section.items) ApplyTableCellStyles(mod, tab_key, item);
+                    auto language = I18nManager::Instance().GetActiveLanguage();
+                    // 已加载且内容与语言均未变化时不提升修订号。
+                    // Keep the revision when the loaded content and language are unchanged.
+                    if (tab.content_loaded && tab.loaded_lang_code == language && tab.sections == parsed) return true;
                     tab.sections = std::move(parsed);
                     tab.content_loaded = true;
-                    tab.loaded_lang_code = I18nManager::Instance().GetActiveLanguage();
+                    tab.loaded_lang_code = std::move(language);
                 } else {
                     tab.content_loaded = false;
                     tab.sections.clear();

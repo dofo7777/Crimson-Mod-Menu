@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <string>
 #include <vector>
 
 namespace cmm::ui {
@@ -86,6 +88,58 @@ int TestControlRefinements() {
     fontRow.item.options.clear();
     ControlRefinementTestAccess::Font(controller, fontRow);
     for (const auto& entry : model.fileBrowser.entries) CONTROL_CHECK(entry.full_path_utf8 != "Game");
+    {
+        // 扫描上限计入被过滤的文件，截断时显示提示；未截断的小目录不显示提示。
+        // The scan cap counts filtered files and truncation shows a notice; a small untruncated folder shows none.
+        const auto root = std::filesystem::temp_directory_path() / ("cmm_file_cap_" + std::to_string(GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+        CONTROL_CHECK(std::filesystem::create_directories(root / "large") && std::filesystem::create_directories(root / "small"));
+        const auto touch = [](const std::filesystem::path& path) {
+            const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE) return false;
+            CloseHandle(file);
+            return true;
+        };
+        for (const char* name : {"a.json", "b.json"}) CONTROL_CHECK(touch(root / "large" / name));
+        for (int i = 0; i < 4200; ++i) CONTROL_CHECK(touch(root / "large" / ("x_" + std::to_string(10000 + i) + ".txt")));
+        CONTROL_CHECK(touch(root / "small" / "c.json") && touch(root / "small" / "d.txt"));
+        const auto browse = [&](const std::filesystem::path& dir, const char* filter) {
+            auto& fb = model.fileBrowser;
+            fb.fontPicker = false;
+            fb.mode = CRIMSON_FILE_OPEN;
+            fb.filter_utf8 = filter;
+            fb.currentDir = WideToUtf8(dir.c_str());
+            model.Editor().text = fb.currentDir;
+            ControlRefinementTestAccess::Filter(controller);
+        };
+        const auto notice = I18nManager::Instance().GetText("cmm_file_truncated");
+        CONTROL_CHECK(!notice.empty());
+        browse(root / "large", "*.json");
+        CONTROL_CHECK(model.fileBrowser.error_utf8 == notice);
+        CONTROL_CHECK(model.fileBrowser.entries.size() == 2 && model.fileBrowser.entries[0].name_utf8 == "a.json");
+        browse(root / "large", "");
+        CONTROL_CHECK(model.fileBrowser.error_utf8 == notice && model.fileBrowser.entries.size() == 512);
+        browse(root / "small", "*.json");
+        CONTROL_CHECK(model.fileBrowser.error_utf8.empty() && model.fileBrowser.entries.size() == 1);
+        std::filesystem::remove_all(root, ec);
+
+        // 布局缓存在超过旧容量的不同文字下仍全部命中，宽度不同则视为不同条目。
+        // The layout cache still hits for more distinct strings than the old capacity; a different width is a separate entry.
+        const auto& theme = controller.GetTheme();
+        auto* format = theme.FormatTable();
+        CONTROL_CHECK(format);
+        const auto acquire = [&](int i, float width) {
+            auto* layout = theme.AcquireTextLayout(L"Cell " + std::to_wstring(i), format, width, 64.0f);
+            if (layout) layout->Release();
+            return layout != nullptr;
+        };
+        for (int i = 0; i < 600; ++i) CONTROL_CHECK(acquire(i, 300.0f));
+        const auto before = theme.cacheCounters;
+        for (int i = 0; i < 600; ++i) CONTROL_CHECK(acquire(i, 300.0f));
+        CONTROL_CHECK(theme.cacheCounters.layoutHits - before.layoutHits == 600 && theme.cacheCounters.layoutMisses == before.layoutMisses);
+        CONTROL_CHECK(acquire(0, 301.0f) && theme.cacheCounters.layoutMisses == before.layoutMisses + 1);
+    }
     model.fileBrowser.active = false;
     for (const auto kind : {RowKind::Slider, RowKind::RangeSlider, RowKind::ColorChannel}) {
         DisplayRow row;

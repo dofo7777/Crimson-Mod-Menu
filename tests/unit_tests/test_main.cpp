@@ -2873,6 +2873,8 @@ int TestApiClientNegotiation();
 int TestApiOperations();
 int TestModDialogs();
 int TestRestartRequired();
+int TestRebuildCost();
+int BenchmarkRebuildCost();
 int TestCallbackWatchdog();
 int TestCallbackTimeoutConfig();
 int TestHotkeyListeners();
@@ -2895,6 +2897,7 @@ int main() {
     }
     if (std::getenv("CMM_BENCH_MENU")) return BenchmarkMenuScrolling();
     if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
+    if (std::getenv("CMM_BENCH_REBUILD")) return BenchmarkRebuildCost();
     if (TestCallbackWatchdog() != 0) return 1;
     if (TestCallbackTimeoutConfig() != 0) return 1;
     if (std::getenv("CMM_TEST_BINDINGS_ONLY")) {
@@ -2909,6 +2912,7 @@ int main() {
     if (TestHotkeyListeners() != 0) return 1;
     if (TestModDialogs() != 0) return 1;
     if (TestRestartRequired() != 0) return 1;
+    if (TestRebuildCost() != 0) return 1;
     if (std::getenv("CMM_TEST_FILE_BROWSER_ONLY")) return TestNewControlsAndFileBrowser();
     if (std::getenv("CMM_TEST_CONTROLS_ONLY")) {
         if (TestControlRefinements() != 0) return 1;

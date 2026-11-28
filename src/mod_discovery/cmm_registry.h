@@ -17,6 +17,12 @@
 #include <unordered_set>
 #include <vector>
 
+// 颜色逐分量比较，供条目内容比较判断更新是否无变化。
+// Per-channel color comparison so item content comparisons can detect no-op updates.
+inline bool operator==(const CrimsonColorRGBA& a, const CrimsonColorRGBA& b) noexcept {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
 namespace cmm {
 
 // 弹窗拥有提交文本；队列只共享不可变请求，结果在渲染线程分发。
@@ -66,6 +72,7 @@ struct OwnedSettingValue {
     // 转换回 C ABI 值（str_val 指向内部字符串）
     // Convert back to a C ABI value (str_val points at the internal string)
     CrimsonSettingValue ToC() const;
+    bool operator==(const OwnedSettingValue&) const = default;
 };
 
 // 编辑序号用于区分保存快照与保存回调期间发生的新修改。
@@ -174,6 +181,9 @@ struct RegisteredItem {
     // 保存此设置的更改后提示重启游戏。
     // Notify the player to restart the game after saving changes to this setting.
     bool                     requires_restart = false;
+    // 逐字段比较；更新内容未变时不提升修订号。
+    // Field-wise comparison; an update with unchanged content does not bump the revision.
+    bool operator==(const RegisteredItem&) const = default;
 };
 
 // 已注册的设置分组
@@ -195,6 +205,7 @@ struct RegisteredSection {
     // 分组内的设置项
     // Items in this section
     std::vector<RegisteredItem> items;
+    bool operator==(const RegisteredSection&) const = default;
 };
 
 // 已注册的页签（内容按需懒加载，并记录加载时的语言代码）
@@ -521,6 +532,12 @@ public:
     // 获取模组列表快照（加锁拷贝）
     // Get a snapshot copy of the mod list (taken under lock)
     std::vector<RegisteredMod> GetModsSnapshot() const;
+    // 只拷贝列表元信息（ID、名称、版本、作者、说明），不拷贝页签内容，供模组列表重建使用。
+    // Copy only list metadata (id, names, version, author, description) without tab content, for rebuilding the mod list.
+    std::vector<RegisteredMod> GetModListSnapshot() const;
+    // 加锁拷贝单个模组；下标越界时返回 false。
+    // Copy a single mod under the lock; returns false when the index is out of range.
+    bool GetModSnapshot(std::size_t mod_index, RegisteredMod& out) const;
     // 按稳定 ID 查询并懒加载主页网址，避免选择变化或注销后打开另一模组的页面。
     // Query and lazily load a homepage URL by stable ID so selection changes or removal cannot open another mod's page.
     std::string GetModHomepageUrl(const std::string& mod_id, const std::string& lang_code);

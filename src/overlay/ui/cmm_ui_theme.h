@@ -5,7 +5,10 @@
 #include <windows.h>
 
 #include <cmath>
+#include <list>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 #include <wrl/client.h>
 #include "../cmm_key_icons.h"
@@ -540,10 +543,24 @@ private:
         DWRITE_TEXT_ALIGNMENT align;
         DWRITE_PARAGRAPH_ALIGNMENT paragraph;
         DWRITE_WORD_WRAPPING wrap;
-        std::uint64_t used;
     };
-    mutable std::vector<LayoutEntry> m_layouts;
-    mutable std::uint64_t m_layoutClock = 0;
+    // 布局缓存键；text 指向链表节点内的字符串（节点地址稳定）。
+    // Layout cache key; text views the string inside the list node (node addresses are stable).
+    struct LayoutKey {
+        std::wstring_view text;
+        IDWriteTextFormat* format;
+        float width, height;
+        DWRITE_TEXT_ALIGNMENT align;
+        DWRITE_PARAGRAPH_ALIGNMENT paragraph;
+        DWRITE_WORD_WRAPPING wrap;
+        bool operator==(const LayoutKey&) const = default;
+    };
+    struct LayoutKeyHash { std::size_t operator()(const LayoutKey& key) const noexcept; };
+    // 哈希索引加最近使用链表（表头最新），查找与淘汰均为常数时间。
+    // Hash index plus a most-recently-used list (front is newest): lookup and eviction are constant time.
+    mutable std::list<LayoutEntry> m_layouts;
+    mutable std::unordered_map<LayoutKey, std::list<LayoutEntry>::iterator, LayoutKeyHash> m_layoutIndex;
+    void ClearLayoutCache() const { m_layoutIndex.clear(); m_layouts.clear(); }
     std::string           m_lastLangCode;
     std::wstring          m_currentFontFamily;
     IDWriteFontCollection* m_lastFontCollection = nullptr;

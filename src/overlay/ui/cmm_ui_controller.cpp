@@ -455,11 +455,24 @@ void UiController::RefreshFileBrowserEntries() {
     const std::filesystem::path dirPath(Utf8ToWide(fb.currentDir));
     std::vector<FileBrowserEntry> dirs;
     std::vector<FileBrowserEntry> files;
+    // 显示上限按保留条目计，扫描上限按枚举条目计（含被过滤的文件），避免过滤后的大目录在渲染线程上被完整枚举。
+    // The display cap counts kept entries and the scan cap counts every enumerated entry (filtered files included), so a large filtered folder is not fully enumerated on the render thread.
+    constexpr std::size_t kMaxShownEntries = 512;
+    constexpr std::size_t kMaxScannedEntries = 4096;
+    std::size_t scanned = 0;
+    bool truncated = false;
 
     if (std::filesystem::exists(dirPath, ec) && std::filesystem::is_directory(dirPath, ec)) {
         // 用错误码推进目录迭代，避免磁盘移除或权限变化导致异常穿过渲染线程。
         // Advance directory iteration with error codes so drive removal or permission changes cannot throw through the render thread.
         for (std::filesystem::directory_iterator it(dirPath, ec), end; !ec && it != end; it.increment(ec)) {
+            // 仍有未处理条目时才截断，从而只在确实缺少条目时提示。
+            // Stop only while another entry is pending, so the notice appears only when entries are really missing.
+            if (dirs.size() + files.size() >= kMaxShownEntries || scanned >= kMaxScannedEntries) {
+                truncated = true;
+                break;
+            }
+            ++scanned;
             const auto& entry = *it;
             std::error_code typeEc;
             const bool isDir = entry.is_directory(typeEc);
@@ -478,10 +491,16 @@ void UiController::RefreshFileBrowserEntries() {
                 }
                 files.push_back(std::move(item));
             }
-            if (dirs.size() + files.size() >= 512u) break;
         }
     }
     if (ec) fb.error_utf8 = I18nManager::Instance().GetText("cmm_file_unavailable", "The file or folder is unavailable.");
+    else if (truncated) {
+        // 截断按枚举顺序发生，排序后只是目录的一部分，必须告知用户。
+        // Truncation follows enumeration order, so the sorted list is only part of the folder and the user must be told.
+        fb.error_utf8 = I18nManager::Instance().GetText("cmm_file_truncated", "Too many entries: only part of this folder is shown.");
+        LogInfo("File browser: listing truncated after %zu scanned entries (%zu shown) in %s",
+            scanned, dirs.size() + files.size(), fb.currentDir.c_str());
+    }
 
     auto cmpName = [](const FileBrowserEntry& a, const FileBrowserEntry& b) {
         return a.name_utf8 < b.name_utf8;
