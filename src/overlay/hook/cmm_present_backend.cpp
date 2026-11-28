@@ -255,7 +255,6 @@ void PresentBackend::ReleaseGpuResources(bool waitForGpu) {
     ReleaseGpuD2dTarget();
     ReleaseSoftwareDib();
 
-    for (auto& bb : m_backBuffers) SafeRelease(&bb);
     for (std::size_t i = 0; i < kFrameSlots; ++i) {
         // 先 Unmap 持久映射的上传缓冲区，再释放，避免资源泄漏
         // Unmap persistently mapped upload buffers before releasing them to avoid leaks
@@ -278,7 +277,6 @@ void PresentBackend::ReleaseGpuResources(bool waitForGpu) {
     SafeRelease(&m_d3d12Queue);
     SafeRelease(&m_d3d12Device);
 
-    for (auto& rtv : m_d3d11Rtvs) SafeRelease(&rtv);
     SafeRelease(&m_d3d11SceneSrv);
     SafeRelease(&m_d3d11SceneTex);
     SafeRelease(&m_d3d11OverlaySrv);
@@ -293,7 +291,6 @@ void PresentBackend::ReleaseGpuResources(bool waitForGpu) {
     SafeRelease(&m_d3d11Ctx);
     SafeRelease(&m_d3d11Device);
 
-    SafeRelease(&m_swapChain3);
     m_swapChain = nullptr;
     m_hwnd = nullptr;
     m_bound = false;
@@ -643,15 +640,22 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     m_d3d12Device = dev;
     m_d3d12Queue = directQueue;
     m_swapChain = swapChain;
-    swapChain->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&m_swapChain3));
+    // 只校验 IDXGISwapChain3 可用（每帧取当前 backbuffer 索引需要它），不保留引用
+    // Only verify IDXGISwapChain3 is available (needed for the per-frame back-buffer index); no reference is kept
+    IDXGISwapChain3* swapChain3 = nullptr;
+    if (FAILED(swapChain->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&swapChain3))) || !swapChain3) {
+        ReleaseGpuResources(false);
+        return false;
+    }
+    swapChain3->Release();
     m_hwnd = GetSwapChainWindow(swapChain);
     m_width = desc.BufferDesc.Width;
     m_height = desc.BufferDesc.Height;
     m_bufferCount = desc.BufferCount;
     ConfigureColorSpace(desc.BufferDesc.Format, m_hwnd, hintedColorSpace, colorSpaceHintValid);
 
-    // 1. RTV 描述符堆 + 各后台缓冲的 RTV
-    // 1. RTV descriptor heap + RTVs for each back buffer
+    // 1. RTV 描述符堆（RTV 在每帧提交时针对当前后台缓冲重写）
+    // 1. RTV descriptor heap (the RTV is rewritten for the current back buffer on every submit)
     D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
     rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     rtvDesc.NumDescriptors = m_bufferCount;
@@ -660,15 +664,14 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
         return false;
     }
     m_rtvStride = m_d3d12Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-    for (UINT i = 0; i < m_bufferCount; ++i) {
-        if (FAILED(swapChain->GetBuffer(i, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&m_backBuffers[i])))) {
-            ReleaseGpuResources(false);
-            return false;
-        }
-        D3D12_CPU_DESCRIPTOR_HANDLE h = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
-        h.ptr += static_cast<SIZE_T>(i) * m_rtvStride;
-        m_d3d12Device->CreateRenderTargetView(m_backBuffers[i], nullptr, h);
+    // 确认缓冲可作为 D3D12 资源取得，随即释放，不跨帧持有
+    // Confirm the buffer is obtainable as a D3D12 resource, then release it right away; it is not held across frames
+    ID3D12Resource* probeBuffer = nullptr;
+    if (FAILED(swapChain->GetBuffer(0, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&probeBuffer))) || !probeBuffer) {
+        ReleaseGpuResources(false);
+        return false;
     }
+    probeBuffer->Release();
 
     // 2. 根签名 + 着色器 + 两条 PSO（混合 / 覆盖）
     // 2. Root signature + shaders + two PSOs (alpha-blend / overwrite)
@@ -886,7 +889,11 @@ bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
         ReleaseGpuResources(false);
         return false;
     }
-    const HRESULT rtvHr = m_d3d11Device->CreateRenderTargetView(bb, nullptr, &m_d3d11Rtvs[0]);
+    // 仅校验能创建 RTV；RTV 与缓冲引用在每帧提交时重新获取并释放
+    // Only verify an RTV can be created; the RTV and buffer reference are re-acquired and released on every submit
+    ID3D11RenderTargetView* probeRtv = nullptr;
+    const HRESULT rtvHr = m_d3d11Device->CreateRenderTargetView(bb, nullptr, &probeRtv);
+    SafeRelease(&probeRtv);
     bb->Release();
     if (FAILED(rtvHr)) { ReleaseGpuResources(false); return false; }
 
@@ -986,8 +993,21 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
     }
     if (slot >= kFrameSlots) return false;
 
-    const UINT bbIndex = m_swapChain3 ? m_swapChain3->GetCurrentBackBufferIndex() : 0;
-    if (bbIndex >= m_bufferCount || !m_backBuffers[bbIndex]) return false;
+    if (!swapChain || !m_rtvHeap) return false;
+    IDXGISwapChain3* swapChain3 = nullptr;
+    if (FAILED(swapChain->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&swapChain3))) || !swapChain3)
+        return false;
+    const UINT bbIndex = swapChain3->GetCurrentBackBufferIndex();
+    swapChain3->Release();
+    if (bbIndex >= m_bufferCount) return false;
+    // 本帧取当前后台缓冲，离开函数即释放：GPU 使用期间由交换链自身保活，我们的引用不得跨帧
+    // Fetch the current back buffer for this frame and release it on return: the swap chain keeps it alive while the GPU uses it; our reference must not outlive the frame
+    struct BackBufferRef {
+        ID3D12Resource* p = nullptr;
+        ~BackBufferRef() { if (p) p->Release(); }
+    } bbRef;
+    if (FAILED(swapChain->GetBuffer(bbIndex, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&bbRef.p))) || !bbRef.p)
+        return false;
 
     // 软件 DIB 路径：把 DIB 像素逐行拷进持久映射的上传缓冲（行距按 256 字节对齐）
     // Software DIB path: copy the DIB pixels row by row into the persistently mapped upload buffer (rows pitched to 256-byte alignment)
@@ -1031,7 +1051,7 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
         m_overlayTexState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     }
 
-    ID3D12Resource* bb = m_backBuffers[bbIndex];
+    ID3D12Resource* bb = bbRef.p;
     // m_colorMode > 1.5 即 HDR10 PQ：需要先把原场景拷贝到 sceneTex，供着色器做 PQ 解码/重编码合成
     // m_colorMode > 1.5 means HDR10 PQ: copy the original frame into sceneTex first so the shader can PQ-decode and re-encode the composite
     const bool hdrPq = (m_colorMode > 1.5f);
@@ -1050,6 +1070,9 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += static_cast<SIZE_T>(bbIndex) * m_rtvStride;
+    // RTV 描述符在记录 OMSetRenderTargets 时即被读取，因此每帧重写是安全的
+    // RTV descriptors are read when OMSetRenderTargets is recorded, so rewriting it every frame is safe
+    m_d3d12Device->CreateRenderTargetView(bb, nullptr, rtv);
     const D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(m_width), static_cast<float>(m_height), 0.0f, 1.0f };
     const D3D12_RECT scissor{ 0, 0, static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
     // 根常量 b0：mode（颜色模式）、white（SDR 白亮度 nits）、studio（是否 limited range）、pad
@@ -1114,20 +1137,33 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
         LogError("D3D12 device removed after submit; overlay GPU submit fail-closed");
         return false;
     }
-    (void)swapChain;
     return executed;
 }
 
 // 提交一帧 D3D11 合成：把软件 DIB 拷进动态 overlay 纹理，HDR 时先拷贝场景，再画全屏三角形
 // Submit one D3D11 composite frame: copy the software DIB into the dynamic overlay texture, copy the scene first in HDR, then draw the fullscreen triangle
 bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain) {
-    if (!m_d3d11Ctx || !m_d3d11Rtvs[0] || !m_d3d11OverlayTex) return false;
+    if (!swapChain || !m_d3d11Device || !m_d3d11Ctx || !m_d3d11OverlayTex) return false;
     if (m_gpuSubmitFailed.load(std::memory_order_acquire)) return false;
+
+    // 每帧获取后台缓冲与 RTV，绘制后解绑并释放，不跨帧持有交换链缓冲引用
+    // Acquire the back buffer and RTV per frame, unbind and release them after drawing; no swap-chain buffer reference is held across frames
+    ID3D11Texture2D* bb = nullptr;
+    if (FAILED(swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) || !bb) return false;
+    ID3D11RenderTargetView* rtv = nullptr;
+    if (FAILED(m_d3d11Device->CreateRenderTargetView(bb, nullptr, &rtv)) || !rtv) {
+        bb->Release();
+        return false;
+    }
 
     // WRITE_DISCARD 映射动态纹理，逐行拷贝 DIB 像素（注意目标行距是 mapped.RowPitch）
     // Map the dynamic texture with WRITE_DISCARD and copy the DIB row by row (note the destination pitch is mapped.RowPitch)
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(m_d3d11Ctx->Map(m_d3d11OverlayTex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+    if (FAILED(m_d3d11Ctx->Map(m_d3d11OverlayTex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        rtv->Release();
+        bb->Release();
+        return false;
+    }
     for (UINT row = 0; row < m_height; ++row) {
         std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + static_cast<std::size_t>(row) * mapped.RowPitch,
                     m_dibPixels + static_cast<std::size_t>(row) * m_dibStride, m_dibStride);
@@ -1138,19 +1174,14 @@ bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain) {
     // HDR PQ：先把后台缓冲拷进场景纹理，着色器内完成 PQ 合成后覆盖写回
     // HDR PQ: copy the back buffer into the scene texture first; the shader composites in PQ and overwrites the result
     if (hdrPq && m_d3d11SceneTex) {
-        ID3D11Resource* bbRes = nullptr;
-        m_d3d11Rtvs[0]->GetResource(&bbRes);
-        if (bbRes) {
-            m_d3d11Ctx->CopyResource(m_d3d11SceneTex, bbRes);
-            bbRes->Release();
-        }
+        m_d3d11Ctx->CopyResource(m_d3d11SceneTex, bb);
     }
 
     const float consts[4]{ m_colorMode, m_sdrWhiteNits, m_studioRange, 0.0f };
     m_d3d11Ctx->UpdateSubresource(m_d3d11Cb, 0, nullptr, consts, 0, 0);
     const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(m_width), static_cast<float>(m_height), 0.0f, 1.0f };
     const float bf[4]{ 0, 0, 0, 0 };
-    m_d3d11Ctx->OMSetRenderTargets(1, &m_d3d11Rtvs[0], nullptr);
+    m_d3d11Ctx->OMSetRenderTargets(1, &rtv, nullptr);
     // 混合因子全 0，采样掩码 0xffffffff：HDR 用覆盖态，其余用预乘 alpha 混合态
     // Blend factors all zero, sample mask 0xffffffff: overwrite state for HDR, premultiplied blend otherwise
     m_d3d11Ctx->OMSetBlendState(hdrPq ? m_d3d11Overwrite : m_d3d11Blend, bf, 0xffffffffu);
@@ -1171,8 +1202,21 @@ bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain) {
     // Unbind the SRVs after drawing so later stages don't keep referencing these textures
     ID3D11ShaderResourceView* nullSrvs[2]{ nullptr, nullptr };
     m_d3d11Ctx->PSSetShaderResources(0, 2, nullSrvs);
-    (void)swapChain;
+    // 解绑 RTV，避免立即上下文继续间接引用后台缓冲
+    // Unbind the RTV so the immediate context no longer references the back buffer indirectly
+    m_d3d11Ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    rtv->Release();
+    bb->Release();
     return true;
+}
+
+// 交换链当前描述是否仍与绑定时一致（尺寸、格式，D3D12 下还有缓冲数）
+// Whether the swap chain's current desc still matches the bound state (size, format and, for D3D12, buffer count)
+bool PresentBackend::SwapChainMatchesBinding(IDXGISwapChain* swapChain) const {
+    DXGI_SWAP_CHAIN_DESC desc{};
+    if (!swapChain || FAILED(swapChain->GetDesc(&desc))) return false;
+    return desc.BufferDesc.Width == m_width && desc.BufferDesc.Height == m_height &&
+        desc.BufferDesc.Format == m_format && (!m_isD3D12 || desc.BufferCount == m_bufferCount);
 }
 
 // 渲染一帧并提交：选定 D2D 目标（GPU 优先、回退软件 DIB）执行 UI 绘制，成功后走 D3D12/D3D11 合成提交
@@ -1182,6 +1226,12 @@ PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
     HMODULE selfModule, const PresentRenderCallback& renderCb) {
     FrameResult res{};
     if (!m_bound || !renderCb) return res;
+    // 不再持有缓冲引用后，未被钩住的 resize 或同地址重建不会失败；描述不一致时请求重绑并跳过本帧
+    // Without held buffer references an untracked resize or a recreate at the same address no longer fails; on a desc mismatch request a rebind and skip this frame
+    if (!SwapChainMatchesBinding(swapChain)) {
+        res.swapChainChanged = true;
+        return res;
+    }
 
     ID2D1RenderTarget* activeTarget = nullptr;
     // D3D12 路径优先尝试硬件 GPU D2D 目标；失败或非 D3D12 时回退软件 DIB

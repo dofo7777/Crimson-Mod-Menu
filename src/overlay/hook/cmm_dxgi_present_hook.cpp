@@ -350,21 +350,24 @@ DxgiSetColorSpaceFn g_originalSetColorSpace = nullptr;
 
     std::unique_lock<std::mutex> lock(g_overlayRenderMutex, std::try_to_lock);
     if (!lock.owns_lock()) return;
+    // 持锁后再查一次：另一线程的 resize 可能在入口检查之后才开始
+    // Re-check under the lock: a resize on another thread may have started after the entry check
+    if (g_resizeInProgress.load(std::memory_order_acquire) != 0) return;
 
     const PresentRendererResizeState resizeState =
         g_presentRendererResizeState.load(std::memory_order_acquire);
-// ReleaseForRetry：resize 可能重试，无等待地释放 GPU 资源后直接返回
-// ReleaseForRetry: the resize may be retried, so release GPU resources without waiting and return
-    if (resizeState == PresentRendererResizeState::ReleaseForRetry) {
-        (void)g_backend.TryReleaseGpuResourcesWithoutWait();
-        return;
-    }
-// RebindAfterSuccess：resize 已成功，释放旧资源、转回 Idle 后再重新绑定渲染
-// RebindAfterSuccess: resize succeeded, release stale resources, return to Idle, then rebind and render
-    if (resizeState == PresentRendererResizeState::RebindAfterSuccess) {
+// ReleaseForRetry / RebindAfterSuccess：无等待释放旧资源（GPU 未完成则下一帧再试），成功后转回 Idle 并按当前描述重新绑定。
+// ReleaseForRetry / RebindAfterSuccess: release stale resources without waiting (retry next frame if the GPU is not done), then go back to Idle and rebind from the current desc.
+// 后端不跨帧持有 backbuffer，重绑不会妨碍游戏重试 ResizeBuffers；游戏若从不重试，也不会永久停在 ReleaseForRetry。
+// The backend holds no back buffer across frames, so rebinding cannot block a ResizeBuffers retry; if the game never retries, we no longer stay in ReleaseForRetry forever.
+    if (resizeState != PresentRendererResizeState::Idle) {
         if (!g_backend.TryReleaseGpuResourcesWithoutWait()) return;
-        g_presentRendererResizeState.store(PresentRendererResizeState::Idle,
-                                           std::memory_order_release);
+        PresentRendererResizeState expected = resizeState;
+        if (!g_presentRendererResizeState.compare_exchange_strong(
+                expected, PresentRendererResizeState::Idle,
+                std::memory_order_acq_rel)) {
+            return;
+        }
     }
     if (!shouldDraw) return;
 
@@ -404,7 +407,14 @@ DxgiSetColorSpaceFn g_originalSetColorSpace = nullptr;
                                                g_selfModule, g_renderCb);
     SafeRelease(&frameQueue);
 
-    if (!res.keepOpen && g_closeCb) {
+    if (res.swapChainChanged) {
+// 交换链描述已变（未被钩住的 resize 等）：下一帧释放并重新绑定
+// The swap-chain desc changed (e.g. an untracked resize): release and rebind on the next frame
+        PresentRendererResizeState expected = PresentRendererResizeState::Idle;
+        g_presentRendererResizeState.compare_exchange_strong(
+            expected, PresentRendererResizeState::RebindAfterSuccess,
+            std::memory_order_acq_rel);
+    } else if (!res.keepOpen && g_closeCb) {
         g_closeCb();
 // 渲染目标被重建：冷却 250ms 后重试绑定
 // Render target was recreated: cool down 250ms before rebinding

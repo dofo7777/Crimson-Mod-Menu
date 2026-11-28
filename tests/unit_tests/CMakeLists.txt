@@ -32,6 +32,7 @@ add_executable(cmm_unit_tests
     test_close_escape.cpp
     test_text_editor.cpp
     test_ime_text_store.cpp
+    test_present_backend.cpp
     ${CMAKE_SOURCE_DIR}/minhook/src/buffer.c
     ${CMAKE_SOURCE_DIR}/minhook/src/hook.c
     ${CMAKE_SOURCE_DIR}/minhook/src/trampoline.c

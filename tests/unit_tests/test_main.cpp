@@ -2878,6 +2878,7 @@ int TestCallbackTimeoutConfig();
 int TestHotkeyListeners();
 int TestUiAudio();
 int TestUiAudioDevice();
+int TestPresentBackendBackBufferLifetime();
 
 int main() {
     if (std::getenv("CMM_TEST_IME_ONLY")) {
@@ -2956,6 +2957,7 @@ int main() {
     if (TestNewControlsAndFileBrowser() != 0) return 1;
     if (TestGameLanguageDetection() != 0) return 1;
     if (TestReproGameFontRenderFrame() != 0) return 1;
+    if (TestPresentBackendBackBufferLifetime() != 0) return 1;
     // 退出前主动停止全局单例，避免进程退出时静态析构产生悬空 COM 释放
     // Stop global singletons before exit to avoid dangling COM releases during static destruction
     cmm::Overlay::Instance().Stop();
