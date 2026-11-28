@@ -4,6 +4,7 @@
 // File purpose: declarations and async access interface for the host's own config (CrimsonModMenu.ini)
 
 #include <windows.h>
+#include "cmm_callback_watchdog.h"
 
 #include <string>
 
@@ -16,6 +17,9 @@ enum class GamepadIconStyle { Xbox, PlayStation };
 // 宿主自身配置（通过后台线程异步读写 CrimsonModMenu.ini，绝不在游戏线程执行磁盘 I/O）
 // Host's own config (read/written asynchronously via a background thread; never do disk I/O on the game thread)
 struct HostConfig {
+    // 超时单位为毫秒；0 关闭监测，100 至 60000 有效，默认 2000。
+    // Timeout is in milliseconds; 0 disables monitoring, 100 through 60000 are valid, default 2000.
+    std::uint32_t callback_timeout_ms = kDefaultCallbackTimeoutMs;
     std::string language_override = "Auto";      // 语言覆盖（"Auto" 表示跟随游戏/系统语言）
                                                  // Language override ("Auto" follows the game/system language)
     // 默认 F5，以可读按键名称存储。

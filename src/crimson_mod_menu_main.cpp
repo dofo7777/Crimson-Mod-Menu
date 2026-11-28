@@ -6,6 +6,7 @@
 #include "cmm_licenses.h"
 #include "core/cmm_config.h"
 #include "core/cmm_log.h"
+#include "core/cmm_callback_watchdog.h"
 #include "mod_discovery/cmm_registry.h"
 #include "bridge/cmm_i18n.h"
 #include "overlay/cmm_overlay.h"
@@ -990,6 +991,9 @@ void RegisterMenu() {
 DWORD WINAPI RunMenu(void* pinned_module) {
     cmm::InstallCrashHandler();
     cmm::InitLog(g_self_module);
+    if (!cmm::StartCallbackWatchdog()) {
+        cmm::LogWarn("Callback watchdog unavailable; elapsed time will only be checked when callbacks return");
+    }
     cmm::InitializeSystemFonts();
     // 先等待 150ms 让宿主完成初始化再注册；超时则跳过，避免卡死宿主加载
     // Wait 150 ms for the host to finish initializing before registering; skip on timeout so the host load is never blocked
@@ -1024,6 +1028,7 @@ DWORD WINAPI RunMenu(void* pinned_module) {
         cmm::HostConfigStore::Instance().FlushPendingSave();
         cmm::Overlay::Instance().Stop();
     }
+    cmm::StopCallbackWatchdog();
     cmm::UninstallCrashHandler();
     cmm::ShutdownLog();
     // 释放固定的模块句柄并退出线程，防止工作线程运行期间 DLL 被卸载

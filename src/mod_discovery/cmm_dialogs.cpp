@@ -2,6 +2,7 @@
 // Cross-thread dialog queue; external callbacks always run after releasing the registry lock.
 #include "cmm_registry.h"
 #include "core/cmm_log.h"
+#include "core/cmm_callback_watchdog.h"
 #include <algorithm>
 #include <windows.h>
 
@@ -77,7 +78,8 @@ void ModRegistry::DispatchDialogResults() {
             result = m_dialog_results.front().second;
             m_dialog_results.pop_front();
         }
-        InvokeDialogResult(request->on_result, request->handle, result, request->user_data);
+        InvokeModCallback(request->mod_id, "dialog.on_result", InvokeDialogResult,
+            request->on_result, request->handle, result, request->user_data);
     }
 }
 

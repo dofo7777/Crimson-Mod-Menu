@@ -44,6 +44,7 @@ set(CMM_CORE_SOURCES
     src/api/cmm_api_dispatch.cpp
     src/api/cmm_api_v1.cpp
     src/core/cmm_log.cpp
+    src/core/cmm_callback_watchdog.cpp
     src/core/cmm_config.cpp
     src/mod_discovery/cmm_registry.cpp
     src/mod_discovery/cmm_dialogs.cpp

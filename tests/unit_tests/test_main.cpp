@@ -5,6 +5,7 @@
 #include "core/cmm_config.h"
 #include "core/cmm_log.h"
 #include "mod_discovery/cmm_registry.h"
+#include "mod_discovery/cmm_control_values.h"
 #include "bridge/cmm_i18n.h"
 #include "overlay/cmm_sprite_catalog.h"
 #include "overlay/cmm_key_icons.h"
@@ -683,11 +684,32 @@ int TestOverlaySpriteCatalog() {
 // 测试字体加载器的语言回退：有游戏字体归档时走内存字体集，否则走系统字体回退，两种路径均需解析出中/英字体族
 // Tests font loader language fallback: uses the in-memory game font collection when the game font archive exists, otherwise falls back to system fonts; both paths must resolve zh/en font families
 int TestFontLoaderLanguageResolution() {
+    for (const auto& language : cmm::I18nManager::GetSupportedLanguages()) {
+        if (std::strcmp(language.code, "Auto") == 0) continue;
+        for (const char* key : {"cmm_font_auto", "cmm_font_game", "cmm_font_search", "cmm_font_preview"}) {
+            const auto text = cmm::I18nManager::Instance().GetTextForLanguage(language.code, key);
+            CMM_EXPECT(!text.empty());
+            CMM_EXPECT(text.find("·") == std::string::npos && text.find("250 m") == std::string::npos);
+        }
+    }
+    cmm::RegisteredItem fontItem{};
+    fontItem.control_type = CRIMSON_CONTROL_FONT; fontItem.max_length = 255;
+    cmm::OwnedSettingValue fontValue{};
+    fontValue.type = CRIMSON_VALUE_STRING; fontValue.str_val = "Game";
+    CMM_EXPECT(!cmm::ValidValue(fontItem, fontValue));
+    fontItem.options = {"Game"};
+    CMM_EXPECT(cmm::ValidValue(fontItem, fontValue));
+    fontValue.str_val = "Auto\nGame";
+    CMM_EXPECT(!cmm::ValidValue(fontItem, fontValue));
     IDWriteFactory* dwriteFactory = nullptr;
     CMM_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwriteFactory))));
 
     auto& fontLoader = cmm::FontLoader::Instance();
     fontLoader.Shutdown();
+    wchar_t familyBuffer[256]{};
+    void* collection = nullptr;
+    CMM_EXPECT(!fontLoader.CopyGameFont(familyBuffer, 256, &collection) && collection == nullptr);
+    const auto revision = fontLoader.GameFontRevision();
 
     const std::filesystem::path gameRoot(L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Crimson Desert");
     std::error_code ec;
@@ -699,6 +721,11 @@ int TestFontLoaderLanguageResolution() {
         CMM_EXPECT(!engFont.empty());
         CMM_EXPECT(fontLoader.GetLoadedGameFontCount() >= 2u);
         CMM_EXPECT(fontLoader.GetFontCollection() != nullptr);
+        CMM_EXPECT(fontLoader.GameFontRevision() > revision);
+        CMM_EXPECT(!fontLoader.CopyGameFont(familyBuffer, 1, &collection) && collection == nullptr);
+        CMM_EXPECT(fontLoader.CopyGameFont(familyBuffer, 256, &collection));
+        CMM_EXPECT(engFont == familyBuffer && collection != nullptr);
+        static_cast<IDWriteFontCollection*>(collection)->Release();
         std::printf("[PASS] TestFontLoaderLanguageResolution (in-memory PAMT/PAZ loaded: zho-cn=%ls, eng=%ls, count=%zu)\n",
                     zhoCnFont.c_str(), engFont.c_str(), fontLoader.GetLoadedGameFontCount());
     } else {
@@ -2720,10 +2747,14 @@ int TestApiVersionNegotiation();
 int TestApiClientNegotiation();
 int TestApiOperations();
 int TestModDialogs();
+int TestCallbackWatchdog();
+int TestCallbackTimeoutConfig();
 
 int main() {
     if (std::getenv("CMM_BENCH_MENU")) return BenchmarkMenuScrolling();
     if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
+    if (TestCallbackWatchdog() != 0) return 1;
+    if (TestCallbackTimeoutConfig() != 0) return 1;
     if (std::getenv("CMM_TEST_BINDINGS_ONLY")) {
         if (TestReadableBindings() != 0) return 1;
         if (TestHostConfigPersistence() != 0) return 1;

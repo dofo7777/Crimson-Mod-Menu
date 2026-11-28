@@ -10,6 +10,7 @@ set_target_properties(cmm_api_query_host PROPERTIES C_STANDARD 11 C_STANDARD_REQ
 
 add_executable(cmm_unit_tests
     test_main.cpp
+    test_callback_watchdog.cpp
     test_api_versions.cpp
     test_dialogs.cpp
     test_api_c.c
@@ -31,6 +32,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/minhook/src/trampoline.c
     ${CMAKE_SOURCE_DIR}/minhook/src/hde/hde64.c
     ${CMAKE_SOURCE_DIR}/src/core/cmm_log.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/cmm_callback_watchdog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cmm_config.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_registry.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_dialogs.cpp

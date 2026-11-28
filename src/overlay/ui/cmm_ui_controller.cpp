@@ -1604,7 +1604,7 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
             auto& fb = m_model.fileBrowser;
             const bool path = fb.editingPath;
             const bool hitPath = PointInRect(mouse.x, mouse.y, fb.pathBounds);
-            const bool hitName = fb.mode != CRIMSON_FILE_SELECT_FOLDER && PointInRect(mouse.x, mouse.y, fb.fileNameBounds);
+            const bool hitName = !fb.fontPicker && fb.mode != CRIMSON_FILE_SELECT_FOLDER && PointInRect(mouse.x, mouse.y, fb.fileNameBounds);
             if (hitPath || hitName) {
                 if (path != hitPath) {
                     if (!path) fb.fileNameBuffer = m_model.Editor().text;
@@ -2391,7 +2391,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         // [GameCSS] cdcommon.css:88-92 .builtin_editbox; requested editable path retains the filename field's 14px horizontal and 2px vertical insets.
         fb.pathBounds = {fb.driveButtonBounds.right + 16.0f, headerTop, Layout::kListLeft + Layout::kListWidth, headerTop + headerH};
         fb.pathTextBounds = {fb.pathBounds.left + 14.0f, headerTop + 2.0f, fb.pathBounds.right - 14.0f, fb.pathBounds.bottom - 2.0f};
-        const std::filesystem::path directory(Utf8ToWide(fb.currentDir));
+        const std::filesystem::path directory(fb.fontPicker ? std::wstring{} : Utf8ToWide(fb.currentDir));
         fb.canGoParent = directory.has_parent_path() && directory.parent_path() != directory;
         if (fb.fontPicker) fb.canGoParent = false;
         // [GameCSS] settingsview.css:64 height:53px、margin:2px；盘符列表视口按可用高度自动裁定，并保持键盘焦点可见。

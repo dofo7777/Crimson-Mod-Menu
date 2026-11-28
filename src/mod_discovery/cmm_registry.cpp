@@ -6,6 +6,7 @@
 #include "crimson_mod_menu_helpers.hpp"
 #include "../bridge/cmm_i18n.h"
 #include "../core/cmm_log.h"
+#include "../core/cmm_callback_watchdog.h"
 #include "../overlay/cmm_overlay.h"
 
 #include <windows.h>
@@ -89,8 +90,8 @@ bool AllowedBinding(const RegisteredMod& mod,const std::string& tab,const Regist
         FindBindingFilter(mod,tab,item.key).Allows(binding.gamepad,binding.code);
 }
 
-// 以下 SafeInvoke* 都用 __try/__except（SEH）包裹 Mod 回调：异常时记录日志并返回安全值，防止崩溃宿主
-// All SafeInvoke* below wrap mod callbacks in __try/__except (SEH): on exception they log and return a safe value so a misbehaving mod cannot crash the host
+// 以下叶函数隔离回调边界内的 SEH；外层监视耗时，无法修复内存损坏或中断死循环。
+// These leaf functions contain SEH at the callback boundary; outer timing cannot repair memory corruption or interrupt infinite loops.
 // 安全调用 Mod 的 get_mod_info 回调
 // Safely invoke the mod's get_mod_info callback
 int SafeInvokeGetInfo(CrimsonModGetInfoFn fn, const char* lang, CrimsonModInfo* out, void* ud) noexcept {
@@ -322,6 +323,7 @@ bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) 
     // 文件路径不能套用普通文本的 64 字节上限，否则已确认的目标会被截断到另一条路径。
     // File paths must not inherit the 64-byte text default, which would truncate a confirmed destination into a different path.
     const std::uint32_t defMaxLen = item.control_type == CRIMSON_CONTROL_FILE_PATH ? 4094u :
+                                  item.control_type == CRIMSON_CONTROL_FONT ? 255u :
                                   item.control_type == CRIMSON_CONTROL_MULTILINE_TEXT ? 1024u : 64u;
     item.max_length = c_item.constraints.max_length ? std::min(c_item.constraints.max_length, 4094u) : defMaxLen;
     item.placeholder = SafeStr(c_item.constraints.placeholder);
@@ -473,6 +475,7 @@ ModRegistry& ModRegistry::Instance() {
 void ModRegistry::Clear() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_mods.clear();
+    m_overlay_layers.clear();
     m_dialogs.clear();
     m_dialog_results.clear();
     m_custom_page = {};
@@ -594,7 +597,7 @@ void ModRegistry::EnsureModListInfoLoaded(const std::string& lang_code) {
     // Invoke get_mod_info outside the lock, then write results back under the lock to avoid deadlock on re-entry
     for (const auto& p : todo) {
         CrimsonModInfo info{};
-        if (SafeInvokeGetInfo(p.fn, lang_code.c_str(), &info, p.user_data)) {
+        if (InvokeModCallback(p.mod_id, "get_mod_info", SafeInvokeGetInfo, p.fn, lang_code.c_str(), &info, p.user_data)) {
             std::string name = SafeStr(info.mod_name);
             std::string desc = SafeStr(info.mod_description);
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -673,7 +676,7 @@ void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& 
         hp.loaded = true;
         hp.loaded_lang_code = lang_code;
         hp_ok = true;
-        if (SafeInvokeGetHomepage(home_fn, lang_code.c_str(), &c_hp, user_data)) {
+        if (InvokeModCallback(mod_id, "get_homepage", SafeInvokeGetHomepage, home_fn, lang_code.c_str(), &c_hp, user_data)) {
             hp.title = SafeStr(c_hp.title);
             hp.summary = SafeStr(c_hp.summary);
             hp.author = SafeStr(c_hp.author);
@@ -699,7 +702,7 @@ void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& 
 
         if (fn) {
             CrimsonModTabList c_list{};
-            if (SafeInvokeGetTabs(fn, lang_code.c_str(), &c_list, user_data) && c_list.tab_count > 0 && c_list.tabs) {
+            if (InvokeModCallback(mod_id, "get_tabs", SafeInvokeGetTabs, fn, lang_code.c_str(), &c_list, user_data) && c_list.tab_count > 0 && c_list.tabs) {
                 // 页签数量硬上限 7，防止恶意 Mod 夸大
                 // Hard cap of 7 tabs to guard against malicious mods
                 const std::uint32_t count = std::min<std::uint32_t>(c_list.tab_count, 7u);
@@ -757,7 +760,7 @@ void ModRegistry::EnsureTabContentLoaded(std::size_t mod_index, std::size_t tab_
     }
 
     CrimsonModTabContent c_content{};
-    if (!SafeInvokeGetTabContent(fn, tab_key.c_str(), lang_code.c_str(), &c_content, user_data)) return;
+    if (!InvokeModCallback(mod_id, "get_tab_content", SafeInvokeGetTabContent, fn, tab_key.c_str(), lang_code.c_str(), &c_content, user_data)) return;
 
     std::vector<RegisteredSection> parsed;
     // 解析失败（非法数据）时放弃本次加载并告警
@@ -956,7 +959,7 @@ bool ModRegistry::ApplySettingChange(const std::string& mod_id,
 found:
     if (fn) {
         CrimsonSettingValue c_val = new_value.ToC();
-        SafeInvokeChanged(fn, resolved_tab.c_str(), item_key.c_str(), &c_val, user_data);
+        InvokeModCallback(mod_id, "on_setting_changed", SafeInvokeChanged, fn, resolved_tab.c_str(), item_key.c_str(), &c_val, user_data);
     }
     return true;
 }
@@ -991,8 +994,8 @@ bool ModRegistry::NotifyItemActivated(std::size_t mod_index,
             item_act = it->second;
         }
     }
-    if (act_fn) SafeInvokeItemActivated(act_fn, tab_key.c_str(), item_key.c_str(), user_data);
-    if (item_act.fn) SafeInvokeActivatedHandler(item_act.fn, mod_id.c_str(), tab_key.c_str(), item_key.c_str(), item_act.user_data);
+    if (act_fn) InvokeModCallback(mod_id, "on_item_activated", SafeInvokeItemActivated, act_fn, tab_key.c_str(), item_key.c_str(), user_data);
+    if (item_act.fn) InvokeModCallback(mod_id, "item.on_activated", SafeInvokeActivatedHandler, item_act.fn, mod_id.c_str(), tab_key.c_str(), item_key.c_str(), item_act.user_data);
     return true;
 }
 
@@ -1135,18 +1138,18 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
     // 触发按钮：先 Mod 自身的 on_button_clicked，再注册中心登记的回调
     // Fire button: the mod's own on_button_clicked first, then the registry-registered handler
     if (trigger_button) {
-        if (btn_fn) SafeInvokeButtonClicked(btn_fn, tab_key.c_str(), item_key.c_str(), user_data);
-        if (btn_handler.fn) SafeInvokeButtonHandler(btn_handler.fn, mod_id.c_str(), item_key.c_str(), btn_handler.user_data);
+        if (btn_fn) InvokeModCallback(mod_id, "on_button_clicked", SafeInvokeButtonClicked, btn_fn, tab_key.c_str(), item_key.c_str(), user_data);
+        if (btn_handler.fn) InvokeModCallback(mod_id, "item.on_button", SafeInvokeButtonHandler, btn_handler.fn, mod_id.c_str(), item_key.c_str(), btn_handler.user_data);
     }
     if (value_changed && changed_fn) {
         CrimsonSettingValue c_val = updated.ToC();
-        SafeInvokeChanged(changed_fn, tab_key.c_str(), item_key.c_str(), &c_val, user_data);
+        InvokeModCallback(mod_id, "on_setting_changed", SafeInvokeChanged, changed_fn, tab_key.c_str(), item_key.c_str(), &c_val, user_data);
     // 纯按钮控件没有值变化，也要以 NONE 类型通知一次 on_setting_changed
     // A pure button control has no value change, but still notifies on_setting_changed once with a NONE-typed value
     } else if (ctrlType == CRIMSON_CONTROL_BUTTON && changed_fn) {
         CrimsonSettingValue c_val{};
         c_val.type = CRIMSON_VALUE_NONE;
-        SafeInvokeChanged(changed_fn, tab_key.c_str(), item_key.c_str(), &c_val, user_data);
+        InvokeModCallback(mod_id, "on_setting_changed", SafeInvokeChanged, changed_fn, tab_key.c_str(), item_key.c_str(), &c_val, user_data);
     }
     return true;
 }
@@ -1158,6 +1161,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
                                   std::size_t section_index,
                                   std::size_t item_index,
                                   const std::string& new_text) {
+    std::string mod_id;
     std::string tab_key, item_key;
     OwnedSettingValue updated;
     CrimsonModOnSettingChangedFn fn = nullptr;
@@ -1167,6 +1171,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
         std::lock_guard<std::mutex> lock(m_mutex);
         if (mod_index >= m_mods.size()) return false;
         auto& mod = m_mods[mod_index];
+        mod_id = mod.mod_id;
         if (tab_index >= mod.tabs.size()) return false;
         auto& tab = mod.tabs[tab_index];
         tab_key = tab.key;
@@ -1179,6 +1184,11 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
         // 绑定类控件要校验键盘/手柄兼容性
         // Binding controls validate keyboard/gamepad compatibility
         if (!AllowedBinding(mod,tab.key,item,new_text)) return false;
+        if (item.control_type == CRIMSON_CONTROL_FONT) {
+            OwnedSettingValue candidate{};
+            candidate.type = CRIMSON_VALUE_STRING; candidate.str_val = new_text;
+            if (!ValidValue(item, candidate)) return false;
+        }
         // 文件路径超长时拒绝提交，不得静默截断或切开 UTF-8 文件名。
         // Reject overlong file paths instead of silently truncating them or splitting a UTF-8 filename.
         if (item.control_type == CRIMSON_CONTROL_FILE_PATH && new_text.size() > item.max_length) return false;
@@ -1196,7 +1206,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
     }
     if (fn) {
         CrimsonSettingValue c_val = updated.ToC();
-        SafeInvokeChanged(fn, tab_key.c_str(), item_key.c_str(), &c_val, user_data);
+        InvokeModCallback(mod_id, "on_setting_changed", SafeInvokeChanged, fn, tab_key.c_str(), item_key.c_str(), &c_val, user_data);
     }
     return true;
 }
@@ -1204,6 +1214,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
 // 恢复默认值：优先调用 Mod 的 reset_defaults；没有该回调时逐条回退并走 on_setting_changed 兜底
 // Reset to defaults: prefer the mod's reset_defaults; without it, fall back per item and notify via on_setting_changed
 bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
+    std::string mod_id;
     CrimsonModResetDefaultsFn reset_fn = nullptr;
     CrimsonModOnSettingChangedFn changed_fn = nullptr;
     void* user_data = nullptr;
@@ -1222,6 +1233,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (mod_index >= m_mods.size()) return false;
         auto& mod = m_mods[mod_index];
+        mod_id = mod.mod_id;
 
         reset_fn = mod.reset_defaults;
         changed_fn = mod.on_setting_changed;
@@ -1274,11 +1286,11 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
     // 优先让 Mod 自己重置；否则用收集到的兜底变更逐条走 on_setting_changed
     // Prefer the mod's own reset_defaults; otherwise replay fallback changes via on_setting_changed
     if (reset_fn) {
-        SafeInvokeResetDefaults(reset_fn, has_tab_key ? tab_key.c_str() : nullptr, user_data);
+        InvokeModCallback(mod_id, "reset_defaults", SafeInvokeResetDefaults, reset_fn, has_tab_key ? tab_key.c_str() : nullptr, user_data);
     } else if (changed_fn) {
         for (const auto& ch : fallback_changes) {
             CrimsonSettingValue c_val = ch.val.ToC();
-            SafeInvokeChanged(changed_fn, ch.tab_key.c_str(), ch.key.c_str(), &c_val, user_data);
+            InvokeModCallback(mod_id, "on_setting_changed", SafeInvokeChanged, changed_fn, ch.tab_key.c_str(), ch.key.c_str(), &c_val, user_data);
         }
     }
     return true;
@@ -1287,6 +1299,7 @@ bool ModRegistry::ResetToDefaults(std::size_t mod_index, int tab_index) {
 // 保存 Mod：通过 on_save_config 批量导出全量配置条目快照
 // Save the mod: bulk-export full config entry snapshots via on_save_config
 bool ModRegistry::SaveMod(std::size_t mod_index) {
+    std::string mod_id;
     CrimsonModSaveConfigFn save_cfg_fn = nullptr;
     void* user_data = nullptr;
     std::shared_ptr<void> callbackModule;
@@ -1302,6 +1315,7 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (mod_index >= m_mods.size()) return false;
         auto& mod = m_mods[mod_index];
+        mod_id = mod.mod_id;
         save_cfg_fn = mod.on_save_config;
         user_data = mod.user_data;
         callbackModule = mod.callbackModule;
@@ -1342,9 +1356,17 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
     for (const auto& e : snapshot) {
         c_entries.push_back({ e.tab_key.c_str(), e.item_key.c_str(), e.val.ToC() });
     }
-    SafeInvokeSaveConfig(save_cfg_fn, c_entries.empty() ? nullptr : c_entries.data(),
-                         static_cast<std::uint32_t>(c_entries.size()), user_data);
-    return true;
+    const bool completed = InvokeModCallback(mod_id, "on_save_config", SafeInvokeSaveConfig, save_cfg_fn,
+        c_entries.empty() ? nullptr : c_entries.data(), static_cast<std::uint32_t>(c_entries.size()), user_data);
+    if (!completed) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
+            mod.has_unsaved_changes = true;
+            ++m_revision;
+            break;
+        }
+    }
+    return completed;
 }
 
 // 丢弃未保存的修改：清空非主页页签内容，下次访问时重新加载
@@ -1446,57 +1468,61 @@ bool ModRegistry::SetSectionVisible(const std::string& mod_id, const std::string
 // 通知 Mod 指针进入了某个自绘行
 // Notify the mod that the pointer entered a custom row
 void ModRegistry::NotifyCustomRowEnter(const std::string& mod_id, const std::string& tab_key, const std::string& item_key) {
+    std::shared_ptr<void> callbackModule;
     CrimsonModCustomRowEnterFn fn = nullptr;
     void* ud = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (const auto& m : m_mods) {
-            if (m.mod_id == mod_id) { fn = m.on_custom_row_enter; ud = m.user_data; break; }
+            if (m.mod_id == mod_id) { fn = m.on_custom_row_enter; ud = m.user_data; callbackModule = m.callbackModule; break; }
         }
     }
-    if (fn) SafeInvokeCustomRowEnter(fn, tab_key.c_str(), item_key.c_str(), ud);
+    if (fn) InvokeModCallback(mod_id, "on_custom_row_enter", SafeInvokeCustomRowEnter, fn, tab_key.c_str(), item_key.c_str(), ud);
 }
 
 // 通知 Mod 指针离开了某个自绘行
 // Notify the mod that the pointer left a custom row
 void ModRegistry::NotifyCustomRowExit(const std::string& mod_id, const std::string& tab_key, const std::string& item_key) {
+    std::shared_ptr<void> callbackModule;
     CrimsonModCustomRowExitFn fn = nullptr;
     void* ud = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (const auto& m : m_mods) {
-            if (m.mod_id == mod_id) { fn = m.on_custom_row_exit; ud = m.user_data; break; }
+            if (m.mod_id == mod_id) { fn = m.on_custom_row_exit; ud = m.user_data; callbackModule = m.callbackModule; break; }
         }
     }
-    if (fn) SafeInvokeCustomRowExit(fn, tab_key.c_str(), item_key.c_str(), ud);
+    if (fn) InvokeModCallback(mod_id, "on_custom_row_exit", SafeInvokeCustomRowExit, fn, tab_key.c_str(), item_key.c_str(), ud);
 }
 
 // 请求 Mod 绘制某个自绘行
 // Ask the mod to render a custom row
 void ModRegistry::RenderCustomRow(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonCustomRenderContext& ctx) {
+    std::shared_ptr<void> callbackModule;
     CrimsonModCustomRowRenderFn fn = nullptr;
     void* ud = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (const auto& m : m_mods) {
-            if (m.mod_id == mod_id) { fn = m.on_custom_row_render; ud = m.user_data; break; }
+            if (m.mod_id == mod_id) { fn = m.on_custom_row_render; ud = m.user_data; callbackModule = m.callbackModule; break; }
         }
     }
-    if (fn) SafeInvokeCustomRowRender(fn, tab_key.c_str(), item_key.c_str(), &ctx, ud);
+    if (fn) InvokeModCallback(mod_id, "on_custom_row_render", SafeInvokeCustomRowRender, fn, tab_key.c_str(), item_key.c_str(), &ctx, ud);
 }
 
 // 把输入事件分发给自绘行，返回事件是否被消费
 // Dispatch an input event to the custom row; returns whether the event was consumed
 bool ModRegistry::DispatchCustomRowInput(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonCustomInputEvent& ev) {
+    std::shared_ptr<void> callbackModule;
     CrimsonModCustomRowInputFn fn = nullptr;
     void* ud = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (const auto& m : m_mods) {
-            if (m.mod_id == mod_id) { fn = m.on_custom_row_input; ud = m.user_data; break; }
+            if (m.mod_id == mod_id) { fn = m.on_custom_row_input; ud = m.user_data; callbackModule = m.callbackModule; break; }
         }
     }
-    return fn ? (SafeInvokeCustomRowInput(fn, tab_key.c_str(), item_key.c_str(), &ev, ud) != 0) : false;
+    return fn ? (InvokeModCallback(mod_id, "on_custom_row_input", SafeInvokeCustomRowInput, fn, tab_key.c_str(), item_key.c_str(), &ev, ud) != 0) : false;
 }
 
 // 打开第三层自定义页面；若已有页面处于激活状态，先触发其 on_exit
@@ -1520,6 +1546,7 @@ bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& p
         m_custom_page.mod_id = mod_id;
         m_custom_page.page_id = page_id;
         m_custom_page.callbacks = *callbacks;
+        m_custom_page.callbackModule = RetainCallbackModule(callbacks->on_render);
         m_custom_page.user_data = user_data;
         m_custom_page.entered = false;
         ++m_revision;
@@ -1527,7 +1554,7 @@ bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& p
     // 旧页面已进入过，切换前先回调它的 on_exit
     // The previous page was entered, so fire its on_exit before switching
     if (prev.active && prev.entered && prev.callbacks.on_exit) {
-        SafeInvokeCustomPageExit(prev.callbacks.on_exit, prev.page_id.c_str(), prev.user_data);
+        InvokeModCallback(prev.mod_id, "custom_page.on_exit", SafeInvokeCustomPageExit, prev.callbacks.on_exit, prev.page_id.c_str(), prev.user_data);
     }
     Overlay::Instance().RequestOpen();
     return true;
@@ -1550,7 +1577,7 @@ bool ModRegistry::CloseCustomPage(const std::string& mod_id) {
         ++m_revision;
     }
     if (prev.entered && prev.callbacks.on_exit) {
-        SafeInvokeCustomPageExit(prev.callbacks.on_exit, prev.page_id.c_str(), prev.user_data);
+        InvokeModCallback(prev.mod_id, "custom_page.on_exit", SafeInvokeCustomPageExit, prev.callbacks.on_exit, prev.page_id.c_str(), prev.user_data);
     }
     return true;
 }
@@ -1574,7 +1601,7 @@ void ModRegistry::EnsureCustomPageEntered() {
         exits.swap(m_pending_page_exits);
     }
     for (const auto& page : exits) {
-        if (page.callbacks.on_exit) SafeInvokeCustomPageExit(page.callbacks.on_exit, page.page_id.c_str(), page.user_data);
+        if (page.callbacks.on_exit) InvokeModCallback(page.mod_id, "custom_page.on_exit", SafeInvokeCustomPageExit, page.callbacks.on_exit, page.page_id.c_str(), page.user_data);
     }
     ActiveCustomPage cp;
     bool need_enter = false;
@@ -1589,7 +1616,7 @@ void ModRegistry::EnsureCustomPageEntered() {
     // 在锁外调用 on_enter
     // Invoke on_enter outside the lock
     if (need_enter && cp.callbacks.on_enter) {
-        SafeInvokeCustomPageEnter(cp.callbacks.on_enter, cp.page_id.c_str(), cp.user_data);
+        InvokeModCallback(cp.mod_id, "custom_page.on_enter", SafeInvokeCustomPageEnter, cp.callbacks.on_enter, cp.page_id.c_str(), cp.user_data);
     }
 }
 
@@ -1599,7 +1626,7 @@ void ModRegistry::RenderCustomPage(const CrimsonCustomRenderContext& ctx) {
     EnsureCustomPageEntered();
     ActiveCustomPage cp = GetActiveCustomPage();
     if (cp.active && cp.callbacks.on_render) {
-        SafeInvokeCustomPageRender(cp.callbacks.on_render, cp.page_id.c_str(), &ctx, cp.user_data);
+        InvokeModCallback(cp.mod_id, "custom_page.on_render", SafeInvokeCustomPageRender, cp.callbacks.on_render, cp.page_id.c_str(), &ctx, cp.user_data);
     }
 }
 
@@ -1609,7 +1636,7 @@ bool ModRegistry::DispatchCustomPageInput(const CrimsonCustomInputEvent& ev) {
     EnsureCustomPageEntered();
     ActiveCustomPage cp = GetActiveCustomPage();
     if (!cp.active || !cp.callbacks.on_input) return false;
-    return SafeInvokeCustomPageInput(cp.callbacks.on_input, cp.page_id.c_str(), &ev, cp.user_data) != 0;
+    return InvokeModCallback(cp.mod_id, "custom_page.on_input", SafeInvokeCustomPageInput, cp.callbacks.on_input, cp.page_id.c_str(), &ev, cp.user_data) != 0;
 }
 
 // 更新屏幕上可见条目的快照（菜单打开期间由 UI 布局写入）
@@ -1700,6 +1727,13 @@ bool ModRegistry::SetOverlayLayer(const std::string& mod_id, const std::string& 
     return true;
 }
 
+int ModRegistry::OverlayState(const std::string& mod_id, const std::string& layer_id) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& layer : m_overlay_layers)
+        if (layer.mod_id == mod_id && layer.layer_id == layer_id) return layer.enabled ? 2 : 1;
+    return 0;
+}
+
 // 注册（或更新）游戏叠加层；同一 mod_id+layer_id 会覆盖旧记录
 // Register (or update) an overlay layer; the same mod_id+layer_id overwrites the old entry
 bool ModRegistry::RegisterOverlayLayer(const std::string& mod_id, const std::string& layer_id, const std::string& display_name,
@@ -1715,6 +1749,7 @@ bool ModRegistry::RegisterOverlayLayer(const std::string& mod_id, const std::str
             l.display_name = display_name.empty() ? layer_id : display_name;
             l.z_order = z_order;
             l.render_fn = render_fn;
+            l.callbackModule = RetainCallbackModule(render_fn);
             l.user_data = user_data;
             InvalidateHostOverlaysTabLocked();
             ++m_revision;
@@ -1728,7 +1763,8 @@ bool ModRegistry::RegisterOverlayLayer(const std::string& mod_id, const std::str
         z_order,
         true,
         render_fn,
-        user_data
+        user_data,
+        RetainCallbackModule(render_fn)
     });
     InvalidateHostOverlaysTabLocked();
     ++m_revision;
@@ -1856,7 +1892,7 @@ void ModRegistry::RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx) {
         // 跳过禁用或没有渲染回调的层
         // Skip disabled layers or layers without a render callback
         if (l.enabled && l.render_fn) {
-            SafeInvokeOverlayRender(l.render_fn, l.layer_id.c_str(), &ctx, l.user_data);
+            InvokeModCallback(l.mod_id, "overlay.on_render", SafeInvokeOverlayRender, l.render_fn, l.layer_id.c_str(), &ctx, l.user_data);
         }
     }
 }
@@ -1914,6 +1950,10 @@ std::string ModRegistry::FormatItemValue(const RegisteredItem& item) {
         case CRIMSON_CONTROL_TEXT:
         case CRIMSON_CONTROL_MULTILINE_TEXT:
             return item.current_value.str_val.empty() ? item.placeholder : item.current_value.str_val;
+        case CRIMSON_CONTROL_FONT:
+            if (item.current_value.str_val == "Auto") return I18nManager::Instance().GetText("cmm_font_auto");
+            if (item.current_value.str_val == "Game") return I18nManager::Instance().GetText("cmm_font_game");
+            return item.current_value.str_val;
         // 日期为空时给默认值 2026-01-01
         // Default date 2026-01-01 when empty
         case CRIMSON_CONTROL_DATE:

@@ -452,6 +452,7 @@ void FontLoader::Shutdown() {
     m_archiveEntries.clear();
     m_currentLang.clear();
     m_currentFamily.clear();
+    m_revision.fetch_add(1, std::memory_order_release);
     m_initialized = false;
 }
 

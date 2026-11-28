@@ -343,6 +343,7 @@ struct RegisteredMod {
 // 当前激活的第三层自定义页面
 // The currently active third-level custom page
 struct ActiveCustomPage {
+    std::shared_ptr<void> callbackModule;
     // 是否有激活的页面
     // Whether a page is active
     bool                         active = false;
@@ -419,6 +420,7 @@ struct RegisteredOverlayLayer {
 // Thread-safe mod registry and on-demand lazy-loading center (singleton)
 class ModRegistry {
 public:
+    int OverlayState(const std::string& mod_id, const std::string& layer_id) const;
     // 获取全局单例
     // Get the global singleton
     static ModRegistry& Instance();

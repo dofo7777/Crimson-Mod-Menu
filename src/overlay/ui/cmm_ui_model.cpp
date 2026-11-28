@@ -307,7 +307,8 @@ std::string FormatItemValueText(const RegisteredItem& item) {
         // 文件路径：直接返回当前路径字符串
         // File path: return the current path string directly
         case CRIMSON_CONTROL_FONT:
-                case CRIMSON_CONTROL_FILE_PATH:
+            return ModRegistry::FormatItemValue(item);
+        case CRIMSON_CONTROL_FILE_PATH:
             return item.current_value.str_val;
     }
     // 未覆盖的控件类型交给注册表默认格式化

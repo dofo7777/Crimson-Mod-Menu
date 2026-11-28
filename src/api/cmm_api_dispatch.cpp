@@ -4,6 +4,13 @@
 #include "cmm_api_versions.h"
 #include "crimson_mod_menu_font_api.h"
 #include "overlay/cmm_font_loader.h"
+#include "mod_discovery/cmm_registry.h"
+#include "crimson_mod_menu_overlay_status.h"
+
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_OverlayState(const char* mod_id, const char* layer_id) {
+    if (!mod_id || !layer_id) return 0;
+    return cmm::ModRegistry::Instance().OverlayState(mod_id, layer_id);
+}
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_CopyGameFont(wchar_t* family, uint32_t capacity, void** collection) {
     return cmm::FontLoader::Instance().CopyGameFont(family, capacity, collection) ? 1 : 0;

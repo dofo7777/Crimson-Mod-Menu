@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -411,6 +412,14 @@ HostConfig HostConfigStore::Load() {
         if (doc.TryGet("General", "AutoSave", &val)) {
             loaded.auto_save = ParseBoolValue(val, false);
         }
+        if (doc.TryGet("Safety", "CallbackTimeoutMs", &val)) {
+            std::uint32_t timeout = 0;
+            const auto parsed = std::from_chars(val.data(), val.data() + val.size(), timeout);
+            if (parsed.ec == std::errc{} && parsed.ptr == val.data() + val.size() &&
+                (timeout == 0 || (timeout >= kMinCallbackTimeoutMs && timeout <= kMaxCallbackTimeoutMs))) {
+                loaded.callback_timeout_ms = timeout;
+            }
+        }
     } else if (!path.empty()) {
         // 文件不存在或读取失败：落盘一份默认配置
         // File missing or unreadable: persist a default config
@@ -420,6 +429,7 @@ HostConfig HostConfigStore::Load() {
     {
         std::lock_guard<std::mutex> lock(g_cfg_mutex);
         g_cfg = loaded;
+        SetCallbackTimeoutMs(loaded.callback_timeout_ms);
         g_gamepad_icon_style.store(loaded.gamepad_icon_style, std::memory_order_relaxed);
         g_cfg_dirty.store(false, std::memory_order_release);
     }
@@ -490,6 +500,7 @@ void HostConfigStore::UpdateVirtualGamepadOverlay(bool enabled) {
 void HostConfigStore::ResetDefaults() {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg = HostConfig{};
+    SetCallbackTimeoutMs(g_cfg.callback_timeout_ms);
     g_gamepad_icon_style.store(g_cfg.gamepad_icon_style, std::memory_order_relaxed);
 }
 
@@ -563,6 +574,7 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
     doc.Set("Input", "ForceVirtualKeyboard", cfg.force_virtual_keyboard ? "true" : "false");
     doc.Set("Input", "VirtualGamepadOverlay", cfg.virtual_gamepad_overlay ? "true" : "false");
     doc.Set("General", "AutoSave", cfg.auto_save ? "true" : "false");
+    doc.Set("Safety", "CallbackTimeoutMs", std::to_string(cfg.callback_timeout_ms));
 
     const std::string content = doc.Serialize();
     // 先写入同目录的 .tmp 临时文件
