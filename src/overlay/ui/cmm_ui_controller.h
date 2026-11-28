@@ -174,6 +174,8 @@ private:
     // 使用共享文本引擎编辑文件名，键鼠与手柄共用入口。
     // Edit a filename through the shared text engine for both mouse and gamepad activation.
     void BeginFileNameEdit();
+    void BeginFileBrowserTextEdit(bool path);
+    void CommitFileBrowserDirectory();
     // 最终提交选中的文件路径到对应设置项并关闭文件浏览器
     // Commit the final selected file path to the target setting item and close the file browser
     void CommitFileBrowserPath(const std::string& fullPath);

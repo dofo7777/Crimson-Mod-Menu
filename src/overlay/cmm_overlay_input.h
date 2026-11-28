@@ -73,7 +73,10 @@ enum class OverlayAction : std::uint16_t {
     ImePreviousPage,
     ImeNextPage,
     VirtualBackspace,
-    VirtualAlternate
+    VirtualAlternate,
+    // 编辑文件浏览器目录路径。
+    // Edit the file browser directory path.
+    EditPath
 };
 
 // 鼠标状态快照（由窗口消息采集，供 UI 每帧消费并清空事件位）

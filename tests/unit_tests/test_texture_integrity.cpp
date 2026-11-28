@@ -8,29 +8,29 @@
 #include <cstring>
 #include <vector>
 
-// 基准来自压缩前 17 个资源的 WIC 32bppBGRA 解码；包含透明像素下的 RGB 与四通道噪声。
-// Baselines come from WIC 32bppBGRA decoding of all 17 original resources, including hidden RGB and four-channel noise.
+// RGB 基准采用已验证最大误差为 2 的轻度压缩结果；alpha 指纹始终来自原图，独立约束遮罩轮廓。
+// RGB baselines use verified mild compression with maximum error 2; alpha hashes remain from the originals to independently protect mask contours.
 int TestEmbeddedTextureIntegrity() {
     using Microsoft::WRL::ComPtr;
-    struct Expected { int id; UINT width, height; std::uint64_t hash; };
+    struct Expected { int id; UINT width, height; std::uint64_t hash, originalAlphaHash; };
     const Expected expected[] = {
-        {IDR_TEX_COMMON_BG_00, 1024, 1024, 0x3fc2735d1f911e9aull},
-        {IDR_TEX_KEYGUIDE_00, 1024, 1024, 0xc83dc22872285841ull},
-        {IDR_TEX_KEYGUIDE_01, 1024, 1024, 0x395bce22309f8f45ull},
-        {IDR_TEX_ICON_COMMON_00, 1024, 1024, 0x9161fea2ceb9b0f2ull},
-        {IDR_TEX_ITEMSLOT_00, 1024, 1024, 0x541e8b6b369780a2ull},
-        {IDR_TEX_PATTERN_00, 1024, 1024, 0xbe0b1a49454716c8ull},
-        {IDR_TEX_MAINMENU_DIMMED, 256, 256, 0xf38edb28e37ddcdfull},
-        {IDR_TEX_CURSOR_DEFAULT, 32, 32, 0x26a44e0ab65f284cull},
-        {IDR_TEX_COMMON_00, 1024, 1024, 0xd9a3ac3aaf56da88ull},
-        {IDR_TEX_NOISE_DARK, 256, 256, 0xd46bc9699d15fa49ull},
-        {IDR_TEX_NOISE_GAUGEBACK, 256, 256, 0x3474b6403c90b682ull},
-        {IDR_TEX_DIAG_BAND, 60, 60, 0xa0735130787cc18dull},
-        {IDR_TEX_INK_ROW, 1000, 158, 0xe23930cfc515a229ull},
-        {IDR_TEX_MATERIAL_NOISE_COMMON, 1024, 1024, 0x2f89417afaaaf842ull},
-        {IDR_TEX_FUNCTION_ICONS, 2048, 512, 0xde24f357ce84d23eull},
-        {IDR_TEX_ITEMQUICKSLOT_03, 1024, 1024, 0x2ba0326feedb30b4ull},
-        {IDR_TEX_ABOUT_ICON, 1024, 1024, 0x1db47c6d7218bebaull},
+        {IDR_TEX_COMMON_BG_00, 1024, 1024, 0x4c4e5be1eeea2e8dull, 0xda381fc63128a85full},
+        {IDR_TEX_KEYGUIDE_00, 1024, 1024, 0xce4fcfc4f07b368full, 0x89ec490dd7de4dbaull},
+        {IDR_TEX_KEYGUIDE_01, 1024, 1024, 0xf928455586a45673ull, 0x9c769c086e264f55ull},
+        {IDR_TEX_ICON_COMMON_00, 1024, 1024, 0xd15f275c08be3897ull, 0xfa3c4de7defb77d2ull},
+        {IDR_TEX_ITEMSLOT_00, 1024, 1024, 0xe3448f22b68d7a4full, 0xfa6f0607d59e4509ull},
+        {IDR_TEX_PATTERN_00, 1024, 1024, 0x760988f370f36d64ull, 0x8b2ba75765e59767ull},
+        {IDR_TEX_MAINMENU_DIMMED, 256, 256, 0xf38edb28e37ddcdfull, 0xe7ad965b9037a225ull},
+        {IDR_TEX_CURSOR_DEFAULT, 32, 32, 0x26a44e0ab65f284cull, 0x6026cd902c00d933ull},
+        {IDR_TEX_COMMON_00, 1024, 1024, 0xcd2ceb4456addbbaull, 0x19ef6897e8a72f5dull},
+        {IDR_TEX_NOISE_DARK, 256, 256, 0x781ee00232fcb081ull, 0xb9f13a0aa87f2325ull},
+        {IDR_TEX_NOISE_GAUGEBACK, 256, 256, 0xdc64fd2ff09eb4b0ull, 0xb9f13a0aa87f2325ull},
+        {IDR_TEX_DIAG_BAND, 60, 60, 0xa0735130787cc18dull, 0xa71c5630295c7e55ull},
+        {IDR_TEX_INK_ROW, 1000, 158, 0x21056091129bea89ull, 0x00509bbbb8939561ull},
+        {IDR_TEX_MATERIAL_NOISE_COMMON, 1024, 1024, 0xfa170275c3449f9dull, 0x46b058c041865e30ull},
+        {IDR_TEX_FUNCTION_ICONS, 2048, 512, 0x4674b59342eb2658ull, 0x07c1386f90e2b1ddull},
+        {IDR_TEX_ITEMQUICKSLOT_03, 1024, 1024, 0xce8924cb043ab379ull, 0xc6bffed089ce07cfull},
+        {IDR_TEX_ABOUT_ICON, 1024, 1024, 0xffac91b7a441df1eull, 0x96250839336221d8ull},
     };
 #define TEXTURE_CHECK(condition) do { if (!(condition)) { \
     std::fprintf(stderr, "Texture integrity failed at line %d: %s\n", __LINE__, #condition); return 1; \
@@ -72,11 +72,21 @@ int TestEmbeddedTextureIntegrity() {
             std::fprintf(stderr, "Resource %d changed pixels: expected %016llx, got %016llx\n", item.id, item.hash, hash);
             return 1;
         }
+        std::uint64_t alphaHash = 14695981039346656037ull;
+        std::uint64_t greenHash = 14695981039346656037ull;
+        for (std::size_t index = 0; index < pixels.size(); index += 4) {
+            alphaHash = (alphaHash ^ pixels[index + 3]) * 1099511628211ull;
+            greenHash = (greenHash ^ pixels[index + 1]) * 1099511628211ull;
+        }
+        TEXTURE_CHECK(alphaHash == item.originalAlphaHash);
+        // [GameCSS] gamecommon.css:958-959 _4wayMaskChannelSelect；[GameMaterial] uimaterialparameters.xml:2：绿色噪声采样必须与原图一致。
+        // [GameCSS] gamecommon.css:958-959 _4wayMaskChannelSelect; [GameMaterial] uimaterialparameters.xml:2: green noise samples must match the original.
+        if (item.id == IDR_TEX_MATERIAL_NOISE_COMMON) TEXTURE_CHECK(greenHash == 0x09e229abd66805b0ull);
     }
-    // 为未来资源更新保留余量，同时阻止回归到原始 10.2 MiB 的图片负载。
-    // Allow room for future asset updates while preventing a return to the original 10.2 MiB image payload.
-    TEXTURE_CHECK(totalBytes < 8ull * 1024 * 1024);
-    std::printf("[PASS] TestEmbeddedTextureIntegrity (17 pixel-identical atlases, %llu bytes)\n", totalBytes);
+    // 图片负载上限为 6.5 MiB，为资源维护保留余量并防止体积回退。
+    // Cap image payload at 6.5 MiB to allow asset maintenance while preventing size regressions.
+    TEXTURE_CHECK(totalBytes < 13ull * 1024 * 1024 / 2);
+    std::printf("[PASS] TestEmbeddedTextureIntegrity (17 atlases, original dimensions & alpha & material green, %llu bytes)\n", totalBytes);
 #undef TEXTURE_CHECK
     return 0;
 }

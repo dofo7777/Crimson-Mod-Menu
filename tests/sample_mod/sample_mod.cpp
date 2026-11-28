@@ -40,9 +40,9 @@ std::string g_label = "Crimson";
 std::string g_notes = "Line 1\nLine 2";
 std::string g_date = "2026-11-21";
 std::string g_time = "11:30:00";
-std::string g_hotkey = "Pad:196608"; // LT (65536) | RT (131072) 组合键示例
+std::string g_hotkey = "LeftTrigger,RightTrigger"; // LT (65536) | RT (131072) 组合键示例
 // gamepad LT+RT combo example: 65536 | 131072 = 196608
-std::string g_route_hotkey = "Key:0+113"; // 默认 F2（虚拟键码 113 = VK_F2）
+std::string g_route_hotkey = "F2"; // 默认 F2（虚拟键码 113 = VK_F2）
 // default F2 (virtual-key code 113 = VK_F2)
 int g_multi_flags = 5; // 二进制 0101：默认选中第 1、3 项
 // binary 0101: items 1 & 3 selected by default
@@ -301,8 +301,8 @@ void AppendFillerItems(
                 // 每 24 项插入一个 Keybind，其余为颜色选择器
                 // insert a Keybind every 24 items, color pickers otherwise
                 if (idx % 24 == 12) {
-                    if (st.s.empty()) { st.s = "Key:0+116"; st.c = { 249, 213, 152, 255 }; }
-                    item = crimson::Keybind(kPtr, tPtr, "Key:0+116", dPtr);
+                    if (st.s.empty()) { st.s = "F5"; st.c = { 249, 213, 152, 255 }; }
+                    item = crimson::Keybind(kPtr, tPtr, "F5", dPtr);
                     item.current_value = crimson::Value(intern(st.s));
                 } else {
                     if (st.s.empty()) {
@@ -392,12 +392,12 @@ int SampleGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTa
         it7.current_value = crimson::Value(g_time.c_str());
         s_items.push_back(it7);
 
-        auto it8 = crimson::GamepadBind("General.Hotkey", zh ? "切换覆盖层快捷键 (手柄)" : "Toggle Overlay Gamepad Combo", "Pad:196608",
+        auto it8 = crimson::GamepadBind("General.Hotkey", zh ? "切换覆盖层快捷键 (手柄)" : "Toggle Overlay Gamepad Combo", "LeftTrigger,RightTrigger",
                                         zh ? "支持手柄组合键与原生按键图标展示。" : "Gamepad combo hotkey preview & capture.");
         it8.current_value = crimson::Value(g_hotkey.c_str());
         s_items.push_back(it8);
 
-        auto it8k = crimson::Keybind("General.RouteHotkey", zh ? "切换覆盖层快捷键 (键盘)" : "Toggle Overlay Keyboard Hotkey", "Key:0+113",
+        auto it8k = crimson::Keybind("General.RouteHotkey", zh ? "切换覆盖层快捷键 (键盘)" : "Toggle Overlay Keyboard Hotkey", "F2",
                                      zh ? "默认 F2，控制测试模组叠加层的显示与隐藏。" : "Default F2, toggles test mod overlay visibility.");
         it8k.current_value = crimson::Value(g_route_hotkey.c_str());
         s_items.push_back(it8k);
@@ -1480,8 +1480,8 @@ void SampleResetDefaults(const char* tab_key, void*) {
         g_notes = "Line 1\nLine 2";
         g_date = "2026-11-21";
         g_time = "11:30:00";
-        g_hotkey = "Pad:196608";
-        g_route_hotkey = "Key:0+113";
+        g_hotkey = "LeftTrigger,RightTrigger";
+        g_route_hotkey = "F2";
         g_multi_flags = 5;
         g_spawn_range = "15,65";
         g_open_file_path.clear();

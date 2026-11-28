@@ -42,8 +42,8 @@ END
 
 ; 游戏原生 UI 图集（编译时直接内嵌至 ASI 文件）
 ; Native game UI textures (embedded into the ASI file at compile time)
-; 无损 PNG 保留原始尺寸和全部 RGBA 像素；DDS 转换以 Windows WIC 解码结果为准。
-; Lossless PNGs preserve original dimensions and every RGBA pixel; DDS conversion uses Windows WIC decoded pixels.
+; PNG 保留原始尺寸和 alpha；轻度压缩的 RGB 误差最多为 2，DDS 转换以 Windows WIC 解码结果为准。
+; PNGs preserve original dimensions and alpha; mild RGB compression has maximum error 2, and DDS conversion uses Windows WIC decoded pixels.
 IDR_TEX_COMMON_BG_00     RCDATA "textures/cd_common_bg_00.png"
 IDR_TEX_KEYGUIDE_00      RCDATA "textures/cd_icon_keyguide_00.png"
 IDR_TEX_KEYGUIDE_01      RCDATA "textures/cd_icon_keyguide_01.png"

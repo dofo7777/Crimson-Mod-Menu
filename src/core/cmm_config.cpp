@@ -90,8 +90,8 @@ std::string SanitizeKeyBinding(std::string_view raw, bool expectGamepad, const c
     const std::string t = TrimUtf8(raw);
     if (t.empty()) return {};
     crimson::Binding b{};
-    if (crimson::ParseBinding(t, b) && b.gamepad == expectGamepad) {
-        return t;
+    if (crimson::ParseBinding(t, b, expectGamepad)) {
+        return crimson::SerializeBinding(b);
     }
     return fallback;
 }
@@ -389,10 +389,10 @@ HostConfig HostConfigStore::Load() {
             }
         }
         if (doc.TryGet("Input", "ToggleKey", &val)) {
-            loaded.toggle_key = SanitizeKeyBinding(val, false, "Key:0+116");
+            loaded.toggle_key = SanitizeKeyBinding(val, false, "F5");
         }
         if (doc.TryGet("Input", "GamepadToggle", &val)) {
-            loaded.gamepad_toggle = SanitizeKeyBinding(val, true, "Pad:288");
+            loaded.gamepad_toggle = SanitizeKeyBinding(val, true, "Back,LeftShoulder");
         }
         if (doc.TryGet("Input", "ForceGamepadUI", &val)) {
             loaded.force_gamepad_ui = ParseBoolValue(val, false);
@@ -427,18 +427,18 @@ void HostConfigStore::UpdateLanguageOverride(const std::string& lang_code) {
     g_cfg.language_override = I18nManager::CanonicalizeLanguageCode(lang_code);
 }
 
-// 更新键盘开关菜单按键（非法绑定回退为 F5，即 Key:0+116）
-// Update the keyboard menu-toggle binding (invalid input falls back to F5, i.e. Key:0+116)
+// 更新键盘开关菜单按键（非法绑定回退为 F5，即 F5）
+// Update the keyboard menu-toggle binding (invalid input falls back to F5, i.e. F5)
 void HostConfigStore::UpdateToggleKey(const std::string& binding_str) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
-    g_cfg.toggle_key = SanitizeKeyBinding(binding_str, false, "Key:0+116");
+    g_cfg.toggle_key = SanitizeKeyBinding(binding_str, false, "F5");
 }
 
-// 更新手柄开关菜单按键（非法绑定回退为默认手柄组合键 Pad:288）
-// Update the gamepad menu-toggle binding (invalid input falls back to the default pad combo Pad:288)
+// 更新手柄开关菜单按键（非法绑定回退为默认手柄组合键 Back,LeftShoulder）
+// Update the gamepad menu-toggle binding (invalid input falls back to the default pad combo Back,LeftShoulder)
 void HostConfigStore::UpdateGamepadToggle(const std::string& binding_str) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
-    g_cfg.gamepad_toggle = SanitizeKeyBinding(binding_str, true, "Pad:288");
+    g_cfg.gamepad_toggle = SanitizeKeyBinding(binding_str, true, "Back,LeftShoulder");
 }
 
 // 更新自动保存开关

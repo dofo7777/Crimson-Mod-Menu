@@ -346,8 +346,9 @@ int TestNativeKeyguideAndTabs() {
         input.SetTextEditing(false);input.DetachFromWindow();DestroyWindow(candidateWindow);input.Reset();
         model.isEditingText=false;model.imeCandidates={};
         {
-            // 清空及退出走真实键盘、手柄和鼠标路由；退出快照必须保留关闭前文本。
-            // Clear and close use real keyboard, gamepad and mouse routes; exit snapshots must retain the previous text.
+            // 清空及退出走真实删除事件、手柄和鼠标路由；退出快照必须保留关闭前文本。
+            // Clear and close use real deletion events, gamepad and mouse routes; exit snapshots must retain the previous text.
+            TsfImeManager::Instance().SetImmFallbackSnapshot({});
             UiController searchController;
             searchController.Initialize(target.Get(),dwrite.Get(),GetModuleHandleW(nullptr));
             NativeInputTestAccess::Theme(searchController,target.Get(),dwrite.Get());
@@ -360,9 +361,10 @@ int TestNativeKeyguideAndTabs() {
                 searchModel.Editor().caret=searchModel.Editor().anchor=5;
             };
             setQuery();
-            input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_DELETE,0);
+            // WM_CLEAR 与 Delete 共用编辑事件，测试不读取操作者此刻按住的 Shift 等物理按键。
+            // WM_CLEAR shares Delete's edit event without reading the operator's currently held physical modifiers such as Shift.
+            input.HandleWin32Message(nullptr,WM_CLEAR,0,0);
             NativeInputTestAccess::SearchInput(searchController);
-            input.HandleWin32Message(nullptr,WM_KEYUP,VK_DELETE,0);
             NATIVE_CHECK(searchModel.search.active && searchModel.search.query.empty() && searchModel.Editor().text.empty());
             setQuery();
             NativeInputTestAccess::SearchInput(searchController,{OverlayAction::ResetDefault});

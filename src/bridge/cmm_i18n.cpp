@@ -469,6 +469,10 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         { "Drives", "盘符", "磁碟機", "드라이브", "ドライブ", "Laufwerke", "Lecteurs", "Unidades", "Unidades", "Unidades", "Диски", "Unità", "Dyski", "Sürücüler", "محركات الأقراص" }
     },
     {
+        "cmm_file_path",
+        { "Path", "路径", "路徑", "경로", "パス", "Pfad", "Chemin", "Ruta", "Ruta", "Caminho", "Путь", "Percorso", "Ścieżka", "Yol", "المسار" }
+    },
+    {
         "cmm_file_filter",
         { "File types", "文件类型", "檔案類型", "파일 형식", "ファイル形式", "Dateitypen", "Types de fichiers", "Tipos de archivo", "Tipos de archivo", "Tipos de arquivo", "Типы файлов", "Tipi di file", "Typy plików", "Dosya türleri", "أنواع الملفات" }
     },

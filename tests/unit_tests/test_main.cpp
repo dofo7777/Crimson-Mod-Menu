@@ -413,8 +413,8 @@ int TestHostConfigPersistence() {
     store.SetPath(ini_path.wstring());
     store.ResetDefaults();
     store.UpdateLanguageOverride("jpn");
-    store.UpdateToggleKey("Key:1+117");
-    store.UpdateGamepadToggle("Pad:768");
+    store.UpdateToggleKey("Ctrl+F6");
+    store.UpdateGamepadToggle("LeftShoulder,RightShoulder");
     store.UpdateAutoSave(false);
     store.UpdateForceVirtualKeyboard(true);
     CMM_EXPECT(store.SaveNow());
@@ -424,8 +424,8 @@ int TestHostConfigPersistence() {
     store.ResetDefaults();
     const auto reloaded = store.Load();
     CMM_EXPECT(reloaded.language_override == "jpn");
-    CMM_EXPECT(reloaded.toggle_key == "Key:1+117");
-    CMM_EXPECT(reloaded.gamepad_toggle == "Pad:768");
+    CMM_EXPECT(reloaded.toggle_key == "Ctrl+F6");
+    CMM_EXPECT(reloaded.gamepad_toggle == "LeftShoulder,RightShoulder");
     CMM_EXPECT(reloaded.auto_save == false);
     CMM_EXPECT(reloaded.force_virtual_keyboard && !reloaded.force_gamepad_ui);
 
@@ -547,7 +547,7 @@ int TestFontLoaderLanguageResolution() {
 // Tests the overlay input state machine: Win32 message to OverlayAction mapping, text-edit events, keyboard/gamepad capture mutual exclusion, and mouse state
 int TestOverlayInputStateMachine() {
     auto& input = cmm::OverlayInput::Instance();
-    input.SetToggleBindings("Key:0+116", "Pad:288");
+    input.SetToggleBindings("F5", "Back,LeftShoulder");
     input.Reset();
 
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, 0);
@@ -625,7 +625,7 @@ int TestOverlayInputStateMachine() {
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F6, 0);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto kbRes = input.ConsumeKeybindCaptureResult();
-    CMM_EXPECT(kbRes.completed && kbRes.bindingStr == "Key:0+117");
+    CMM_EXPECT(kbRes.completed && kbRes.bindingStr == "F6");
 
     // 验证单独 Shift 键能作为独立按键录制与识别
     // Verify that standalone Shift can be captured as an independent keybind and matched
@@ -634,11 +634,11 @@ int TestOverlayInputStateMachine() {
     input.HandleWin32Message(nullptr, WM_KEYUP, VK_SHIFT, 0);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto shiftRes = input.ConsumeKeybindCaptureResult();
-    CMM_EXPECT(shiftRes.completed && shiftRes.bindingStr == "Key:0+16");
+    CMM_EXPECT(shiftRes.completed && shiftRes.bindingStr == "Shift");
 
-    input.SetToggleBindings("Key:0+16", "");
+    input.SetToggleBindings("Shift", "");
     CMM_EXPECT(input.MatchesToggleKey(VK_SHIFT) == true);
-    input.SetToggleBindings("Key:0+116", "Pad:288");
+    input.SetToggleBindings("F5", "Back,LeftShoulder");
     input.SetMenuOpen(false);
 
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'C', 0);
@@ -662,7 +662,7 @@ int TestOverlayInputStateMachine() {
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_PROCESSKEY, qLParam);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto qRes = input.ConsumeKeybindCaptureResult();
-    CMM_EXPECT(qRes.completed && qRes.bindingStr == "Key:0+81");
+    CMM_EXPECT(qRes.completed && qRes.bindingStr == "Q");
 
     input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly);
     const LPARAM numLParam = static_cast<LPARAM>(0x02 << 16); // 硬件扫描码 0x02 为 '1'
@@ -670,7 +670,7 @@ int TestOverlayInputStateMachine() {
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_PROCESSKEY, numLParam);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto numRes = input.ConsumeKeybindCaptureResult();
-    CMM_EXPECT(numRes.completed && numRes.bindingStr == "Key:0+49");
+    CMM_EXPECT(numRes.completed && numRes.bindingStr == "1");
 
     // 默认拒绝鼠标；作者显式放行后，中键和侧键仍可录制。
     // Reject mouse by default; middle and side buttons remain available after explicit author opt-in.
@@ -687,19 +687,19 @@ int TestOverlayInputStateMachine() {
     input.HandleWin32Message(nullptr, WM_MBUTTONDOWN, 0, 0);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto mbtnRes = input.ConsumeKeybindCaptureResult();
-    CMM_EXPECT(mbtnRes.completed && mbtnRes.bindingStr == "Key:0+4");
+    CMM_EXPECT(mbtnRes.completed && mbtnRes.bindingStr == "MouseMiddle");
 
     input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly,mouseAllowed);
     input.HandleWin32Message(nullptr, WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON1), 0);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto x1Res = input.ConsumeKeybindCaptureResult();
-    CMM_EXPECT(x1Res.completed && x1Res.bindingStr == "Key:0+5");
+    CMM_EXPECT(x1Res.completed && x1Res.bindingStr == "MouseX1");
 
     input.StartKeybindCapture(cmm::KeybindCaptureMode::KeyboardOnly,mouseAllowed);
     input.HandleWin32Message(nullptr, WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON2), 0);
     CMM_EXPECT(!input.IsCapturingKeybind());
     const auto x2Res = input.ConsumeKeybindCaptureResult();
-    CMM_EXPECT(x2Res.completed && x2Res.bindingStr == "Key:0+6");
+    CMM_EXPECT(x2Res.completed && x2Res.bindingStr == "MouseX2");
 
     cmm::BindingFilter restricted;
     restricted.categories=CRIMSON_BIND_FUNCTION;
@@ -710,7 +710,7 @@ int TestOverlayInputStateMachine() {
         CMM_EXPECT(input.IsCapturingKeybind());
     }
     input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_F1,0);
-    CMM_EXPECT(input.ConsumeKeybindCaptureResult().bindingStr=="Key:0+112");
+    CMM_EXPECT(input.ConsumeKeybindCaptureResult().bindingStr=="F1");
     restricted.categories=CRIMSON_BIND_GAMEPAD;restricted.allow={XINPUT_GAMEPAD_A,XINPUT_GAMEPAD_B};restricted.deny={XINPUT_GAMEPAD_B};
     CMM_EXPECT(restricted.Allows(true,XINPUT_GAMEPAD_A));
     CMM_EXPECT(!restricted.Allows(true,XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_B));
@@ -718,11 +718,11 @@ int TestOverlayInputStateMachine() {
     // 验证鼠标按键绑定字符串解析
     // Verify mouse button binding string parsing
     crimson::Binding parsed{};
-    CMM_EXPECT(crimson::ParseBinding("Key:0+1", parsed) && parsed.code == 1);
-    CMM_EXPECT(crimson::ParseBinding("Key:0+2", parsed) && parsed.code == 2);
-    CMM_EXPECT(crimson::ParseBinding("Key:0+4", parsed) && parsed.code == 4);
-    CMM_EXPECT(crimson::ParseBinding("Key:0+5", parsed) && parsed.code == 5);
-    CMM_EXPECT(crimson::ParseBinding("Key:0+6", parsed) && parsed.code == 6);
+    CMM_EXPECT(crimson::ParseBinding("MouseLeft", parsed) && parsed.code == 1);
+    CMM_EXPECT(crimson::ParseBinding("MouseRight", parsed) && parsed.code == 2);
+    CMM_EXPECT(crimson::ParseBinding("MouseMiddle", parsed) && parsed.code == 4);
+    CMM_EXPECT(crimson::ParseBinding("MouseX1", parsed) && parsed.code == 5);
+    CMM_EXPECT(crimson::ParseBinding("MouseX2", parsed) && parsed.code == 6);
 
     // 验证按键提示的多语言文本存在性
     // Verify localized keyguide text existence

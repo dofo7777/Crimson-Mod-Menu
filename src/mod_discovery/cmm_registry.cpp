@@ -45,10 +45,7 @@ bool IsCompatibleBindingValue(CrimsonControlType type, const std::string& val) {
     crimson::Binding b{};
     // 绑定串解析失败视为不兼容
     // An unparseable binding string counts as incompatible
-    if (!crimson::ParseBinding(val, b)) return false;
-    // 手柄绑定控件要求解析结果含手柄键，键盘绑定则要求不含
-    // Gamepad-bind controls require a gamepad key; keyboard-bind controls require none
-    return (type == CRIMSON_CONTROL_GAMEPAD_BIND) ? b.gamepad : !b.gamepad;
+    return crimson::ParseBinding(val, b, type == CRIMSON_CONTROL_GAMEPAD_BIND);
 }
 
 BindingFilter FindBindingFilter(const RegisteredMod& mod,const std::string& tab,const std::string& item) {
@@ -61,7 +58,7 @@ bool AllowedBinding(const RegisteredMod& mod,const std::string& tab,const Regist
     if (item.control_type!=CRIMSON_CONTROL_KEYBIND && item.control_type!=CRIMSON_CONTROL_GAMEPAD_BIND) return true;
     if (text.empty()) return true;
     crimson::Binding binding{};
-    return IsCompatibleBindingValue(item.control_type,text) && crimson::ParseBinding(text,binding) &&
+    return crimson::ParseBinding(text,binding,item.control_type==CRIMSON_CONTROL_GAMEPAD_BIND) &&
         FindBindingFilter(mod,tab,item.key).Allows(binding.gamepad,binding.code);
 }
 

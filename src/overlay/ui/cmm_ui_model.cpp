@@ -126,14 +126,14 @@ bool ParseHexColor(const std::string& text, CrimsonColorRGBA& out) {
 
 // 把内部按键绑定串格式化为可读标签：手柄按位显示键名，键鼠显示修饰键 + 本地化键名
 // Format an internal binding string into a readable label: gamepad buttons by bitmask, keyboard as modifiers + localized key name
-std::string FormatKeybindDisplay(const std::string& raw) {
+std::string FormatKeybindDisplay(const std::string& raw, bool gamepad) {
     // 未绑定：本地化“Unbound”
     // Unbound: localized "Unbound"
     if (raw.empty()) {
         return I18nManager::Instance().GetText("cmm_val_unbound", "Unbound");
     }
     crimson::Binding b{};
-    if (!crimson::ParseBinding(raw, b)) return raw;
+    if (!crimson::ParseBinding(raw, b, gamepad)) return raw;
     std::string label;
     // 手柄：按位枚举键名
     // Gamepad: enumerate button names by bit
@@ -226,7 +226,7 @@ std::string FormatItemValueText(const RegisteredItem& item) {
         // Keybind: reuse keybind display formatting
         case CRIMSON_CONTROL_KEYBIND:
         case CRIMSON_CONTROL_GAMEPAD_BIND:
-            return FormatKeybindDisplay(item.current_value.str_val);
+            return FormatKeybindDisplay(item.current_value.str_val, item.control_type == CRIMSON_CONTROL_GAMEPAD_BIND);
         // 文本：直接返回字符串
         // Text: return the raw string
         case CRIMSON_CONTROL_TEXT:

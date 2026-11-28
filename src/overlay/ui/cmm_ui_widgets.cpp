@@ -90,7 +90,7 @@ void DrawKeyIconFitted(ID2D1RenderTarget* dc, AtlasId atlas, const D2D1_RECT_F& 
 // 绘制键位绑定图标组（键盘修饰键+主键 或 手柄位掩码）；录制中显示"请按下…"提示，未绑定时显示 Unbound
 // Draws the keybind icon group (keyboard modifiers + main key, or gamepad bitmask); shows a "listening" hint while capturing, "Unbound" when empty
 void DrawKeybindIcons(const RenderContext& ctx, const std::string& rawBinding,
-                      const D2D1_RECT_F& area, bool capturing) {
+                      const D2D1_RECT_F& area, bool capturing, bool gamepad) {
     if (capturing) {
         const std::wstring ks = Utf8ToWide(I18nManager::Instance().GetText("cmm_keybind_listening", "Listening..."));
         ctx.theme->DrawTextShadowed(ctx.dc, ks, ctx.theme->FormatValue(), area, ctx.theme->Gold());
@@ -99,7 +99,7 @@ void DrawKeybindIcons(const RenderContext& ctx, const std::string& rawBinding,
 
     std::vector<std::pair<AtlasId, D2D1_RECT_F>> icons;
     crimson::Binding b{};
-    if (crimson::ParseBinding(rawBinding, b)) {
+    if (crimson::ParseBinding(rawBinding, b, gamepad)) {
         auto rectOf = [](const KeyIconRect& r) { return D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h); };
         if (b.gamepad) {
             for (unsigned bit = 0; bit < 18; ++bit) {
@@ -945,7 +945,8 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         case RowKind::Keybind:
         case RowKind::GamepadBind: {
             const bool capturing = (ctx.model->capturingRowIndex == index);
-            DrawKeybindIcons(ctx, capturing ? std::string() : row.item.current_value.str_val, row.controlBounds, capturing);
+            DrawKeybindIcons(ctx, capturing ? std::string() : row.item.current_value.str_val, row.controlBounds, capturing,
+                             row.item.control_type == CRIMSON_CONTROL_GAMEPAD_BIND);
             break;
         }
 
@@ -2024,12 +2025,21 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
     // 用户指定仅保留方形磁盘图标；[GameCSS] keyguide.css:96 使用现有 27px 图标及悬停着色。
     // User-requested square drive icon only; [GameCSS] keyguide.css:96 keeps the existing 27px icon and hover tint.
     DrawFunctionIcon(ctx, SpriteId::Function_Drive, db, driveHover || fb.driveMenuOpen, fb.drives.empty());
+    // [GameCSS] settingsview.css:40 #SettingControlArrowLeft 的 #f6f0f0；用户指定返回常态与悬停均用白色，保留原贴图笔触。
+    // [GameCSS] settingsview.css:40 #SettingControlArrowLeft supplies #f6f0f0; requested normal and hovered back icons both stay white and retain the texture grain.
     const bool upHover = ctx.mouseValid && PointInRect(ctx.mouseX, ctx.mouseY, fb.upBtnBounds);
     DrawFunctionIcon(ctx, SpriteId::Function_Back, fb.upBtnBounds, upHover, !fb.canGoParent);
 
-    const D2D1_RECT_F pathR = D2D1::RectF(fb.upBtnBounds.right + 16.0f, fb.upBtnBounds.top,
-                                          fb.listBounds.right, fb.upBtnBounds.bottom);
-    ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.currentDir), ctx.theme->FormatValueLeft(), pathR, ctx.theme->White());
+    // [GameCSS] cdcommon.css:88-95 .builtin_editbox 与 .builtin_text_caret；路径输入复用全局编辑框绘制、横向滚动及 IME 锚点。
+    // [GameCSS] cdcommon.css:88-95 .builtin_editbox and .builtin_text_caret; the path uses shared editing, horizontal scrolling and IME anchoring.
+    DrawNativeInputWell(ctx, fb.pathBounds, fb.editingPath);
+    if (fb.editingPath) {
+        DrawUnifiedTextField(ctx, fb.pathTextBounds, ctx.model->Editor().text, ctx.model->Editor().caret, ctx.model->Editor().anchor, false, nullptr);
+    } else {
+        ctx.dc->PushAxisAlignedClip(fb.pathTextBounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.currentDir), ctx.theme->FormatValueLeft(), fb.pathTextBounds, ctx.theme->White());
+        ctx.dc->PopAxisAlignedClip();
+    }
     ctx.theme->DrawHorizontalFadeLine(ctx.dc, Layout::kListLeft, fb.upBtnBounds.bottom + 10.0f, Layout::kListWidth, 1.0f,
                                       D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.35f));
 

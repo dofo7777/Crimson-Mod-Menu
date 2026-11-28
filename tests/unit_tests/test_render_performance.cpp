@@ -27,6 +27,7 @@ int BenchmarkMenuScrolling() {
     struct ComScope { ~ComScope() { CoUninitialize(); } } comScope;
     auto& registry=ModRegistry::Instance();
     registry.Clear();
+    const std::string language=std::getenv("CMM_BENCH_LANGUAGE") ? std::getenv("CMM_BENCH_LANGUAGE") : "eng";
     struct Content {
         std::vector<std::string> keys, titles;
         std::vector<CrimsonModSettingItem> items;
@@ -34,10 +35,11 @@ int BenchmarkMenuScrolling() {
     } content;
     for (int i=0;i<240;++i) {
         content.keys.push_back("setting_"+std::to_string(i));
-        content.titles.push_back("Scrolling setting "+std::to_string(i)+"  Minimum & Maximum");
+        content.titles.push_back(language=="zho-cn" ? "滚动设置 "+std::to_string(i)+"  最小值 & 最大值" : "Scrolling setting "+std::to_string(i)+"  Minimum & Maximum");
     }
     for (int i=0;i<240;++i) {
         auto item=crimson::Slider(content.keys[i].c_str(),content.titles[i].c_str(),float(i%100),0,100,1,"%.0f",
+            language=="zho-cn" ? "完整菜单滚动基准：保留原生纹理、字体阴影、聚焦效果和页签高光动画。" :
             "A complete menu benchmark with native textures, text shadows, focus and animated tab highlights.");
         if (i%3==1) item.control_type=CRIMSON_CONTROL_TOGGLE;
         content.items.push_back(item);
@@ -101,7 +103,7 @@ int BenchmarkMenuScrolling() {
                 const auto start=std::chrono::steady_clock::now();
                 target->BeginDraw();
                 target->Clear(D2D1::ColorF(0,0,0,0));
-                MENU_CHECK(controller.RenderFrame(target.Get(),1920,float(height),"eng"));
+                MENU_CHECK(controller.RenderFrame(target.Get(),1920,float(height),language));
                 MENU_CHECK(SUCCEEDED(target->EndDraw()));
                 cpu.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
                 context->End(done.Get());context->Flush();

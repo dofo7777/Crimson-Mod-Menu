@@ -115,11 +115,20 @@ def textured_icon(index, color, shadow=False):
     return result
 
 
-atlas = Image.new('RGBA', (CELL * 16, CELL * 4))
+# 定向更新时保留其他图标的现有压缩像素，避免重写无关资源。
+# A targeted update preserves existing compressed pixels for unrelated icons.
+back_only = '--back-only' in sys.argv
+atlas_path = ROOT / 'src/resources/textures/cmm_function_icons.png'
+atlas = Image.open(atlas_path).convert('RGBA') if back_only else Image.new('RGBA', (CELL * 16, CELL * 4))
 for variant, color in enumerate(COLORS):
     for i in range(len(NAMES)):
-        atlas.paste(textured_icon(i, color, variant == 3), (variant * 512 + (i % 4) * CELL, (i // 4) * CELL))
-atlas.save(ROOT / 'src/resources/textures/cmm_function_icons.png')
+        if back_only and i != 0:
+            continue
+        # [GameCSS] settingsview.css:40 #SettingControlArrowLeft 的 #f6f0f0；用户要求返回常态与悬停均保持白色。
+        # [GameCSS] settingsview.css:40 #SettingControlArrowLeft supplies #f6f0f0; the requested back icon stays white in both normal and hover states.
+        tint = COLORS[0] if i == 0 and variant < 2 else color
+        atlas.paste(textured_icon(i, tint, variant == 3), (variant * 512 + (i % 4) * CELL, (i // 4) * CELL))
+atlas.save(atlas_path, optimize=True)
 
 # 预览展示实际 16px 折叠、27px 功能图标及放大轮廓，全部取自最终图集。
 # Preview shows actual 16px folds, 27px function icons and magnified contours, all sampled from the final atlas.
