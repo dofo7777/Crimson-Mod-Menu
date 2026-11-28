@@ -1044,88 +1044,70 @@ void UiController::BuildVirtualGamepadLayout(const ViewportMetrics& vp) {
         return;
     }
 
-    const float panelW = 316.0f;
-    const float panelH = 224.0f;
+    // [GameCSS] keyguide.css:96,304、settingsview.css:64-68：原生图标与独立按钮；按用户要求扩展为完整手柄测试布局。
+    // [GameCSS] keyguide.css:96,304 and settingsview.css:64-68: native icons and independent buttons; expand to the requested complete controller test layout.
+    const float panelW = 496.0f, panelH = 208.0f;
     const float right = vp.viewW - 44.0f;
-    const float bottom = vp.KeyguideY() - 18.0f;
-    const float left = right - panelW;
-    const float top = bottom - panelH;
-    gp.panelBounds = D2D1::RectF(left, top, right, bottom);
-
-    auto addBtn = [&](VirtualPadButtonId id, unsigned bit, float x, float y, float w, float h) {
-        gp.buttons.push_back({ id, bit, D2D1::RectF(x, y, x + w, y + h) });
+    const float bottom = m_model.virtualKeyboard.active && m_model.isEditingText
+        ? m_model.virtualKeyboard.panelBounds.top - 8.0f : vp.KeyguideY() - 18.0f;
+    const float left = right - panelW, top = bottom - panelH;
+    gp.panelBounds = {left, top, right, bottom};
+    auto add = [&](VirtualPadButtonId id, unsigned bit, float x, float y, float width, float height) -> VirtualPadButton& {
+        gp.buttons.push_back({id, bit, {left+x, top+y, left+x+width, top+y+height}});
+        return gp.buttons.back();
     };
+    const VirtualPadButtonId topIds[] = {VirtualPadButtonId::LT, VirtualPadButtonId::LB, VirtualPadButtonId::View,
+        VirtualPadButtonId::LS, VirtualPadButtonId::RS, VirtualPadButtonId::Start, VirtualPadButtonId::RB, VirtualPadButtonId::RT};
+    const unsigned topBits[] = {16, 8, 5, 6, 7, 4, 9, 17};
+    for (int i = 0; i < 8; ++i) add(topIds[i], topBits[i], 12.0f+i*60.0f, 12, 52, 40);
+    auto cross = [&](float x, const VirtualPadButtonId* ids, const unsigned* bits, int stick) {
+        const float offsets[4][2] = {{36,0},{36,72},{0,36},{72,36}};
+        for (int i = 0; i < 4; ++i) {
+            auto& button = add(ids[i], bits[i], x+offsets[i][0], 80+offsets[i][1], 36, 36);
+            if (stick) {
+                const short axisX = i == 2 ? -32767 : i == 3 ? 32767 : 0;
+                const short axisY = i == 0 ? 32767 : i == 1 ? -32767 : 0;
+                if (stick == 1) { button.leftX = axisX; button.leftY = axisY; }
+                else { button.rightX = axisX; button.rightY = axisY; }
+            }
+        }
+    };
+    const VirtualPadButtonId dpad[] = {VirtualPadButtonId::Up, VirtualPadButtonId::Down, VirtualPadButtonId::Left, VirtualPadButtonId::Right};
+    const VirtualPadButtonId ls[] = {VirtualPadButtonId::LeftStickUp, VirtualPadButtonId::LeftStickDown, VirtualPadButtonId::LeftStickLeft, VirtualPadButtonId::LeftStickRight};
+    const VirtualPadButtonId rs[] = {VirtualPadButtonId::RightStickUp, VirtualPadButtonId::RightStickDown, VirtualPadButtonId::RightStickLeft, VirtualPadButtonId::RightStickRight};
+    const VirtualPadButtonId face[] = {VirtualPadButtonId::Y, VirtualPadButtonId::A, VirtualPadButtonId::X, VirtualPadButtonId::B};
+    const unsigned directions[] = {0,1,2,3}, leftStick[] = {6,6,6,6}, rightStick[] = {7,7,7,7}, faces[] = {15,12,14,13};
+    cross(12, dpad, directions, 0); cross(132, ls, leftStick, 1);
+    cross(252, rs, rightStick, 2); cross(372, face, faces, 0);
 
-    // 顶部肩键与 Start：LT / Start / RT
-    // Top triggers and Start: LT / Start / RT
-    addBtn(VirtualPadButtonId::LT,    16, left + 16.0f,  top + 14.0f, 64.0f, 38.0f);
-    addBtn(VirtualPadButtonId::Start,  4, left + 126.0f, top + 14.0f, 64.0f, 38.0f);
-    addBtn(VirtualPadButtonId::RT,    17, right - 80.0f, top + 14.0f, 64.0f, 38.0f);
-
-    // 左半十字键（↑ ↓ ← →）
-    // Left D-pad (Up / Down / Left / Right)
-    const float dCx = left + 74.0f;
-    const float dCy = top + 136.0f;
-    constexpr float kBtnS = 44.0f;
-    addBtn(VirtualPadButtonId::Up,    0, dCx - kBtnS * 0.5f, dCy - kBtnS * 1.5f, kBtnS, kBtnS);
-    addBtn(VirtualPadButtonId::Down,  1, dCx - kBtnS * 0.5f, dCy + kBtnS * 0.5f, kBtnS, kBtnS);
-    addBtn(VirtualPadButtonId::Left,  2, dCx - kBtnS * 1.5f, dCy - kBtnS * 0.5f, kBtnS, kBtnS);
-    addBtn(VirtualPadButtonId::Right, 3, dCx + kBtnS * 0.5f, dCy - kBtnS * 0.5f, kBtnS, kBtnS);
-
-    // 右半功能键（Y 上 / X 左 / B 右 / A 下）
-    // Right face buttons (Y top / X left / B right / A bottom)
-    const float fCx = right - 74.0f;
-    const float fCy = top + 136.0f;
-    addBtn(VirtualPadButtonId::Y, 15, fCx - kBtnS * 0.5f, fCy - kBtnS * 1.5f, kBtnS, kBtnS);
-    addBtn(VirtualPadButtonId::A, 12, fCx - kBtnS * 0.5f, fCy + kBtnS * 0.5f, kBtnS, kBtnS);
-    addBtn(VirtualPadButtonId::X, 14, fCx - kBtnS * 1.5f, fCy - kBtnS * 0.5f, kBtnS, kBtnS);
-    addBtn(VirtualPadButtonId::B, 13, fCx + kBtnS * 0.5f, fCy - kBtnS * 0.5f, kBtnS, kBtnS);
 }
 
 // 处理虚拟手柄测试面板的鼠标点击：把点击翻译为与真实手柄一致的动作或编辑操作；返回 true 表示点击已被消费
 // Handle mouse clicks on the virtual gamepad test panel: translate clicks into exact gamepad actions/edits; returns true when consumed
 bool UiController::HandleVirtualGamepadClick(const MouseState& mouse, std::vector<OverlayAction>& actions) {
     const auto& gp = m_model.virtualGamepad;
-    if (!gp.active || !mouse.valid || !PointInRect(mouse.x, mouse.y, gp.panelBounds)) {
-        return false;
-    }
-    if (!mouse.leftClicked) {
-        return false;
-    }
-    for (const auto& btn : gp.buttons) {
-        if (!PointInRect(mouse.x, mouse.y, btn.bounds)) continue;
-        if (m_model.isEditingText) {
-            switch (btn.id) {
-                case VirtualPadButtonId::Up:    actions.push_back(OverlayAction::NavUp); break;
-                case VirtualPadButtonId::Down:  actions.push_back(OverlayAction::NavDown); break;
-                case VirtualPadButtonId::Left:  actions.push_back(OverlayAction::NavLeft); break;
-                case VirtualPadButtonId::Right: actions.push_back(OverlayAction::NavRight); break;
-                case VirtualPadButtonId::A:     actions.push_back(OverlayAction::Activate); break;
-                case VirtualPadButtonId::B:     actions.push_back(OverlayAction::BackOrClose); break;
-                case VirtualPadButtonId::Y:     actions.push_back(OverlayAction::ResetDefault); break;
-                case VirtualPadButtonId::Start: actions.push_back(OverlayAction::SaveSettings); break;
-                case VirtualPadButtonId::X: actions.push_back(OverlayAction::VirtualBackspace); break;
-                case VirtualPadButtonId::LT: m_model.Editor().MoveHorizontal(true, false, false); break;
-                case VirtualPadButtonId::RT: m_model.Editor().MoveHorizontal(false, false, false); break;
+    auto& input = OverlayInput::Instance();
+    const bool inside = gp.active && mouse.valid && PointInRect(mouse.x, mouse.y, gp.panelBounds);
+    XINPUT_GAMEPAD state{};
+    if (inside && (mouse.leftDown || mouse.leftClicked)) {
+        for (const auto& button : gp.buttons) {
+            if (!PointInRect(mouse.x, mouse.y, button.bounds)) continue;
+            state.sThumbLX = button.leftX; state.sThumbLY = button.leftY;
+            state.sThumbRX = button.rightX; state.sThumbRY = button.rightY;
+            if (!(state.sThumbLX || state.sThumbLY || state.sThumbRX || state.sThumbRY)) {
+                if (button.padIconBit == 16) state.bLeftTrigger = 255;
+                else if (button.padIconBit == 17) state.bRightTrigger = 255;
+                else state.wButtons = static_cast<WORD>(1u << button.padIconBit);
             }
-        } else {
-            switch (btn.id) {
-                case VirtualPadButtonId::Up:    actions.push_back(OverlayAction::NavUp); break;
-                case VirtualPadButtonId::Down:  actions.push_back(OverlayAction::NavDown); break;
-                case VirtualPadButtonId::Left:  actions.push_back(OverlayAction::NavLeft); break;
-                case VirtualPadButtonId::Right: actions.push_back(OverlayAction::NavRight); break;
-                case VirtualPadButtonId::A:
-                case VirtualPadButtonId::X:     actions.push_back(OverlayAction::Activate); break;
-                case VirtualPadButtonId::B:     actions.push_back(OverlayAction::BackOrClose); break;
-                case VirtualPadButtonId::Y:     actions.push_back(OverlayAction::ResetDefault); break;
-                case VirtualPadButtonId::LT:    actions.push_back(OverlayAction::PrevTab); break;
-                case VirtualPadButtonId::RT:    actions.push_back(OverlayAction::NextTab); break;
-                case VirtualPadButtonId::Start: actions.push_back(OverlayAction::SaveSettings); break;
-            }
+            break;
         }
-        return true;
     }
-    return true;
+    input.SetVirtualGamepadState(state);
+    if (inside && (mouse.leftDown || mouse.leftClicked || mouse.leftReleased)) input.SetActiveDevice(InputDevice::Gamepad);
+    auto generated = input.ConsumePendingActions();
+    actions.insert(actions.end(), generated.begin(), generated.end());
+    return inside;
+
 }
 
 // 处理文本编辑状态下的输入：同时兼容手柄虚拟键盘、物理键盘与鼠标交互
@@ -3433,7 +3415,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     ViewportMetrics vp = ComputeViewportMetrics(screenWidth, screenHeight, clientW, clientH);
 
     const auto hostCfg = HostConfigStore::Instance().GetSnapshot();
-    const InputDevice dev = hostCfg.force_gamepad_ui ? InputDevice::Gamepad : OverlayInput::Instance().GetActiveDevice();
+    InputDevice dev = hostCfg.force_gamepad_ui ? InputDevice::Gamepad : OverlayInput::Instance().GetActiveDevice();
     MouseState mouse = OverlayInput::Instance().GetMouseStateAndClearEvents();
     // [GameHTML] clickeffectpanel.html:70,73 #ClickEffect 使用点击事件位置；控件随后消费点击也不影响动画。
     // [GameHTML] clickeffectpanel.html:70,73 #ClickEffect uses the press position; later consumption by widgets does not affect animation.
@@ -3480,6 +3462,7 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         // 若鼠标点击落在虚拟手柄测试面板内，注入模拟手柄事件并消费本次鼠标点击避免穿透底层 UI
         // If the mouse click hits the virtual gamepad test panel, inject simulated gamepad actions and consume the click
         if (HandleVirtualGamepadClick(virtualMouse, actions)) {
+            dev = hostCfg.force_gamepad_ui ? InputDevice::Gamepad : OverlayInput::Instance().GetActiveDevice();
             virtualMouse.leftClicked = false;
             virtualMouse.rightClicked = false;
         }

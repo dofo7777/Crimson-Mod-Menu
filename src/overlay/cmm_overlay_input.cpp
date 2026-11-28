@@ -701,6 +701,7 @@ void OverlayInput::SetMenuOpen(bool open) {
 // Clear all pending input events and transient state
 void OverlayInput::Reset() {
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_virtualGamepadActive = false;
     m_holdKeys.store(0);
     m_editModifiers.store(0);
     m_holdPad.store(0);
@@ -732,7 +733,11 @@ void OverlayInput::Reset() {
 // 编辑确认只认 Enter/Tab 与 Start，避免文本中的空格或 F 延续确认计时。
 // Text confirmation accepts Enter/Tab and Start only, preventing typed spaces or F from continuing a hold.
 unsigned OverlayInput::HeldTextConfirmSources() const noexcept {
-    return ((m_holdKeys.load() & 20u) ? 1u : 0u) | ((m_holdPad.load() & XINPUT_GAMEPAD_START) ? 2u : 0u);
+    const auto keys=m_holdKeys.load();
+    const bool control=(m_editModifiers.load()&3u) ||
+        ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_CONTROL) : ::GetAsyncKeyState(VK_CONTROL))&0x8000);
+    return ((keys&4u) && (!m_textMultiline.load() || control) ? 64u : 0u) |
+        ((keys&16u) ? 128u : 0u) | ((m_holdPad.load()&XINPUT_GAMEPAD_START) ? 2u : 0u);
 }
 
 unsigned OverlayInput::HeldActionSources(OverlayAction action) const noexcept {
@@ -847,6 +852,7 @@ void OverlayInput::SetVirtualImeEnabled(bool enabled) {
 }
 
 void OverlayInput::ProcessVirtualKeyOnWindowThread(HWND window, UINT key, wchar_t fallback, bool shift) {
+    if (VirtualImeEnabled() && key && (GetForegroundWindow() != window || GetFocus() != window)) return;
     const auto session = m_editSession.load();
     auto update = [this, session](const std::wstring& preedit, LONG caret, const std::wstring& committed, bool active) {
         if (!IsTextEditing() || session != m_editSession.load()) return;
@@ -885,7 +891,7 @@ void OverlayInput::ProcessVirtualKeyOnWindowThread(HWND window, UINT key, wchar_
         }
     }
     const UINT imeKey = key == VK_TAB && composing ? VK_RETURN : key;
-    if (VirtualImeEnabled() && TsfImeManager::Instance().ProcessVirtualKey(window, imeKey, shift, update)) return;
+    if (VirtualImeEnabled() && TsfImeManager::Instance().ProcessVirtualKey(window, imeKey, shift, update, session)) return;
     if (fallback) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_textEvents.keyEvents.push_back({TextKeyAction::InsertText, false, false, WideCharToUtf8(fallback)});
@@ -1182,6 +1188,14 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     cmm::hook::ScopedRuntimeHookCall hookCall;
     auto& self = OverlayInput::Instance();
 
+    // 系统队列可能在编辑结束后才交付虚拟按键，来源标记确保它们不会触发游戏或菜单热键。
+    // The system queue may deliver virtual keys after editing ends; their source tag prevents gameplay or menu shortcuts.
+    const LPARAM extra = GetMessageExtraInfo();
+    const bool virtualTextKey = IsVirtualImeInput(extra) &&
+        (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP || msg == WM_CHAR);
+    if (virtualTextKey && (!self.IsMenuOpen() || !self.IsTextEditing() ||
+        static_cast<std::uint32_t>(static_cast<ULONG_PTR>(extra) >> 32) != self.m_editSession.load())) return 0;
+
     // 窗口线程内安全同步 IME 开关与候选窗位置
     // Safely sync IME state and candidate-window position on the window thread
     if (msg == kMsgVirtualKey) {
@@ -1281,7 +1295,7 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
 
     // 可配置开关热键随时可开关模组菜单（默认 F5）
     // The configurable toggle hotkey can open/close the mod menu at any time (default F5)
-    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && self.MatchesToggleKey(static_cast<UINT>(wParam))) {
+    if (!virtualTextKey && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && self.MatchesToggleKey(static_cast<UINT>(wParam))) {
         // bit 30 表示按键重复，忽略重复按下
         // bit 30 marks key auto-repeat; ignore repeats
         if ((lParam & (1LL << 30)) == 0 && !self.IsCapturingKeybind()) {
@@ -1315,7 +1329,7 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         // 文本编辑态下的 IME 消息与 VK_PROCESSKEY（0xE5）必须交由 DefWindowProcW 驱动系统输入法
         // In text-editing mode, IME messages and VK_PROCESSKEY (0xE5) must go to DefWindowProcW to drive the system IME
         if (self.IsTextEditing()) {
-            if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_CHAR)
+            if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_CHAR) && !virtualTextKey)
                 self.SetActiveDevice(InputDevice::KeyboardMouse);
             LRESULT imeRes = 0;
             if (self.HandleImeMessage(hwnd, msg, wParam, lParam, &imeRes)) {
@@ -1609,7 +1623,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (shift && vk == VK_DELETE) { m_textEvents.keyEvents.push_back({TextKeyAction::Cut}); return true; }
             if (vk == VK_PRIOR || vk == VK_NEXT) {
                 lock.unlock();
-                QueueVirtualKey(vk);
+                if (!IsVirtualImeInput(GetMessageExtraInfo())) QueueVirtualKey(vk);
                 return true;
             }
             // 普通编辑键
@@ -1887,6 +1901,7 @@ void OverlayInput::UpdateCursorFallback() {
 // 每帧轮询手柄：菜单内把输入翻译成菜单动作，菜单外只响应开关组合键
 // Poll the gamepad every frame: translate input into menu actions while the menu is open, only watch the toggle combo while closed
 void OverlayInput::UpdateGamepad() {
+    if (m_virtualGamepadActive) return;
     if (m_menuOpen.load(std::memory_order_acquire)) {
         // 菜单打开时确保 XInput 内联 Hook 在位
         // Ensure the XInput inline hooks are in place while the menu is open
@@ -1912,6 +1927,19 @@ void OverlayInput::UpdateGamepad() {
         return;
     }
 
+    ProcessGamepadState(state);
+}
+
+void OverlayInput::SetVirtualGamepadState(const XINPUT_GAMEPAD& gamepad) {
+    const bool active = gamepad.wButtons || gamepad.bLeftTrigger || gamepad.bRightTrigger ||
+        gamepad.sThumbLX || gamepad.sThumbLY || gamepad.sThumbRX || gamepad.sThumbRY;
+    if (!active && !m_virtualGamepadActive) return;
+    m_virtualGamepadActive = active;
+    XINPUT_STATE state{}; state.Gamepad = gamepad;
+    ProcessGamepadState(state);
+}
+
+void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
     const WORD buttons = state.Gamepad.wButtons;
     const HWND attached = GetAttachedWindow();
     m_holdPad.store(!attached || GetForegroundWindow() == attached ? buttons : 0);
@@ -1945,7 +1973,9 @@ void OverlayInput::UpdateGamepad() {
 
     // 有按键按下或摇杆明显偏移（死区 12000）时，把活动设备切到手柄
     // Any button press or stick deflection beyond the 12000 deadzone switches the active device to gamepad
-    if (pressed != 0 || std::abs(state.Gamepad.sThumbLX) > 12000 || std::abs(state.Gamepad.sThumbLY) > 12000) {
+    if (pressed != 0 || state.Gamepad.bLeftTrigger > 120 || state.Gamepad.bRightTrigger > 120 ||
+        std::abs(state.Gamepad.sThumbLX) > 12000 || std::abs(state.Gamepad.sThumbLY) > 12000 ||
+        std::abs(state.Gamepad.sThumbRX) > 12000 || std::abs(state.Gamepad.sThumbRY) > 12000) {
         m_activeDevice.store(InputDevice::Gamepad, std::memory_order_release);
     }
 

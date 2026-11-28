@@ -62,6 +62,28 @@ std::wstring KeyboardLayoutName(HKL layout) {
     return {};
 }
 
+// 微软输入法需要 Windows 的完整按键预处理；标记来源让叠加层保留手柄设备状态。
+// Microsoft IME requires Windows keystroke preprocessing; tagged input lets the overlay retain the gamepad device state.
+bool SendSystemImeKey(HWND window, UINT key, bool shift, std::uint32_t session) {
+    if (GetForegroundWindow() != window || GetFocus() != window) return false;
+    INPUT events[4]{};
+    UINT count = 0;
+    const auto append = [&](WORD vk, bool release) {
+        auto& event = events[count++];
+        event.type = INPUT_KEYBOARD;
+        event.ki.wVk = vk;
+        event.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+        event.ki.dwFlags = release ? KEYEVENTF_KEYUP : 0;
+        event.ki.dwExtraInfo = kVirtualImeInputTag | (static_cast<ULONG_PTR>(session) << 32);
+    };
+    const bool addShift = shift && !(GetAsyncKeyState(VK_SHIFT) & 0x8000);
+    if (addShift) append(VK_SHIFT, false);
+    append(static_cast<WORD>(key), false);
+    append(static_cast<WORD>(key), true);
+    if (addShift) append(VK_SHIFT, true);
+    return SendInput(count, events, sizeof(INPUT)) == count;
+}
+
 // 宽字符串转 UTF-8
 // Convert wide string to UTF-8
 std::string BstrToUtf8(BSTR bstr) {
@@ -177,6 +199,7 @@ struct TsfImeManager::Impl final : public ITfUIElementSink, public ITfInputProce
     ImeTextStore*         virtualStore = nullptr;
     ITfDocumentMgr*       previousAssociation = nullptr;
     HWND                 virtualWindow = nullptr;
+    std::uint32_t        virtualSession = 0;
     std::vector<TF_INPUTPROCESSORPROFILE> inputProfiles;
     std::vector<std::uint32_t> profileIds;
     std::uint32_t nextProfileId = 0;
@@ -563,11 +586,12 @@ bool TsfImeManager::ActivateInstalledImeOnWindowThread() {
 }
 
 bool TsfImeManager::ProcessVirtualKey(HWND window, UINT key, bool shift,
-        const std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>& update) {
+        const std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>& update, std::uint32_t session) {
     EnsureAttachedOnWindowThread(window);
     if (!m_impl) return false;
     auto& impl = *m_impl;
     if (!impl.virtualDocument) {
+        impl.virtualSession = session;
         impl.virtualStore = new ImeTextStore(window, update);
         TfEditCookie cookie = 0;
         if (FAILED(impl.threadMgrEx->CreateDocumentMgr(&impl.virtualDocument)) ||
@@ -598,40 +622,7 @@ bool TsfImeManager::ProcessVirtualKey(HWND window, UINT key, bool shift,
         }
     }
     if (!key) return true;
-    ITfKeystrokeMgr* keys = nullptr;
-    if (FAILED(impl.threadMgrEx->QueryInterface(__uuidof(ITfKeystrokeMgr), reinterpret_cast<void**>(&keys)))) return false;
-    // 只修改当前窗口线程的键盘状态，不向游戏或系统全局注入输入。
-    // Change only this window thread's key state; never inject input globally or into the game.
-    BYTE previous[256]{};
-    GetKeyboardState(previous);
-    BYTE state[256]{};
-    state[key] = 0x80;
-    if (shift) state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
-    SetKeyboardState(state);
-    const LPARAM scan = static_cast<LPARAM>(MapVirtualKeyW(key, MAPVK_VK_TO_VSC)) << 16;
-    BOOL consumed = FALSE;
-    BOOL tested = FALSE;
-    const HRESULT testResult = keys->TestKeyDown(key, scan | 1, &tested);
-    if (SUCCEEDED(testResult) && tested) keys->KeyDown(key, scan | 1, &consumed);
-#ifdef CMM_UNIT_TESTS
-    if (GetEnvironmentVariableW(L"CMM_TEST_REAL_IME", nullptr, 0)) {
-        BOOL focused = FALSE; impl.threadMgrEx->IsThreadFocus(&focused);
-        ITfDocumentMgr* document = nullptr; impl.threadMgrEx->GetFocus(&document);
-        LogInfo("IME key=%u threadFocus=%d document=%d hwndFocus=%d tested=%d consumed=%d", key, focused,
-            document == impl.virtualDocument, GetFocus() == window, tested, consumed);
-        if (document) document->Release();
-    }
-#endif
-
-    state[key] = 0;
-    SetKeyboardState(state);
-    if (SUCCEEDED(keys->TestKeyUp(key, scan | 0xC0000001LL, &tested)) && tested) {
-        BOOL up = FALSE;
-        keys->KeyUp(key, scan | 0xC0000001LL, &up);
-    }
-    SetKeyboardState(previous);
-    keys->Release();
-    return consumed != FALSE;
+    return SendSystemImeKey(window, key, shift, session);
 }
 
 bool TsfImeManager::ChangeCandidatePageOnWindowThread(int direction) {
@@ -643,12 +634,12 @@ bool TsfImeManager::ChangeCandidatePageOnWindowThread(int direction) {
     element->Release();
     if (FAILED(hr)) return false;
     UINT count = 0, page = 0;
-    hr = behavior->GetPageIndex(nullptr, 0, &count);
-    if (SUCCEEDED(hr) && count && SUCCEEDED(behavior->GetCurrentPage(&page))) {
+    const HRESULT pagesResult = behavior->GetPageIndex(nullptr, 0, &count);
+    hr = E_NOTIMPL;
+    if (SUCCEEDED(pagesResult) && count && SUCCEEDED(behavior->GetCurrentPage(&page))) {
         std::vector<UINT> starts(count);
         UINT fetched = count;
-        hr = behavior->GetPageIndex(starts.data(), count, &fetched);
-        if (SUCCEEDED(hr) && fetched) {
+        if (SUCCEEDED(behavior->GetPageIndex(starts.data(), count, &fetched)) && fetched) {
             const int next = std::clamp(static_cast<int>(page) + direction, 0, static_cast<int>(fetched) - 1);
             hr = behavior->SetSelection(starts[next]);
         }
@@ -677,24 +668,7 @@ bool TsfImeManager::SelectCandidateOnWindowThread(std::uint32_t absoluteIndex) {
     // Some IMEs expose read-only candidates; pass a page digit to the current TSF document without inserting text or creating a document.
     const auto local=absoluteIndex-snapshot.pageStart;
     if (local>=9 || !m_impl->threadMgrEx) return false;
-    ITfKeystrokeMgr* keys=nullptr;
-    if (FAILED(m_impl->threadMgrEx->QueryInterface(__uuidof(ITfKeystrokeMgr),reinterpret_cast<void**>(&keys)))) return false;
-    const UINT key='1'+local;
-    const LPARAM scan=static_cast<LPARAM>(MapVirtualKeyW(key,MAPVK_VK_TO_VSC))<<16;
-    BYTE previous[256]{}, state[256]{};
-    GetKeyboardState(previous);
-    state[key]=0x80;
-    SetKeyboardState(state);
-    BOOL tested=FALSE,consumed=FALSE;
-    if (SUCCEEDED(keys->TestKeyDown(key,scan|1,&tested)) && tested) keys->KeyDown(key,scan|1,&consumed);
-    state[key]=0;SetKeyboardState(state);
-    if (SUCCEEDED(keys->TestKeyUp(key,scan|0xC0000001LL,&tested)) && tested) {
-        BOOL released=FALSE;
-        keys->KeyUp(key,scan|0xC0000001LL,&released);
-    }
-    SetKeyboardState(previous);
-    keys->Release();
-    return consumed!=FALSE;
+    return SendSystemImeKey(m_impl->hostWindow, '1' + local, false, m_impl->virtualSession);
 }
 
 void TsfImeManager::SetVirtualCaretOnWindowThread(RECT caret) {

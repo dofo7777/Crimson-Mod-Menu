@@ -17,6 +17,8 @@ namespace cmm {
 // 系统输入配置变化由 TSF 通知窗口线程，再发布给渲染线程。
 // TSF notifies the window thread of input profile changes before publishing to the render thread.
 inline constexpr UINT kMsgSystemInputMethodChanged = WM_APP + 0x439;
+inline constexpr ULONG_PTR kVirtualImeInputTag = 0x434D4D49;
+inline bool IsVirtualImeInput(LPARAM extra) { return (static_cast<ULONG_PTR>(extra) & 0xFFFFFFFFu) == kVirtualImeInputTag; }
 
 // 输入法候选词快照（由窗口线程写入，渲染线程只读消费）
 // IME candidate-list snapshot (written on the window thread, read-only on the render thread)
@@ -100,7 +102,7 @@ public:
     bool ActivateInputMethodOnWindowThread(std::uint32_t id);
     std::vector<InputMethodChoice> GetInputMethods() const;
     bool ProcessVirtualKey(HWND window, UINT key, bool shift,
-        const std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>& update);
+        const std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>& update, std::uint32_t session);
     bool ChangeCandidatePageOnWindowThread(int direction);
     bool SelectCandidateOnWindowThread(std::uint32_t absoluteIndex);
     void EndVirtualInputOnWindowThread();

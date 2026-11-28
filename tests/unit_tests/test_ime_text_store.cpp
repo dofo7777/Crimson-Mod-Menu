@@ -178,6 +178,7 @@ int TestVirtualInputQueue() {
             HWND test, previous;
             DWORD attached;
             ~RestoreFocus() {
+                LockSetForegroundWindow(LSFW_UNLOCK);
                 if (attached) AttachThreadInput(GetCurrentThreadId(), attached, FALSE);
                 ShowWindow(test, SW_HIDE);
                 if (previous) SetForegroundWindow(previous);
@@ -186,15 +187,15 @@ int TestVirtualInputQueue() {
         SetForegroundWindow(window); SetFocus(nullptr); SetFocus(window);
         pump();
         IME_EXPECT(GetForegroundWindow() == window);
+        LockSetForegroundWindow(LSFW_LOCK);
         input.SetVirtualImeEnabled(true); pump();
         IME_EXPECT(input.VirtualImeEnabled());
         const ULONGLONG ready = GetTickCount64() + 1000;
         while (GetTickCount64() < ready) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT); pump(); }
-        for (wchar_t ch : std::wstring(L"NIHAO")) {
-            IME_EXPECT(GetForegroundWindow() == window);
-            INPUT keys[2]{}; keys[0].type = keys[1].type = INPUT_KEYBOARD;
-            keys[0].ki.wVk = keys[1].ki.wVk = ch; keys[1].ki.dwFlags = KEYEVENTF_KEYUP;
-            SendInput(2, keys, sizeof(INPUT));
+        input.SetActiveDevice(cmm::InputDevice::Gamepad);
+        for (wchar_t ch : std::wstring(L"nihao")) {
+            IME_EXPECT(GetForegroundWindow() == window && GetFocus() == window);
+            input.QueueVirtualCharacter(ch);
             const auto until = GetTickCount64() + 80;
             while (GetTickCount64() < until) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT); pump(); }
         }
@@ -204,10 +205,39 @@ int TestVirtualInputQueue() {
         }
         events = input.ConsumeTextEditEvents();
         std::printf("[IME] preedit=%s candidates=%zu committed_events=%zu\n", events.imeComposition.c_str(), events.imeCandidates.candidates.size(), events.keyEvents.size());
-        IME_EXPECT(events.imeActive && !events.imeComposition.empty() && !events.imeCandidates.candidates.empty());
+        IME_EXPECT(events.imeActive && events.imeComposition == "ni'hao" && !events.imeCandidates.candidates.empty() && events.keyEvents.empty());
+        IME_EXPECT(input.GetActiveDevice() == cmm::InputDevice::Gamepad);
+        const auto chosen = events.imeCandidates.candidates.front();
         input.SelectImeCandidate(events.imeCandidates.pageStart); pump();
+        const auto commitDeadline = GetTickCount64() + 1000;
+        while (GetTickCount64() < commitDeadline) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT); pump(); }
+
         events = input.ConsumeTextEditEvents();
-        IME_EXPECT(!events.imeActive && !events.keyEvents.empty() && !events.keyEvents.back().text.empty());
+        IME_EXPECT(!events.imeActive && events.keyEvents.size() == 1 && events.keyEvents.back().text == chosen);
+        auto key = [&](UINT vk, wchar_t character = 0) {
+            if (GetForegroundWindow() != window || GetFocus() != window) return false;
+            input.QueueVirtualKey(vk, character);
+            const auto until = GetTickCount64() + 120;
+            while (GetTickCount64() < until) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT); pump(); }
+            return true;
+        };
+        IME_EXPECT(key('N', L'n') && key('I', L'i'));
+        events = input.ConsumeTextEditEvents();
+        IME_EXPECT(events.imeActive && events.keyEvents.empty());
+        IME_EXPECT(key(VK_BACK));
+        events = input.ConsumeTextEditEvents();
+        IME_EXPECT(events.imeActive && events.imeComposition == "n" && events.keyEvents.empty());
+        IME_EXPECT(key(VK_ESCAPE));
+        events = input.ConsumeTextEditEvents();
+        IME_EXPECT(!events.imeActive && events.keyEvents.empty());
+        IME_EXPECT(key('N', L'n') && key('I', L'i'));
+        events = input.ConsumeTextEditEvents();
+        IME_EXPECT(events.imeActive && !events.imeCandidates.candidates.empty());
+        const auto spaceChoice = events.imeCandidates.candidates[events.imeCandidates.selectedInPage];
+        IME_EXPECT(key(VK_SPACE, L' '));
+        events = input.ConsumeTextEditEvents();
+        IME_EXPECT(!events.imeActive && events.keyEvents.size() == 1 && events.keyEvents.front().text == spaceChoice);
+        IME_EXPECT(input.GetActiveDevice() == cmm::InputDevice::Gamepad);
     }
     input.SetVirtualImeEnabled(false); pump();
     input.SetTextEditing(false); pump();

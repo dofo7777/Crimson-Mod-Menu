@@ -221,6 +221,8 @@ typedef enum CrimsonBindingCategory {
 // A separate extension preserves the setting ABI layout; lists are copied, deny wins, and an empty allow list is unrestricted.
 // 键鼠列表使用 Win32 VK；手柄列表使用单个 XInput 位或扳机 bit16/17，组合键的每个成员必须允许。
 // Keyboard/mouse lists use Win32 VK; gamepad lists use individual XInput bits or trigger bits 16/17, and every chord member must pass.
+// 键盘组合按主键筛选；Esc 取消、Delete/Back 清除仍为录制保留操作。
+// Keyboard combinations filter their main key; Esc cancel and Delete/Back clear remain reserved capture operations.
 typedef struct CrimsonBindingFilter {
     uint32_t struct_size;
     uint32_t categories;
@@ -816,8 +818,8 @@ CRIMSON_HOST_API int  CrimsonModMenu_Register(const CrimsonModRegistration* reg)
 CRIMSON_HOST_API int  CrimsonModMenu_Unregister(const char* mod_id);
 CRIMSON_HOST_API int  CrimsonModMenu_RefreshTab(const char* mod_id, const char* tab_key);
 CRIMSON_HOST_API void CrimsonModMenu_RefreshModList(void);
-// 注册后可在页签加载前配置；tab_key 为空匹配该 Mod 所有页签，filter 为空恢复默认过滤。
-// Configure after registration, even before tabs load; empty tab_key matches all mod tabs, and null filter restores defaults.
+// 注册后可在页签加载前配置；tab_key 为空匹配所有页签，精确页签优先；filter 为空移除对应策略。
+// Configure after registration before tabs load; empty tab_key matches all tabs, exact tabs win, and null filter removes that policy.
 CRIMSON_HOST_API int CrimsonModMenu_SetBindingFilter(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonBindingFilter* filter);
 typedef int (*CrimsonModMenuSetBindingFilterFn)(const char*, const char*, const char*, const CrimsonBindingFilter*);
 

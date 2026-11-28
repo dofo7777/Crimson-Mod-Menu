@@ -181,6 +181,53 @@ int TestExternalTextEditorRendering() {
         EDIT_EXPECT(key.bounds.top >= model.virtualKeyboard.panelBounds.top && key.bounds.bottom <= model.virtualKeyboard.panelBounds.bottom);
     }
     EDIT_EXPECT(model.virtualKeyboard.rowCount == 4);
+    cmm::HostConfigStore::Instance().UpdateVirtualGamepadOverlay(true);
+    EDIT_EXPECT(render());
+    EDIT_EXPECT(model.virtualGamepad.buttons.size() == 24);
+    EDIT_EXPECT(model.virtualGamepad.panelBounds.bottom < model.virtualKeyboard.panelBounds.top);
+    for (std::size_t i = 0; i < model.virtualGamepad.buttons.size(); ++i) {
+        const auto& a = model.virtualGamepad.buttons[i];
+        EDIT_EXPECT(a.bounds.left >= model.virtualGamepad.panelBounds.left && a.bounds.right <= model.virtualGamepad.panelBounds.right);
+        EDIT_EXPECT(a.bounds.top >= model.virtualGamepad.panelBounds.top && a.bounds.bottom <= model.virtualGamepad.panelBounds.bottom);
+        for (std::size_t j = 0; j < i; ++j) {
+            const auto& b = model.virtualGamepad.buttons[j];
+            EDIT_EXPECT(a.id != b.id);
+            EDIT_EXPECT(a.bounds.right <= b.bounds.left || a.bounds.left >= b.bounds.right || a.bounds.bottom <= b.bounds.top || a.bounds.top >= b.bounds.bottom);
+        }
+    }
+    auto clickPad = [&](cmm::ui::VirtualPadButtonId id) {
+        for (const auto& button : model.virtualGamepad.buttons) if (button.id == id) {
+            const auto position = MAKELPARAM(static_cast<int>((button.bounds.left + button.bounds.right) / 2), static_cast<int>((button.bounds.top + button.bounds.bottom) / 2));
+            input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, position);
+            if (!render()) return false;
+            input.HandleWin32Message(nullptr, WM_LBUTTONUP, 0, position);
+            return render();
+        }
+        return false;
+    };
+    EDIT_EXPECT(clickPad(cmm::ui::VirtualPadButtonId::RB));
+    EDIT_EXPECT(model.virtualKeyboard.symbolsOn && input.GetActiveDevice() == cmm::InputDevice::Gamepad);
+    EDIT_EXPECT(clickPad(cmm::ui::VirtualPadButtonId::LB));
+    EDIT_EXPECT(!model.virtualKeyboard.symbolsOn);
+    model.virtualKeyboard.selectedRow = 0; model.virtualKeyboard.selectedCol = 1;
+    EDIT_EXPECT(clickPad(cmm::ui::VirtualPadButtonId::LeftStickRight));
+    EDIT_EXPECT(model.virtualKeyboard.selectedCol == 2);
+    const auto oldText = field->editor.text;
+    EDIT_EXPECT(clickPad(cmm::ui::VirtualPadButtonId::RS));
+    EDIT_EXPECT(field->editor.text == oldText + "2");
+    EDIT_EXPECT(clickPad(cmm::ui::VirtualPadButtonId::X));
+    EDIT_EXPECT(field->editor.text == oldText);
+    {
+        BITMAPFILEHEADER file{};
+        file.bfType = 0x4d42; file.bfOffBits = sizeof(file) + sizeof(BITMAPINFOHEADER);
+        file.bfSize = file.bfOffBits + 1920 * 1080 * 4;
+        std::ofstream preview("build/controller-keyboard-preview.bmp", std::ios::binary);
+        preview.write(reinterpret_cast<const char*>(&file), sizeof(file));
+        preview.write(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(BITMAPINFOHEADER));
+        preview.write(static_cast<const char*>(pixels), 1920 * 1080 * 4);
+    }
+    cmm::HostConfigStore::Instance().UpdateVirtualGamepadOverlay(false);
+    EDIT_EXPECT(render());
     for (const auto& key : model.virtualKeyboard.keys) {
         EDIT_EXPECT(key.kind != cmm::ui::VirtualKeyKind::SelectAll && key.kind != cmm::ui::VirtualKeyKind::Copy);
     }

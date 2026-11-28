@@ -175,6 +175,9 @@ public:
     // 每帧输入采样（键盘热键、手柄轮询、鼠标光标回退）
     // Per-frame input sampling (keyboard hotkeys, gamepad polling, mouse cursor fallback)
     void UpdateFrame();
+    // 测试叠加层使用真实 XInput 状态处理器，包括按住、录制和文本编辑。
+    // The test overlay uses the real XInput state processor, including holds, binding capture and text editing.
+    void SetVirtualGamepadState(const XINPUT_GAMEPAD& gamepad);
     // 处理一条 Win32 消息；返回 true 表示已消费该消息
     // Handle one Win32 message; returns true when the message was consumed
     bool HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -250,8 +253,10 @@ public:
     InputDevice GetActiveDevice() const noexcept { return m_activeDevice.load(std::memory_order_acquire); }
     // 长按确认读取真实持续状态；位 0 为键盘，位 1 为手柄，不依赖强制显示的设备类型。
     // Hold confirmation reads sustained physical state: bit 0 is keyboard and bit 1 is gamepad, independent of forced UI device.
-    unsigned HeldTextConfirmSources() const noexcept;
     unsigned HeldActionSources(OverlayAction action) const noexcept;
+    // 文本确认分别标记 Enter、Tab 和 Start，多行 Enter 还需持续按住 Ctrl。
+    // Text confirmation separates Enter, Tab and Start; multiline Enter also requires holding Ctrl.
+    unsigned HeldTextConfirmSources() const noexcept;
     void SetActiveDevice(InputDevice dev) noexcept { m_activeDevice.store(dev, std::memory_order_release); }
 
     // 重置全部输入状态
@@ -280,6 +285,8 @@ private:
     // 轮询 XInput 手柄状态并翻译为动作
     // Poll XInput gamepad state and translate it into actions
     void UpdateGamepad();
+    void ProcessGamepadState(const XINPUT_STATE& state);
+    std::atomic<bool> m_virtualGamepadActive{false};
     // 菜单打开时的鼠标光标回退采样
     // Mouse cursor fallback sampling while the menu is open
     void UpdateCursorFallback();

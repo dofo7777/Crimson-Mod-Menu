@@ -301,7 +301,20 @@ enum class VirtualPadButtonId : std::uint8_t {
     Y,
     LT,
     RT,
-    Start
+    Start,
+    View,
+    LB,
+    RB,
+    LS,
+    RS,
+    LeftStickUp,
+    LeftStickDown,
+    LeftStickLeft,
+    LeftStickRight,
+    RightStickUp,
+    RightStickDown,
+    RightStickLeft,
+    RightStickRight
 };
 
 // 虚拟手柄测试面板单个按钮
@@ -310,6 +323,7 @@ struct VirtualPadButton {
     VirtualPadButtonId id = VirtualPadButtonId::A;
     unsigned           padIconBit = 12;
     D2D1_RECT_F        bounds{0, 0, 0, 0};
+    short leftX = 0, leftY = 0, rightX = 0, rightY = 0;
 };
 
 // 虚拟手柄测试叠加层状态

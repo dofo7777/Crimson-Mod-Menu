@@ -2147,9 +2147,8 @@ int TestNewControlsAndFileBrowser() {
         input.HandleWin32Message(nullptr,WM_KEYUP,key,0);
         return keep;
     };
-    auto holdFileMouse=[&]() {
+    auto holdFileMouse=[&](D2D1_RECT_F bounds) {
         const auto vp=cmm::ui::ComputeViewportMetrics(1920,1200);
-        const auto bounds=model.fileBrowser.confirmBtnBounds;
         const LPARAM point=MAKELPARAM(vp.VirtualToClientX((bounds.left+bounds.right)*.5f),vp.VirtualToClientY((bounds.top+bounds.bottom)*.5f));
         input.HandleWin32Message(nullptr,WM_MOUSEMOVE,0,point);
         input.HandleWin32Message(nullptr,WM_LBUTTONDOWN,MK_LBUTTON,point);
@@ -2274,7 +2273,7 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(renderOnce());
     CMM_EXPECT(click(model.fileBrowser.confirmBtnBounds));
     CMM_EXPECT(!model.confirmModal.active && input.IsTextEditing() && s_st.fileChanges==0);
-    CMM_EXPECT(holdFileMouse());
+    CMM_EXPECT(holdFileMouse(model.fileBrowser.confirmBtnBounds));
     CMM_EXPECT(model.confirmModal.active && !input.IsTextEditing());
     CMM_EXPECT(model.confirmModal.selectedButton == 1 && s_st.fileChanges == 0);
     input.HandleWin32Message(nullptr, WM_RBUTTONDOWN, 0, MAKELPARAM(300, 165));
@@ -2361,7 +2360,12 @@ int TestNewControlsAndFileBrowser() {
             CMM_EXPECT(std::filesystem::path(cmm::ui::Utf8ToWide(model.fileBrowser.currentDir))==fixture.directory/L"folder");
             CMM_EXPECT(model.fileBrowser.active && s_st.fileChanges==changes);
         }
-        CMM_EXPECT(holdFileKey(VK_SPACE));
+        if (mode==CRIMSON_FILE_OPEN) CMM_EXPECT(holdFileKey(VK_SPACE));
+        else {
+            const auto confirm=std::find_if(model.keyguides.begin(),model.keyguides.end(),[](const auto& key){return key.action==cmm::OverlayAction::SaveSettings;});
+            CMM_EXPECT(confirm!=model.keyguides.end() && confirm->holdMs==cmm::ui::kSaveHoldMs);
+            CMM_EXPECT(holdFileMouse(confirm->bounds));
+        }
         CMM_EXPECT(!model.fileBrowser.active && s_st.fileChanges==changes+1);
         CMM_EXPECT(std::filesystem::equivalent(std::filesystem::path(cmm::ui::Utf8ToWide(s_st.filePath)),
             mode==CRIMSON_FILE_OPEN ? existingFile : fixture.directory/L"folder"));
@@ -2464,6 +2468,7 @@ int TestCloseEscapeIsolation();
 int TestBindingFiltersAndNumericSteps();
 
 int main() {
+    if (std::getenv("CMM_TEST_FILE_BROWSER_ONLY")) return TestNewControlsAndFileBrowser();
     if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
     if (std::getenv("CMM_TEST_CONTROLS_ONLY")) {
         if (TestControlRefinements() != 0) return 1;

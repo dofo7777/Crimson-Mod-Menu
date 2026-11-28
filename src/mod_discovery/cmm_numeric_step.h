@@ -17,7 +17,10 @@ inline float AdvanceNumericStep(float value,float minimum,float maximum,float st
     if (!std::isfinite(value) || maximum<minimum) return minimum;
     const double index=(double(value)-minimum)/step;
     const double nearest=std::round(index);
-    const double stable=std::abs(index-nearest)<1e-5 ? nearest : index;
+    // 网格点写回 float 后会有舍入；用同精度回算识别它，避免大索引的小步进原地不动。
+    // Stored grid points round to float; compare at that precision so small steps at large indices do not stall.
+    const float gridValue=static_cast<float>(double(minimum)+nearest*step);
+    const double stable=gridValue==value || std::abs(index-nearest)<1e-5 ? nearest : index;
     const double next=direction<0 ? std::ceil(stable)-1 : std::floor(stable)+1;
     return static_cast<float>(std::clamp(double(minimum)+next*step,double(minimum),double(maximum)));
 }

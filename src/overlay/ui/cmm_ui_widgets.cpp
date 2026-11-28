@@ -1806,8 +1806,8 @@ void RenderImeCandidatePopup(const RenderContext& ctx) {
     }
 }
 
-// 渲染可点击的虚拟手柄测试面板：展示游戏原生手柄图标（LT/Start/RT、十字键、A/B/X/Y），方便键鼠用户直接测试手柄交互
-// Renders the clickable virtual gamepad test overlay: displays native gamepad icons (LT/Start/RT, D-pad, A/B/X/Y) for testing gamepad interaction with a mouse
+// 渲染完整虚拟手柄面板：原生按钮图标、双摇杆方向和按下均可测试。
+// Render the complete virtual controller: native button icons, both stick directions and stick presses can be tested.
 void RenderVirtualGamepad(const RenderContext& ctx) {
     const auto& gp = ctx.model->virtualGamepad;
     if (!gp.active || gp.buttons.empty()) return;
@@ -1847,6 +1847,17 @@ void RenderVirtualGamepad(const RenderContext& ctx) {
             DrawKeyIconFitted(ctx.dc, AtlasId::Keyguide00,
                               D2D1::RectF(kr.x, kr.y, kr.x + kr.w, kr.y + kr.h),
                               cx - iconW * 0.5f, cy, iconH, hovered ? 1.0f : 0.88f, nullptr);
+            if (btn.leftX || btn.leftY || btn.rightX || btn.rightY) {
+                // [GameCSS] keyguide.css:96 的原生图标尺度；用户要求的摇杆方向以自绘箭头标在图标右上方。
+                // [GameCSS] keyguide.css:96 native icon sizing; mark the requested stick direction with a drawn arrow at the top-right.
+                const float dx = (btn.leftX + btn.rightX) > 0 ? 1.0f : (btn.leftX + btn.rightX) < 0 ? -1.0f : 0.0f;
+                const float dy = (btn.leftY + btn.rightY) > 0 ? -1.0f : (btn.leftY + btn.rightY) < 0 ? 1.0f : 0.0f;
+                const D2D1_POINT_2F tip{btn.bounds.right-7+dx*4, btn.bounds.top+7+dy*4};
+                auto* arrow = hovered ? ctx.theme->Gold() : ctx.theme->White();
+                ctx.dc->DrawLine({tip.x-dx*8,tip.y-dy*8},tip,arrow,1.5f);
+                ctx.dc->DrawLine({tip.x-dx*4-dy*3,tip.y-dy*4+dx*3},tip,arrow,1.5f);
+                ctx.dc->DrawLine({tip.x-dx*4+dy*3,tip.y-dy*4-dx*3},tip,arrow,1.5f);
+            }
         }
     }
 }
@@ -2083,21 +2094,20 @@ void RenderFileBrowserModal(const RenderContext& ctx) {
 
     if (fb.fileNameBounds.right > fb.fileNameBounds.left) {
         const D2D1_RECT_F& fnR = fb.fileNameBounds;
-        const D2D1_RECT_F lblR = D2D1::RectF(fnR.left, fnR.top - 26.0f, fnR.right, fnR.top - 4.0f);
         const std::wstring fnLabel = Utf8ToWide(I18nManager::Instance().GetText("cmm_file_name", "File Name"));
-        // [GameCSS] cdcommon_font.css:40 .font-text-caption-minor-gray：沿用小号灰色标签，按用户要求与输入框左边缘对齐。
-        // [GameCSS] cdcommon_font.css:40 .font-text-caption-minor-gray: retain the small gray label and align it with the input's left edge as requested.
-        ctx.theme->DrawTextShadowed(ctx.dc, fnLabel, ctx.theme->FormatSmall(), lblR, ctx.theme->TextDim());
-
         DrawNativeInputWell(ctx, fnR, fb.editingFileName);
 
         // [GameHTML] modalmessage.thtml:1745 #ModalMessageInputText：统一输入框，绘制与点击使用完整文本区域。
         // [GameHTML] modalmessage.thtml:1745 #ModalMessageInputText: unified input field with the full text area shared by rendering and hit testing.
+        // 按用户要求，文件名使用现有的空文本占位机制，不再绘制单独标签行。
+        // As requested, the filename uses the existing empty-text placeholder instead of a separate label row.
         const D2D1_RECT_F& tr = fb.fileNameTextBounds;
         if (fb.editingFileName) {
-            DrawUnifiedTextField(ctx, tr, ctx.model->Editor().text, ctx.model->Editor().caret, ctx.model->Editor().anchor, false, nullptr);
+            DrawUnifiedTextField(ctx, tr, ctx.model->Editor().text, ctx.model->Editor().caret, ctx.model->Editor().anchor, false, nullptr, fnLabel);
         } else {
-            ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(fb.fileNameBuffer), ctx.theme->FormatValueLeft(), tr, ctx.theme->White());
+            const bool empty=fb.fileNameBuffer.empty();
+            ctx.theme->DrawTextShadowed(ctx.dc, empty ? fnLabel : Utf8ToWide(fb.fileNameBuffer), ctx.theme->FormatValueLeft(), tr,
+                empty ? ctx.theme->TextDim() : ctx.theme->White());
         }
     }
 

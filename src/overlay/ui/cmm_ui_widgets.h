@@ -72,11 +72,11 @@ namespace Widgets {
     // [GameCSS] templatecommon.css:2974-2977：弹窗居中排列相同的按键组件，尺寸由图标与标签计算。
     // [GameCSS] templatecommon.css:2974-2977: modals center the same keyguide components, sizing them from icons and labels.
     struct KeyguideInputState { bool pressed=false, hovered=false; unsigned down=0; };
-KeyguideInputState ReadKeyguideInput(const UiModel& model, const KeyguideButton& key,
-    const std::vector<OverlayAction>& actions, const MouseState& mouse, bool selected=false, bool saveAlias=false);
-bool UpdateKeyguideHold(KeyguideButton& key, HoldGesture& hold, const KeyguideInputState& input, bool interrupted, ULONGLONG now);
-float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& keyguide);
-void LayoutKeyguideButton(const UiTheme& theme, KeyguideButton& key, const D2D1_RECT_F& area);
+    KeyguideInputState ReadKeyguideInput(const UiModel& model, const KeyguideButton& key,
+        const std::vector<OverlayAction>& actions, const MouseState& mouse, bool selected=false, bool saveAlias=false);
+    bool UpdateKeyguideHold(KeyguideButton& key, HoldGesture& hold, const KeyguideInputState& input, bool interrupted, ULONGLONG now);
+    float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& keyguide);
+    void LayoutKeyguideButton(const UiTheme& theme, KeyguideButton& key, const D2D1_RECT_F& area);
     void LayoutModalKeyguides(const UiTheme& theme, ModalActionBar& actions, const D2D1_RECT_F& panel);
     void RenderModalBackdrop(const RenderContext& ctx, float alpha);
     void RenderExternalTextEditor(const RenderContext& ctx, const ExternalTextEditor& editor);
