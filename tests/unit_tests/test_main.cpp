@@ -635,6 +635,79 @@ int TestHostConfigPersistence() {
     return 0;
 }
 
+// 测试读取失败不会覆盖用户 INI：被独占锁定或超大的文件保持原样，缺失的文件仍写入模板，行内注释不进入值且写回保留
+// Tests that read failures never overwrite the user's INI: a locked or oversized file stays untouched, a missing file still
+// gets the template, and inline comments stay out of the value but survive a save
+int TestHostConfigReadFailureKeepsFile() {
+    wchar_t exe_dir[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe_dir, MAX_PATH);
+    const std::filesystem::path ini_path = std::filesystem::path(exe_dir).parent_path() / L"cmm_test_config_fail.ini";
+    std::error_code ec;
+    std::filesystem::remove(ini_path, ec);
+    auto readAll = [&]() {
+        std::ifstream file(ini_path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    };
+    auto writeAll = [&](const std::string& text) {
+        std::ofstream file(ini_path, std::ios::binary | std::ios::trunc);
+        file << text;
+        return file.good();
+    };
+
+    auto& store = cmm::HostConfigStore::Instance();
+    const std::wstring oldPath = store.GetPath();
+    store.SetPath(ini_path.wstring());
+
+    // 缺失文件：写入内置模板
+    // Missing file: the built-in template is written
+    store.Load();
+    const std::string created = readAll();
+    CMM_EXPECT(created.find("[Input]") != std::string::npos && created.find("ToggleKey=F5") != std::string::npos);
+
+    // 独占锁定（不共享读）：Load 用默认值，保存失败，文件内容不变
+    // Exclusively locked (no read sharing): Load uses defaults, saving fails, the file content is unchanged
+    const std::string user = "; my notes\r\n[Input]\r\nToggleKey=F7\r\n[OtherMod]\r\nKey=1\r\n";
+    CMM_EXPECT(writeAll(user));
+    {
+        const HANDLE lock = CreateFileW(ini_path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CMM_EXPECT(lock != INVALID_HANDLE_VALUE);
+        const auto loaded = store.Load();
+        const bool saved = store.SaveNow();
+        CloseHandle(lock);
+        CMM_EXPECT(loaded.toggle_key == "F5");
+        CMM_EXPECT(!saved);
+    }
+    CMM_EXPECT(readAll() == user);
+    // 解锁后可正常读取，用户内容仍在
+    // After unlocking it reads normally and the user's content is still there
+    CMM_EXPECT(store.Load().toggle_key == "F7");
+
+    // 超过 512KB：不读取也不覆盖
+    // Larger than 512 KB: neither read nor overwritten
+    std::string big = user;
+    big.append(600 * 1024, ';');
+    CMM_EXPECT(writeAll(big));
+    CMM_EXPECT(store.Load().toggle_key == "F5");
+    CMM_EXPECT(!store.SaveNow());
+    CMM_EXPECT(readAll() == big);
+
+    // 行内注释：值不含注释，写回时注释保留；无前导空白的 ; 仍属于值
+    // Inline comments: the value excludes the comment and a save keeps it; a ; without leading whitespace stays in the value
+    CMM_EXPECT(writeAll("[Input]\r\nToggleKey=F6 ; my key\r\n[OtherMod]\r\nPath=a;b\r\n"));
+    CMM_EXPECT(store.Load().toggle_key == "F6");
+    store.UpdateToggleKey("F8");
+    CMM_EXPECT(store.SaveNow());
+    const std::string commented = readAll();
+    CMM_EXPECT(commented.find("ToggleKey=F8 ; my key\r\n") != std::string::npos);
+    CMM_EXPECT(commented.find("Path=a;b\r\n") != std::string::npos);
+
+    std::filesystem::remove(ini_path, ec);
+    store.SetPath(oldPath);
+    store.ResetDefaults();
+    std::printf("[PASS] TestHostConfigReadFailureKeepsFile\n");
+    return 0;
+}
+
 // 测试会话日志：初始化日志、写入一条格式化日志后关闭，验证日志文件可生成
 // Tests the session log: initialize logging, write one formatted log line, shut down, and verify the log file is produced
 int TestHostSessionLog() {
@@ -2938,6 +3011,7 @@ int main() {
     if (TestModDiscoveryUiAndCallbacks() != 0) return 1;
     if (TestReadableBindings() != 0) return 1;
     if (TestHostConfigPersistence() != 0) return 1;
+    if (TestHostConfigReadFailureKeepsFile() != 0) return 1;
     if (TestHostSessionLog() != 0) return 1;
     if (TestOverlaySpriteCatalog() != 0) return 1;
     if (TestFontLoaderLanguageResolution() != 0) return 1;
