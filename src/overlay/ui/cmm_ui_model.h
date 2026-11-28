@@ -135,6 +135,15 @@ struct DisplayRow {
     bool           height_computed = false;
     float          row_height = 53.0f;
 
+    // [GameCSS] settingsview.css:33,64：缓存自动行高和累计位置，视口外数据参与滚动但不绘制。
+    // [GameCSS] settingsview.css:33,64: cache automatic row heights and offsets; offscreen data contributes to scrolling without drawing.
+    std::vector<float> table_heights;
+    std::vector<float> table_offsets;
+    std::vector<std::uint8_t> table_measured;
+    std::size_t table_next_measure = 0;
+    float table_width = 0;
+    std::uint64_t table_format_revision = 0;
+
     // 1920x1080 设计坐标系命中区
     // Hit-test rects in the 1920x1080 design coordinate system
     D2D1_RECT_F    bounds{0, 0, 0, 0};

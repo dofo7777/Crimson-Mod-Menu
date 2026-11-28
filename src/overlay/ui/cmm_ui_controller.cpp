@@ -2143,7 +2143,73 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
 
     // 真实精确计算长文本排版高度（严格使用 DirectWrite 文本布局度量，杜绝字符估算误差；计算后缓存避免每帧重复创建）
     // Accurately measure true layout height of long text (strictly uses DirectWrite metrics, cached to avoid recreating every frame)
+    float contentTop = 0.0f;
     for (auto& row : m_model.rows) {
+        if (row.kind == RowKind::Table && m_theme.FormatTable() && m_theme.DWriteFactory()) {
+            // [GameCSS] settingsview.css:60,64：53px 为最小行高，25px 与 15px 为文字边距；超长正文按实际字体换行扩展。
+            // [GameCSS] settingsview.css:60,64: use a 53px minimum height and 25px, 15px text margins; expand wrapped text using actual font metrics.
+            const bool headers = !row.item.table_headers.empty();
+            const std::size_t count = row.item.table_row_count + (headers ? 1u : 0u);
+            const auto cols = std::max(1u, row.item.table_column_count);
+            const float width = std::max(1.0f, Layout::kListWidth / cols - Layout::kTableCellLeft - Layout::kTableCellRight);
+            if (row.table_width != width || row.table_format_revision != m_theme.TextFormatRevision() || row.table_heights.size() != count) {
+                row.table_width = width;
+                row.table_format_revision = m_theme.TextFormatRevision();
+                row.table_heights.assign(count, Layout::kTableRowHeight);
+                row.table_measured.assign(count, 0);
+                row.table_offsets.resize(count + 1);
+                for (std::size_t i = 0; i <= count; ++i) row.table_offsets[i] = i * Layout::kTableRowHeight;
+                row.table_next_measure = 0;
+            }
+            const bool visible = contentTop <= m_model.scrollOffset + vp.ListHeight() &&
+                contentTop + row.table_offsets.back() >= m_model.scrollOffset;
+            if (visible) {
+                // [GameCSS] settingsview.css:33 overflow-y:scroll：优先度量可见行，再分帧补齐，避免大表首次展开时集中排版。
+                // [GameCSS] settingsview.css:33 overflow-y:scroll: measure visible rows first, then fill the cache across frames to avoid a large initial layout burst.
+                std::size_t budget = 64;
+                bool updated = false;
+                const auto measure = [&](std::size_t line) {
+                    if (!budget || row.table_measured[line]) return;
+                    --budget;
+                    updated = true;
+                    float height = Layout::kTableRowHeight;
+                    bool complete = true;
+                    for (std::uint32_t c = 0; c < cols; ++c) {
+                        const auto index = (headers && line ? line - 1 : line) * cols + c;
+                        const std::string* text = headers && !line
+                            ? (c < row.item.table_headers.size() ? &row.item.table_headers[c] : nullptr)
+                            : (index < row.item.table_cells.size() ? &row.item.table_cells[index] : nullptr);
+                        if (!text || text->empty()) continue;
+                        const auto wide = Utf8ToWide(*text);
+                        IDWriteTextLayout* layout = nullptr;
+                        if (SUCCEEDED(m_theme.DWriteFactory()->CreateTextLayout(wide.data(), static_cast<UINT32>(wide.size()),
+                                m_theme.FormatTable(), width, 16777216.0f, &layout))) {
+                            DWRITE_TEXT_METRICS metrics{};
+                            if (SUCCEEDED(layout->GetMetrics(&metrics))) height = std::max(height,
+                                std::ceil(metrics.height) + Layout::kTableRowHeight - m_theme.FormatTable()->GetFontSize());
+                            else complete = false;
+                            layout->Release();
+                        } else complete = false;
+                    }
+                    row.table_heights[line] = height;
+                    row.table_measured[line] = complete ? 1u : 0u;
+                };
+                const float localTop = std::max(0.0f, m_model.scrollOffset - contentTop);
+                const auto at = std::upper_bound(row.table_offsets.begin(), row.table_offsets.end(), localTop);
+                const std::size_t first = at == row.table_offsets.begin() ? 0 : static_cast<std::size_t>(at - row.table_offsets.begin() - 1);
+                const std::size_t visibleCount = static_cast<std::size_t>(std::ceil(vp.ListHeight() / Layout::kTableRowHeight)) + 2;
+                for (std::size_t i = first; i < count && i < first + visibleCount; ++i) measure(i);
+                while (budget && row.table_next_measure < count) {
+                    const auto line = row.table_next_measure++;
+                    measure(line);
+                }
+                if (updated) {
+                    row.table_offsets[0] = 0;
+                    for (std::size_t i = 0; i < count; ++i) row.table_offsets[i + 1] = row.table_offsets[i] + row.table_heights[i];
+                }
+            }
+            row.row_height = std::max(Layout::kTableRowHeight, row.table_offsets.back());
+        }
         if (row.kind == RowKind::LongText && !row.height_computed) {
             std::wstring combined = Utf8ToWide(row.title_utf8);
             const std::wstring body = Utf8ToWide(row.desc_utf8);
@@ -2168,6 +2234,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
                 }
             }
         }
+        contentTop += row.row_height + Layout::kRowGap;
     }
 
     m_model.totalContentHeight = 0.0f;
@@ -3237,7 +3304,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
 
             case OverlayAction::NavUp:
                 if (m_model.selectedRowIndex < m_model.rows.size() &&
-                    m_model.rows[m_model.selectedRowIndex].kind == RowKind::LongText) {
+                    (m_model.rows[m_model.selectedRowIndex].kind == RowKind::LongText ||
+                    m_model.rows[m_model.selectedRowIndex].kind == RowKind::Table)) {
                     float rowTop = 0.0f;
                     for (std::size_t k = 0; k < m_model.selectedRowIndex; ++k) {
                         rowTop += m_model.rows[k].row_height + Layout::kRowGap;
@@ -3261,7 +3329,8 @@ bool UiController::ProcessInputs(const ViewportMetrics& vp, const std::vector<Ov
 
             case OverlayAction::NavDown:
                 if (m_model.selectedRowIndex < m_model.rows.size() &&
-                    m_model.rows[m_model.selectedRowIndex].kind == RowKind::LongText) {
+                    (m_model.rows[m_model.selectedRowIndex].kind == RowKind::LongText ||
+                    m_model.rows[m_model.selectedRowIndex].kind == RowKind::Table)) {
                     float rowTop = 0.0f;
                     for (std::size_t k = 0; k < m_model.selectedRowIndex; ++k) {
                         rowTop += m_model.rows[k].row_height + Layout::kRowGap;

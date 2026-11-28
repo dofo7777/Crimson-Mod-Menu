@@ -90,7 +90,13 @@ status_tone sets the semantic appearance. overlay_text can replace the displayed
 
 ## Tables
 
-table_headers contains column labels. table_column_count supports up to 8 columns. table_row_count supports up to 64 rows. table_cells contains the cell text in row order, with table_row_count multiplied by table_column_count entries.
+table_headers contains column labels. table_column_count supports up to 8 columns (CRIMSON_TABLE_MAX_COLUMNS). table_row_count supports up to 16,384 data rows (CRIMSON_TABLE_MAX_ROWS). table_cells contains the cell text in row order, with table_row_count multiplied by table_column_count entries. A positive row count requires a positive column count and a valid cell array. Tables beyond either limit are rejected without truncation.
+
+A table is one setting item regardless of its number of data rows or cells. Tables with more than 512 rows can stay together in one control. The independent tab item limit is described in [Settings](Settings.md).
+
+The table displays its column headers and data, with no separate title above it. The item title remains available for search and setting identification. Supply null table_headers to omit the header row. All columns have equal width. Cell text wraps to fit the column, honors explicit newlines, and breaks long words when necessary. Each row grows to fit its tallest cell. Column labels use the same wrapping behavior.
+
+The complete table scrolls within the settings page. Mouse scrolling and keyboard or controller navigation can move through a table taller than the visible area. Keep the arrays and UTF 8 strings alive until the host finishes consuming the query or update. Publish a complete replacement through update_item or update_tab_content when the data changes.
 
 For a table with two columns and three rows, supply six cells in this order: row 1 column 1, row 1 column 2, row 2 column 1, row 2 column 2, row 3 column 1, row 3 column 2.
 

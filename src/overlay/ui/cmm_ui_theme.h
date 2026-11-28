@@ -427,6 +427,8 @@ public:
     IDWriteTextFormat* FormatItem() const noexcept         { return m_formatItem; }
     IDWriteTextFormat* FormatValue() const noexcept        { return m_formatValue; }
     IDWriteTextFormat* FormatValueLeft() const noexcept    { return m_formatValueLeft; }
+    IDWriteTextFormat* FormatTable() const noexcept        { return m_formatTable; }
+    std::uint64_t TextFormatRevision() const noexcept      { return m_textFormatRevision; }
     IDWriteTextFormat* FormatDescTitle() const noexcept    { return m_formatDescTitle; }
     IDWriteTextFormat* FormatDescBody() const noexcept     { return m_formatDescBody; }
     IDWriteTextFormat* FormatSmall() const noexcept        { return m_formatSmall; }
@@ -511,6 +513,8 @@ private:
     IDWriteTextFormat*    m_formatItem = nullptr;
     IDWriteTextFormat*    m_formatValue = nullptr;
     IDWriteTextFormat*    m_formatValueLeft = nullptr;
+    IDWriteTextFormat*    m_formatTable = nullptr;
+    std::uint64_t        m_textFormatRevision = 0;
     IDWriteTextFormat*    m_formatDescTitle = nullptr;
     IDWriteTextFormat*    m_formatDescBody = nullptr;
     IDWriteTextFormat*    m_formatSmall = nullptr;

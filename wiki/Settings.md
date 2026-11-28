@@ -15,7 +15,7 @@ Settings form a hierarchy of tabs, sections, and items. The mod supplies localiz
 | CrimsonModSection | default_collapsed | 1 starts a collapsible section folded |
 | CrimsonModSection | sec_reserved | Two bytes initialized to zero |
 
-Provide a valid array whenever its count is positive. Keep item keys unique within a tab, including items in different sections. A tab can contain up to 512 setting items.
+Provide a valid array whenever its count is positive. Keep item keys unique within a tab, including items in different sections. A tab can contain up to 16,384 setting items (CRIMSON_TAB_MAX_ITEMS) across at most 16,384 sections. Content exceeding these limits is rejected. Each table counts as one setting item; its data rows and cells have separate [table limits](Controls.md#tables).
 
 Use concise stable keys such as General, Display, and OverlayEnabled. Item keys accept up to 256 characters. For predictable persistence, use letters, digits, underscores, and periods with trimmed boundaries. Localized titles belong in title fields.
 

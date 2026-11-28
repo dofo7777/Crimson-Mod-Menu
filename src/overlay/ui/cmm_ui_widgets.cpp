@@ -560,43 +560,31 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
     if (row.kind == RowKind::Table) {
         const bool tblFocused = (index == ctx.model->selectedRowIndex);
         const D2D1_RECT_F& tb = row.bounds;
-        float curY = tb.top;
-        // [GameCSS] cdcommon_font.css:26,29 .font-text-minor-white 与 .font-text-minor-beige 区分正文和表头；settingsview.css:42 的聚焦金色仅用于标题提示。
-        // [GameCSS] cdcommon_font.css:26,29 .font-text-minor-white and .font-text-minor-beige distinguish body and headers; settingsview.css:42 focus gold identifies the table title.
-        if (!row.title_utf8.empty()) {
-            const D2D1_RECT_F titleR = D2D1::RectF(tb.left + Layout::kTableCellLeft, curY,
-                tb.right - Layout::kTableCellRight, curY + Layout::kTableRowHeight);
-            ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.title_utf8), ctx.theme->FormatItem(), titleR,
-                tblFocused ? ctx.theme->Gold() : ctx.theme->White());
-            curY += Layout::kTableRowHeight;
-        }
+        // [GameCSS] cdcommon_font.css:26,29：保留正文和列标题颜色；按用户要求不绘制独立表格标题。
+        // [GameCSS] cdcommon_font.css:26,29: retain body and column-header colors; omit the separate table title as requested.
+        if (row.table_offsets.empty()) return;
         const std::uint32_t cols = std::max<std::uint32_t>(1u, row.item.table_column_count);
         const float colW = (tb.right - tb.left) / static_cast<float>(cols);
-        const auto cellRect = [&](std::uint32_t c) {
-            return D2D1::RectF(tb.left + c * colW + Layout::kTableCellLeft, curY,
-                tb.left + (c + 1) * colW - Layout::kTableCellRight, curY + Layout::kTableRowHeight);
-        };
-        if (!row.item.table_headers.empty()) {
-            for (std::uint32_t c = 0; c < cols && c < row.item.table_headers.size(); ++c) {
-                ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.item.table_headers[c]), ctx.theme->FormatValueLeft(), cellRect(c),
-                    tblFocused && row.title_utf8.empty() ? ctx.theme->Gold() : ctx.theme->Beige());
-            }
-            curY += Layout::kTableRowHeight;
-        }
-        for (std::uint32_t r = 0; r < row.item.table_row_count; ++r) {
-            // [GameCSS] settingsview.css:33 .setting-container overflow-y:scroll：仅绘制当前视口内的数据行，其余行保留完整滚动高度。
-            // [GameCSS] settingsview.css:33 .setting-container overflow-y:scroll: draw only visible data rows while retaining the full scrollable height.
-            if (curY >= ctx.viewport.ListBottom()) break;
-            if (curY + Layout::kTableRowHeight <= ctx.viewport.ListTop()) {
-                curY += Layout::kTableRowHeight;
-                continue;
-            }
+        const bool headers = !row.item.table_headers.empty();
+        // [GameCSS] settingsview.css:33 overflow-y:scroll：二分定位可见行，使用与度量相同的换行格式及累计高度。
+        // [GameCSS] settingsview.css:33 overflow-y:scroll: find visible rows by binary search, using the same wrapping format and measured offsets.
+        const auto at = std::upper_bound(row.table_offsets.begin(), row.table_offsets.end(), ctx.viewport.ListTop() - tb.top);
+        const std::size_t first = at == row.table_offsets.begin() ? 0 : static_cast<std::size_t>(at - row.table_offsets.begin() - 1);
+        for (std::size_t line = first; line < row.table_heights.size(); ++line) {
+            const float top = tb.top + row.table_offsets[line];
+            if (top >= ctx.viewport.ListBottom()) break;
+            if (!row.table_measured[line]) continue;
+            const bool header = headers && !line;
             for (std::uint32_t c = 0; c < cols; ++c) {
-                const std::size_t idx = static_cast<std::size_t>(r) * cols + c;
-                if (idx >= row.item.table_cells.size()) continue;
-                ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(row.item.table_cells[idx]), ctx.theme->FormatValueLeft(), cellRect(c), ctx.theme->White());
+                const auto cell = (headers && line ? line - 1 : line) * cols + c;
+                const std::string* text = header ? (c < row.item.table_headers.size() ? &row.item.table_headers[c] : nullptr)
+                    : (cell < row.item.table_cells.size() ? &row.item.table_cells[cell] : nullptr);
+                if (!text) continue;
+                const auto rect = D2D1::RectF(tb.left + c * colW + Layout::kTableCellLeft, top,
+                    tb.left + (c + 1) * colW - Layout::kTableCellRight, tb.top + row.table_offsets[line + 1]);
+                ctx.theme->DrawTextShadowed(ctx.dc, Utf8ToWide(*text), ctx.theme->FormatTable(), rect,
+                    header ? (tblFocused ? ctx.theme->Gold() : ctx.theme->Beige()) : ctx.theme->White());
             }
-            curY += Layout::kTableRowHeight;
         }
         return;
     }

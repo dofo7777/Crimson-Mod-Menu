@@ -334,6 +334,7 @@ void UiTheme::ReleaseTextFormats() {
     SafeRelease(&m_formatItem);
     SafeRelease(&m_formatValue);
     SafeRelease(&m_formatValueLeft);
+    SafeRelease(&m_formatTable);
     SafeRelease(&m_formatDescTitle);
     SafeRelease(&m_formatDescBody);
     SafeRelease(&m_formatSmall);
@@ -506,6 +507,7 @@ ID2D1LinearGradientBrush* UiTheme::BottomFadeBrush(float bottomY) const noexcept
 // 按语言解析字体并创建全部 DWrite 文本格式
 // Resolve the font for the language and create all DWrite text formats
 void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string& langCode) {
+    ++m_textFormatRevision;
     m_layouts.clear();
     ReleaseTextFormats();
     if (!dwriteFactory) return;
@@ -541,6 +543,14 @@ void UiTheme::CreateTextFormats(IDWriteFactory* dwriteFactory, const std::string
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatItem);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatValue);
     dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatValueLeft);
+    // [GameCSS] cdcommon_font.css:26,29 沿用 19px 字体；settingsview.css:64 的自动高度扩展为可换行表格。
+    // [GameCSS] cdcommon_font.css:26,29 retain 19px text; extend settingsview.css:64 auto height to wrapping table cells.
+    dwriteFactory->CreateTextFormat(fontName, useCol, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 19.0f, L"", &m_formatTable);
+    if (m_formatTable) {
+        m_formatTable->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        m_formatTable->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        m_formatTable->SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
+    }
     dwriteFactory->CreateTextFormat(fontName, useCol, titleW, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 24.0f, L"", &m_formatDescTitle);
     // [GameHTML] settingsview.html:270 #SettingOptionDesc 使用 font-text-caption-white；[GameCSS] cdcommon_font.css:34 字号 17px。
     // [GameHTML] settingsview.html:270 #SettingOptionDesc uses font-text-caption-white; [GameCSS] cdcommon_font.css:34 sets font-size:17px.

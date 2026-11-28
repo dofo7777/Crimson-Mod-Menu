@@ -6,6 +6,20 @@
 #include "overlay/cmm_font_loader.h"
 #include "mod_discovery/cmm_registry.h"
 #include "crimson_mod_menu_overlay_status.h"
+#include "crimson_mod_menu_language_api.h"
+#include "bridge/cmm_i18n.h"
+#include <cstring>
+
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_CopyActiveLanguage(char* code, uint32_t capacity) {
+    if (!code || !capacity) return 0;
+    code[0] = '\0';
+    try {
+        const auto language = cmm::I18nManager::Instance().GetActiveLanguage();
+        if (language.empty() || language == "Auto" || language.size() >= capacity) return 0;
+        std::memcpy(code, language.c_str(), language.size() + 1);
+        return 1;
+    } catch (...) { return 0; }
+}
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_OverlayState(const char* mod_id, const char* layer_id) {
     if (!mod_id || !layer_id) return 0;

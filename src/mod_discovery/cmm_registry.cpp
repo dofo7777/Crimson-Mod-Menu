@@ -342,8 +342,15 @@ bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) 
 
     item.table_headers.clear();
     item.table_cells.clear();
-    item.table_column_count = std::min<std::uint32_t>(c_item.constraints.table_column_count, 8u);
-    item.table_row_count = std::min<std::uint32_t>(c_item.constraints.table_row_count, 64u);
+    item.table_column_count = 0;
+    item.table_row_count = 0;
+    if (item.control_type == CRIMSON_CONTROL_TABLE) {
+        if (c_item.constraints.table_column_count > CRIMSON_TABLE_MAX_COLUMNS ||
+            c_item.constraints.table_row_count > CRIMSON_TABLE_MAX_ROWS) return false;
+        item.table_column_count = c_item.constraints.table_column_count;
+        item.table_row_count = c_item.constraints.table_row_count;
+        if (item.table_row_count && (!item.table_column_count || !c_item.constraints.table_cells)) return false;
+    }
     if (c_item.constraints.table_headers && item.table_column_count > 0) {
         item.table_headers.reserve(item.table_column_count);
         for (std::uint32_t c = 0; c < item.table_column_count; ++c) {
@@ -377,8 +384,9 @@ bool ParseSections(const CrimsonModTabContent& content, std::vector<RegisteredSe
     // 数量非零但指针为空属于非法数据，直接拒绝
     // A non-zero count with a null pointer is invalid data; reject it
     if (content.section_count > 0 && !content.sections) return false;
-    // rows 记录已解析条目总数（硬上限 512），keys 用于检测重复 item key
-    // rows counts parsed entries (hard cap 512); keys detects duplicate item keys
+    // 设置项与表格数据行独立计数，超限拒绝，避免静默截断。
+    // Count setting items separately from table data rows and reject excess instead of silently truncating.
+    if (content.section_count > CRIMSON_TAB_MAX_ITEMS) return false;
     size_t rows = 0;
     std::set<std::string> keys;
 
@@ -395,6 +403,7 @@ bool ParseSections(const CrimsonModTabContent& content, std::vector<RegisteredSe
         // 同上：分区内 item 数量非零但指针为空则非法
         // Same as above: a non-zero item count with a null pointer is invalid
         if (c_sec.item_count > 0 && !c_sec.items) return false;
+        if (c_sec.item_count > CRIMSON_TAB_MAX_ITEMS - rows) return false;
         for (std::uint32_t i = 0; i < c_sec.item_count; ++i) {
             const auto& c_item = c_sec.items[i];
             // 跳过没有 key 的条目
@@ -407,10 +416,10 @@ bool ParseSections(const CrimsonModTabContent& content, std::vector<RegisteredSe
                 return false;
             }
 
-            // 总行数上限 512、禁止重复 key
-            // Row cap 512, duplicate keys rejected
+            // 使用公开设置项上限，禁止重复键。
+            // Enforce the public item limit and reject duplicate keys.
             const bool uniqueKey = keys.insert(item.key).second;
-            if (++rows > 512 || !uniqueKey) {
+            if (++rows > CRIMSON_TAB_MAX_ITEMS || !uniqueKey) {
                 LogWarn("ParseSections item check failed: rows=%zu unique=%d key='%s'",
                         rows, (int)uniqueKey, item.key.c_str());
                 return false;

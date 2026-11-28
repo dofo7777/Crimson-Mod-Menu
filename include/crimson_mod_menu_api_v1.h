@@ -14,6 +14,12 @@ extern "C" {
 // Unreleased v1 contract; after release, incompatible changes require distinct v2 types and adapters.
 #define CRIMSON_MOD_SETTINGS_ABI_VERSION 1u
 
+// 单页设置项与单表数据行分别计数；表格单元格不占用设置项名额。
+// Tab items and table data rows have separate limits; table cells do not consume item slots.
+#define CRIMSON_TAB_MAX_ITEMS 16384u
+#define CRIMSON_TABLE_MAX_ROWS 16384u
+#define CRIMSON_TABLE_MAX_COLUMNS 8u
+
 // 控件类型枚举
 // Control type enum
 typedef enum CrimsonControlType {
@@ -264,8 +270,8 @@ typedef struct CrimsonSettingConstraints {
                                            // Column count (capped at 8)
     const char* const* table_cells;        // 按行优先展开的单元格数组（大小 = table_row_count * table_column_count）
                                            // Row-major flat cell array (size = table_row_count * table_column_count)
-    uint32_t           table_row_count;    // 行数（上限 64）
-                                           // Row count (capped at 64)
+    uint32_t           table_row_count;    // 行数（上限 CRIMSON_TABLE_MAX_ROWS，超限拒绝）
+                                           // Row count (up to CRIMSON_TABLE_MAX_ROWS; larger tables are rejected)
 
     // 文件浏览/保存约束（用于 FILE_PATH）
     // File browser / save constraints (for FILE_PATH)
