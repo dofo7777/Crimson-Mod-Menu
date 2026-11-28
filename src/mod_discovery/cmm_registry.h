@@ -298,9 +298,6 @@ struct RegisteredMod {
     // 恢复默认
     // Reset to defaults
     CrimsonModResetDefaultsFn    reset_defaults = nullptr;
-    // 兼容旧版的保存通知
-    // Legacy save notification kept for compatibility
-    CrimsonModSaveSettingsFn     save_settings = nullptr;
     // 完整配置保存
     // Full config save
     CrimsonModSaveConfigFn       on_save_config = nullptr;
@@ -443,12 +440,9 @@ public:
     // 实时彻底更新设置项的完整数据（类型、值、约束、标题、说明、可见性与只读态等）。
     // Thoroughly update a setting item's complete data at runtime (type, value, constraints, title, description, visibility, etc.).
     bool UpdateItem(const std::string& mod_id, const std::string& tab_key, const std::string& item_key, const CrimsonModSettingItem& new_item);
-    // 为按钮项注册回调
-    // Register a callback for a button item
-    bool RegisterButtonHandler(const std::string& mod_id, const std::string& item_key, CrimsonModButtonCallbackFn fn, void* user_data);
-    // 为设置项注册激活回调
-    // Register an activation callback for a setting item
-    bool RegisterItemActivatedHandler(const std::string& mod_id, const std::string& item_key, CrimsonModItemActivatedFn fn, void* user_data);
+    // 原子替换条目回调组。
+    // Atomically replace an item's callbacks.
+    bool SetItemCallbacks(const std::string& mod_id, const std::string& item_key, const CrimsonItemCallbacks* callbacks);
 
     // 获取模组列表快照（加锁拷贝）
     // Get a snapshot copy of the mod list (taken under lock)
@@ -566,6 +560,9 @@ public:
 
     // 游戏叠加层（按 z_order 排序，Mod Menu 自身始终在最顶层）
     // Game overlay layers (sorted by z_order; the Mod Menu itself always stays on top)
+    // 使用掩码原子新建或更新叠加层，空指针删除。
+    // Atomically create or patch an overlay with a field mask; null removes it.
+    bool SetOverlayLayer(const std::string& mod_id, const std::string& layer_id, const CrimsonOverlayLayer* layer);
     // 注册叠加层
     // Register an overlay layer
     bool RegisterOverlayLayer(const std::string& mod_id, const std::string& layer_id, const std::string& display_name,

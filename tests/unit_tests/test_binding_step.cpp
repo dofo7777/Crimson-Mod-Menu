@@ -21,6 +21,7 @@ int TestBindingFiltersAndNumericSteps() {
     registry.Clear();
     CrimsonModRegistration registration{};
     registration.abi_version=CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    registration.struct_size = sizeof(registration);
     registration.mod_id="binding_step_test";
     registration.fallback_name="Binding Step";
     registration.get_tabs=[](const char*,CrimsonModTabList* out,void*) -> int {

@@ -102,6 +102,7 @@ int TestExternalTextEditorRendering() {
     } page;
     CrimsonModRegistration mod{};
     mod.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    mod.struct_size = sizeof(mod);
     mod.mod_id = "editor_standalone";
     mod.fallback_name = "Independent editor page";
     EDIT_EXPECT(registry.RegisterMod(&mod));

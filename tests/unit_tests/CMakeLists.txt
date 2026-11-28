@@ -1,7 +1,23 @@
 # 文件用途：单元测试可执行文件（cmm_unit_tests.exe）的构建配置
 # File purpose: build configuration for the unit-test executable (cmm_unit_tests.exe)
+
+# 独立旧宿主和版本协商宿主验证动态加载兼容性；纯 C 源文件同时检验公开 ABI 的 C 可用性。
+# Independent legacy and negotiating hosts verify dynamic loading compatibility; C sources also validate the public C ABI.
+add_library(cmm_api_legacy_host SHARED api_host_fixture.c)
+add_library(cmm_api_query_host SHARED api_host_fixture.c)
+foreach(api_fixture cmm_api_legacy_host cmm_api_query_host)
+    target_include_directories(${api_fixture} PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(${api_fixture} PRIVATE CRIMSON_MOD_MENU_HOST_EXPORTS)
+    set_target_properties(${api_fixture} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+endforeach()
+target_compile_definitions(cmm_api_query_host PRIVATE CMM_FIXTURE_QUERY)
+
 add_executable(cmm_unit_tests
     test_main.cpp
+    test_api_versions.cpp
+    test_api_c.c
+    ${CMAKE_SOURCE_DIR}/src/api/cmm_api_dispatch.cpp
+    ${CMAKE_SOURCE_DIR}/src/api/cmm_api_v1.cpp
     test_binding_step.cpp
     test_native_keyguide.cpp
     test_row_material.cpp
@@ -75,7 +91,8 @@ target_link_libraries(cmm_unit_tests PRIVATE
 
 # 测试依赖示例模组先构建（用于模组发现相关测试）
 # Unit tests depend on sample_mod being built first (for mod-discovery tests)
-add_dependencies(cmm_unit_tests sample_mod)
+add_dependencies(cmm_unit_tests sample_mod cmm_api_legacy_host cmm_api_query_host)
+set_target_properties(cmm_unit_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 
 # 测试与宿主必须加载同一版原创图集，防止图像更新却沿用旧资源对象。
 # Tests and host must load the same original atlas revision rather than a stale resource object after image edits.

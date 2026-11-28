@@ -41,6 +41,8 @@ set(MINHOOK_SOURCES
 # All host (CrimsonModMenu.asi) sources
 set(CMM_CORE_SOURCES
     src/crimson_mod_menu_main.cpp
+    src/api/cmm_api_dispatch.cpp
+    src/api/cmm_api_v1.cpp
     src/core/cmm_log.cpp
     src/core/cmm_config.cpp
     src/mod_discovery/cmm_registry.cpp

@@ -730,13 +730,11 @@ void OverlayInput::Reset() {
 
 // 压入一个菜单动作（队列上限 32，防止未消费时无限增长）
 // Push a menu action (queue capped at 32 to avoid unbounded growth when unconsumed)
-// 编辑确认只认 Enter/Tab 与 Start，避免文本中的空格或 F 延续确认计时。
-// Text confirmation accepts Enter/Tab and Start only, preventing typed spaces or F from continuing a hold.
+// 多行保存只认 Tab 与 Start；单行还允许 Enter，换行不能延续保存计时。
+// Multiline saving accepts Tab and Start only; single-line edits also accept Enter, so newlines cannot sustain a save hold.
 unsigned OverlayInput::HeldTextConfirmSources() const noexcept {
     const auto keys=m_holdKeys.load();
-    const bool control=(m_editModifiers.load()&3u) ||
-        ((g_origGetAsyncKeyState ? g_origGetAsyncKeyState(VK_CONTROL) : ::GetAsyncKeyState(VK_CONTROL))&0x8000);
-    return ((keys&4u) && (!m_textMultiline.load() || control) ? 64u : 0u) |
+    return ((keys&4u) && !m_textMultiline.load() ? 64u : 0u) |
         ((keys&16u) ? 128u : 0u) | ((m_holdPad.load()&XINPUT_GAMEPAD_START) ? 2u : 0u);
 }
 
@@ -1598,11 +1596,11 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             const bool multiline = m_textMultiline.load(std::memory_order_acquire);
             // 确认只接收首次按下，取消后不能由系统按键重复重新起计时。
             // Confirmation accepts initial presses only; key repeat cannot restart a canceled hold.
-            if ((lParam & (1LL<<30)) && (vk==VK_TAB || (vk==VK_RETURN && (ctrl || !multiline)))) return true;
+            if ((lParam & (1LL<<30)) && (vk==VK_TAB || (vk==VK_RETURN && !multiline))) return true;
 
             std::unique_lock<std::mutex> lock(m_mutex);
-            // Ctrl 组合键：全选、复制、剪切、粘贴、确认
-            // Ctrl combos: select-all, copy, cut, paste, confirm
+            // Ctrl 组合键处理文本编辑；Enter 统一由单行与多行分支处理。
+            // Ctrl combinations handle text editing; Enter uses the shared single-line/multiline branch below.
             if (ctrl) {
                 if (vk == 'A') { m_textEvents.keyEvents.push_back({ TextKeyAction::SelectAll, false }); return true; }
                 if (vk == 'C') { m_textEvents.keyEvents.push_back({ TextKeyAction::Copy, false }); return true; }
@@ -1611,13 +1609,6 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 if (vk == 'Z') { m_textEvents.keyEvents.push_back({ shift ? TextKeyAction::Redo : TextKeyAction::Undo }); return true; }
                 if (vk == 'Y') { m_textEvents.keyEvents.push_back({ TextKeyAction::Redo }); return true; }
                 if (vk == VK_INSERT) { m_textEvents.keyEvents.push_back({ TextKeyAction::Copy }); return true; }
-                // Ctrl+Enter 也是确认
-                // Ctrl+Enter also confirms
-                if (vk == VK_RETURN) {
-                    m_textEvents.confirm = true;
-                    m_textEvents.keyEvents.push_back({ TextKeyAction::Confirm, false });
-                    return true;
-                }
             }
             if (shift && vk == VK_INSERT) { m_textEvents.keyEvents.push_back({TextKeyAction::Paste}); return true; }
             if (shift && vk == VK_DELETE) { m_textEvents.keyEvents.push_back({TextKeyAction::Cut}); return true; }
@@ -1630,8 +1621,8 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             // Regular editing keys
             switch (vk) {
                 case VK_RETURN:
-                    // 多行模式下（或 Shift+回车）插入换行，否则确认提交
-                    // In multiline mode (or Shift+Enter) insert a newline, otherwise confirm
+                    // 多行 Enter（包括 Ctrl/Shift 组合）只换行，保存使用独立的 Tab 键。
+                    // Multiline Enter (including Ctrl/Shift combinations) only inserts a newline; saving uses the separate Tab key.
                     if (multiline) {
                         m_textEvents.keyEvents.push_back({ TextKeyAction::InsertNewline, shift });
                     } else {

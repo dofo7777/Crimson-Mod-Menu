@@ -2370,7 +2370,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             const auto kInp = makeKey(VK_RETURN, 12);
             const auto kBsp = makeKey(VK_BACK, 14);
             const auto kShf = makeKey(VK_SHIFT, 15);
-            const auto kCfm = makeKey(VK_RETURN, 4);
+            // [GameHTML] keyguide.thtml:49-63 #KeyGuideButtonIcon：复用原生图标，按用户要求多行保存提示改为 Tab。
+            // [GameHTML] keyguide.thtml:49-63 #KeyGuideButtonIcon: reuse native icons and show Tab for multiline saving as requested.
+            const auto kCfm = makeKey(m_model.editingMultiline ? VK_TAB : VK_RETURN, 4);
             m_model.keyguides.push_back({ kInp.first, kInp.second, lblInput, OverlayAction::None, {} });
             m_model.keyguides.push_back({ kBsp.first, kBsp.second, lblBksp, OverlayAction::None, {} });
             m_model.keyguides.push_back({ kShf.first, kShf.second,
@@ -2378,7 +2380,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             m_model.keyguides.push_back({ kCfm.first, kCfm.second, m_model.fileBrowser.editingFileName ? lblSave : lblConfirm, OverlayAction::SaveSettings, {} });
             m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
         } else if (m_model.editingMultiline) {
-            const auto kSav = makeKey(VK_RETURN, 4);
+            // [GameHTML] keyguide.thtml:49-63 #KeyGuideButtonIcon：Enter 换行与 Tab 保存分别提示，手柄保存仍为 Start。
+            // [GameHTML] keyguide.thtml:49-63 #KeyGuideButtonIcon: distinguish Enter newline from Tab save; gamepad save remains Start.
+            const auto kSav = makeKey(VK_TAB, 4);
             const auto kNewLine = makeKey(VK_RETURN, 14);
             m_model.keyguides.push_back({ kNewLine.first, kNewLine.second, lblNewline, OverlayAction::Activate, {} });
             m_model.keyguides.push_back({ kSav.first, kSav.second, lblSave, OverlayAction::SaveSettings, {} });
@@ -2503,16 +2507,16 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
 
     // [GameHTML] keyguide.thtml:40-63,530：文件与编辑弹窗复用同一组件，确认半秒，空闲不绘制进度。
     // [GameHTML] keyguide.thtml:40-63,530: file/editor modals reuse the component with a half-second confirmation and no idle progress.
-    auto layoutConfirmation=[&](ProtectedConfirmation& state,const D2D1_RECT_F& area,const std::wstring& label,bool editing) {
-        const auto icon=makeKey(editing ? VK_RETURN : VK_SPACE,4);
+    auto layoutConfirmation=[&](ProtectedConfirmation& state,const D2D1_RECT_F& area,const std::wstring& label,unsigned key) {
+        const auto icon=makeKey(key,4);
         state.button={icon.first,icon.second,label,OverlayAction::SaveSettings,area};
         Widgets::LayoutKeyguideButton(m_theme,state.button,area);
         state.button.holdMs=kSaveHoldMs;
         state.button.holding=state.hold.running;state.button.holdProgress=state.hold.progress;
     };
     if (m_model.fileBrowser.active) layoutConfirmation(m_model.fileBrowser.confirmation,m_model.fileBrowser.confirmBtnBounds,
-        m_model.fileBrowser.mode==CRIMSON_FILE_SAVE ? lblSave : lblSelect,m_model.fileBrowser.editingFileName);
-    if (m_model.multilineModal.active) layoutConfirmation(m_model.multilineModal.confirmation,m_model.multilineModal.confirmBtnBounds,lblConfirm,true);
+        m_model.fileBrowser.mode==CRIMSON_FILE_SAVE ? lblSave : lblSelect,m_model.fileBrowser.editingFileName ? VK_RETURN : VK_SPACE);
+    if (m_model.multilineModal.active) layoutConfirmation(m_model.multilineModal.confirmation,m_model.multilineModal.confirmBtnBounds,lblSave,VK_TAB);
 
     float curRight = vp.KeyguideRight();
     const float barY = vp.KeyguideY();

@@ -32,6 +32,16 @@ struct ExternalTextEditor {
 
 std::shared_ptr<ExternalTextEditor> FindTextEditor(std::uint64_t handle);
 
+// 内部服务声明；公开 C ABI 包装器位于 src/api/cmm_api_v1.cpp。
+// Internal services; public C ABI wrappers live in src/api/cmm_api_v1.cpp.
+CrimsonTextEditorHandle CreateTextEditor(const char* initial_utf8, uint32_t max_bytes, int multiline);
+void DestroyTextEditor(CrimsonTextEditorHandle editor);
+void DefaultTextEditorStyle(CrimsonTextEditorStyle* style);
+uint32_t DrawTextEditor(CrimsonTextEditorHandle editor, void* d2d1_render_target, float x, float y, float width, float height, const CrimsonTextEditorStyle* style);
+uint32_t GetTextEditorText(CrimsonTextEditorHandle editor, char* buffer, uint32_t capacity);
+int SetTextEditorText(CrimsonTextEditorHandle editor, const char* text_utf8);
+int FocusTextEditor(CrimsonTextEditorHandle editor);
+
 // 外部文本编辑器模块命名空间结束。
 // End of the external text editor namespace.
 }

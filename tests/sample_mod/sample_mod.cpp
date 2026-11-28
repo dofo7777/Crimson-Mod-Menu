@@ -1500,6 +1500,7 @@ DWORD WINAPI RegisterWorker(void*) {
     // ABI 版本协商：宿主据此判断回调结构是否兼容
     // ABI version negotiation: the host checks callback-struct compatibility against this
     reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.struct_size = sizeof(reg);
     reg.mod_id = "sample_nav_mod";
     reg.fallback_name = "Sample Navigation Mod";
     reg.mod_version = "1.0.0";

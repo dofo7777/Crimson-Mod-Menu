@@ -254,8 +254,8 @@ public:
     // 长按确认读取真实持续状态；位 0 为键盘，位 1 为手柄，不依赖强制显示的设备类型。
     // Hold confirmation reads sustained physical state: bit 0 is keyboard and bit 1 is gamepad, independent of forced UI device.
     unsigned HeldActionSources(OverlayAction action) const noexcept;
-    // 文本确认分别标记 Enter、Tab 和 Start，多行 Enter 还需持续按住 Ctrl。
-    // Text confirmation separates Enter, Tab and Start; multiline Enter also requires holding Ctrl.
+    // 文本确认分别标记 Enter、Tab 和 Start；多行模式禁止 Enter 触发保存。
+    // Text confirmation separates Enter, Tab and Start; multiline mode excludes Enter from saving.
     unsigned HeldTextConfirmSources() const noexcept;
     void SetActiveDevice(InputDevice dev) noexcept { m_activeDevice.store(dev, std::memory_order_release); }
 

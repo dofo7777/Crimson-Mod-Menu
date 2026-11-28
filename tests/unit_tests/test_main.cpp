@@ -7,6 +7,7 @@
 #include "mod_discovery/cmm_registry.h"
 #include "bridge/cmm_i18n.h"
 #include "overlay/cmm_sprite_catalog.h"
+#include "overlay/cmm_key_icons.h"
 #include "overlay/cmm_font_loader.h"
 #include "overlay/cmm_overlay_input.h"
 #include "overlay/cmm_overlay_assets.h"
@@ -837,6 +838,24 @@ int TestTextEditMultilineAndViewportScaling() {
     const auto mlEv = input.ConsumeTextEditEvents();
     CMM_EXPECT(mlEv.confirm == false);
     CMM_EXPECT(!mlEv.keyEvents.empty() && mlEv.keyEvents[0].action == cmm::TextKeyAction::InsertNewline);
+    // 多行 Enter 与 Ctrl/Shift+Enter 均只换行，保存由 Tab 首次按下启动。
+    // Multiline Enter and Ctrl/Shift+Enter only insert newlines; an initial Tab press starts saving.
+    CMM_EXPECT(input.HeldTextConfirmSources()==0);
+    for (const auto modifier : {VK_CONTROL,VK_SHIFT}) {
+        input.HandleWin32Message(nullptr,WM_KEYDOWN,modifier,0);
+        input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_RETURN,0);
+        const auto modified=input.ConsumeTextEditEvents();
+        CMM_EXPECT(!modified.confirm && modified.keyEvents.size()==1 && modified.keyEvents[0].action==cmm::TextKeyAction::InsertNewline);
+        CMM_EXPECT(input.HeldTextConfirmSources()==0);
+        input.HandleWin32Message(nullptr,WM_KEYUP,modifier,0);
+    }
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_RETURN,0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_TAB,0);
+    CMM_EXPECT(input.ConsumeTextEditEvents().confirm && input.HeldTextConfirmSources()!=0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_TAB,LPARAM(1)<<30);
+    CMM_EXPECT(!input.ConsumeTextEditEvents().confirm);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_TAB,0);
+    CMM_EXPECT(input.HeldTextConfirmSources()==0);
     input.SetTextEditing(false, false);
 
     std::printf("[PASS] TestTextEditMultilineAndViewportScaling\n");
@@ -1589,17 +1608,23 @@ int TestModSettingsAbiVersionAndRegistrationContract() {
     // 1. 验证错误的 ABI 版本（如 0、旧假设 2、非法值 0xFFFFFFFF）必须被拒绝 (fail closed)
     // 1. Verify wrong ABI versions (0, assumed-old 2, invalid 0xFFFFFFFF) are rejected (fail closed)
     reg.abi_version = 0u;
+    reg.struct_size = sizeof(reg);
     CMM_EXPECT(registry.RegisterMod(&reg) == false);
 
     reg.abi_version = 2u;
+
+    reg.struct_size = sizeof(reg);
     CMM_EXPECT(registry.RegisterMod(&reg) == false);
 
     reg.abi_version = 0xFFFFFFFFu;
+
+    reg.struct_size = sizeof(reg);
     CMM_EXPECT(registry.RegisterMod(&reg) == false);
 
     // 2. 验证正确的 ABI v1 (1u) 正常注册
     // 2. Verify the correct ABI v1 (1u) registers successfully
     reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.struct_size = sizeof(reg);
     CMM_EXPECT(registry.RegisterMod(&reg) == true);
 
     // 3. 校验注册后能被查找到，并能安全注销
@@ -1746,6 +1771,7 @@ int TestGamepadVirtualKeyboard() {
 
     CrimsonModRegistration reg{};
     reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.struct_size = sizeof(reg);
     reg.mod_id = "test_vk_mod";
     reg.fallback_name = "Test VK Mod";
     reg.get_tabs = [](const char*, CrimsonModTabList* out, void*) -> int {
@@ -1939,6 +1965,7 @@ int TestNewControlsAndFileBrowser() {
 
     CrimsonModRegistration reg{};
     reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.struct_size = sizeof(reg);
     reg.mod_id = "test_adv_mod";
     reg.fallback_name = "Test Adv Mod";
     reg.get_tabs = [](const char*, CrimsonModTabList* out, void*) -> int {
@@ -2383,20 +2410,27 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(renderOnce() == true);
     CMM_EXPECT(input.IsTextEditing() == true);
     const auto oldNotes=s_st.notes;
+    const auto tabIcon=cmm::KeyIconRectForVK(VK_TAB);
+    const auto& confirmIcon=model.multilineModal.confirmation.button.iconSrc;
+    CMM_EXPECT(confirmIcon.left==tabIcon.x && confirmIcon.top==tabIcon.y && confirmIcon.right==tabIcon.x+tabIcon.w);
+    const auto saveGuide=std::find_if(model.keyguides.begin(),model.keyguides.end(),[](const auto& key){return key.action==cmm::OverlayAction::SaveSettings;});
+    CMM_EXPECT(saveGuide!=model.keyguides.end() && saveGuide->iconSrc.left==tabIcon.x && saveGuide->iconSrc.top==tabIcon.y);
     input.HandleWin32Message(nullptr,WM_CHAR,'Z',0);
     CMM_EXPECT(renderOnce());
     input.HandleWin32Message(nullptr,WM_KEYUP,VK_RETURN,0);
+    CMM_EXPECT(press(VK_RETURN) && input.IsTextEditing() && !model.multilineModal.confirmation.hold.running);
     input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_CONTROL,0);
-    CMM_EXPECT(press(VK_RETURN) && model.multilineModal.confirmation.hold.running);
+    CMM_EXPECT(press(VK_RETURN) && input.IsTextEditing() && !model.multilineModal.confirmation.hold.running);
     input.HandleWin32Message(nullptr,WM_KEYUP,VK_RETURN,0);
     input.HandleWin32Message(nullptr,WM_KEYUP,VK_CONTROL,0);
+    CMM_EXPECT(s_st.notes==oldNotes && model.Editor().text==oldNotes+"Z\n\n");
+    CMM_EXPECT(press(VK_TAB) && model.multilineModal.confirmation.hold.running);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_TAB,0);
     CMM_EXPECT(renderOnce() && s_st.notes==oldNotes && !model.multilineModal.confirmation.hold.running);
-    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_CONTROL,0);
-    CMM_EXPECT(press(VK_RETURN) && model.multilineModal.confirmation.hold.running);
+    CMM_EXPECT(press(VK_TAB) && model.multilineModal.confirmation.hold.running);
     ctrl.TestModel().multilineModal.confirmation.hold.started=GetTickCount64()-cmm::ui::kSaveHoldMs;
-    CMM_EXPECT(renderOnce() && !input.IsTextEditing() && s_st.notes==oldNotes+"Z");
-    input.HandleWin32Message(nullptr,WM_KEYUP,VK_RETURN,0);
-    input.HandleWin32Message(nullptr,WM_KEYUP,VK_CONTROL,0);
+    CMM_EXPECT(renderOnce() && !input.IsTextEditing() && s_st.notes==oldNotes+"Z\n\n");
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_TAB,0);
     CMM_EXPECT(press('F') && input.IsTextEditing());
     const auto cancelGuide=std::find_if(model.keyguides.begin(),model.keyguides.end(),[](const auto& key){return key.action==cmm::OverlayAction::BackOrClose;});
     CMM_EXPECT(cancelGuide!=model.keyguides.end() && click(cancelGuide->bounds));
@@ -2466,8 +2500,14 @@ int TestScrollingTextRendering();
 int TestControlRefinements();
 int TestCloseEscapeIsolation();
 int TestBindingFiltersAndNumericSteps();
+int TestApiVersionNegotiation();
+int TestApiLegacyFallback();
+int TestApiLegacySaveCallback();
 
 int main() {
+    if (TestApiVersionNegotiation() != 0) return 1;
+    if (TestApiLegacyFallback() != 0) return 1;
+    if (TestApiLegacySaveCallback() != 0) return 1;
     if (std::getenv("CMM_TEST_FILE_BROWSER_ONLY")) return TestNewControlsAndFileBrowser();
     if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
     if (std::getenv("CMM_TEST_CONTROLS_ONLY")) {

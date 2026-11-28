@@ -1,6 +1,6 @@
 // Crimson Mod Menu 的 DLL 入口源文件：把自身注册为宿主模组，并启动 DXGI 叠加层与后台工作线程
 // DLL entry source of Crimson Mod Menu: registers itself as the host mod, and starts the DXGI overlay plus the background worker thread
-#include "crimson_mod_menu.hpp"
+#include "crimson_mod_menu_helpers.hpp"
 #include "crimson_mod_menu_version.h"
 #include "cmm_licenses.h"
 #include "core/cmm_config.h"
@@ -920,6 +920,7 @@ void RegisterMenu() {
     // Fill the registration struct; the ABI version must match the host
     CrimsonModRegistration reg{};
     reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.struct_size = sizeof(reg);
     reg.mod_id = "CDModMenu";
     reg.fallback_name = "Crimson Mod Menu";
     reg.mod_version = CRIMSON_MOD_MENU_VERSION_STRING;

@@ -1,9 +1,9 @@
-// Crimson Mod Menu 模组注册中心实现：Mod 注册/注销、页签与设置项的按需懒加载、设置变更分发、自定义页面/自绘行/叠加层生命周期，以及导出给 Mod 的 C API
-// Crimson Mod Menu mod-registry implementation: mod registration, lazy loading of tabs/items, setting-change dispatch, custom page/row/overlay lifecycles, and the C API exported to mods
+// Crimson Mod Menu 模组注册中心实现：Mod 注册/注销、页签与设置项的按需懒加载、设置变更分发、自定义页面/自绘行/叠加层生命周期
+// Crimson Mod Menu mod-registry implementation: mod registration, lazy loading of tabs/items, setting-change dispatch, custom page/row/overlay lifecycles
 #include "cmm_control_values.h"
 #include "cmm_numeric_step.h"
 #include "cmm_registry.h"
-#include "crimson_mod_menu.hpp"
+#include "crimson_mod_menu_helpers.hpp"
 #include "../bridge/cmm_i18n.h"
 #include "../core/cmm_log.h"
 #include "../overlay/cmm_overlay.h"
@@ -466,6 +466,7 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
                 CRIMSON_MOD_SETTINGS_ABI_VERSION, reg->abi_version);
         return false;
     }
+    if (reg->struct_size != sizeof(CrimsonModRegistration)) return false;
     // mod_id 为空或含非法字符时拒绝
     // Reject an empty or invalid mod_id
     if (!reg->mod_id || !SafeModId(reg->mod_id)) {
@@ -816,32 +817,19 @@ bool ModRegistry::UpdateItem(const std::string& mod_id, const std::string& tab_k
 }
 
 
-// 为条目登记按钮点击回调（fn 传 nullptr 表示移除）
-// Register a per-item button callback (pass fn = nullptr to remove it)
-bool ModRegistry::RegisterButtonHandler(const std::string& mod_id, const std::string& item_key, CrimsonModButtonCallbackFn fn, void* user_data) {
+// 同一把锁内替换条目的回调组，避免两次注册之间的中间状态。
+// Replace item callbacks under one lock to avoid intermediate states between registrations.
+bool ModRegistry::SetItemCallbacks(const std::string& mod_id, const std::string& item_key, const CrimsonItemCallbacks* callbacks) {
     if (mod_id.empty() || item_key.empty()) return false;
+    const CrimsonItemCallbacks empty{};
+    const auto& c = callbacks ? *callbacks : empty;
     std::lock_guard<std::mutex> lock(m_mutex);
-    for (auto& m : m_mods) {
-        if (m.mod_id == mod_id) {
-            if (fn) m.button_handlers[item_key] = { fn, user_data };
-            else m.button_handlers.erase(item_key);
-            return true;
-        }
-    }
-    return false;
-}
-
-// 为条目登记激活回调（fn 传 nullptr 表示移除）
-// Register a per-item activated callback (pass fn = nullptr to remove it)
-bool ModRegistry::RegisterItemActivatedHandler(const std::string& mod_id, const std::string& item_key, CrimsonModItemActivatedFn fn, void* user_data) {
-    if (mod_id.empty() || item_key.empty()) return false;
-    std::lock_guard<std::mutex> lock(m_mutex);
-    for (auto& m : m_mods) {
-        if (m.mod_id == mod_id) {
-            if (fn) m.activated_handlers[item_key] = { fn, user_data };
-            else m.activated_handlers.erase(item_key);
-            return true;
-        }
+    for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
+        if (c.on_button) mod.button_handlers[item_key] = {c.on_button, c.button_user_data};
+        else mod.button_handlers.erase(item_key);
+        if (c.on_activated) mod.activated_handlers[item_key] = {c.on_activated, c.activated_user_data};
+        else mod.activated_handlers.erase(item_key);
+        return true;
     }
     return false;
 }
@@ -1272,8 +1260,6 @@ bool ModRegistry::SaveMod(std::size_t mod_index) {
         }
     }
 
-    // 没有配置保存回调时无事可做
-    // Nothing to do when the config-save callback is absent
     if (!save_cfg_fn) return false;
 
     // 批量导出：把快照转换成 C 结构数组交给 Mod 持久化
@@ -1613,6 +1599,33 @@ void ModRegistry::InvalidateHostOverlaysTabLocked() {
     }
 }
 
+// 按字段掩码原子配置，启用状态无需先注册再单独关闭。
+// Configure atomically by field mask so initial enablement needs no separate follow-up call.
+bool ModRegistry::SetOverlayLayer(const std::string& mod_id, const std::string& layer_id, const CrimsonOverlayLayer* layer) {
+    if (mod_id.empty() || layer_id.empty()) return false;
+    if (!layer) return UnregisterOverlayLayer(mod_id, layer_id);
+    if (!layer->fields || (layer->fields & ~CRIMSON_OVERLAY_ALL) ||
+        ((layer->fields & CRIMSON_OVERLAY_CONTENT) && !layer->on_render)) return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; })) return false;
+    auto it = std::find_if(m_overlay_layers.begin(), m_overlay_layers.end(), [&](const auto& l) { return l.mod_id == mod_id && l.layer_id == layer_id; });
+    if (it == m_overlay_layers.end()) {
+        if (!(layer->fields & CRIMSON_OVERLAY_CONTENT)) return false;
+        m_overlay_layers.push_back({mod_id, layer_id, layer_id, 0, true, nullptr, nullptr});
+        it = std::prev(m_overlay_layers.end());
+    }
+    if (layer->fields & CRIMSON_OVERLAY_CONTENT) {
+        it->display_name = layer->display_name ? layer->display_name : layer_id;
+        it->render_fn = layer->on_render;
+        it->user_data = layer->user_data;
+    }
+    if (layer->fields & CRIMSON_OVERLAY_ORDER) it->z_order = layer->z_order;
+    if (layer->fields & CRIMSON_OVERLAY_ENABLED) it->enabled = layer->enabled != 0;
+    InvalidateHostOverlaysTabLocked();
+    ++m_revision;
+    return true;
+}
+
 // 注册（或更新）游戏叠加层；同一 mod_id+layer_id 会覆盖旧记录
 // Register (or update) an overlay layer; the same mod_id+layer_id overwrites the old entry
 bool ModRegistry::RegisterOverlayLayer(const std::string& mod_id, const std::string& layer_id, const std::string& display_name,
@@ -1857,145 +1870,3 @@ std::string ModRegistry::FormatItemValue(const RegisteredItem& item) {
 
 } // cmm 命名空间结束
 // End of namespace cmm
-
-// 导出给 Mod 使用的 C ABI 宿主接口
-// C ABI host API exported for mods to call
-extern "C" {
-
-// C API：注册 Mod，成功返回 1
-// C API: register a mod, returns 1 on success
-CRIMSON_HOST_API int CrimsonModMenu_Register(const CrimsonModRegistration* reg) {
-    if (!cmm::ModRegistry::Instance().RegisterMod(reg)) return 0;
-    cmm::LogInfo("Registered mod id='%s' version='%s' homepage=%u",
-                 reg->mod_id ? reg->mod_id : "?",
-                 reg->mod_version ? reg->mod_version : "?",
-                 static_cast<unsigned>(reg->has_homepage));
-    return 1;
-}
-
-// C API：注销 Mod
-// C API: unregister a mod
-CRIMSON_HOST_API int CrimsonModMenu_Unregister(const char* mod_id) {
-    if (!mod_id || !mod_id[0]) return 0;
-    const bool ok = cmm::ModRegistry::Instance().UnregisterMod(mod_id);
-    if (ok) cmm::LogInfo("Unregistered mod id='%s'", mod_id);
-    return ok ? 1 : 0;
-}
-
-// C API：刷新指定页签缓存（tab_key 为空表示全部页签）
-// C API: refresh a tab's cache (empty tab_key = all tabs)
-CRIMSON_HOST_API int CrimsonModMenu_RefreshTab(const char* mod_id, const char* tab_key) {
-    if (!mod_id || !mod_id[0]) return 0;
-    return cmm::ModRegistry::Instance().RefreshTab(mod_id, tab_key ? tab_key : "") ? 1 : 0;
-}
-
-// C API：刷新整个 Mod 列表信息
-// C API: refresh the whole mod list info
-CRIMSON_HOST_API void CrimsonModMenu_RefreshModList(void) {
-    cmm::ModRegistry::Instance().RefreshModList();
-}
-
-// C API：运行时彻底修改设置项的全部属性与数据（合并更新类型、值、约束、标题、说明等）
-// C API: thoroughly update all properties and data of a setting item at runtime (merged update of type, value, constraints, title, description, etc.)
-CRIMSON_HOST_API int CrimsonModMenu_SetBindingFilter(const char* mod_id,const char* tab_key,const char* item_key,const CrimsonBindingFilter* filter) {
-    if (!mod_id || !item_key) return 0;
-    return cmm::ModRegistry::Instance().SetBindingFilter(mod_id,tab_key ? tab_key : "",item_key,filter) ? 1 : 0;
-}
-
-CRIMSON_HOST_API int CrimsonModMenu_UpdateItem(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonModSettingItem* new_item) {
-    if (!mod_id || !item_key || !new_item) return 0;
-    return cmm::ModRegistry::Instance().UpdateItem(mod_id, tab_key ? tab_key : "", item_key, *new_item) ? 1 : 0;
-}
-
-
-// C API：为条目登记按钮回调（fn 传 NULL 表示移除）
-// C API: register a button callback for an item (NULL fn removes it)
-CRIMSON_HOST_API int CrimsonModMenu_RegisterButton(const char* mod_id, const char* item_key, CrimsonModButtonCallbackFn fn, void* user_data) {
-    if (!mod_id || !item_key) return 0;
-    return cmm::ModRegistry::Instance().RegisterButtonHandler(mod_id, item_key, fn, user_data) ? 1 : 0;
-}
-
-// C API：为条目登记激活回调（fn 传 NULL 表示移除）
-// C API: register an item-activated callback (NULL fn removes it)
-CRIMSON_HOST_API int CrimsonModMenu_RegisterItemActivated(const char* mod_id, const char* item_key, CrimsonModItemActivatedFn fn, void* user_data) {
-    if (!mod_id || !item_key) return 0;
-    return cmm::ModRegistry::Instance().RegisterItemActivatedHandler(mod_id, item_key, fn, user_data) ? 1 : 0;
-}
-
-// C API：使 Mod 的页签列表失效，下次重新加载
-// C API: invalidate the mod's tab list so it reloads next time
-CRIMSON_HOST_API int CrimsonModMenu_UpdateTabs(const char* mod_id) {
-    if (!mod_id || !mod_id[0]) return 0;
-    return cmm::ModRegistry::Instance().UpdateTabs(mod_id) ? 1 : 0;
-}
-
-// C API：直接更新页签内容（new_content 可为 NULL，表示使缓存失效）
-// C API: update tab content directly (NULL new_content invalidates the cache)
-CRIMSON_HOST_API int CrimsonModMenu_UpdateTabContent(const char* mod_id, const char* tab_key, const CrimsonModTabContent* new_content) {
-    if (!mod_id || !mod_id[0] || !tab_key || !tab_key[0]) return 0;
-    return cmm::ModRegistry::Instance().UpdateTabContent(mod_id, tab_key, new_content) ? 1 : 0;
-}
-
-// C API：设置分区可见性
-// C API: set section visibility
-CRIMSON_HOST_API int CrimsonModMenu_SetSectionVisible(const char* mod_id, const char* tab_key, const char* section_key, int visible) {
-    if (!mod_id || !section_key) return 0;
-    return cmm::ModRegistry::Instance().SetSectionVisible(mod_id, tab_key ? tab_key : "", section_key, visible != 0) ? 1 : 0;
-}
-
-// C API：打开自定义页面
-// C API: open a custom page
-// C API：打开自定义页面
-// C API: open a custom page
-CRIMSON_HOST_API int CrimsonModMenu_OpenCustomPage(const char* mod_id, const char* page_id, const CrimsonModCustomPageCallbacks* callbacks, void* user_data) {
-    if (!mod_id || !page_id || !callbacks) return 0;
-    return cmm::ModRegistry::Instance().OpenCustomPage(mod_id, page_id, callbacks, user_data) ? 1 : 0;
-}
-
-// C API：关闭自定义页面（mod_id 传 NULL 表示无条件关闭）
-// C API: close the custom page (NULL mod_id closes unconditionally)
-// C API：关闭自定义页面（mod_id 传 NULL 表示无条件关闭）
-// C API: close the custom page (NULL mod_id closes unconditionally)
-CRIMSON_HOST_API int CrimsonModMenu_CloseCustomPage(const char* mod_id) {
-    return cmm::ModRegistry::Instance().CloseCustomPage(mod_id ? mod_id : "") ? 1 : 0;
-}
-
-// C API：查询当前屏幕上可见的条目列表
-// C API: query the items currently visible on screen
-CRIMSON_HOST_API int CrimsonModMenu_GetVisibleItems(const char* mod_id, CrimsonVisibleItemInfo* out_items, uint32_t max_count, uint32_t* out_total_count) {
-    if (!mod_id || !mod_id[0]) return 0;
-    return cmm::ModRegistry::Instance().GetVisibleItems(mod_id, out_items, max_count, out_total_count) ? 1 : 0;
-}
-
-// C API：查询 Mod Menu 是否处于打开状态
-// C API: query whether the Mod Menu is currently open
-CRIMSON_HOST_API int CrimsonModMenu_IsMenuOpen(void) {
-    return cmm::Overlay::Instance().IsOpen() ? 1 : 0;
-}
-
-CRIMSON_HOST_API int CrimsonModMenu_RegisterOverlayLayer(const char* mod_id, const char* layer_id, const char* display_name, int32_t z_order, CrimsonModOverlayRenderFn render_fn, void* user_data) {
-    if (!mod_id || !layer_id || !render_fn) return 0;
-    return cmm::ModRegistry::Instance().RegisterOverlayLayer(mod_id, layer_id, display_name ? display_name : layer_id, z_order, render_fn, user_data) ? 1 : 0;
-}
-
-CRIMSON_HOST_API int CrimsonModMenu_UnregisterOverlayLayer(const char* mod_id, const char* layer_id) {
-    if (!mod_id || !layer_id) return 0;
-    return cmm::ModRegistry::Instance().UnregisterOverlayLayer(mod_id, layer_id) ? 1 : 0;
-}
-
-// C API：设置叠加层 z 序
-// C API: set the overlay layer's z-order
-CRIMSON_HOST_API int CrimsonModMenu_SetOverlayLayerOrder(const char* mod_id, const char* layer_id, int32_t z_order) {
-    if (!mod_id || !layer_id) return 0;
-    return cmm::ModRegistry::Instance().SetOverlayLayerOrder(mod_id, layer_id, z_order) ? 1 : 0;
-}
-
-// C API：启用/禁用叠加层
-// C API: enable or disable an overlay layer
-CRIMSON_HOST_API int CrimsonModMenu_SetOverlayLayerEnabled(const char* mod_id, const char* layer_id, int enabled) {
-    if (!mod_id || !layer_id) return 0;
-    return cmm::ModRegistry::Instance().SetOverlayLayerEnabled(mod_id, layer_id, enabled != 0) ? 1 : 0;
-}
-
-} // extern "C" 导出块结束
-// End of extern "C" export block

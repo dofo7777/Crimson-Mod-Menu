@@ -1954,7 +1954,7 @@ void RenderMultilineEditModal(const RenderContext& ctx) {
     const D2D1_RECT_F btnRects[2] = { mm.confirmBtnBounds, mm.cancelBtnBounds };
     const bool pad = (ctx.device == InputDevice::Gamepad);
     const KeyIconRect icons[2] = {
-        pad ? PadIconRectForBit(4) : KeyIconRectForVK(VK_RETURN),
+        pad ? PadIconRectForBit(4) : KeyIconRectForVK(VK_TAB),
         pad ? PadIconRectForBit(13) : KeyIconRectForVK(VK_ESCAPE)
     };
     for (int i = 0; i < 2; ++i) {

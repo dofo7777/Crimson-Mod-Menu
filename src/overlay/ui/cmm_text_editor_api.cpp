@@ -17,7 +17,9 @@ std::shared_ptr<ExternalTextEditor> FindTextEditor(std::uint64_t handle) {
 }
 }
 
-CRIMSON_HOST_API void CrimsonModMenu_DefaultTextEditorStyle(CrimsonTextEditorStyle* style) {
+namespace cmm::ui {
+
+void DefaultTextEditorStyle(CrimsonTextEditorStyle* style) {
     if (!style) return;
     // [GameCSS] cdcommon.css:86-92 .builtin_editbox；cdcommon_font.css:9 .font-text-main：默认颜色与字号，外部可按需覆盖。
     // [GameCSS] cdcommon.css:86-92 .builtin_editbox; cdcommon_font.css:9 .font-text-main: default colors and size, overridable by callers.
@@ -25,7 +27,7 @@ CRIMSON_HOST_API void CrimsonModMenu_DefaultTextEditorStyle(CrimsonTextEditorSty
               {83,83,83,255}, {241,148,8,89}, {241,148,8,255}};
 }
 
-CRIMSON_HOST_API CrimsonTextEditorHandle CrimsonModMenu_CreateTextEditor(const char* initial, uint32_t maxBytes, int multiline) {
+CrimsonTextEditorHandle CreateTextEditor(const char* initial, uint32_t maxBytes, int multiline) {
     if (!maxBytes) return 0;
     auto field = std::make_shared<cmm::ui::ExternalTextEditor>();
     field->maxBytes = maxBytes;
@@ -33,18 +35,18 @@ CRIMSON_HOST_API CrimsonTextEditorHandle CrimsonModMenu_CreateTextEditor(const c
     if (initial) field->editor.Insert(initial, maxBytes, field->multiline);
     field->editor.ResetHistory();
     field->reportedText = field->editor.text;
-    CrimsonModMenu_DefaultTextEditorStyle(&field->style);
+    DefaultTextEditorStyle(&field->style);
     const auto handle = nextEditor++;
     editors.emplace(handle, std::move(field));
     return handle;
 }
 
-CRIMSON_HOST_API void CrimsonModMenu_DestroyTextEditor(CrimsonTextEditorHandle handle) {
+void DestroyTextEditor(CrimsonTextEditorHandle handle) {
     if (auto editor = cmm::ui::FindTextEditor(handle)) editor->alive = false;
     editors.erase(handle);
 }
 
-CRIMSON_HOST_API uint32_t CrimsonModMenu_DrawTextEditor(CrimsonTextEditorHandle handle, void* target,
+uint32_t DrawTextEditor(CrimsonTextEditorHandle handle, void* target,
     float x, float y, float width, float height, const CrimsonTextEditorStyle* style) {
     auto field = cmm::ui::FindTextEditor(handle);
     if (!field || !target || width <= 0 || height <= 0) return 0;
@@ -52,7 +54,7 @@ CRIMSON_HOST_API uint32_t CrimsonModMenu_DrawTextEditor(CrimsonTextEditorHandle 
         field, static_cast<ID2D1RenderTarget*>(target), {x, y, x + width, y + height}, style);
 }
 
-CRIMSON_HOST_API uint32_t CrimsonModMenu_GetTextEditorText(CrimsonTextEditorHandle handle, char* buffer, uint32_t capacity) {
+uint32_t GetTextEditorText(CrimsonTextEditorHandle handle, char* buffer, uint32_t capacity) {
     const auto field = cmm::ui::FindTextEditor(handle);
     if (!field) return 0;
     const auto required = static_cast<uint32_t>(field->editor.text.size() + 1);
@@ -60,7 +62,7 @@ CRIMSON_HOST_API uint32_t CrimsonModMenu_GetTextEditorText(CrimsonTextEditorHand
     return required;
 }
 
-CRIMSON_HOST_API int CrimsonModMenu_SetTextEditorText(CrimsonTextEditorHandle handle, const char* text) {
+int SetTextEditorText(CrimsonTextEditorHandle handle, const char* text) {
     const auto field = cmm::ui::FindTextEditor(handle);
     if (!field || !text) return 0;
     field->editor = {};
@@ -72,9 +74,13 @@ CRIMSON_HOST_API int CrimsonModMenu_SetTextEditorText(CrimsonTextEditorHandle ha
     return 1;
 }
 
-CRIMSON_HOST_API int CrimsonModMenu_FocusTextEditor(CrimsonTextEditorHandle handle) {
+int FocusTextEditor(CrimsonTextEditorHandle handle) {
     const auto field = cmm::ui::FindTextEditor(handle);
     if (!field) return 0;
     field->requestFocus = true;
     return 1;
+}
+
+// 编辑器内部服务命名空间结束。
+// End of the internal editor service namespace.
 }
