@@ -17,7 +17,8 @@ void UiController::SetDialogBlocking(bool blocking) {
         input.SetTextEditing(false);
         input.CancelKeybindCapture();
         m_model.capturingRowIndex = SIZE_MAX;
-        m_model.isDraggingSlider = m_model.isDraggingScrollbar = m_model.isDraggingTextSel = false;
+        EndSliderDrag();
+        m_model.isDraggingScrollbar = m_model.isDraggingTextSel = false;
         m_model.saveHold.Cancel();
         m_model.resetHold.Cancel();
         for (auto* bar : {static_cast<ModalActionBar*>(&m_model.confirmModal), static_cast<ModalActionBar*>(&m_model.savePrompt)})

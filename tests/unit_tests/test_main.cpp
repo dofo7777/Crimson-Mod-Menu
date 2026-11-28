@@ -2858,6 +2858,7 @@ int TestExternalTextEditorRendering();
 int TestNativeKeyguideAndTabs();
 int TestGamepadIconStyles();
 int TestGamepadApply();
+int TestSliderDragAutoSave();
 int TestModHomepage();
 int TestBackgroundFontPreview();
 int TestNativeRowMaterial();
@@ -2920,6 +2921,7 @@ int main() {
     if (TestNativeKeyguideAndTabs() != 0) return 1;
     if (TestGamepadIconStyles() != 0) return 1;
     if (TestGamepadApply() != 0) return 1;
+    if (TestSliderDragAutoSave() != 0) return 1;
     if (TestModHomepage() != 0) return 1;
     if (TestBackgroundFontPreview() != 0) return 1;
     if (TestNativeRowMaterial() != 0) return 1;

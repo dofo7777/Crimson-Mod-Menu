@@ -150,6 +150,9 @@ private:
     // 用虚拟鼠标 X 坐标设置滑块值
     // Set the slider value from the virtual mouse X coordinate
     void SetSliderFromMouseX(DisplayRow& row, float virtualMouseX);
+    // 结束滑块拖动；拖动中有修改且开启自动保存时只在此保存一次
+    // End a slider drag; with auto-save on, a drag that changed the value saves once here
+    void EndSliderDrag();
     // 激活行（进入详情、触发按钮、开始绑定捕获等）
     // Activate a row (enter details, fire a button, start bind capture, etc.)
     void ActivateRow(DisplayRow& row, bool dispatchCustomInput = true);
@@ -244,6 +247,9 @@ private:
     MouseState m_frameMouse{};
     MouseClickEffect m_clickEffect;
     std::uint64_t m_frameNumber = 0;
+    // 本次滑块拖动已修改数值，结束拖动时待自动保存
+    // The current slider drag changed a value; auto-save is pending until the drag ends
+    bool m_sliderDragSavePending = false;
     std::string m_customPageKey;
     float m_frameSeconds = 0;
 };

@@ -166,6 +166,7 @@ void UiController::NotifyOpened() {
     m_model.animModalPrevMask = 0;
     m_model.isDraggingSlider = false;
     m_model.draggedRowIndex = SIZE_MAX;
+    m_sliderDragSavePending = false;
     m_model.isDraggingScrollbar = false;
     m_model.isDraggingTextSel = false;
     CancelTextEdit();
@@ -204,8 +205,9 @@ void UiController::NotifyClosing() {
         m_model.closeAnimStartTick = GetTickCount64();
         m_model.fadeLastTick = m_model.closeAnimStartTick;
     }
-    m_model.isDraggingSlider = false;
-    m_model.draggedRowIndex = SIZE_MAX;
+    // 拖动中关闭菜单也要保存最终值
+    // Closing the menu mid-drag still saves the final value
+    EndSliderDrag();
     m_model.isDraggingScrollbar = false;
     m_model.isDraggingTextSel = false;
 }
@@ -255,6 +257,18 @@ void UiController::AutoSaveActiveMod() {
     if (!HostConfigStore::Instance().GetSnapshot().auto_save) return;
     ModRegistry::Instance().SaveMod(m_model.activeModIndex);
     HostConfigStore::Instance().RequestAsyncSave();
+}
+
+// 结束滑块拖动：拖动期间不逐帧保存，松开、取消或关闭时按需自动保存一次
+// End a slider drag: nothing is saved per frame while dragging; release, cancel or close auto-saves once if needed
+void UiController::EndSliderDrag() {
+    m_model.isDraggingSlider = false;
+    m_model.draggedRowIndex = SIZE_MAX;
+    if (!m_sliderDragSavePending) return;
+    m_sliderDragSavePending = false;
+    // 关闭流程可能已统一保存，已无未保存修改时不重复回调
+    // The close path may already have saved everything; skip a duplicate callback when nothing is unsaved
+    if (ModRegistry::Instance().HasUnsavedChanges(m_model.activeModIndex)) AutoSaveActiveMod();
 }
 
 // 关闭菜单时只保存确有宿主管理修改的模组，随后请求一次异步写盘。
@@ -1974,10 +1988,12 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
         else val.color_val.a = v;
         // [GameHTML] selection.thtml:226,228：拖动只在离散值变化时发声，保持静止不会每帧触发。
         // [GameHTML] selection.thtml:226,228: dragging sounds only when the discrete value changes, never on idle frames.
-        if (std::memcmp(&val.color_val, &row.item.current_value.color_val, sizeof(val.color_val)) != 0)
-            audio::Play(CRIMSON_SOUND_DEFAULT);
-        ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, val);
-        AutoSaveActiveMod();
+        // 数值未变化时不回调、不保存；保存推迟到拖动结束
+        // Unchanged values fire no callback and no save; saving is deferred to the end of the drag
+        if (row.item.current_value.type == CRIMSON_VALUE_COLOR &&
+            std::memcmp(&val.color_val, &row.item.current_value.color_val, sizeof(val.color_val)) == 0) return;
+        audio::Play(CRIMSON_SOUND_DEFAULT);
+        if (ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, val)) m_sliderDragSavePending = true;
         return;
     }
 
@@ -1994,11 +2010,13 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
         }
         // [GameHTML] selection.thtml:226,228：鼠标与方向输入共享音效，步长未变化时静音。
         // [GameHTML] selection.thtml:226,228: mouse and axis input share sound, with unchanged steps silent.
-        if ((newVal.type == CRIMSON_VALUE_INT && newVal.int_val != row.item.current_value.int_val) ||
-            (newVal.type == CRIMSON_VALUE_FLOAT && newVal.float_val != row.item.current_value.float_val))
-            audio::Play(CRIMSON_SOUND_DEFAULT);
-        ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, newVal);
-        AutoSaveActiveMod();
+        // 步长未变化时也不回调、不保存
+        // An unchanged step fires no callback and no save either
+        const auto& cur = row.item.current_value;
+        if (newVal.type == cur.type && ((newVal.type == CRIMSON_VALUE_INT && newVal.int_val == cur.int_val) ||
+            (newVal.type == CRIMSON_VALUE_FLOAT && newVal.float_val == cur.float_val))) return;
+        audio::Play(CRIMSON_SOUND_DEFAULT);
+        if (ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, newVal)) m_sliderDragSavePending = true;
         return;
     }
 
@@ -2016,9 +2034,10 @@ void UiController::SetSliderFromMouseX(DisplayRow& row, float virtualMouseX) {
         const std::string formatted = crimson::FormatRangeValue(lo, hi, row.item.is_integer);
         // [GameHTML] selection.thtml:226,228：范围滑块沿用离散变更声。
         // [GameHTML] selection.thtml:226,228: range sliders reuse discrete change feedback.
-        if (formatted != row.item.current_value.str_val) audio::Play(CRIMSON_SOUND_DEFAULT);
-        ModRegistry::Instance().SetItemTextValue(row.mod_index, row.tab_index, row.sec_index, row.item_index, formatted);
-        AutoSaveActiveMod();
+        if (formatted == row.item.current_value.str_val) return;
+        audio::Play(CRIMSON_SOUND_DEFAULT);
+        if (ModRegistry::Instance().SetItemTextValue(row.mod_index, row.tab_index, row.sec_index, row.item_index, formatted))
+            m_sliderDragSavePending = true;
     }
 }
 
@@ -3889,10 +3908,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
         if (mouse.leftDown && m_model.draggedRowIndex < m_model.rows.size()) {
             SetSliderFromMouseX(m_model.rows[m_model.draggedRowIndex], mouse.x);
         }
-        if (mouse.leftReleased || !mouse.leftDown) {
-            m_model.isDraggingSlider = false;
-            m_model.draggedRowIndex = SIZE_MAX;
-        }
+        if (mouse.leftReleased || !mouse.leftDown) EndSliderDrag();
     }
 
     if (m_model.isDraggingScrollbar) {

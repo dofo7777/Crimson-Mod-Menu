@@ -26,6 +26,7 @@ struct NativeInputTestAccess {
     static void Edit(UiController& c, const MouseState& mouse) { c.ProcessTextEditInput(ComputeViewportMetrics(320,200),{},mouse); }
     static void Key(UiController& c, VirtualKeyKind kind) { VirtualKeyCell key{}; key.kind=kind; c.ActivateVirtualKey(key,1024); }
     static UiModel& Model(UiController& c) { return c.m_model; }
+    static void Mouse(UiController& c, const MouseState& m) { c.ProcessInputs(ComputeViewportMetrics(1920,1080),{},m,"eng"); }
     static void Process(UiController& c, std::vector<OverlayAction>& a, MouseState& m, ULONGLONG t) { c.ProcessHoldInputs(a,m,t); }
     static void Search(UiController& c) { c.OpenSearchModal(); }
     static void Layout(UiController& c, InputDevice dev) { c.ComputeLayout(ComputeViewportMetrics(1920,1080),dev,"eng"); }
@@ -190,6 +191,120 @@ int TestGamepadApply() {
     APPLY_CHECK(input.HeldTextConfirmSources() == 2);
     std::printf("[PASS] TestGamepadApply\n");
 #undef APPLY_CHECK
+    return 0;
+}
+
+// 真实鼠标拖动滑块：静止不回调，每个变化步长回调一次，自动保存只在松开或关闭时发生一次。
+// Real mouse slider drags: holding still fires nothing, each changed step fires once, and auto-save runs once on release or close.
+int TestSliderDragAutoSave() {
+    using namespace cmm;
+    using namespace cmm::ui;
+#define DRAG_CHECK(x) do { if (!(x)) { std::fprintf(stderr,"Slider drag failed at %d: %s\n",__LINE__,#x); return 1; } } while (false)
+    auto& input = OverlayInput::Instance();
+    auto& registry = ModRegistry::Instance();
+    auto& config = HostConfigStore::Instance();
+    struct Probe { int changes = 0, saves = 0; } probe;
+    struct Restore {
+        bool autoSave;
+        ~Restore() {
+            OverlayInput::Instance().Reset();
+            ModRegistry::Instance().Clear();
+            HostConfigStore::Instance().UpdateAutoSave(autoSave);
+        }
+    } restore{config.GetSnapshot().auto_save};
+    config.UpdateAutoSave(true);
+    input.Reset(); input.SetMenuOpen(true); registry.Clear();
+    CrimsonModRegistration reg{};
+    reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.struct_size = sizeof(reg);
+    reg.mod_id = "slider_drag"; reg.fallback_name = "Slider Drag"; reg.user_data = &probe;
+    reg.get_tabs = [](const char*, CrimsonModTabList* out, void*) -> int {
+        static CrimsonModTabDescriptor tabs[] = {{"settings", "Settings"}};
+        out->tabs = tabs; out->tab_count = 1; return 1;
+    };
+    reg.get_tab_content = [](const char*, const char*, CrimsonModTabContent* out, void*) -> int {
+        static CrimsonModSettingItem items[2];
+        items[0] = crimson::Slider("slider", "Slider", 5, 0, 10, 1);
+        items[1] = crimson::Slider("range", "Range", 0, 0, 10, 1);
+        items[1].control_type = CRIMSON_CONTROL_RANGE_SLIDER;
+        items[1].current_value = items[1].default_value = crimson::Value("2,8");
+        static CrimsonModSection section{"values", "Values", items, 2};
+        out->sections = &section; out->section_count = 1; return 1;
+    };
+    reg.on_setting_changed = [](const char*, const char*, const CrimsonSettingValue*, void* data) {
+        ++static_cast<Probe*>(data)->changes;
+    };
+    reg.on_save_config = [](const CrimsonModConfigEntry*, uint32_t, void* data) { ++static_cast<Probe*>(data)->saves; };
+    DRAG_CHECK(registry.RegisterMod(&reg));
+    UiController controller;
+    auto& model = NativeInputTestAccess::Model(controller);
+    model.inDetail = true; model.activeModId = reg.mod_id;
+    const auto layout = [&] {
+        model.Rebuild("eng");
+        NativeInputTestAccess::Layout(controller, InputDevice::KeyboardMouse);
+    };
+    layout();
+    const auto rowOf = [&](const char* key) -> const DisplayRow* {
+        const auto it = std::find_if(model.rows.begin(), model.rows.end(), [&](const auto& r) { return r.item.key == key; });
+        return it == model.rows.end() ? nullptr : &*it;
+    };
+    const auto item = [&](std::size_t i) { return registry.GetModsSnapshot()[0].tabs[0].sections[0].items[i].current_value; };
+    const auto number = [&](std::size_t i) { const auto v = item(i); return v.type == CRIMSON_VALUE_INT ? static_cast<float>(v.int_val) : v.float_val; };
+    // 输入一帧后像真实帧循环一样重建并重新布局
+    // Feed one frame, then rebuild and lay out again like the real frame loop
+    const auto frame = [&](const char* key, float value, bool down, bool click) {
+        const auto* row = rowOf(key);
+        if (!row) return false;
+        const auto& t = row->sliderTrackBounds;
+        MouseState m{};
+        m.valid = true; m.moved = true;
+        m.x = t.left + (t.right - t.left) * value / 10.0f;
+        m.y = (t.top + t.bottom) * .5f;
+        m.leftDown = down; m.leftClicked = click; m.leftReleased = !down;
+        NativeInputTestAccess::Mouse(controller, m);
+        layout();
+        return true;
+    };
+    DRAG_CHECK(rowOf("slider") && rowOf("slider")->sliderTrackBounds.right - rowOf("slider")->sliderTrackBounds.left > 10);
+
+    // 在当前值上按下并静止：不回调、不保存
+    // Pressing on the current value and holding still: no callback, no save
+    DRAG_CHECK(frame("slider", 5, true, true));
+    DRAG_CHECK(model.isDraggingSlider);
+    for (int i = 0; i < 20; ++i) DRAG_CHECK(frame("slider", 5, true, false));
+    DRAG_CHECK(probe.changes == 0 && probe.saves == 0);
+    DRAG_CHECK(frame("slider", 5, false, false));
+    DRAG_CHECK(!model.isDraggingSlider && probe.changes == 0 && probe.saves == 0);
+
+    // 拖过三个步长并在每一步停留：每个变化步长回调一次，松开时只保存一次
+    // Drag across three steps, pausing on each: one callback per changed step and a single save on release
+    DRAG_CHECK(frame("slider", 5, true, true));
+    for (const float v : {6.0f, 6.0f, 6.0f, 7.0f, 7.0f, 8.0f, 8.0f, 8.0f}) DRAG_CHECK(frame("slider", v, true, false));
+    DRAG_CHECK(probe.changes == 3 && probe.saves == 0 && registry.HasUnsavedChanges(model.activeModIndex));
+    DRAG_CHECK(frame("slider", 8, false, false));
+    DRAG_CHECK(!model.isDraggingSlider && probe.changes == 3 && probe.saves == 1);
+    DRAG_CHECK(number(0) == 8 && !registry.HasUnsavedChanges(model.activeModIndex));
+    DRAG_CHECK(frame("slider", 8, false, false));
+    DRAG_CHECK(probe.saves == 1);
+
+    // 区间滑块：拖动低端滑块，每个变化步长回调一次，松开保存一次
+    // Range slider: drag the low thumb, one callback per changed step, one save on release
+    DRAG_CHECK(frame("range", 2, true, true));
+    for (const float v : {2.0f, 3.0f, 3.0f, 4.0f}) DRAG_CHECK(frame("range", v, true, false));
+    DRAG_CHECK(probe.changes == 5 && probe.saves == 1);
+    DRAG_CHECK(frame("range", 4, false, false));
+    DRAG_CHECK(probe.changes == 5 && probe.saves == 2 && item(1).str_val == crimson::FormatRangeValue(4, 8, true));
+
+    // 拖动途中关闭菜单（未收到松开）：仍保存一次最终值
+    // Closing the menu mid-drag without a release still saves the final value once
+    DRAG_CHECK(frame("slider", 8, true, true));
+    DRAG_CHECK(frame("slider", 2, true, false));
+    DRAG_CHECK(probe.changes == 6 && probe.saves == 2 && model.isDraggingSlider);
+    controller.NotifyClosing();
+    DRAG_CHECK(!model.isDraggingSlider && probe.saves == 3 && number(0) == 2);
+    DRAG_CHECK(!registry.HasUnsavedChanges(model.activeModIndex));
+    std::printf("[PASS] TestSliderDragAutoSave\n");
+#undef DRAG_CHECK
     return 0;
 }
 
