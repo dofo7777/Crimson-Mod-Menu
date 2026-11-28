@@ -689,8 +689,10 @@ public:
     void DispatchHotkeys(const HotkeyInputSnapshot& input);
 
 private:
-    void ResolveHotkeyItem(HotkeyListenerState& listener);
-    void RemoveHotkeysLocked(const std::string* mod_id);
+    void ResolveHotkeyItem(HotkeyListenerState& listener, std::unique_lock<std::recursive_mutex>& serial);
+    // 移除的监听移入 released，调用方解锁后再释放，避免在宿主锁内卸载模块。
+    // Removed listeners move into released; callers drop it after unlocking so modules never unload under host locks.
+    void RemoveHotkeysLocked(const std::string* mod_id, std::vector<std::shared_ptr<void>>& released);
     std::recursive_mutex m_hotkey_mutex;
     std::unordered_map<std::string, std::shared_ptr<HotkeyListenerState>> m_hotkeys;
     bool m_dispatching_hotkeys = false;

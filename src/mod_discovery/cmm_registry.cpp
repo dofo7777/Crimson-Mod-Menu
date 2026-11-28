@@ -530,15 +530,22 @@ ModRegistry& ModRegistry::Instance() {
 // 清空全部已注册 Mod 并递增版本号
 // Clear all registered mods and bump the revision counter
 void ModRegistry::Clear() {
+    // 移除的记录在解锁后析构；最后一个模块引用若在锁内释放，DLL_PROCESS_DETACH 会在宿主锁内运行。
+    // Removed records are destroyed after unlocking; dropping the last module reference under the locks would run DLL_PROCESS_DETACH there.
+    std::vector<std::shared_ptr<void>> released;
+    std::vector<RegisteredMod> mods;
+    std::vector<RegisteredOverlayLayer> layers;
+    ActiveCustomPage page;
+    std::vector<ActiveCustomPage> exits;
     std::lock_guard serial(m_hotkey_mutex);
     std::lock_guard<std::mutex> lock(m_mutex);
-    RemoveHotkeysLocked(nullptr);
-    m_mods.clear();
-    m_overlay_layers.clear();
+    RemoveHotkeysLocked(nullptr, released);
+    mods.swap(m_mods);
+    layers.swap(m_overlay_layers);
     m_dialogs.clear();
     m_dialog_results.clear();
-    m_custom_page = {};
-    m_pending_page_exits.clear();
+    page = std::exchange(m_custom_page, {});
+    exits.swap(m_pending_page_exits);
     m_custom_page_thread = 0;
     ++m_revision;
 }
@@ -562,6 +569,7 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
         return false;
     }
 
+    std::vector<std::shared_ptr<void>> released;
     std::lock_guard serial(m_hotkey_mutex);
     RegisteredMod mod;
     mod.mod_id = reg->mod_id;
@@ -590,11 +598,14 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
     bool replaced = false;
     for (auto& existing : m_mods) {
         if (existing.mod_id == mod.mod_id) {
-            RemoveHotkeysLocked(&mod.mod_id);
+            RemoveHotkeysLocked(&mod.mod_id, released);
             // 同名重注册时保留已登记的按钮/激活回调
             // Preserve previously registered button/activated handlers on re-registration
             mod.button_handlers = std::move(existing.button_handlers);
             mod.activated_handlers = std::move(existing.activated_handlers);
+            // 旧记录的模块引用在解锁后释放。
+            // The old record's module reference is released after unlocking.
+            released.push_back(std::move(existing.callbackModule));
             existing = std::move(mod);
             replaced = true;
             break;
@@ -610,16 +621,32 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
 // 注销 Mod，并级联清理其叠加层、自定义页面与可见项快照
 // Unregister a mod and cascade-clean its overlay layers, custom page and visible-item snapshot
 bool ModRegistry::UnregisterMod(const std::string& mod_id) {
+    // 移除的记录在解锁后析构；最后一个模块引用若在锁内释放，DLL_PROCESS_DETACH 会在宿主锁内运行。
+    // Removed records are destroyed after unlocking; dropping the last module reference under the locks would run DLL_PROCESS_DETACH there.
+    std::vector<std::shared_ptr<void>> released;
     std::lock_guard serial(m_hotkey_mutex);
     std::lock_guard<std::mutex> lock(m_mutex);
-    RemoveHotkeysLocked(&mod_id);
+    RemoveHotkeysLocked(&mod_id, released);
     const auto prev = m_mods.size();
     std::erase_if(m_dialogs, [&](const auto& d) { return d->mod_id == mod_id; });
     std::erase_if(m_dialog_results, [&](const auto& d) { return d.first->mod_id == mod_id; });
-    std::erase_if(m_mods, [&](const RegisteredMod& m) { return m.mod_id == mod_id; });
-    std::erase_if(m_overlay_layers, [&](const RegisteredOverlayLayer& l) { return l.mod_id == mod_id; });
-    std::erase_if(m_pending_page_exits, [&](const ActiveCustomPage& page) { return page.mod_id == mod_id; });
+    std::erase_if(m_mods, [&](RegisteredMod& m) {
+        if (m.mod_id != mod_id) return false;
+        released.push_back(std::move(m.callbackModule));
+        return true;
+    });
+    std::erase_if(m_overlay_layers, [&](RegisteredOverlayLayer& l) {
+        if (l.mod_id != mod_id) return false;
+        released.push_back(std::move(l.callbackModule));
+        return true;
+    });
+    std::erase_if(m_pending_page_exits, [&](ActiveCustomPage& page) {
+        if (page.mod_id != mod_id) return false;
+        released.push_back(std::move(page.callbackModule));
+        return true;
+    });
     if (m_custom_page.active && m_custom_page.mod_id == mod_id) {
+        released.push_back(std::move(m_custom_page.callbackModule));
         m_custom_page = {};
     }
     if (m_visible_mod_id == mod_id) {

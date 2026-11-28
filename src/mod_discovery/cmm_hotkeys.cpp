@@ -4,6 +4,7 @@
 #include "../overlay/cmm_overlay.h"
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace cmm {
 namespace {
@@ -77,18 +78,21 @@ bool ModRegistry::SetHotkeyListener(const std::string& mod_id, const std::string
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(next->callback), &module)) return false;
         next->callback_module = {module, [](void* value) { FreeLibrary(static_cast<HMODULE>(value)); }};
     }
+    // 被替换的监听在解锁后释放，避免在宿主锁内 FreeLibrary。
+    // Replaced listeners are released after unlocking so FreeLibrary never runs under host locks.
+    std::shared_ptr<HotkeyListenerState> previous;
     std::lock_guard serial(m_hotkey_mutex);
     std::lock_guard lock(m_mutex);
     if (std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& mod) { return mod.mod_id == mod_id; })) return false;
     const auto key = mod_id + "\n" + id;
     const auto found = m_hotkeys.find(key);
     if (!next) {
-        if (found != m_hotkeys.end()) { found->second->active = false; m_hotkeys.erase(found); }
+        if (found != m_hotkeys.end()) { found->second->active = false; previous = std::move(found->second); m_hotkeys.erase(found); }
         return true;
     }
     if (found != m_hotkeys.end()) {
         found->second->active = false;
-        found->second = std::move(next);
+        previous = std::exchange(found->second, std::move(next));
     } else {
         m_hotkeys.emplace(key, std::move(next));
     }
@@ -114,15 +118,16 @@ bool ModRegistry::HasHotkeyListeners() const {
     return !m_hotkeys.empty();
 }
 
-void ModRegistry::RemoveHotkeysLocked(const std::string* mod_id) {
+void ModRegistry::RemoveHotkeysLocked(const std::string* mod_id, std::vector<std::shared_ptr<void>>& released) {
     std::erase_if(m_hotkeys, [&](const auto& entry) {
         if (mod_id && entry.second->mod_id != *mod_id) return false;
         entry.second->active = false;
+        released.push_back(entry.second);
         return true;
     });
 }
 
-void ModRegistry::ResolveHotkeyItem(HotkeyListenerState& listener) {
+void ModRegistry::ResolveHotkeyItem(HotkeyListenerState& listener, std::unique_lock<std::recursive_mutex>& serial) {
     if (listener.item_key.empty()) return;
     std::size_t modIndex = SIZE_MAX, tabIndex = SIZE_MAX;
     {
@@ -132,17 +137,23 @@ void ModRegistry::ResolveHotkeyItem(HotkeyListenerState& listener) {
     }
     if (modIndex == SIZE_MAX) return;
     const auto language = I18nManager::Instance().GetActiveLanguage();
+    // get_tabs/get_homepage/get_tab_content 不属于热键回调契约，调用期间释放串行锁，
+    // 让它们可以等待正在注册或注销的工作线程；只有本线程分发，重新加锁后再检查监听状态。
+    // get_tabs/get_homepage/get_tab_content are not covered by the hotkey callback contract; release the serialization lock
+    // while they run so they may wait for a worker that registers or unregisters, then re-check the listener after relocking.
+    serial.unlock();
     // 首次采样主动加载设置，不要求玩家先打开对应页签；失败仅在修订变化后重试。
     // Load settings on first sampling without requiring the player to open the tab; failures retry only after a revision change.
     EnsureModTabsLoaded(modIndex, language);
-    if (!listener.active) return;
     {
         std::lock_guard lock(m_mutex);
-        if (modIndex >= m_mods.size() || m_mods[modIndex].mod_id != listener.mod_id) return;
-        const auto& tabs = m_mods[modIndex].tabs;
-        for (std::size_t i = 0; i < tabs.size(); ++i) if (tabs[i].key == listener.tab_key) { tabIndex = i; break; }
+        if (modIndex < m_mods.size() && m_mods[modIndex].mod_id == listener.mod_id) {
+            const auto& tabs = m_mods[modIndex].tabs;
+            for (std::size_t i = 0; i < tabs.size(); ++i) if (tabs[i].key == listener.tab_key) { tabIndex = i; break; }
+        }
     }
     if (tabIndex != SIZE_MAX) EnsureTabContentLoaded(modIndex, tabIndex, language);
+    serial.lock();
     if (!listener.active) return;
     std::string text;
     {
@@ -165,11 +176,13 @@ void ModRegistry::ResolveHotkeyItem(HotkeyListenerState& listener) {
 }
 
 void ModRegistry::DispatchHotkeys(const HotkeyInputSnapshot& input) {
-    std::lock_guard serial(m_hotkey_mutex);
+    // 快照先于锁声明，最后一个引用在解锁后释放。
+    // The snapshot is declared before the lock so its last references drop after unlocking.
+    std::vector<std::shared_ptr<HotkeyListenerState>> listeners;
+    std::unique_lock serial(m_hotkey_mutex);
     if (m_dispatching_hotkeys) return;
     m_dispatching_hotkeys = true;
     struct Reset { bool& flag; ~Reset() { flag = false; } } reset{m_dispatching_hotkeys};
-    std::vector<std::shared_ptr<HotkeyListenerState>> listeners;
     {
         std::lock_guard lock(m_mutex);
         for (const auto& entry : m_hotkeys) listeners.push_back(entry.second);
@@ -185,7 +198,7 @@ void ModRegistry::DispatchHotkeys(const HotkeyInputSnapshot& input) {
     if (blocked()) { disarm(); return; }
     for (const auto& listener : listeners) {
         if (!listener->active || !listener->enabled) continue;
-        ResolveHotkeyItem(*listener);
+        ResolveHotkeyItem(*listener, serial);
         if (!listener->active || !listener->enabled) continue;
         for (auto& binding : listener->bindings) {
             for (unsigned device = 0; device < (binding.binding.gamepad ? 4u : 1u); ++device) {
