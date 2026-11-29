@@ -4,7 +4,7 @@ The radial quick menu changes mod settings from a wheel without opening the full
 
 ## Open the wheel
 
-Hold F6 on the keyboard, or hold LB + RB on an Xbox style controller, while the full menu is closed and the game window is in the foreground. The wheel opens centered on screen and takes input exactly like the full menu does: the game receives no keyboard, mouse, raw input, or controller input while it is open. When it closes, input returns to the game the same way it does after the full menu closes.
+Hold F6 on the keyboard, or hold RB + View on an Xbox style controller, while the full menu is closed and the game window is in the foreground. The wheel opens centered on screen and takes input exactly like the full menu does: the game receives no keyboard, mouse, raw input, or controller input while it is open. When it closes, input returns to the game the same way it does after the full menu closes.
 
 Both triggers can be changed on the Crimson Mod Menu General page under Radial Quick Menu, or through [Configuration](Configuration.md). Disabling the wheel there stops the trigger key from being captured at all.
 

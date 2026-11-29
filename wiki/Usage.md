@@ -26,7 +26,7 @@ Mouse users can select rows, click controls, drag sliders, and scroll lists. The
 
 ## Radial quick menu
 
-Hold F6, or LB + RB on a controller, while the menu is closed to open the radial quick menu. Point at a mod and release to open a ring with its switches, option lists, sliders, numbers, and buttons. [Radial quick menu](Radial-Menu.md) describes the controls and saving behavior.
+Hold F6, or RB + View on a controller, while the menu is closed to open the radial quick menu. Point at a mod and release to open a ring with its switches, option lists, sliders, numbers, and buttons. [Radial quick menu](Radial-Menu.md) describes the controls and saving behavior.
 
 ## Change settings
 

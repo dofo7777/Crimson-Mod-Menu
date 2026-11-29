@@ -736,7 +736,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         s_radial_items[2] = crimson::GamepadBind(
             "General.RadialGamepad",
             PickByLang(lang_code, kSelfRadialPadTitle, std::size(kSelfRadialPadTitle), kSelfRadialPadTitle[0].text),
-            "LeftShoulder,RightShoulder",
+            "Back,RightShoulder",
             PickByLang(lang_code, kSelfRadialPadDesc, std::size(kSelfRadialPadDesc), kSelfRadialPadDesc[0].text));
         s_radial_items[2].current_value = crimson::Value(s_radial_pad.c_str());
 

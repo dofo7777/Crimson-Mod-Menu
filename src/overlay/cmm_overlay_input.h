@@ -434,8 +434,8 @@ private:
     // Peak mask recorded during gamepad bind capture and capture start tick
     std::uint32_t                m_capturePadPeakMask = 0;
     ULONGLONG                    m_captureStartTick = 0;
-    // 轮盘快捷菜单绑定与触发状态（默认 F6 与 LB + RB）
-    // Radial quick menu bindings and trigger state (default F6 and LB + RB)
+    // 轮盘快捷菜单绑定与触发状态（默认 F6 与 RB + View）
+    // Radial quick menu bindings and trigger state (default F6 and RB + View)
     std::atomic<std::uint32_t>   m_radialKeyCode{VK_F6};
     std::atomic<std::uint32_t>   m_radialKeyMods{0};
     std::atomic<std::uint32_t>   m_radialPadMask{XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER};

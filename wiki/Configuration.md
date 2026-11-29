@@ -15,7 +15,7 @@ CrimsonModMenu.ini lives beside CrimsonModMenu.asi. The menu reads it during ini
 | Input | VirtualGamepadOverlay | false | Show a clickable controller panel for simulated controller input |
 | Radial | Enabled | true | Enable the hold-to-open [radial quick menu](Radial-Menu.md) |
 | Radial | Key | F6 | Keyboard key held to show the radial quick menu |
-| Radial | GamepadKey | LeftShoulder,RightShoulder | Controller combination held to show the radial quick menu |
+| Radial | GamepadKey | Back,RightShoulder | Controller combination held to show the radial quick menu |
 | General | AutoSave | false | Request saving when mod settings change |
 | Audio | Volume | 100 | Menu sound volume, from 0 through 100; zero mutes host and mod playback independently of game volume |
 | Safety | CallbackTimeoutMs | 2000 | Elapsed time limit in milliseconds for a mod callback; 0 disables monitoring, 100 through 60000 are accepted |

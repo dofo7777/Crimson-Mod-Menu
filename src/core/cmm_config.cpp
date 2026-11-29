@@ -404,7 +404,7 @@ HostConfig HostConfigStore::Load() {
             loaded.radial_key = SanitizeKeyBinding(val, false, "F6");
         }
         if (doc.TryGet("Radial", "GamepadKey", &val)) {
-            loaded.radial_gamepad = SanitizeKeyBinding(val, true, "LeftShoulder,RightShoulder");
+            loaded.radial_gamepad = SanitizeKeyBinding(val, true, "Back,RightShoulder");
         }
         if (doc.TryGet("Input", "GamepadIconStyle", &val)) {
             loaded.gamepad_icon_style = AsciiCaseInsensitiveEquals(TrimUtf8(val), "PlayStation")
@@ -488,7 +488,7 @@ void HostConfigStore::UpdateRadialKey(const std::string& binding_str) {
 
 void HostConfigStore::UpdateRadialGamepad(const std::string& binding_str) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
-    g_cfg.radial_gamepad = SanitizeKeyBinding(binding_str, true, "LeftShoulder,RightShoulder");
+    g_cfg.radial_gamepad = SanitizeKeyBinding(binding_str, true, "Back,RightShoulder");
 }
 
 // 同步持久化配置与绘制快照；非法枚举值安全回退为 Xbox。

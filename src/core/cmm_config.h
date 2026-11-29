@@ -31,11 +31,11 @@ struct HostConfig {
     // 默认 LB + View，使用 CrimsonRoute 的逗号分隔名称。
     // Default LB + View, using CrimsonRoute's comma-separated names.
     std::string gamepad_toggle = "Back,LeftShoulder";
-    // 轮盘快捷菜单：按住键盘键或手柄组合打开，默认 F6 与 LB + RB，不与菜单开关键冲突。
-    // Radial quick menu: opened by holding a key or pad combo, default F6 and LB + RB, distinct from the menu toggle.
+    // 轮盘快捷菜单：按住键盘键或手柄组合打开，默认 F6 与 RB + View，不与菜单开关键冲突。
+    // Radial quick menu: opened by holding a key or pad combo, default F6 and RB + View, distinct from the menu toggle.
     bool        radial_enabled = true;
     std::string radial_key = "F6";
-    std::string radial_gamepad = "LeftShoulder,RightShoulder";
+    std::string radial_gamepad = "Back,RightShoulder";
     GamepadIconStyle gamepad_icon_style = GamepadIconStyle::Xbox;
     bool        auto_save         = false;       // 默认关闭“自动保存”：修改与保存分离，退出前弹窗询问是否保存
                                                  // Auto-save off by default: edits and saves are separated, prompt before exit
