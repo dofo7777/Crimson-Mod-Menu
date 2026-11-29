@@ -4,6 +4,7 @@
 #include "crimson_mod_menu_api_v1.h"
 #include "crimson_mod_menu_hotkey_api.h"
 #include "crimson_mod_menu_audio_api.h"
+#include "crimson_mod_menu_persistence_api.h"
 #include <windows.h>
 #include <string>
 #include <utility>
@@ -79,6 +80,42 @@ inline bool LoadAudioApi(CrimsonAudioApiV1& out, HMODULE host = detail::HostModu
         api.api_version != CRIMSON_AUDIO_API_VERSION_1 || api.struct_size != sizeof(api) ||
         !api.is_available || !api.play || !api.play_event || !api.event_name) return false;
     out = api;
+    return true;
+}
+
+// 宿主托管保存是可选导出；旧宿主缺少导出时返回 false，模组继续使用自己的 on_save_config。
+// Host-managed saving is an optional export; an older host without it returns false and the mod keeps its own on_save_config.
+inline bool EnableHostPersistence(const char* mod_id, uint32_t flags = CRIMSON_HOST_PERSISTENCE_DEFAULT,
+                                  HMODULE host = detail::HostModule()) {
+    const auto enable = host ? reinterpret_cast<CrimsonModMenuEnableHostPersistenceFn>(
+        GetProcAddress(host, "CrimsonModMenu_EnableHostPersistence")) : nullptr;
+    return enable && enable(mod_id, flags) == 1;
+}
+
+// 读取存储值；字符串复制到 text，value.str_val 指向 text，text 修改或销毁前有效。
+// Read a stored value; strings are copied into text and value.str_val points at it until text changes or is destroyed.
+inline bool GetStoredValue(const char* mod_id, const char* tab, const char* item, CrimsonSettingValue& value,
+                           std::string& text, HMODULE host = detail::HostModule()) {
+    value = {};
+    text.clear();
+    const auto get = host ? reinterpret_cast<CrimsonModMenuGetStoredValueFn>(
+        GetProcAddress(host, "CrimsonModMenu_GetStoredValue")) : nullptr;
+    if (!get) return false;
+    uint32_t required = 0;
+    int result = get(mod_id, tab, item, &value, nullptr, 0, &required);
+    if (result == CRIMSON_STORED_VALUE_BUFFER_TOO_SMALL && required) {
+        text.resize(required);
+        result = get(mod_id, tab, item, &value, text.data(), required, &required);
+        if (result == CRIMSON_STORED_VALUE_FOUND) {
+            text.resize(required - 1);
+            value.str_val = text.c_str();
+        }
+    }
+    if (result != CRIMSON_STORED_VALUE_FOUND) {
+        value = {};
+        text.clear();
+        return false;
+    }
     return true;
 }
 
@@ -188,6 +225,12 @@ public:
     }
     bool CloseDialog(CrimsonDialogHandle dialog) const {
         return Api().close_dialog && Api().close_dialog(id_.c_str(), dialog);
+    }
+    bool EnableHostPersistence(uint32_t flags = CRIMSON_HOST_PERSISTENCE_DEFAULT) const {
+        return v1::EnableHostPersistence(id_.c_str(), flags);
+    }
+    bool GetStoredValue(const char* tab, const char* item, CrimsonSettingValue& value, std::string& text) const {
+        return v1::GetStoredValue(id_.c_str(), tab, item, value, text);
     }
 private:
     const CrimsonModMenuApiV1& Api() const { return client_.Api(); }

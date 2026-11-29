@@ -26,7 +26,7 @@ Try changing a simple setting, then use the Save prompt. Restart the game and ch
 
 ## Update
 
-Close the game, retain a copy of CrimsonModMenu.ini and any mod configuration you want to preserve, then replace CrimsonModMenu.asi with the intended version. Keep each participating mod aligned with the API compatibility information supplied for that version.
+Close the game, retain a copy of CrimsonModMenu.ini, the CrimsonModMenu.mods folder, and any mod configuration you want to preserve, then replace CrimsonModMenu.asi with the intended version. Keep each participating mod aligned with the API compatibility information supplied for that version.
 
 After updating, open the menu and check the installed mods, their tabs, and any custom overlays. Product and API versions are described in [Versions](Versions.md).
 

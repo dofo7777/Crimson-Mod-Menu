@@ -40,7 +40,7 @@ GamepadIconStyle changes the displayed button artwork. GamepadToggle continues t
 
 ## Persistence responsibilities
 
-CrimsonModMenu.ini stores the host's configuration. Participating mods manage their own settings through their save callbacks and chosen configuration format. AutoSave requests those callbacks, so each mod controls how the resulting values are written.
+CrimsonModMenu.ini stores the host's configuration. Participating mods manage their own settings through their save callbacks and chosen configuration format. AutoSave requests those callbacks, so each mod controls how the resulting values are written. Mods that use [host persistence](Host-Persistence.md) have their values stored by the menu in the CrimsonModMenu.mods folder beside the plugin, one file per mod.
 
 ## Callback timeouts
 

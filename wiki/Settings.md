@@ -68,6 +68,8 @@ Merge the supplied entries into your complete mod configuration, then persist th
 
 The callback returns void. Provide any desired save status or error feedback through a status item or [dialog](Dialogs.md).
 
+To let the host do this work instead, enable [host persistence](Host-Persistence.md). The host then merges and stores the values itself, applies them when tabs load, and lets the mod read them at startup; on_save_config becomes optional.
+
 ## Settings that require a restart
 
 Set requires_restart to 1 on any writable setting whose saved value takes effect after restarting the game. The host shows a localized Restart Required dialog naming the mod after its save callback completes. The message reads, “Settings saved. Some changes will take effect after restarting the game.” Close dismisses the notice. Manual saving, saving before leaving, and AutoSave use the same behavior.

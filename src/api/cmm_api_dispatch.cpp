@@ -9,6 +9,8 @@
 #include "crimson_mod_menu_language_api.h"
 #include "crimson_mod_menu_table_api.h"
 #include "crimson_mod_menu_ui_api.h"
+#include "crimson_mod_menu_persistence_api.h"
+#include "mod_discovery/cmm_mod_persistence.h"
 #include "bridge/cmm_i18n.h"
 #include <cstring>
 
@@ -35,6 +37,41 @@ extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetTableCellStyles(const char* mo
     try {
         return cmm::ModRegistry::Instance().SetTableCellStyles(mod_id, tab_key, item_key, styles, count) ? 1 : 0;
     } catch (...) { return 0; }
+}
+
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_EnableHostPersistence(const char* mod_id, uint32_t flags) {
+    if (!mod_id) return 0;
+    try { return cmm::ModPersistenceStore::Instance().Enable(mod_id, flags) ? 1 : 0; } catch (...) { return 0; }
+}
+
+// 未找到时输出 NONE；字符串缓冲区不足时返回 -1 并报告所需字节数（含结尾零）。
+// Output NONE when nothing is stored; a short string buffer returns -1 and reports the required bytes including the terminator.
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_GetStoredValue(const char* mod_id, const char* tab_key, const char* item_key,
+    CrimsonSettingValue* out_value, char* text_buffer, uint32_t text_capacity, uint32_t* out_text_bytes) {
+    if (out_text_bytes) *out_text_bytes = 0;
+    if (!out_value) return CRIMSON_STORED_VALUE_MISSING;
+    *out_value = {};
+    if (!mod_id || !tab_key || !item_key) return CRIMSON_STORED_VALUE_MISSING;
+    try {
+        cmm::OwnedSettingValue value;
+        if (!cmm::ModPersistenceStore::Instance().GetValue(mod_id, tab_key, item_key, value)) return CRIMSON_STORED_VALUE_MISSING;
+        if (value.type != CRIMSON_VALUE_STRING) {
+            *out_value = value.ToC();
+            return CRIMSON_STORED_VALUE_FOUND;
+        }
+        if (value.str_val.size() >= UINT32_MAX) return CRIMSON_STORED_VALUE_MISSING;
+        const auto required = static_cast<uint32_t>(value.str_val.size() + 1);
+        if (out_text_bytes) *out_text_bytes = required;
+        out_value->type = CRIMSON_VALUE_STRING;
+        if (!text_buffer || text_capacity < required) return CRIMSON_STORED_VALUE_BUFFER_TOO_SMALL;
+        std::memcpy(text_buffer, value.str_val.c_str(), required);
+        out_value->str_val = text_buffer;
+        return CRIMSON_STORED_VALUE_FOUND;
+    } catch (...) {
+        *out_value = {};
+        if (out_text_bytes) *out_text_bytes = 0;
+        return CRIMSON_STORED_VALUE_MISSING;
+    }
 }
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_CopyActiveLanguage(char* code, uint32_t capacity) {

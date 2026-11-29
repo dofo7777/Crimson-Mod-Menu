@@ -50,6 +50,7 @@ set(CMM_CORE_SOURCES
     src/core/cmm_background_task.cpp
     src/core/cmm_config.cpp
     src/mod_discovery/cmm_registry.cpp
+    src/mod_discovery/cmm_mod_persistence.cpp
     src/mod_discovery/cmm_dialogs.cpp
     src/mod_discovery/cmm_hotkeys.cpp
     src/bridge/cmm_i18n.cpp

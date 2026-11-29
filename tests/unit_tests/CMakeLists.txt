@@ -15,6 +15,7 @@ add_executable(cmm_unit_tests
     test_ui_audio.cpp
     test_dialogs.cpp
     test_restart_required.cpp
+    test_host_persistence.cpp
     test_api_c.c
     ${CMAKE_SOURCE_DIR}/src/api/cmm_api_dispatch.cpp
     ${CMAKE_SOURCE_DIR}/src/api/cmm_api_v1.cpp
@@ -42,6 +43,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/core/cmm_background_task.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cmm_config.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_registry.cpp
+    ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_mod_persistence.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_dialogs.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_hotkeys.cpp
     ${CMAKE_SOURCE_DIR}/src/bridge/cmm_i18n.cpp

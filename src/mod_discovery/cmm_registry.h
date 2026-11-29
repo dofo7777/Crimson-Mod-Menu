@@ -325,6 +325,10 @@ struct RegisteredMod {
     // Keep values before edits by tab and item key; content refreshes preserve pending restart requirements.
     std::unordered_map<std::string, RestartSettingChange> restart_baselines;
     std::uint64_t restart_revision = 0;
+    // 宿主托管保存：本会话已套用存储值的页签，以及恢复默认后等待从存储中清除的未加载页签。
+    // Host-managed saving: tabs that already received stored values this session, and unloaded tabs reset to defaults awaiting removal from storage.
+    std::unordered_set<std::string> persist_applied_tabs;
+    std::unordered_set<std::string> persist_reset_tabs;
     // 主页信息
     // Homepage info
     RegisteredHomepage           homepage;

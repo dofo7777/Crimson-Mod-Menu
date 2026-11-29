@@ -29,6 +29,7 @@ The default menu shortcut is F5. On an Xbox style controller, hold LB and press 
 | [Safety](Safety.md) | Unsafe integration patterns, consequences, and safer alternatives |
 | [Registration](Registration.md) | Mod identity, metadata, callbacks, and lifetime |
 | [Settings](Settings.md) | Tabs, sections, item definitions, values, and persistence |
+| [Host persistence](Host-Persistence.md) | Optional saving by the host, stored files, and reading values at startup |
 | [Controls](Controls.md) | All 24 control types and their constraints |
 | [Actions and layout](Actions-and-Layout.md) | Page shortcuts, leading row icons, wide action rows, and descriptions |
 | [Bindings](Bindings.md) | Keyboard and gamepad values, capture, and filtering |

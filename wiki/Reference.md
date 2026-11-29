@@ -42,6 +42,8 @@ The v1 table contains api_version, struct_size, and the following 24 operations.
 | CrimsonModMenu_CopyGameFont | int | wchar_t* family, uint32_t family_capacity, void** collection | Acquire the current game font with an owned collection reference |
 | CrimsonModMenu_GameFontRevision | uint64_t | None | Observe game font state changes |
 | CrimsonModMenu_OverlayState | int state | const char* mod_id, const char* layer_id | Query an absent, disabled, or enabled layer |
+| CrimsonModMenu_EnableHostPersistence | int | const char* mod_id, uint32_t flags | Let the host store the mod's settings ([Host persistence](Host-Persistence.md)) |
+| CrimsonModMenu_GetStoredValue | int result | const char* mod_id, const char* tab_key, const char* item_key, CrimsonSettingValue* out_value, char* text_buffer, uint32_t text_capacity, uint32_t* out_text_bytes | Read a value stored by the host, also before the menu opens ([Host persistence](Host-Persistence.md)) |
 
 Use the negotiated table for normal mod operations. Use unregister_mod for a single mod's cleanup. Check the font exports separately when using the optional font extension.
 
