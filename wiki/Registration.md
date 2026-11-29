@@ -80,7 +80,7 @@ Independent handlers supplement registration callbacks. Button handling calls th
 
 ## Lifetime and threads
 
-Callbacks have a default elapsed time limit of 2000 milliseconds. A timeout disables subsequent callbacks for that mod until the game restarts. Active calls still need to return on their own. See [Callback timeouts & fault recovery](Callback-Timeouts.md) for configuration and recovery behavior.
+Callbacks have a default elapsed time limit of 2000 milliseconds. A timeout disables subsequent callbacks for that mod until the player re-enables it on the [Diagnostics](Diagnostics.md) page (after the slow call has returned) or the game restarts. Active calls still need to return on their own. See [Callback timeouts & fault recovery](Callback-Timeouts.md) for configuration and recovery behavior.
 
 Keep callback functions and their user_data valid throughout registration and while callbacks are active. Treat values delivered to an event callback as borrowed for that call, and copy data needed afterward.
 

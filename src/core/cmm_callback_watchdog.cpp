@@ -76,7 +76,8 @@ struct TimeoutReport {
 void ReportTimeout(const TimeoutReport& report) {
     if (!report.modId) return;
     LogError("Mod callback timeout: mod=%s callback=%s address=%p thread=%lu elapsed=%llu ms limit=%u ms; "
-             "future callbacks disabled until restart; active callback is not interrupted and may still block its thread",
+             "future callbacks disabled until re-enabled on the Diagnostics page (after this call returns) or until restart; "
+             "active callback is not interrupted and may still block its thread",
              report.modId->c_str(), report.name, reinterpret_cast<void*>(report.address),
              report.threadId, report.elapsed, report.limit);
 }
