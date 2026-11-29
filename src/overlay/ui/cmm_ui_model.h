@@ -7,6 +7,7 @@
 #include "cmm_ui_font_preview.h"
 #include "../cmm_system_fonts.h"
 #include "cmm_external_text_editor.h"
+#include "cmm_ui_tooltip.h"
 #include "../cmm_overlay_input.h"
 #include "../../mod_discovery/cmm_registry.h"
 
@@ -656,6 +657,11 @@ struct UiModel {
     ULONGLONG                       modalBtnAnimTick = 0;
     std::string                     statusBanner;
     ULONGLONG                       statusBannerExpireTick = 0;
+    // 设置行悬停提示：最近一次输入决定按鼠标位置还是焦点行定位。
+    // Setting-row tooltip: the latest input decides between pointer and focused-row anchoring.
+    RowTooltip                      tooltip{};
+    bool                            tooltipPointerMode = true;
+    float                           tooltipLastScrollTarget = 0.0f;
 
     // 每帧构建的视图数据与命中区
     // Per-frame view data and hit-test rects

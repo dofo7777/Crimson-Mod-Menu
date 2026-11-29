@@ -36,6 +36,13 @@ typedef struct CrimsonItemIcon {
     uint64_t byte_count;
 } CrimsonItemIcon;
 typedef int (*CrimsonModMenuSetItemIconFn)(const char*, const char*, const char*, const CrimsonItemIcon*);
+// 设置行悬停提示为不超过 CRIMSON_ITEM_TOOLTIP_MAX_BYTES 字节的 UTF-8 文本；宿主在返回前复制，空指针或空串清除。
+// Setting-row tooltips are UTF-8 text of at most CRIMSON_ITEM_TOOLTIP_MAX_BYTES bytes; the host copies it before returning, and null or empty clears it.
+// 每个模组最多保留 CRIMSON_ITEM_TOOLTIP_MAX_COUNT 个提示；提示在内容刷新和语言切换后保留，需由模组按新语言重新设置。
+// Each mod retains at most CRIMSON_ITEM_TOOLTIP_MAX_COUNT tooltips; they survive content refreshes and language changes, so the mod republishes them per language.
+#define CRIMSON_ITEM_TOOLTIP_MAX_BYTES 1024u
+#define CRIMSON_ITEM_TOOLTIP_MAX_COUNT 4096u
+typedef int (*CrimsonModMenuSetItemTooltipFn)(const char*, const char*, const char*, const char*);
 // 自主管理页签由模组负责保存和确认，宿主不把这些值加入未保存状态或配置快照。
 // Managed tabs own saving and confirmation; the host excludes their values from dirty state and config snapshots.
 typedef int (*CrimsonModMenuSetTabManagedFn)(const char*, const char*, int);
@@ -45,6 +52,7 @@ extern "C" {
 CRIMSON_HOST_API int CrimsonModMenu_SetTabActions(const char* mod_id, const char* tab_key, const CrimsonTabAction* actions, uint32_t count);
 CRIMSON_HOST_API int CrimsonModMenu_SetItemPresentation(const char* mod_id, const char* tab_key, const char* item_key, uint32_t presentation);
 CRIMSON_HOST_API int CrimsonModMenu_SetItemIcon(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonItemIcon* icon);
+CRIMSON_HOST_API int CrimsonModMenu_SetItemTooltip(const char* mod_id, const char* tab_key, const char* item_key, const char* utf8_text);
 CRIMSON_HOST_API int CrimsonModMenu_SetTabManaged(const char* mod_id, const char* tab_key, int managed);
 #ifdef __cplusplus
 }

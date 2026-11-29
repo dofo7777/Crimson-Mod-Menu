@@ -70,6 +70,7 @@ public:
     friend struct ControlRefinementTestAccess;
     friend struct ModHomepageTestAccess;
     friend struct AudioInputTestAccess;
+    friend struct TooltipTestAccess;
     // 测试只读视图，用于验证输入路由、模态状态与响应式布局。
     // Read-only test view for input routing, modal state and responsive-layout assertions.
     const UiModel& GetModelForTests() const noexcept { return m_model; }
@@ -98,6 +99,9 @@ private:
     // 测试替换系统启动入口，避免单元测试实际启动浏览器。
     // Tests replace shell dispatch so unit tests never launch a real browser.
     void (*m_openHomepageForTests)(const std::wstring&) = nullptr;
+    // 测试可替换帧时钟，用假时间验证悬停延迟与淡入。
+    // Tests may replace the frame clock to verify hover delays and fades with fake time.
+    ULONGLONG (*m_clockForTests)() = nullptr;
 #endif
     // 按视口度量与设备计算本帧布局（1920x1080 设计坐标）
     // Compute this frame's layout from the viewport metrics and device (1920x1080 design coordinates)
@@ -128,6 +132,10 @@ private:
     void ProcessProtectedConfirmation(const std::vector<OverlayAction>& actions, const MouseState& mouse, ULONGLONG now);
     void ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseState& mouse, ULONGLONG now);
     bool ProcessTabActions(std::vector<OverlayAction>& actions, MouseState& mouse);
+    // 按本帧输入、滚动与弹窗状态更新设置行提示的目标与计时。
+    // Update the setting-row tooltip target and timing from this frame's input, scrolling and modal state.
+    void UpdateRowTooltip(const ViewportMetrics& vp, InputDevice dev, const MouseState& mouse,
+                          bool keyInput, bool blocked, ULONGLONG now);
 
     // 删除当前选区文本
     // Delete the current selection

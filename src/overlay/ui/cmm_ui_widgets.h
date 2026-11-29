@@ -145,6 +145,10 @@ namespace Widgets {
     // 绘制游戏原生风格的 TSF/IMM32 输入法候选词弹窗
     // Draw the game-native TSF/IMM32 IME candidate popup
     void RenderImeCandidatePopup(const RenderContext& ctx);
+    // 绘制设置行提示：鼠标模式贴近光标，焦点模式贴靠焦点行，始终限制在可见视口内。
+    // Draw the setting-row tooltip: near the cursor in pointer mode, attached to the focused row in focus mode, always kept inside the visible viewport.
+    D2D1_RECT_F LayoutRowTooltip(const RenderContext& ctx, float textWidth, float textHeight);
+    void RenderRowTooltip(const RenderContext& ctx);
     // 候选按实际字宽排布；浮窗与虚拟键盘共用同一套可见范围计算。
     // Candidates use measured text widths; the popup and virtual keyboard share visible-range layout.
     struct ImeCandidateItem {

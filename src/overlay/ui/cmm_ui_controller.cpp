@@ -156,6 +156,7 @@ void UiController::NotifyOpened() {
     m_model.saveHold = {};
     m_model.resetHold = {};
     m_model.holdScope.clear();
+    m_model.tooltip.Hide();
     m_model.openAnimStartTick = GetTickCount64();
     // 关闭淡出途中重新打开时保持当前进度继续淡入，避免亮度跳变
     // When reopened mid fade-out keep the current progress so brightness never jumps
@@ -199,6 +200,7 @@ void UiController::NotifyClosing() {
     if (!m_model.isClosing) audio::Play(CRIMSON_SOUND_MENU_CLOSE);
     m_model.saveHold.Cancel();
     m_model.resetHold.Cancel();
+    m_model.tooltip.Hide();
     if (!m_model.isClosing) {
         m_model.isClosing = true;
         m_model.closeAnimStartTick = GetTickCount64();
@@ -3921,7 +3923,11 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
 
     m_theme.EnsureResources(dc, m_dwriteFactory, m_selfModule, currentLanguage);
 
+#ifdef CMM_UNIT_TESTS
+    const ULONGLONG nowTick = m_clockForTests ? m_clockForTests() : GetTickCount64();
+#else
     const ULONGLONG nowTick = GetTickCount64();
+#endif
     if (m_model.openAnimStartTick == 0) m_model.openAnimStartTick = nowTick;
     // 打开/关闭透明度动画：160ms 内三次缓出（ease-out）的整体透明度淡入/淡出
     // Open/close opacity animation: 160ms cubic ease-out full-UI fade-in / fade-out
@@ -4012,8 +4018,10 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     ComputeLayout(vp, dev, currentLanguage);
 
     bool closeRequested = false;
+    bool hadActions = false;
     if (!m_model.isClosing && !inputBlocked) {
         auto actions = OverlayInput::Instance().ConsumePendingActions();
+        hadActions = !actions.empty();
         // 若鼠标点击落在虚拟手柄测试面板内，注入模拟手柄事件并消费本次鼠标点击避免穿透底层 UI
         // If the mouse click hits the virtual gamepad test panel, inject simulated gamepad actions and consume the click
         if (HandleVirtualGamepadClick(virtualMouse, actions)) {
@@ -4214,6 +4222,11 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
     const int modalBtnKey = curModalBtn<0 ? -1 : (curModalId<<4)|curModalBtn;
     const float modalBtnAlpha=Widgets::UpdateKeyguideHighlight(modalBtnKey,nowTick,m_model.animLastModalBtn,m_model.modalBtnAnimTick);
 
+    bool modalFading = false;
+    for (const auto& exit : m_modalExits) modalFading = modalFading || exit.model != nullptr;
+    UpdateRowTooltip(vp, dev, virtualMouse, hadActions,
+        inputBlocked || closeRequested || modalFading || ModRegistry::Instance().GetActiveCustomPage().active, nowTick);
+
     RenderContext ctx{};
     ctx.dc = dc;
     ctx.theme = &m_theme;
@@ -4321,6 +4334,9 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         });
         Widgets::RenderKeyguideBar(footerContext);
     }
+    // 提示位于页面与底栏之上、所有弹窗之下；弹窗打开时状态机已将其隐藏。
+    // Tooltips sit above the page and footer and below every modal; the state machine hides them while a modal is open.
+    if (m_model.tooltip.Visible()) Widgets::RenderRowTooltip(ctx);
 
     if (m_modalExits[5].model) renderWithFade(getModalAlpha(5), [&] {
         auto modal=modalContext(5);
@@ -4394,6 +4410,53 @@ bool UiController::RenderFrame(ID2D1RenderTarget* dc, float screenWidth, float s
         dc->PopLayer();
     }
     return !closeRequested;
+}
+
+// 鼠标停留在带提示的行上时按指针定位；键盘或手柄移动焦点后按焦点行定位。滚动、输入、弹窗与关闭会隐藏提示并重新计时。
+// Pointer rests anchor tooltips at the cursor; keyboard or gamepad focus anchors them to the focused row. Scrolling, input, modals and closing hide them and restart the delay.
+void UiController::UpdateRowTooltip(const ViewportMetrics& vp, InputDevice dev, const MouseState& mouse,
+                                    bool keyInput, bool blocked, ULONGLONG now) {
+    auto& tip = m_model.tooltip;
+    if (dev == InputDevice::Gamepad || keyInput) m_model.tooltipPointerMode = false;
+    else if (mouse.valid && mouse.moved) m_model.tooltipPointerMode = true;
+    const bool pointer = m_model.tooltipPointerMode;
+    const bool scrolling = std::fabs(m_model.targetScrollOffset - m_model.scrollOffset) > 0.5f ||
+        std::fabs(m_model.targetScrollOffset - m_model.tooltipLastScrollTarget) > 0.5f;
+    m_model.tooltipLastScrollTarget = m_model.targetScrollOffset;
+    const bool interrupted = keyInput || scrolling || mouse.leftClicked || mouse.rightClicked ||
+        std::fabs(mouse.wheelDelta) > 0.01f;
+    blocked = blocked || m_model.isClosing || !m_model.inDetail || m_model.isEditingText ||
+        m_model.capturingRowIndex != SIZE_MAX || m_model.savePrompt.active || m_model.confirmModal.active ||
+        m_model.fileBrowser.active || m_model.search.active || m_model.multilineModal.active ||
+        m_model.isDraggingSlider || m_model.isDraggingScrollbar;
+    RowTooltip::Target target;
+    if (!blocked) {
+        const float listTop = vp.ListTop(), listBottom = vp.ListBottom();
+        std::size_t index = SIZE_MAX;
+        if (pointer) {
+            if (mouse.valid && mouse.y >= listTop && mouse.y <= listBottom)
+                for (std::size_t i = 0; i < m_model.rows.size(); ++i)
+                    if (m_model.rows[i].IsFocusable() && PointInRect(mouse.x, mouse.y, m_model.rows[i].bounds)) { index = i; break; }
+        } else {
+            index = m_model.selectedRowIndex;
+        }
+        if (index < m_model.rows.size()) {
+            const auto& row = m_model.rows[index];
+            // 生成的子行沿用父项数据，只在父项自身的行上显示提示。
+            // Generated child rows copy their parent's data; show the tooltip only on the parent's own row.
+            const bool ownRow = row.kind != RowKind::Section && row.kind != RowKind::ModHeader &&
+                row.kind != RowKind::MultiSelectOption && row.kind != RowKind::ColorChannel && row.kind != RowKind::ColorHex;
+            if (ownRow && !row.item.tooltip.empty() && row.bounds.bottom > listTop && row.bounds.top < listBottom) {
+                const std::string tabKey = row.tab_index < m_model.tabs.size() ? m_model.tabs[row.tab_index].tab_key : std::string();
+                target.identity = row.mod_id + "\n" + tabKey + "\n" + row.item.key + (pointer ? "\nP" : "\nF");
+                target.rowIndex = index;
+                target.pointer = pointer;
+                target.x = mouse.x;
+                target.y = mouse.y;
+            }
+        }
+    }
+    tip.Update(target, interrupted, pointer && mouse.moved, now);
 }
 
 // [GameCSS] cdcommon.css:86-92 .builtin_editbox；cdcommon_font.css:9 Basefont：外部调用使用同一编辑器，允许覆盖字体及外观。

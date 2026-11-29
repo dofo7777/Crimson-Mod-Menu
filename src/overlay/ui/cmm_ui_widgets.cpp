@@ -1954,6 +1954,84 @@ void RenderImeCandidatePopup(const RenderContext& ctx) {
     ctx.dc->PopAxisAlignedClip();
 }
 
+// [GameHTML] settingsview.html:270 #SettingOptionDesc 的 17px 说明字体；面板沿用弹窗遮罩底色与详情区金色渐隐线。
+// [GameHTML] settingsview.html:270 #SettingOptionDesc 17px caption font; the panel reuses the modal backdrop tint and the details area's gold fade line.
+namespace {
+constexpr float kTooltipMaxTextWidth = 420.0f;
+constexpr float kTooltipPadX = 16.0f;
+constexpr float kTooltipPadY = 10.0f;
+constexpr float kTooltipGap = 8.0f;
+constexpr float kTooltipMargin = 16.0f;
+}
+
+D2D1_RECT_F LayoutRowTooltip(const RenderContext& ctx, float textWidth, float textHeight) {
+    const auto& tip = ctx.model->tooltip;
+    const auto& vp = ctx.viewport;
+    // 可见区域换算到设计坐标：超宽或窄屏的居中留边也可放置提示。
+    // Convert the visible area to design coordinates so centered letterbox margins can also hold the tooltip.
+    const float left = -vp.originX / vp.scale + kTooltipMargin;
+    const float top = -vp.originY / vp.scale + kTooltipMargin;
+    const float right = (vp.screenW - vp.originX) / vp.scale - kTooltipMargin;
+    const float bottom = std::min((vp.screenH - vp.originY) / vp.scale, vp.ContentHeight()) - kTooltipMargin;
+    const float w = textWidth + kTooltipPadX * 2.0f, h = textHeight + kTooltipPadY * 2.0f;
+    float x = 0, y = 0;
+    if (tip.pointer) {
+        // 光标精灵为 32px：默认放在光标右下方，越界时翻转到左侧或上方。
+        // The cursor sprite is 32px: place below-right of it by default, flipping left or above when it would overflow.
+        x = tip.anchorX + 16.0f;
+        y = tip.anchorY + 32.0f + kTooltipGap * 0.5f;
+        if (x + w > right) x = tip.anchorX - w - kTooltipGap;
+        if (y + h > bottom) y = tip.anchorY - h - kTooltipGap;
+    } else {
+        const auto& row = ctx.model->rows[tip.rowIndex];
+        x = row.bounds.left + row.TitleTextInset();
+        y = row.bounds.bottom + kTooltipGap;
+        if (y + h > bottom) y = row.bounds.top - h - kTooltipGap;
+    }
+    x = std::max(left, std::min(x, right - w));
+    y = std::max(top, std::min(y, bottom - h));
+    return D2D1::RectF(std::floor(x), std::floor(y), std::floor(x) + std::ceil(w), std::floor(y) + std::ceil(h));
+}
+
+void RenderRowTooltip(const RenderContext& ctx) {
+    const auto& tip = ctx.model->tooltip;
+    if (!tip.Visible() || tip.rowIndex >= ctx.model->rows.size()) return;
+    const auto& row = ctx.model->rows[tip.rowIndex];
+    const float opacity = tip.Opacity(ctx.frameTick);
+    if (row.item.tooltip.empty() || opacity <= 0.0f) return;
+    auto* format = ctx.theme->FormatDescBody();
+    if (!format) return;
+    const std::wstring text = Utf8ToWide(row.item.tooltip);
+    // 按最大宽度换行后收缩到实际最长行，短提示不会撑出固定宽度的空白面板。
+    // Wrap at the maximum width, then shrink to the longest line so short hints do not leave a fixed-width empty panel.
+    float textW = kTooltipMaxTextWidth, textH = format->GetFontSize() * 1.4f;
+    if (auto* layout = ctx.theme->AcquireTextLayout(text, format, kTooltipMaxTextWidth, ctx.viewport.viewH)) {
+        DWRITE_TEXT_METRICS metrics{};
+        if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+            textW = std::min(kTooltipMaxTextWidth, std::ceil(metrics.widthIncludingTrailingWhitespace) + 1.0f);
+            textH = std::ceil(metrics.height);
+        }
+        layout->Release();
+    }
+    const D2D1_RECT_F box = LayoutRowTooltip(ctx, textW, textH);
+    const bool fading = opacity < 0.999f;
+    if (fading) {
+        D2D1_LAYER_PARAMETERS lp{};
+        lp.contentBounds = box;
+        lp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+        lp.opacity = opacity;
+        ctx.dc->PushLayer(lp, nullptr);
+    }
+    ctx.dc->FillRectangle(box, ctx.theme->BrushByColor(D2D1::ColorF(25.0f / 255, 32.0f / 255, 33.0f / 255, 0.94f)));
+    ctx.dc->DrawRectangle(D2D1::RectF(box.left + 0.5f, box.top + 0.5f, box.right - 0.5f, box.bottom - 0.5f), ctx.theme->DecoLine(), 1.0f);
+    ctx.theme->DrawHorizontalFadeLine(ctx.dc, box.left, box.top, box.right - box.left, 1.0f,
+                                      D2D1::ColorF(249.0f / 255.0f, 213.0f / 255.0f, 152.0f / 255.0f, 0.42f));
+    const D2D1_RECT_F textBounds{box.left + kTooltipPadX, box.top + kTooltipPadY,
+                                 box.left + kTooltipPadX + textW, box.top + kTooltipPadY + textH + 2.0f};
+    ctx.theme->DrawTextShadowed(ctx.dc, text, format, textBounds, ctx.theme->White());
+    if (fading) ctx.dc->PopLayer();
+}
+
 // 渲染完整虚拟手柄面板：原生按钮图标、双摇杆方向和按下均可测试。
 // Render the complete virtual controller: native button icons, both stick directions and stick presses can be tested.
 void RenderVirtualGamepad(const RenderContext& ctx) {

@@ -29,6 +29,7 @@ add_executable(cmm_unit_tests
     test_mouse_click_effect.cpp
     test_render_performance.cpp
     test_control_refinements.cpp
+    test_tooltips.cpp
     test_close_escape.cpp
     test_text_editor.cpp
     test_ime_text_store.cpp

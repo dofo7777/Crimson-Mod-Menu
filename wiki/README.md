@@ -31,6 +31,7 @@ The default menu shortcut is F5. On an Xbox style controller, hold LB and press 
 | [Settings](Settings.md) | Tabs, sections, item definitions, values, and persistence |
 | [Controls](Controls.md) | All 24 control types and their constraints |
 | [Actions and layout](Actions-and-Layout.md) | Page shortcuts, leading row icons, wide action rows, and descriptions |
+| [Tooltips](Tooltips.md) | Short hover and focus hints on setting rows, limits, and languages |
 | [Bindings](Bindings.md) | Keyboard and gamepad values, capture, and filtering |
 | [Hotkey listeners](Hotkeys.md) | Automatic keyboard and controller callbacks, live rebinding, and cleanup |
 | [Updates](Updates.md) | Refresh scopes, content replacement, and visibility |

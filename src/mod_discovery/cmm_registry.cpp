@@ -72,6 +72,8 @@ void ApplyTableCellStyles(const RegisteredMod& mod, const std::string& tab, Regi
     item.presentation = presentation == mod.item_presentations.end() ? 0u : presentation->second;
     const auto icon = mod.item_icons.find(tab + "\n" + item.key);
     item.icon = icon == mod.item_icons.end() ? nullptr : icon->second;
+    const auto tooltip = mod.item_tooltips.find(tab + "\n" + item.key);
+    item.tooltip = tooltip == mod.item_tooltips.end() ? std::string() : tooltip->second;
     item.table_text_colors.clear();
     if (item.control_type != CRIMSON_CONTROL_TABLE) return;
     const auto found = mod.table_cell_styles.find(tab + "\n" + item.key);
@@ -1045,6 +1047,35 @@ bool ModRegistry::SetItemIcon(const std::string& mod_id, const std::string& tab,
         for (auto& page : mod.tabs) if (page.key == tab)
             for (auto& section : page.sections) for (auto& item : section.items)
                 if (item.key == key) item.icon = owned;
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
+// 提示文本在返回前复制；空指针或空串清除，同一身份重复设置即替换，内容刷新与语言切换时保留。
+// Copy tooltip text before returning; null or empty clears it, the same identity replaces it, and it survives refreshes and language changes.
+bool ModRegistry::SetItemTooltip(const std::string& mod_id, const std::string& tab, const std::string& key, const char* utf8_text) {
+    if (!SafeModId(mod_id) || !SafeIniName(tab) || !SafeIniName(key)) return false;
+    std::string text = utf8_text ? std::string(utf8_text, strnlen(utf8_text, CRIMSON_ITEM_TOOLTIP_MAX_BYTES + 1u)) : std::string();
+    if (text.size() > CRIMSON_ITEM_TOOLTIP_MAX_BYTES) return false;
+    if (!text.empty() && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0))
+        return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
+        const auto id = tab + "\n" + key;
+        const auto old = mod.item_tooltips.find(id);
+        if (text.empty()) {
+            if (old == mod.item_tooltips.end()) return true;
+            mod.item_tooltips.erase(old);
+        } else {
+            if (old != mod.item_tooltips.end() && old->second == text) return true;
+            if (old == mod.item_tooltips.end() && mod.item_tooltips.size() >= CRIMSON_ITEM_TOOLTIP_MAX_COUNT) return false;
+            mod.item_tooltips[id] = text;
+        }
+        for (auto& page : mod.tabs) if (page.key == tab)
+            for (auto& section : page.sections) for (auto& item : section.items)
+                if (item.key == key) item.tooltip = text;
         ++m_revision;
         return true;
     }
