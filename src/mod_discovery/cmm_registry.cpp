@@ -7,6 +7,7 @@
 #include "../bridge/cmm_i18n.h"
 #include "../core/cmm_log.h"
 #include "../core/cmm_callback_watchdog.h"
+#include "../core/cmm_config.h"
 #include "../overlay/cmm_overlay.h"
 
 #include <windows.h>
@@ -585,6 +586,9 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
     mod.on_custom_row_exit = reg->on_custom_row_exit;
     mod.on_custom_row_render = reg->on_custom_row_render;
     mod.on_custom_row_input = reg->on_custom_row_input;
+    // 注册时应用玩家保存的启停选择，禁用的模组从一开始就保持禁用。
+    // Apply the player's stored enable choice at registration so a disabled mod starts disabled.
+    mod.enabled = !CanDisableMod(mod.mod_id) || HostConfigStore::Instance().IsModEnabled(mod.mod_id);
 
     std::lock_guard<std::mutex> lock(m_mutex);
     bool replaced = false;
@@ -595,6 +599,12 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
             // Preserve previously registered button/activated handlers on re-registration
             mod.button_handlers = std::move(existing.button_handlers);
             mod.activated_handlers = std::move(existing.activated_handlers);
+            // 启停监听与重启标志同样保留。
+            // The enable listener and restart flag are preserved as well.
+            mod.on_enabled_changed = existing.on_enabled_changed;
+            mod.enabled_user_data = existing.enabled_user_data;
+            mod.enabledCallbackModule = std::move(existing.enabledCallbackModule);
+            mod.enable_requires_restart = existing.enable_requires_restart;
             existing = std::move(mod);
             replaced = true;
             break;
@@ -1825,7 +1835,9 @@ bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& p
         std::lock_guard<std::mutex> lock(m_mutex);
         bool mod_exists = false;
         for (const auto& m : m_mods) {
-            if (m.mod_id == mod_id) { mod_exists = true; break; }
+            // 被玩家禁用的模组不能打开自定义页面。
+            // A mod disabled by the player cannot open custom pages.
+            if (m.mod_id == mod_id) { mod_exists = m.enabled; break; }
         }
         if (!mod_exists) return false;
         prev = m_custom_page;
@@ -2170,7 +2182,7 @@ std::vector<RegisteredOverlayLayer> ModRegistry::GetOverlayLayersSnapshot() cons
 bool ModRegistry::HasEnabledOverlayLayers() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& l : m_overlay_layers) {
-        if (l.enabled && l.render_fn) return true;
+        if (l.enabled && l.render_fn && !ModDisabledLocked(l.mod_id)) return true;
     }
     return false;
 }
@@ -2178,7 +2190,13 @@ bool ModRegistry::HasEnabledOverlayLayers() const {
 // 按 z_order 依次渲染所有已启用的叠加层
 // Render all enabled overlay layers in z_order
 void ModRegistry::RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx) {
-    const auto layers = GetOverlayLayersSnapshot();
+    auto layers = GetOverlayLayersSnapshot();
+    {
+        // 被玩家禁用的模组的图层不绘制；图层自身的启用状态保持不变。
+        // Layers of mods the player disabled are not drawn; each layer's own enabled state stays unchanged.
+        std::lock_guard<std::mutex> lock(m_mutex);
+        std::erase_if(layers, [&](const RegisteredOverlayLayer& l) { return ModDisabledLocked(l.mod_id); });
+    }
     for (const auto& l : layers) {
         // 跳过禁用或没有渲染回调的层
         // Skip disabled layers or layers without a render callback

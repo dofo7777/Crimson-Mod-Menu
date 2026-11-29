@@ -15,6 +15,8 @@ void InvokeDialogResult(CrimsonDialogResultFn fn, CrimsonDialogHandle handle, Cr
 }
 }
 
+// 被玩家禁用的模组不能显示弹窗。
+// Mods disabled by the player cannot show dialogs.
 CrimsonDialogHandle ModRegistry::ShowDialog(const std::string& mod_id, const CrimsonDialogOptions& options) {
     if (mod_id.empty() || !options.message || !*options.message) return 0;
     auto request = std::make_shared<DialogRequest>();
@@ -29,7 +31,8 @@ CrimsonDialogHandle ModRegistry::ShowDialog(const std::string& mod_id, const Cri
     request->user_data = options.user_data;
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_dialogs.size() + m_dialog_results.size() >= 64 || !m_next_dialog ||
-        std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; })) return 0;
+        std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; }) ||
+        ModDisabledLocked(mod_id)) return 0;
     request->handle = m_next_dialog++;
     m_dialogs.push_back(request);
     return request->handle;

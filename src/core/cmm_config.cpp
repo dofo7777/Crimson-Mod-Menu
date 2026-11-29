@@ -286,6 +286,16 @@ public:
         m_lines.push_back(std::move(kv));
     }
 
+    // 按出现顺序列出某小节的全部键值
+    // List every key/value of a section in file order
+    std::vector<std::pair<std::string, std::string>> Entries(std::string_view section) const {
+        std::vector<std::pair<std::string, std::string>> out;
+        for (const auto& l : m_lines) {
+            if (l.kind == IniLine::Kind::KeyValue && AsciiCaseInsensitiveEquals(l.section, section)) out.emplace_back(l.key, l.value);
+        }
+        return out;
+    }
+
     // 序列化为 CRLF 换行的 INI 文本
     // Serialize to INI text with CRLF line endings
     std::string Serialize() const {
@@ -419,6 +429,9 @@ HostConfig HostConfigStore::Load() {
             if (parsed.ec == std::errc{} && parsed.ptr == val.data() + val.size() && percent <= 100)
                 loaded.ui_sound_volume = percent;
         }
+        for (const auto& [key, value] : doc.Entries("Mods")) {
+            if (!key.empty()) loaded.mod_enabled[key] = ParseBoolValue(value, true);
+        }
         if (doc.TryGet("Safety", "CallbackTimeoutMs", &val)) {
             std::uint32_t timeout = 0;
             const auto parsed = std::from_chars(val.data(), val.data() + val.size(), timeout);
@@ -510,11 +523,25 @@ void HostConfigStore::UpdateVirtualGamepadOverlay(bool enabled) {
     g_cfg.virtual_gamepad_overlay = enabled;
 }
 
+bool HostConfigStore::IsModEnabled(const std::string& mod_id) const {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    const auto found = g_cfg.mod_enabled.find(mod_id);
+    return found == g_cfg.mod_enabled.end() || found->second;
+}
+
+void HostConfigStore::UpdateModEnabled(const std::string& mod_id, bool enabled) {
+    if (mod_id.empty()) return;
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.mod_enabled[mod_id] = enabled;
+}
+
 // 配置重置为默认值
 // Reset the config to defaults
 void HostConfigStore::ResetDefaults() {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    auto modEnabled = std::move(g_cfg.mod_enabled);
     g_cfg = HostConfig{};
+    g_cfg.mod_enabled = std::move(modEnabled);
     audio::SetVolume(g_cfg.ui_sound_volume * 0.01f);
     SetCallbackTimeoutMs(g_cfg.callback_timeout_ms);
     g_gamepad_icon_style.store(g_cfg.gamepad_icon_style, std::memory_order_relaxed);
@@ -592,6 +619,7 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
     doc.Set("Input", "VirtualGamepadOverlay", cfg.virtual_gamepad_overlay ? "true" : "false");
     doc.Set("General", "AutoSave", cfg.auto_save ? "true" : "false");
     doc.Set("Safety", "CallbackTimeoutMs", std::to_string(cfg.callback_timeout_ms));
+    for (const auto& [mod_id, enabled] : cfg.mod_enabled) doc.Set("Mods", mod_id, enabled ? "1" : "0");
 
     const std::string content = doc.Serialize();
     // 先写入同目录的 .tmp 临时文件

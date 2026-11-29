@@ -3,6 +3,7 @@
 #include "cmm_ui_model.h"
 #include "cmm_ui_theme.h"
 #include "../../bridge/cmm_i18n.h"
+#include "../../core/cmm_config.h"
 #include "crimson_mod_menu.hpp"
 
 #include <algorithm>
@@ -380,6 +381,9 @@ void UiModel::Rebuild(const std::string& langCode) {
                 break;
             }
         }
+        // 被玩家禁用的模组不显示设置页，与已不存在的模组一样回到列表。
+        // A mod disabled by the player shows no settings pages and returns to the list like a missing mod.
+        if (activeIdx != SIZE_MAX && !mods[activeIdx].enabled) activeIdx = SIZE_MAX;
         // 目标模组已不存在：退出详情态
         // Target mod no longer exists: leave detail view
         if (activeIdx == SIZE_MAX) {
@@ -421,6 +425,9 @@ void UiModel::Rebuild(const std::string& langCode) {
                 if (!row.subtitle_utf8.empty()) row.subtitle_utf8 += "  |  ";
                 row.subtitle_utf8 += mod.mod_author;
             }
+            row.mod_disabled = !mod.enabled;
+            row.mod_restart_pending = ModRegistry::CanDisableMod(mod.mod_id) &&
+                HostConfigStore::Instance().IsModEnabled(mod.mod_id) != mod.enabled;
             row.row_height = Layout::kRowHeight;
             rows.push_back(std::move(row));
         }

@@ -982,6 +982,9 @@ void RegisterMenu() {
     cmm::HostConfigStore::Instance().SetSaveWakeEvent(g_save_event);
     cmm::HostConfigStore::Instance().InitDefaultPath(g_self_module);
     const auto cfg = cmm::HostConfigStore::Instance().Load();
+    // 在配置加载前已注册的模组也应用玩家保存的启停选择。
+    // Mods that registered before the config was loaded also receive the player's stored enable choice.
+    cmm::ModRegistry::Instance().ApplyStoredModEnabledStates();
     ApplySelfLanguageIndex(cmm::I18nManager::FindLanguageOptionIndex(cfg.language_override));
     SyncInputBindingsFromConfig(cfg);
 

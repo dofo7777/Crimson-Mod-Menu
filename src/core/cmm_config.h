@@ -6,6 +6,7 @@
 #include <windows.h>
 #include "cmm_callback_watchdog.h"
 
+#include <map>
 #include <string>
 
 namespace cmm {
@@ -41,6 +42,9 @@ struct HostConfig {
     bool        force_virtual_keyboard = false;
     bool        virtual_gamepad_overlay = false; // 显示可点击的虚拟手柄测试面板，用鼠标模拟手柄按键驱动 UI
                                                  // Show clickable virtual gamepad test overlay to drive the UI with simulated gamepad buttons
+    // 玩家在模组列表中的启停选择（[Mods] 小节，mod_id=0/1）；未列出的模组视为启用。
+    // The player's per-mod enable choice from the mod list ([Mods] section, mod_id=0/1); unlisted mods count as enabled.
+    std::map<std::string, bool> mod_enabled;
 };
 
 // 配置仓库单例：内存快照 + 后台线程异步落盘
@@ -81,8 +85,12 @@ public:
     void UpdateForceGamepadUi(bool enabled);
     void UpdateForceVirtualKeyboard(bool enabled);
     void UpdateVirtualGamepadOverlay(bool enabled);
-    // 恢复为内置默认值
-    // Restore built-in default values
+    // 保存的模组启停选择；未记录的模组默认启用。
+    // Stored per-mod enable choice; mods without an entry default to enabled.
+    bool IsModEnabled(const std::string& mod_id) const;
+    void UpdateModEnabled(const std::string& mod_id, bool enabled);
+    // 恢复为内置默认值（保留模组启停选择，它们不属于宿主设置页）
+    // Restore built-in default values (keeping per-mod enable choices, which are not host settings)
     void ResetDefaults();
     // 获取当前内存配置快照
     // Get a snapshot of the current in-memory config

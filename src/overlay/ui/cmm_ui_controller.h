@@ -69,6 +69,7 @@ public:
     friend struct NativeClickEffectTestAccess;
     friend struct ControlRefinementTestAccess;
     friend struct ModHomepageTestAccess;
+    friend struct ModEnablerTestAccess;
     friend struct AudioInputTestAccess;
     // 测试只读视图，用于验证输入路由、模态状态与响应式布局。
     // Read-only test view for input routing, modal state and responsive-layout assertions.
@@ -165,6 +166,12 @@ private:
     // 恢复当前页默认值
     // Reset the current page to defaults
     void ResetCurrentPageDefaults(const std::string& langCode);
+    // 模组列表中切换焦点模组的启停（键盘 R、手柄 Y 或点击按键提示）
+    // Toggle the focused mod's enabled state in the mod list (keyboard R, gamepad Y or clicking the key guide)
+    bool ToggleFocusedModEnabled();
+    // 被禁用的模组不能进入设置页，提示玩家先启用。
+    // A disabled mod cannot open its settings; tell the player to enable it first.
+    bool RejectDisabledMod(const std::string& modId);
     // 保存当前模组设置（可能弹出保存提示）
     // Save the current mod's settings (may raise the save prompt)
     void SaveCurrentMod(const std::string& langCode);

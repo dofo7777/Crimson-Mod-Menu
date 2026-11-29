@@ -710,7 +710,7 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         titleRight, below ? row.bounds.top + 10.0f + row.presentation_title_height : row.bounds.bottom);
     // [GameCSS] cdcommon_font.css:26 .font-text-minor-white：进度条与状态标题使用正常白色，只读属性仍由输入逻辑处理。
     // [GameCSS] cdcommon_font.css:26 .font-text-minor-white: progress and status titles retain normal white; input handling still enforces read-only state.
-    ID2D1Brush* tfg = UsesDisabledAppearance(row)
+    ID2D1Brush* tfg = UsesDisabledAppearance(row) || row.mod_disabled
                           ? static_cast<ID2D1Brush*>(ctx.theme->Disabled())
                           : static_cast<ID2D1Brush*>(ctx.theme->White());
     ctx.theme->DrawTextShadowed(ctx.dc, title, (row.item.presentation || hasIcon) ? ctx.theme->FormatTable() : ctx.theme->FormatItem(), titleRect, tfg);
@@ -729,7 +729,29 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
         case RowKind::ModHeader: {
             const std::wstring sub = Utf8ToWide(row.subtitle_utf8);
             const D2D1_RECT_F vr = D2D1::RectF(row.controlBounds.left + 16.0f, row.bounds.top, row.rightArrowBounds.left - 12.0f, row.bounds.bottom);
-            ctx.theme->DrawTextShadowed(ctx.dc, sub, ctx.theme->FormatValue(), vr, focused ? ctx.theme->Gold() : ctx.theme->TextDim());
+            ctx.theme->DrawTextShadowed(ctx.dc, sub, ctx.theme->FormatValue(), vr,
+                focused ? ctx.theme->Gold() : (row.mod_disabled ? ctx.theme->Disabled() : ctx.theme->TextDim()));
+            // [GameCSS] cdcommon_font.css:43-45 & selection.css:23：标题后沿用状态徽章的无框语义文字与带黑边圆点，标出禁用与待重启。
+            // [GameCSS] cdcommon_font.css:43-45 & selection.css:23: after the title, reuse the status badge's boxless text and black-rimmed dot for disabled and restart-pending states.
+            float badgeX = 0;
+            if (row.mod_disabled || row.mod_restart_pending) badgeX = titleRect.left + std::ceil(ctx.theme->MeasureTextWidth(title,
+                ctx.theme->FormatItem(), std::max(0.0f, titleRect.right - titleRect.left))) + 22.0f;
+            const auto drawBadge = [&](const char* key, const char* fallback, const D2D1_COLOR_F& tone) {
+                const std::wstring text = Utf8ToWide(I18nManager::Instance().GetText(key, fallback));
+                const float textW = std::min(320.0f, ctx.theme->MeasureTextWidth(text, ctx.theme->FormatValueLeft(), 320.0f));
+                if (badgeX + 16.0f + textW > titleRect.right) return;
+                const float cy = (row.bounds.top + row.bounds.bottom) * 0.5f;
+                const D2D1_POINT_2F dotPt = D2D1::Point2F(badgeX + 4.0f, cy);
+                if (ctx.theme->PureBlack()) ctx.dc->FillEllipse(D2D1::Ellipse(dotPt, 4.5f, 4.5f), ctx.theme->PureBlack());
+                ID2D1SolidColorBrush* dotB = ctx.theme->BrushByColor(tone);
+                if (dotB) ctx.dc->FillEllipse(D2D1::Ellipse(dotPt, 3.5f, 3.5f), dotB);
+                ctx.theme->DrawTextShadowed(ctx.dc, text, ctx.theme->FormatValueLeft(),
+                    D2D1::RectF(badgeX + 16.0f, row.bounds.top, badgeX + 16.0f + textW + 4.0f, row.bounds.bottom),
+                    dotB ? static_cast<ID2D1Brush*>(dotB) : static_cast<ID2D1Brush*>(ctx.theme->White()));
+                badgeX += 16.0f + textW + 22.0f;
+            };
+            if (row.mod_disabled) drawBadge("cmm_mod_badge_disabled", "Disabled", D2D1::ColorF(0xd1 / 255.0f, 0x4d / 255.0f, 0x45 / 255.0f, 1.0f));
+            if (row.mod_restart_pending) drawBadge("cmm_mod_badge_restart", "Takes effect after restart", D2D1::ColorF(0xff / 255.0f, 0xd2 / 255.0f, 0x92 / 255.0f, 1.0f));
             DrawArrow(ctx, SpriteId::OptionButton_Right, row.rightArrowBounds, focused,
                       PointInRect(ctx.mouseX, ctx.mouseY, row.rightArrowBounds), false);
             break;

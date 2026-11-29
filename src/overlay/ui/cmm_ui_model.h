@@ -140,6 +140,10 @@ struct DisplayRow {
     mutable ID2D1RenderTarget* icon_target = nullptr;
     mutable std::shared_ptr<const ItemIcon> icon_bitmap_source;
     bool           is_modified = false;
+    // 模组列表行：被玩家禁用（变暗并显示徽章）与启停选择待重启生效
+    // Mod list rows: disabled by the player (dimmed with a badge) and an enable choice pending a restart
+    bool           mod_disabled = false;
+    bool           mod_restart_pending = false;
     bool           expanded = false;
     // 分组行是否允许折叠（允许折叠时该行可聚焦、可点击切换展开/收起）
     // Whether this section row is collapsible (focusable and clickable to toggle collapse/expand)

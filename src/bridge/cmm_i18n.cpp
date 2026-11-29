@@ -571,6 +571,70 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
             "Überschreiben", "Écraser", "Sobrescribir", "Sobrescribir", "Sobrescrever",
             "Перезаписать", "Sovrascrivi", "Nadpisz", "Üzerine Yaz", "استبدال"
         }
+    },
+    {
+        "cmm_mod_badge_disabled",
+        {
+            "Disabled", "已禁用", "已停用", "비활성화됨", "無効",
+            "Deaktiviert", "Désactivé", "Desactivado", "Desactivado", "Desativado",
+            "Отключён", "Disattivata", "Wyłączony", "Devre dışı", "معطّل"
+        }
+    },
+    {
+        "cmm_mod_badge_restart",
+        {
+            "Takes effect after restart", "重启后生效", "重新啟動後生效", "재시작 후 적용", "再起動後に反映",
+            "Wirksam nach Neustart", "Effectif après redémarrage", "Se aplica tras reiniciar", "Se aplica al reiniciar", "Aplica-se após reiniciar",
+            "Вступит в силу после перезапуска", "Effettivo dopo il riavvio", "Zadziała po ponownym uruchomieniu", "Yeniden başlatınca geçerli", "يسري بعد إعادة التشغيل"
+        }
+    },
+    {
+        "cmm_key_mod_enable",
+        {
+            "Enable", "启用", "啟用", "활성화", "有効にする",
+            "Aktivieren", "Activer", "Activar", "Activar", "Ativar",
+            "Включить", "Attiva", "Włącz", "Etkinleştir", "تفعيل"
+        }
+    },
+    {
+        "cmm_key_mod_disable",
+        {
+            "Disable", "禁用", "停用", "비활성화", "無効にする",
+            "Deaktivieren", "Désactiver", "Desactivar", "Desactivar", "Desativar",
+            "Отключить", "Disattiva", "Wyłącz", "Devre dışı bırak", "تعطيل"
+        }
+    },
+    {
+        "cmm_status_mod_enabled",
+        {
+            "Mod enabled.", "模组已启用。", "模組已啟用。", "모드를 활성화했습니다.", "MODを有効にしました。",
+            "Mod aktiviert.", "Mod activé.", "Mod activado.", "Mod activado.", "Mod ativado.",
+            "Мод включён.", "Mod attivata.", "Mod włączony.", "Mod etkinleştirildi.", "تم تفعيل التعديل."
+        }
+    },
+    {
+        "cmm_status_mod_disabled",
+        {
+            "Mod disabled.", "模组已禁用。", "模組已停用。", "모드를 비활성화했습니다.", "MODを無効にしました。",
+            "Mod deaktiviert.", "Mod désactivé.", "Mod desactivado.", "Mod desactivado.", "Mod desativado.",
+            "Мод отключён.", "Mod disattivata.", "Mod wyłączony.", "Mod devre dışı bırakıldı.", "تم تعطيل التعديل."
+        }
+    },
+    {
+        "cmm_status_mod_disabled_open",
+        {
+            "This mod is disabled. Enable it to open its settings.", "此模组已禁用，启用后才能打开其设置。", "此模組已停用，啟用後才能開啟其設定。", "이 모드는 비활성화되어 있습니다. 설정을 열려면 활성화하세요.", "このMODは無効です。設定を開くには有効にしてください。",
+            "Dieser Mod ist deaktiviert. Aktiviere ihn, um seine Einstellungen zu öffnen.", "Ce mod est désactivé. Activez-le pour ouvrir ses paramètres.", "Este mod está desactivado. Actívalo para abrir sus ajustes.", "Este mod está desactivado. Actívalo para abrir sus ajustes.", "Este mod está desativado. Ative-o para abrir suas configurações.",
+            "Этот мод отключён. Включите его, чтобы открыть настройки.", "Questa mod è disattivata. Attivala per aprirne le impostazioni.", "Ten mod jest wyłączony. Włącz go, aby otworzyć jego ustawienia.", "Bu mod devre dışı. Ayarlarını açmak için etkinleştirin.", "هذا التعديل معطّل. فعّله لفتح إعداداته."
+        }
+    },
+    {
+        "cmm_restart_mod_toggle",
+        {
+            "The change to this mod's enabled state will take effect after restarting the game.", "此模组的启用状态更改将在重启游戏后生效。", "此模組的啟用狀態變更將在重新啟動遊戲後生效。", "이 모드의 활성화 상태 변경은 게임을 재시작한 후 적용됩니다.", "このMODの有効・無効の変更はゲームの再起動後に反映されます。",
+            "Die Änderung, ob dieser Mod aktiviert ist, wird nach einem Neustart des Spiels wirksam.", "Le changement d'activation de ce mod prendra effet après le redémarrage du jeu.", "El cambio de activación de este mod se aplicará después de reiniciar el juego.", "El cambio de activación de este mod se aplicará después de reiniciar el juego.", "A alteração na ativação deste mod entrará em vigor após reiniciar o jogo.",
+            "Изменение состояния этого мода вступит в силу после перезапуска игры.", "La modifica all'attivazione di questa mod avrà effetto dopo il riavvio del gioco.", "Zmiana włączenia tego moda zacznie obowiązywać po ponownym uruchomieniu gry.", "Bu modun etkinlik durumundaki değişiklik oyun yeniden başlatıldıktan sonra geçerli olacak.", "سيسري تغيير حالة تفعيل هذا التعديل بعد إعادة تشغيل اللعبة."
+        }
     }
 };
 

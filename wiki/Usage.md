@@ -19,6 +19,7 @@ The bottom prompts describe the actions available in the current view. Text fiel
 | Next tab | E, C, or Page Down | RB |
 | Apply and save settings | Hold Space | Hold A or Start |
 | Restore current page defaults | R | Y |
+| Enable or disable the focused mod, in the mod list | R | Y |
 | Search | V or Ctrl+F | Follow the search prompt |
 | Mod Page, when available | H | Left stick click |
 

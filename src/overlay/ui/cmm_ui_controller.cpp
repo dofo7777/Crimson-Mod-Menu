@@ -753,14 +753,19 @@ void UiController::JumpToSearchResult(std::size_t resultIndex) {
     if (resultIndex < m_model.search.results.size()) {
         const auto res = m_model.search.results[resultIndex];
         if (!m_model.inDetail) {
-            m_model.savedListIndex = resultIndex;
-            m_model.activeModId = res.mod_id;
-            m_model.activeModIndex = res.mod_index;
-            m_model.activeTabIndex = 0;
-            m_model.selectedRowIndex = 0;
-            m_model.scrollOffset = 0.0f;
-            m_model.targetScrollOffset = 0.0f;
-            m_model.inDetail = true;
+            if (RejectDisabledMod(res.mod_id)) {
+                // 禁用的模组留在列表，只提示先启用。
+                // A disabled mod stays in the list with only a hint to enable it first.
+            } else {
+                m_model.savedListIndex = resultIndex;
+                m_model.activeModId = res.mod_id;
+                m_model.activeModIndex = res.mod_index;
+                m_model.activeTabIndex = 0;
+                m_model.selectedRowIndex = 0;
+                m_model.scrollOffset = 0.0f;
+                m_model.targetScrollOffset = 0.0f;
+                m_model.inDetail = true;
+            }
         } else {
             m_model.activeTabIndex = res.tab_index;
             m_model.search.active = false;
@@ -1808,6 +1813,34 @@ void UiController::ResetCurrentPageDefaults(const std::string& langCode) {
     }
 }
 
+// 列表中切换焦点模组的启停；宿主自身与非模组行不响应。
+// Toggle the focused mod in the list; the host itself and non-mod rows do not respond.
+bool UiController::ToggleFocusedModEnabled() {
+    if (m_model.inDetail || m_model.selectedRowIndex >= m_model.rows.size()) return false;
+    const auto& row = m_model.rows[m_model.selectedRowIndex];
+    if (row.kind != RowKind::ModHeader || !ModRegistry::CanDisableMod(row.mod_id)) return false;
+    // 以保存的选择为准切换，待重启的模组也能撤销选择。
+    // Toggle the stored choice so a restart-pending mod can revert it as well.
+    const bool enable = !HostConfigStore::Instance().IsModEnabled(row.mod_id);
+    audio::Play(CRIMSON_SOUND_DEFAULT);
+    const std::string modId = row.mod_id;
+    if (!ModRegistry::Instance().SetModEnabled(modId, enable)) return false;
+    // 需要重启的模组由重启提示弹窗说明，其余显示状态横幅。
+    // Restart-only mods are explained by the restart notice; others show a status banner.
+    if (ModRegistry::Instance().IsModEnabled(modId) == enable) {
+        m_model.SetStatusBanner(enable ? I18nManager::Instance().GetText("cmm_status_mod_enabled", "Mod enabled.")
+                                       : I18nManager::Instance().GetText("cmm_status_mod_disabled", "Mod disabled."));
+    }
+    return true;
+}
+
+bool UiController::RejectDisabledMod(const std::string& modId) {
+    if (ModRegistry::Instance().IsModEnabled(modId)) return false;
+    m_model.SetStatusBanner(I18nManager::Instance().GetText("cmm_status_mod_disabled_open",
+        "This mod is disabled. Enable it to open its settings."));
+    return true;
+}
+
 // 保存当前模组的设置并请求异步写盘，同时显示状态横幅
 // Save the current mod's settings, request an async write, and show a status banner
 void UiController::SaveCurrentMod(const std::string& langCode) {
@@ -2061,6 +2094,7 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
         default: break;
     }
     if (row.kind == RowKind::ModHeader) {
+        if (RejectDisabledMod(row.mod_id)) return;
         m_model.savedListIndex = m_model.selectedRowIndex;
         m_model.activeModId = row.mod_id;
         m_model.activeModIndex = row.mod_index;
@@ -2867,6 +2901,16 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
         m_model.keyguides.push_back({ kSel.first, kSel.second, lblSelect, OverlayAction::Activate, {} });
         m_model.keyguides.push_back({ kSch.first, kSch.second, lblSearch, OverlayAction::Search, {} });
         addHomepageGuide();
+        // 焦点模组可启停时以 R / Y 切换，标签显示切换后的动作。
+        // When the focused mod can be toggled, R / Y switches it and the label names the resulting action.
+        if (m_model.selectedRowIndex < m_model.rows.size() && m_model.rows[m_model.selectedRowIndex].kind == RowKind::ModHeader &&
+            ModRegistry::CanDisableMod(m_model.rows[m_model.selectedRowIndex].mod_id)) {
+            const auto kTgl = makeKey('R', 15);
+            const bool stored = HostConfigStore::Instance().IsModEnabled(m_model.rows[m_model.selectedRowIndex].mod_id);
+            const std::wstring lblMod = Utf8ToWide(stored ? I18nManager::Instance().GetText("cmm_key_mod_disable", "Disable")
+                                                          : I18nManager::Instance().GetText("cmm_key_mod_enable", "Enable"));
+            m_model.keyguides.push_back({ kTgl.first, kTgl.second, lblMod, OverlayAction::ResetDefault, {} });
+        }
         m_model.keyguides.push_back({ kCls.first, kCls.second, lblClose, OverlayAction::BackOrClose, {} });
     } else {
         // [GameHTML] settingsview.html:205-229 #OptionPresetKeyguideApplySet：控件操作使用 X，保存使用空格与 A，恢复使用 R 与 Y。
@@ -3674,7 +3718,8 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                 break;
 
             case OverlayAction::ResetDefault:
-                ResetCurrentPageDefaults(langCode);
+                if (!m_model.inDetail) ToggleFocusedModEnabled();
+                else ResetCurrentPageDefaults(langCode);
                 break;
 
             case OverlayAction::SaveSettings:
@@ -3776,7 +3821,8 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                     return RequestCloseMenu();
                 }
                 if (kg.action == OverlayAction::ResetDefault) {
-                    if (!DispatchFocusedCustomRowAction(kg.action)) ResetCurrentPageDefaults(langCode);
+                    if (!m_model.inDetail) ToggleFocusedModEnabled();
+                    else if (!DispatchFocusedCustomRowAction(kg.action)) ResetCurrentPageDefaults(langCode);
                     return true;
                 }
                 if (kg.action == OverlayAction::SaveSettings) { SaveCurrentMod(langCode); return true; }

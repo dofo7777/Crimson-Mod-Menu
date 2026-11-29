@@ -2873,6 +2873,7 @@ int TestApiClientNegotiation();
 int TestApiOperations();
 int TestModDialogs();
 int TestRestartRequired();
+int TestModEnabler();
 int TestCallbackWatchdog();
 int TestCallbackTimeoutConfig();
 int TestHotkeyListeners();
@@ -2921,6 +2922,7 @@ int main() {
     if (TestGamepadIconStyles() != 0) return 1;
     if (TestGamepadApply() != 0) return 1;
     if (TestModHomepage() != 0) return 1;
+    if (TestModEnabler() != 0) return 1;
     if (TestBackgroundFontPreview() != 0) return 1;
     if (TestNativeRowMaterial() != 0) return 1;
     if (TestEmbeddedTextureIntegrity() != 0) return 1;

@@ -4,6 +4,7 @@
 #include "crimson_mod_menu_api_v1.h"
 #include "crimson_mod_menu_hotkey_api.h"
 #include "crimson_mod_menu_audio_api.h"
+#include "crimson_mod_menu_enable_api.h"
 #include <windows.h>
 #include <string>
 #include <utility>
@@ -87,10 +88,22 @@ public:
     bool Connect(HMODULE host = detail::HostModule()) {
         hotkeys_ = {};
         audio_ = {};
+        is_mod_enabled_ = nullptr;
+        set_enabled_listener_ = nullptr;
         if (!LoadApi(api_, host)) return false;
         LoadHotkeyApi(hotkeys_, host);
         LoadAudioApi(audio_, host);
+        // 启停扩展为可选导出；旧宿主缺失时模组视为始终启用。
+        // The enable extension is an optional export; on an older host without it mods count as always enabled.
+        is_mod_enabled_ = reinterpret_cast<CrimsonModMenuIsModEnabledFn>(GetProcAddress(host, "CrimsonModMenu_IsModEnabled"));
+        set_enabled_listener_ = reinterpret_cast<CrimsonModMenuSetEnabledListenerFn>(GetProcAddress(host, "CrimsonModMenu_SetEnabledListener"));
         return true;
+    }
+    bool HasEnableSwitch() const noexcept { return is_mod_enabled_ && set_enabled_listener_; }
+    bool IsModEnabled(const char* mod_id) const { return !is_mod_enabled_ || is_mod_enabled_(mod_id) != 0; }
+    bool SetEnabledListener(const char* mod_id, CrimsonModEnabledChangedFn callback, void* user = nullptr,
+                            uint32_t flags = CRIMSON_MOD_ENABLE_DEFAULT) const {
+        return set_enabled_listener_ && set_enabled_listener_(mod_id, callback, user, flags);
     }
     explicit operator bool() const noexcept { return api_.register_mod != nullptr; }
     const CrimsonModMenuApiV1& Api() const noexcept { return api_; }
@@ -117,6 +130,8 @@ private:
     CrimsonModMenuApiV1 api_{};
     CrimsonHotkeyApiV1 hotkeys_{};
     CrimsonAudioApiV1 audio_{};
+    CrimsonModMenuIsModEnabledFn is_mod_enabled_ = nullptr;
+    CrimsonModMenuSetEnabledListenerFn set_enabled_listener_ = nullptr;
 };
 
 // Client 必须比 Mod 活得更久；显式注册与注销，析构不调用宿主。
@@ -188,6 +203,13 @@ public:
     }
     bool CloseDialog(CrimsonDialogHandle dialog) const {
         return Api().close_dialog && Api().close_dialog(id_.c_str(), dialog);
+    }
+    // 注册前即可查询保存的启停选择；监听须在注册后设置。
+    // The stored enable choice can be queried before registering; set the listener after registering.
+    bool IsEnabled() const { return client_.IsModEnabled(id_.c_str()); }
+    bool SetEnabledListener(CrimsonModEnabledChangedFn callback, void* user = nullptr,
+                            uint32_t flags = CRIMSON_MOD_ENABLE_DEFAULT) const {
+        return client_.SetEnabledListener(id_.c_str(), callback, user, flags);
     }
 private:
     const CrimsonModMenuApiV1& Api() const { return client_.Api(); }

@@ -172,7 +172,15 @@ void ModRegistry::DispatchHotkeys(const HotkeyInputSnapshot& input) {
     std::vector<std::shared_ptr<HotkeyListenerState>> listeners;
     {
         std::lock_guard lock(m_mutex);
-        for (const auto& entry : m_hotkeys) listeners.push_back(entry.second);
+        for (const auto& entry : m_hotkeys) {
+            // 被玩家禁用的模组不派发热键并保持解除待命，重新启用后须重新按下。
+            // Mods disabled by the player get no hotkeys and stay disarmed, requiring a fresh press after re-enabling.
+            if (ModDisabledLocked(entry.second->mod_id)) {
+                for (auto& binding : entry.second->bindings) binding.armed.fill(false);
+                continue;
+            }
+            listeners.push_back(entry.second);
+        }
     }
     const auto blocked = [&] {
         return !input.foreground || input.menu_open || input.editing || input.capturing || input.dialog ||

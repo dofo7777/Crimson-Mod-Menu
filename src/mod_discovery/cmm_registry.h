@@ -5,6 +5,7 @@
 #include "crimson_mod_menu_api.h"
 #include "crimson_mod_menu_table_api.h"
 #include "crimson_mod_menu_ui_api.h"
+#include "crimson_mod_menu_enable_api.h"
 #include "cmm_hotkeys.h"
 #include "../overlay/cmm_binding_filter.h"
 
@@ -381,6 +382,18 @@ struct RegisteredMod {
     // 按设置项键索引的激活回调
     // Activation callbacks indexed by item key
     std::unordered_map<std::string, ItemActivatedHandler> activated_handlers;
+
+    // 当前生效的启停状态（注册时取自保存的选择）；禁用时宿主不绘制叠加层、不派发热键、不打开页面。
+    // Effective enabled state (taken from the stored choice at registration); while disabled the host draws no overlays, dispatches no hotkeys and opens no pages.
+    bool                         enabled = true;
+    // 模组声明运行中无法启停，切换在重启后生效。
+    // The mod declared it cannot switch at runtime; toggling applies after a restart.
+    bool                         enable_requires_restart = false;
+    // 启停监听及其模块引用，重注册时保留。
+    // Enable listener and its module reference, preserved across re-registration.
+    CrimsonModEnabledChangedFn   on_enabled_changed = nullptr;
+    void*                        enabled_user_data = nullptr;
+    std::shared_ptr<void>        enabledCallbackModule;
 };
 
 // 当前激活的第三层自定义页面
@@ -688,7 +701,25 @@ public:
     bool HasHotkeyListeners() const;
     void DispatchHotkeys(const HotkeyInputSnapshot& input);
 
+    // 模组启停：已注册模组返回生效状态，否则返回保存的选择；宿主自身不可禁用。
+    // Mod enable state: registered mods report the effective state, others the stored choice; the host itself cannot be disabled.
+    static bool CanDisableMod(const std::string& mod_id);
+    bool IsModEnabled(const std::string& mod_id) const;
+    // 玩家切换：保存选择；可运行时切换的模组立即生效并在锁外通知一次，需要重启的模组排队重启提示。
+    // Player toggle: stores the choice; runtime-switchable mods apply it at once and are notified once outside locks, restart-only mods queue a restart notice.
+    bool SetModEnabled(const std::string& mod_id, bool enabled);
+    bool SetModEnabledListener(const std::string& mod_id, CrimsonModEnabledChangedFn fn, void* user_data, std::uint32_t flags);
+    // 配置加载后把保存的选择应用到更早注册的模组。
+    // Apply stored choices to mods that registered before the configuration was loaded.
+    void ApplyStoredModEnabledStates();
+
 private:
+    // 在持锁状态下查询模组是否被玩家禁用（未注册视为未禁用）。
+    // Query under the lock whether the player disabled a mod (unregistered counts as not disabled).
+    bool ModDisabledLocked(const std::string& mod_id) const;
+    // 应用一次生效状态变化；返回是否实际变化。
+    // Apply one effective-state change; returns whether it actually changed.
+    bool ApplyModEnabled(const std::string& mod_id, bool enabled, bool player_toggle);
     void ResolveHotkeyItem(HotkeyListenerState& listener);
     void RemoveHotkeysLocked(const std::string* mod_id);
     std::recursive_mutex m_hotkey_mutex;

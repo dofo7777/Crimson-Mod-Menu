@@ -23,6 +23,7 @@ add_executable(cmm_unit_tests
     test_hotkeys.cpp
     test_native_keyguide.cpp
     test_mod_homepage.cpp
+    test_mod_enabled.cpp
     test_font_preview.cpp
     test_row_material.cpp
     test_texture_integrity.cpp
@@ -44,6 +45,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_registry.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_dialogs.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_hotkeys.cpp
+    ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_mod_enabled.cpp
     ${CMAKE_SOURCE_DIR}/src/bridge/cmm_i18n.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_assets.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_font_loader.cpp
