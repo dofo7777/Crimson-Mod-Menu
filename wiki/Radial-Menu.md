@@ -1,6 +1,6 @@
 # Radial Quick Menu
 
-The radial quick menu changes mod settings from a wheel without opening the full menu, similar to a weapon wheel. The mod wheel shows one slice per registered mod. Choosing a mod opens that mod's ring with its quick settings. Changes use the same paths as the full menu, so mods receive the same callbacks and the same saving rules apply.
+The radial quick menu changes mod settings from a wheel without opening the full menu, similar to a weapon wheel. Like the game's item quick slot wheel, the wheel has eight slots drawn with the game's own slot textures, and unused slots stay empty. The mod wheel shows one slice per registered mod. Choosing a mod opens that mod's ring with its quick settings. Changes use the same paths as the full menu, so mods receive the same callbacks and the same saving rules apply.
 
 ## Open the wheel
 
@@ -12,7 +12,7 @@ Both triggers can be changed on the Crimson Mod Menu General page under Radial Q
 
 While holding the trigger, point at a slice with the mouse or with either stick. The center shows the highlighted mod's full name, version, and author. Release the trigger on a highlighted slice to open that mod's ring. Releasing with nothing highlighted, for example with the mouse still at the center, closes the wheel. After you return from a mod's ring with Back, the mod wheel stays open until you choose a mod or close it. Clicking a slice, or pressing A, also opens the mod's ring while the trigger is held.
 
-Crimson Mod Menu itself appears first when it has quick settings, as in the full menu. With more than ten mods, the last slice is More and dots below the center show the current page.
+Crimson Mod Menu itself appears first when it has quick settings, as in the full menu. With more than eight mods, the last slice is More and dots below the center show the current page.
 
 ## Change settings
 
@@ -25,7 +25,7 @@ The mod ring stays open after you release the trigger. Each slice shows the sett
 | Option list or enum button | Click, A, F, Enter, wheel up, RB, or Right selects the next option | Right click, wheel down, LB, or Left selects the previous option |
 | Slider or number | Click, A, F, Enter, wheel up, RB, or Right steps up | Right click, wheel down, LB, or Left steps down |
 
-Sliders and numbers use the setting's own step and stop at its bounds. Option lists cycle around. More than eight settings are split into pages: the More slice, or LB and RB and the mouse wheel when no adjustable slice is highlighted, change the page, and dots below the center show the current page.
+Sliders and numbers use the setting's own step and stop at its bounds. Option lists cycle around. When the settings do not fit the eight slots together with Back (and Save, if shown), they are split into pages: the More slice, or LB and RB and the mouse wheel when no adjustable slice is highlighted, change the page, and dots below the center show the current page.
 
 | Action | Keyboard and mouse | Xbox style controller |
 | --- | --- | --- |

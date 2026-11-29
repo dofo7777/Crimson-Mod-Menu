@@ -88,8 +88,11 @@ CrimsonModRegistration MakeRegistration(RadialMod& mod) {
     return reg;
 }
 
-D2D1_POINT_2F SlicePoint(std::size_t index, std::size_t count, float radius = 220.0f) {
-    const float angle = 2.0f * std::numbers::pi_v<float> * static_cast<float>(index) / static_cast<float>(count);
+// 固定 8 格环上第 index 格的中心点（1080p 虚拟坐标）。
+// Center of ring slot index on the fixed 8-slot ring (1080p virtual coordinates).
+D2D1_POINT_2F SlicePoint(std::size_t index, float radius = 220.0f) {
+    const float angle = 2.0f * std::numbers::pi_v<float> * static_cast<float>(index) /
+                        static_cast<float>(cmm::ui::RadialMenu::kRingSlots);
     return {960.0f + radius * std::sin(angle), 540.0f - radius * std::cos(angle)};
 }
 
@@ -232,11 +235,18 @@ int TestRadialMenu() {
     // Mouse angle selection and deadzone clearing.
     RadialInput move = idle;
     move.mouse.valid = move.mouse.moved = true;
-    const auto p2 = SlicePoint(2, 5);
+    const auto p2 = SlicePoint(2);
     move.mouse.x = p2.x; move.mouse.y = p2.y;
     radial.Update(move, lang, vp, ++now);
     RADIAL_CHECK(radial.Hovered() == 2);
     move.mouse.x = 970; move.mouse.y = 545;
+    radial.Update(move, lang, vp, ++now);
+    RADIAL_CHECK(radial.Hovered() == -1);
+    // 8 格环上未占用的格（5 个模组时为第 5-7 格）不可选中。
+    // Unused slots of the 8-slot ring (slots 5-7 with five mods) cannot be hovered.
+    move.mouse.x = SlicePoint(2).x; move.mouse.y = SlicePoint(2).y;
+    radial.Update(move, lang, vp, ++now);
+    move.mouse.x = SlicePoint(6).x; move.mouse.y = SlicePoint(6).y;
     radial.Update(move, lang, vp, ++now);
     RADIAL_CHECK(radial.Hovered() == -1);
     // 手柄摇杆：超出死区选择，回中保持。
@@ -245,7 +255,7 @@ int TestRadialMenu() {
     stick.gamepad = true;
     stick.stickX = 0.0f; stick.stickY = -0.9f;
     radial.Update(stick, lang, vp, ++now);
-    const int down = RadialMenu::SliceFromVector(0, 1, 5, 0);
+    const int down = RadialMenu::SliceFromVector(0, 1, RadialMenu::kRingSlots, 0);
     RADIAL_CHECK(radial.Hovered() == down);
     stick.stickY = -0.2f;
     radial.Update(stick, lang, vp, ++now);
@@ -254,12 +264,12 @@ int TestRadialMenu() {
     // A blocking dialog freezes input.
     RadialInput blocked = move;
     blocked.blocked = true;
-    blocked.mouse.x = SlicePoint(0, 5).x; blocked.mouse.y = SlicePoint(0, 5).y;
+    blocked.mouse.x = SlicePoint(0).x; blocked.mouse.y = SlicePoint(0).y;
     radial.Update(blocked, lang, vp, ++now);
     RADIAL_CHECK(radial.Hovered() == down);
     // 在 Weather Control 上松开触发键：进入第二层并保持打开。
     // Releasing the trigger on Weather Control opens level 2, which stays open.
-    move.mouse.x = SlicePoint(0, 5).x; move.mouse.y = SlicePoint(0, 5).y;
+    move.mouse.x = SlicePoint(0).x; move.mouse.y = SlicePoint(0).y;
     radial.Update(move, lang, vp, ++now);
     RADIAL_CHECK(radial.Hovered() == 0);
     RadialInput released;
@@ -267,17 +277,17 @@ int TestRadialMenu() {
     RADIAL_CHECK(radial.IsOpen() && radial.Level() == 2 && radial.ActiveModId() == "weather_control" && !radial.HoldActive());
     radial.Update(released, lang, vp, ++now);
     RADIAL_CHECK(radial.IsOpen() && radial.Level() == 2);
-    // 第二层：12 个可快速调整的条目（跳过需确认的按钮与文本），每页 8 个 + 更多 + 返回。
-    // Level 2: 12 quick items (the confirm button and text are skipped), 8 per page plus More and Back.
-    RADIAL_CHECK(radial.PageCount() == 2 && radial.Slices().size() == 10);
+    // 第二层：12 个可快速调整的条目（跳过需确认的按钮与文本），8 格环每页 6 个 + 更多 + 返回。
+    // Level 2: 12 quick items (the confirm button and text are skipped), on the 8-slot ring 6 per page plus More and Back.
+    RADIAL_CHECK(radial.PageCount() == 2 && radial.Slices().size() == RadialMenu::kRingSlots);
     RADIAL_CHECK(IndexOf(radial, "reset_all") < 0 && IndexOf(radial, "label") < 0);
-    RADIAL_CHECK(IndexOfKind(radial, RadialSliceKind::More) == 8 && IndexOfKind(radial, RadialSliceKind::Back) == 9);
+    RADIAL_CHECK(IndexOfKind(radial, RadialSliceKind::More) == 6 && IndexOfKind(radial, RadialSliceKind::Back) == 7);
     // 开关：点击翻转，经 on_setting_changed 通知，未开启自动保存时只标记未保存并出现保存扇区。
     // Toggle: a click flips it through on_setting_changed; without auto-save it is only marked unsaved and a Save slice appears.
     const auto clickAt = [&](int index, bool right = false) {
         RadialInput click;
         click.mouse.valid = true;
-        const auto p = SlicePoint(static_cast<std::size_t>(index), radial.Slices().size());
+        const auto p = SlicePoint(static_cast<std::size_t>(index));
         click.mouse.x = p.x; click.mouse.y = p.y;
         (right ? click.mouse.rightClicked : click.mouse.leftClicked) = true;
         radial.Update(click, lang, vp, ++now);
@@ -288,7 +298,7 @@ int TestRadialMenu() {
     RADIAL_CHECK(FindRegistered("weather_control", "lock_weather")->current_value.bool_val);
     RADIAL_CHECK(w.lastChanged == "lock_weather" && w.values[0].bool_val && w.saves == 0);
     RADIAL_CHECK(registry.HasUnsavedChanges(0));
-    RADIAL_CHECK(IndexOfKind(radial, RadialSliceKind::Save) >= 0 && radial.Slices().size() == 10);
+    RADIAL_CHECK(IndexOfKind(radial, RadialSliceKind::Save) >= 0 && radial.Slices().size() == RadialMenu::kRingSlots);
     clickAt(IndexOfKind(radial, RadialSliceKind::Save));
     RADIAL_CHECK(w.saves == 1 && !registry.HasUnsavedChanges(0) && IndexOfKind(radial, RadialSliceKind::Save) < 0);
     // 自动保存：下拉点击切换到下一项并立即保存；右键切换回上一项。
@@ -344,11 +354,12 @@ int TestRadialMenu() {
     next.actions = {OverlayAction::NextTab};
     radial.Update(next, lang, vp, ++now);
     RADIAL_CHECK(radial.Page() == 1 && IndexOf(radial, "sandstorms") >= 0 && IndexOf(radial, "lock_weather") < 0);
+    RADIAL_CHECK(IndexOf(radial, "lightning") >= 0);
+    const RadialSlice stale = radial.Slices()[static_cast<std::size_t>(IndexOf(radial, "lightning"))];
     clickAt(IndexOfKind(radial, RadialSliceKind::More));
     RADIAL_CHECK(radial.Page() == 0 && IndexOf(radial, "lock_weather") >= 0);
     // 身份校验：条目在轮盘打开期间消失或变为只读时拒绝应用。
     // Identity check: applying is refused when the item disappears or becomes read-only while the ring is open.
-    const RadialSlice stale = radial.Slices()[static_cast<std::size_t>(IndexOf(radial, "lightning"))];
     const int changesBefore = w.changes;
     auto readOnly = w.items[8];
     readOnly.read_only = 1;
@@ -363,17 +374,16 @@ int TestRadialMenu() {
     RADIAL_CHECK(!RadialTestAccess::Apply(radial, stale, 0) && w.changes == changesBefore);
     radial.Update(released, lang, vp, ++now);
     RADIAL_CHECK(IndexOf(radial, "lightning") < 0 && radial.PageCount() == 1);
-    // 分页边界：8 个设置为一页，9 个设置分两页。
-    // Paging boundary: 8 settings fit one page, 9 settings need two.
-    for (const std::size_t count : {10u, 11u}) {
+    // 分页边界：7 个设置加返回占满 8 格为一页，8 个设置分两页。
+    // Paging boundary: 7 settings plus Back fill the 8 slots on one page, 8 settings need two.
+    for (const std::size_t count : {9u, 10u}) {
         std::vector<CrimsonModSettingItem> subset(w.items.begin(), w.items.begin() + count);
         for (std::size_t i = 0; i < subset.size(); ++i) subset[i].current_value = w.values[i].ToC();
         CrimsonModSection subsetSection{"main", "Main", subset.data(), static_cast<uint32_t>(subset.size())};
         CrimsonModTabContent subsetContent{&subsetSection, 1};
         RADIAL_CHECK(TestApi().update_tab_content("weather_control", "main", &subsetContent));
         radial.Update(released, lang, vp, ++now);
-        RADIAL_CHECK(count == 10u ? radial.PageCount() == 1 && radial.Slices().size() == 9
-                                  : radial.PageCount() == 2 && radial.Slices().size() == 10);
+        RADIAL_CHECK(radial.PageCount() == (count == 9u ? 1u : 2u) && radial.Slices().size() == RadialMenu::kRingSlots);
     }
     // 扩展导出：HIDE 从轮盘移除、PIN 置顶，非法标志被拒绝。
     // Extension export: HIDE removes from the radial, PIN moves to the front, invalid flags are rejected.
@@ -633,8 +643,22 @@ int TestRadialMenu() {
         preview.Update(select, lang, vp, GetTickCount64());
         RADIAL_CHECK(preview.Level() == 2 && preview.PageCount() == 2);
         RadialTestAccess::Hover(preview, IndexOf(preview, "wind"));
+        // 摇杆斜指右下但仍在第 2 格内，预览同时绘制旋转后的指针线。
+        // The stick points right and slightly down, still inside slot 2, so the preview also draws the rotated cursor line.
+        const bool virtualPad = !input.GetAttachedWindow();
+        if (virtualPad) {
+            XINPUT_GAMEPAD pad{};
+            pad.sThumbLX = 32767;
+            pad.sThumbLY = -9000;
+            input.SetVirtualGamepadState(pad);
+        }
         RadialTestAccess::Settle(preview, GetTickCount64());
         RADIAL_CHECK(draw("radial-l2.png"));
+        RADIAL_CHECK(preview.Hovered() == IndexOf(preview, "wind"));
+        if (virtualPad) {
+            input.SetVirtualGamepadState(XINPUT_GAMEPAD{});
+            input.ConsumePendingActions();
+        }
         preview.Reset();
         controller.Release();
         if (dump) FontLoader::Instance().Shutdown();

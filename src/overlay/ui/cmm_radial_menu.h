@@ -52,12 +52,15 @@ struct RadialInput {
 
 class RadialMenu {
 public:
-    // 每页最多 10 个扇区；第二层固定包含返回扇区，超过 8 个设置时分页并加入“更多”扇区。
-    // At most 10 slices per page; level 2 always has a Back slice and pages more than 8 settings behind a "More" slice.
-    static constexpr std::size_t kMaxSlices = 10;
-    static constexpr std::size_t kMaxItemsPerPage = 8;
-    static constexpr float kOuterRadius = 300.0f;
-    static constexpr float kInnerRadius = 132.0f;
+    // [GameCSS] quickslotitem.css:27 .quickslot-item-list-8：与游戏物品轮盘相同的固定 8 格环，空格按空槽绘制。
+    // [GameCSS] quickslotitem.css:27 .quickslot-item-list-8: a fixed 8-slot ring like the game's item wheel; unused slots draw as empty slots.
+    static constexpr std::size_t kRingSlots = 8;
+    // 每页最多 8 个扇区；第二层固定包含返回扇区（未保存时还有保存扇区），放不下时分页并加入“更多”扇区。
+    // At most 8 slices per page; level 2 always has a Back slice (plus Save when unsaved) and pages the rest behind a "More" slice.
+    static constexpr std::size_t kMaxSlices = kRingSlots;
+    // [GameCSS] quickslotitem.css:27 layout-radial-radius 224px：格中心半径（650px 轮盘）。
+    // [GameCSS] quickslotitem.css:27 layout-radial-radius 224px: slot center radius (650px wheel).
+    static constexpr float kSlotRadius = 224.0f;
     static constexpr float kMouseDeadzone = 64.0f;
     static constexpr float kStickDeadzone = 0.5f;
     static constexpr ULONGLONG kFadeInMs = 150;
@@ -123,7 +126,9 @@ private:
     std::string SliceIdentity(int index) const;
     void EnsureFormats(IDWriteFactory* dwrite, const std::string& lang);
     std::wstring Ellipsize(const UiTheme& theme, const std::string& text, IDWriteTextFormat* format, float maxWidth);
-    ID2D1PathGeometry* SectorGeometry(ID2D1RenderTarget* dc, std::size_t index, std::size_t count);
+    // 方向到已占用的格：空格与死区返回 -1。
+    // Direction to an occupied slot: empty slots and the deadzone return -1.
+    int OccupiedSlot(float dx, float dy, float deadzone) const noexcept;
 
     bool m_open = false;
     bool m_closing = false;
@@ -149,13 +154,14 @@ private:
     std::string m_modTitle;
     bool m_modUnsaved = false;
 
-    // 绘制资源：几何按扇区数缓存，文字格式按语言与字体缓存。
-    // Render resources: geometry cached per slice count, text formats cached per language and font.
-    Microsoft::WRL::ComPtr<ID2D1Factory> m_factory;
-    std::size_t m_geometryCount = 0;
-    std::vector<Microsoft::WRL::ComPtr<ID2D1PathGeometry>> m_geometry;
+    // 指针线：相对轮盘中心的方向（虚拟坐标），长度为 0 时不绘制。
+    // Cursor line: direction from the wheel center (virtual coordinates); not drawn while its length is 0.
+    float m_cursorX = 0.0f;
+    float m_cursorY = 0.0f;
+
+    // 绘制资源：文字格式按语言与字体缓存。
+    // Render resources: text formats cached per language and font.
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fmtTitle;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fmtTitleSmall;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fmtValue;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fmtCenterTitle;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fmtCenterBody;

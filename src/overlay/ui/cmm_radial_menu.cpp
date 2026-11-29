@@ -5,6 +5,7 @@
 #include "cmm_ui_widgets.h"
 #include "../cmm_font_loader.h"
 #include "../cmm_overlay.h"
+#include "../cmm_overlay_assets.h"
 #include "../../bridge/cmm_i18n.h"
 #include "../../core/cmm_config.h"
 #include "audio/cmm_ui_audio.h"
@@ -96,6 +97,11 @@ int RadialMenu::SliceFromVector(float dx, float dy, std::size_t count, float dea
     return static_cast<int>(index);
 }
 
+int RadialMenu::OccupiedSlot(float dx, float dy, float deadzone) const noexcept {
+    const int slot = SliceFromVector(dx, dy, kRingSlots, deadzone);
+    return slot >= 0 && static_cast<std::size_t>(slot) < m_slices.size() ? slot : -1;
+}
+
 bool RadialMenu::IsQuickActionable(const RegisteredSection& section, const RegisteredItem& item) noexcept {
     if (section.hidden || item.hidden || item.read_only || (item.radial_flags & CRIMSON_RADIAL_HIDE)) return false;
     switch (item.control_type) {
@@ -135,6 +141,7 @@ void RadialMenu::Open(bool holdActive, ULONGLONG now) {
     m_hovered = -1;
     m_hoverTick = now;
     m_openTick = now;
+    m_cursorX = m_cursorY = 0.0f;
     m_dirty = true;
     // [GameCSS] cdcommon.css:7 打开面板音效，与完整菜单一致。
     // [GameCSS] cdcommon.css:7 panel-open sound, matching the full menu.
@@ -276,13 +283,12 @@ void RadialMenu::Rebuild(const std::string& lang) {
     m_hovered = restored;
 }
 
-// 分页：第二层超过 8 个设置、第一层超过 10 个模组时分页，“更多”扇区翻页，固定扇区（保存、返回）出现在每一页。
-// Paging: more than 8 settings on level 2, or more than 10 mods on level 1, are paged with a More slice; fixed slices (Save, Back) appear on every page.
+// 分页：条目放不满 8 格环（第一层 8 个模组，第二层扣除返回与保存扇区）时分页，“更多”扇区翻页，固定扇区（保存、返回）出现在每一页。
+// Paging: entries that do not fit the 8-slot ring (8 mods on level 1, level 2 minus its Back and Save slices) are paged with a More slice; fixed slices (Save, Back) appear on every page.
 void RadialMenu::Paginate() {
     const std::size_t capacity = kMaxSlices - m_fixed.size();
-    const std::size_t limit = m_level == 2 ? std::min(capacity, kMaxItemsPerPage) : capacity;
-    const bool paged = m_entries.size() > limit;
-    const std::size_t perPage = paged ? capacity - 1 : limit;
+    const bool paged = m_entries.size() > capacity;
+    const std::size_t perPage = paged ? capacity - 1 : capacity;
     m_pageCount = paged ? (m_entries.size() + perPage - 1) / perPage : 1;
     if (m_page >= m_pageCount) m_page = m_pageCount - 1;
     m_slices.clear();
@@ -449,14 +455,31 @@ bool RadialMenu::Update(const RadialInput& input, const std::string& lang, const
     const float cx = vp.viewW * 0.5f;
     const float cy = vp.viewH * 0.5f;
     const auto mouseSlice = [&] {
-        return input.mouse.valid
-            ? SliceFromVector(input.mouse.x - cx, input.mouse.y - cy, m_slices.size(), kMouseDeadzone) : -1;
+        return input.mouse.valid ? OccupiedSlot(input.mouse.x - cx, input.mouse.y - cy, kMouseDeadzone) : -1;
     };
-    // 鼠标移动按角度选择，死区内取消选择；摇杆超出死区时选择，回中后保留上次选择。
-    // Mouse movement selects by angle and clears inside the deadzone; the stick selects beyond its deadzone and keeps the selection when centered.
-    if (input.mouse.valid && input.mouse.moved) SetHovered(mouseSlice(), now, true);
-    if (input.stickX * input.stickX + input.stickY * input.stickY >= kStickDeadzone * kStickDeadzone)
-        SetHovered(SliceFromVector(input.stickX, -input.stickY, m_slices.size(), 0.0f), now, true);
+    // [GameHTML] quickslotitem.thtml:114-121 RadialCursor max-line-distance 100：指针线跟随最近一次的鼠标或摇杆方向，最长 100px。
+    // [GameHTML] quickslotitem.thtml:114-121 RadialCursor max-line-distance 100: the cursor line follows the latest mouse or stick direction, at most 100px.
+    const auto pointCursor = [&](float dx, float dy, float length) {
+        const float distance = std::sqrt(dx * dx + dy * dy);
+        const float scale = distance > 0.0f ? std::min(length, 100.0f) / distance : 0.0f;
+        m_cursorX = dx * scale;
+        m_cursorY = dy * scale;
+    };
+    // 鼠标移动按角度选择，死区内取消选择；摇杆超出死区时选择，回中后保留上次选择；空格不可选。
+    // Mouse movement selects by angle and clears inside the deadzone; the stick selects beyond its deadzone and keeps the selection when centered; empty slots are not selectable.
+    if (input.mouse.valid && input.mouse.moved) {
+        SetHovered(mouseSlice(), now, true);
+        const float dx = input.mouse.x - cx, dy = input.mouse.y - cy;
+        const float distance = std::sqrt(dx * dx + dy * dy);
+        pointCursor(dx, dy, distance < kMouseDeadzone ? 0.0f : distance);
+    }
+    const float stick = std::sqrt(input.stickX * input.stickX + input.stickY * input.stickY);
+    if (stick >= kStickDeadzone) {
+        SetHovered(OccupiedSlot(input.stickX, -input.stickY, 0.0f), now, true);
+        pointCursor(input.stickX, -input.stickY, 100.0f * std::min(stick, 1.0f));
+    } else if (input.gamepad) {
+        pointCursor(0.0f, 0.0f, 0.0f);
+    }
 
     // 第一层按住触发键时松开：选中模组则进入其轮盘（之后保持打开），否则关闭。
     // Releasing the held trigger on level 1 opens the hovered mod's ring (which then stays open), otherwise closes.
@@ -542,11 +565,7 @@ bool RadialMenu::Update(const RadialInput& input, const std::string& lang, const
 }
 
 void RadialMenu::ReleaseResources() {
-    m_geometry.clear();
-    m_geometryCount = 0;
-    m_factory.Reset();
     m_fmtTitle.Reset();
-    m_fmtTitleSmall.Reset();
     m_fmtValue.Reset();
     m_fmtCenterTitle.Reset();
     m_fmtCenterBody.Reset();
@@ -563,7 +582,7 @@ void RadialMenu::EnsureFormats(IDWriteFactory* dwrite, const std::string& lang) 
     const std::wstring family = FontLoader::Instance().ResolveFontFamilyForLanguage(lang);
     IDWriteFontCollection* collection = FontLoader::Instance().GetFontCollection();
     if (m_fmtTitle && m_fmtLang == lang && m_fmtFamily == family && m_fmtCollection == collection) return;
-    m_fmtTitle.Reset(); m_fmtTitleSmall.Reset(); m_fmtValue.Reset(); m_fmtCenterTitle.Reset(); m_fmtCenterBody.Reset();
+    m_fmtTitle.Reset(); m_fmtValue.Reset(); m_fmtCenterTitle.Reset(); m_fmtCenterBody.Reset();
     m_ellipsized.clear();
     m_fmtLang = lang; m_fmtFamily = family; m_fmtCollection = collection;
     IDWriteFontCollection* use = nullptr;
@@ -582,7 +601,6 @@ void RadialMenu::EnsureFormats(IDWriteFactory* dwrite, const std::string& lang) 
     // [GameCSS] cdcommon_font.css:26,34：扇区标签 19px，数值与说明 17px；中心标题沿用弹窗 24px。
     // [GameCSS] cdcommon_font.css:26,34: slice labels at 19px, values and captions at 17px; the center title reuses the modal's 24px.
     make(19.0f, false, m_fmtTitle);
-    make(17.0f, false, m_fmtTitleSmall);
     make(17.0f, false, m_fmtValue);
     make(24.0f, true, m_fmtCenterTitle);
     make(17.0f, true, m_fmtCenterBody);
@@ -596,7 +614,7 @@ std::wstring RadialMenu::Ellipsize(const UiTheme& theme, const std::string& text
     std::wstring key = wide;
     key += L'\x1f';
     key += std::to_wstring(static_cast<int>(maxWidth));
-    key += format == m_fmtTitle.Get() ? L't' : format == m_fmtTitleSmall.Get() ? L's' : L'v';
+    key += format == m_fmtTitle.Get() ? L't' : L'v';
     if (const auto found = m_ellipsized.find(key); found != m_ellipsized.end()) return found->second;
     std::wstring result = wide;
     if (theme.MeasureTextWidth(wide, format, 4000.0f) > maxWidth) {
@@ -611,43 +629,6 @@ std::wstring RadialMenu::Ellipsize(const UiTheme& theme, const std::string& text
     if (m_ellipsized.size() > 512) m_ellipsized.clear();
     m_ellipsized.emplace(std::move(key), result);
     return result;
-}
-
-// 以原点为圆心的环形扇区几何，按扇区数缓存，绘制时平移到轮盘中心。
-// Annular sector geometry around the origin, cached per slice count and translated to the wheel center when drawn.
-ID2D1PathGeometry* RadialMenu::SectorGeometry(ID2D1RenderTarget* dc, std::size_t index, std::size_t count) {
-    if (!m_factory) dc->GetFactory(&m_factory);
-    if (!m_factory || count == 0) return nullptr;
-    if (m_geometryCount != count) {
-        m_geometry.clear();
-        m_geometryCount = count;
-        const float step = kTwoPi / static_cast<float>(count);
-        // 扇区之间留 4px 缝隙（内外圈各自换算为角度）。
-        // Leave a 4px gap between slices (converted to an angle for each radius).
-        const float outerGap = 4.0f / kOuterRadius;
-        const float innerGap = 4.0f / kInnerRadius;
-        for (std::size_t i = 0; i < count; ++i) {
-            Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry;
-            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-            if (FAILED(m_factory->CreatePathGeometry(&geometry)) || FAILED(geometry->Open(&sink))) { m_geometry.emplace_back(); continue; }
-            const float mid = step * static_cast<float>(i);
-            const float o0 = mid - step * 0.5f + outerGap * 0.5f, o1 = mid + step * 0.5f - outerGap * 0.5f;
-            const float i0 = mid - step * 0.5f + innerGap * 0.5f, i1 = mid + step * 0.5f - innerGap * 0.5f;
-            const bool largeOuter = (o1 - o0) > std::numbers::pi_v<float>;
-            const bool largeInner = (i1 - i0) > std::numbers::pi_v<float>;
-            sink->BeginFigure(Polar(kInnerRadius, i0), D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddLine(Polar(kOuterRadius, o0));
-            sink->AddArc(D2D1::ArcSegment(Polar(kOuterRadius, o1), D2D1::SizeF(kOuterRadius, kOuterRadius), 0.0f,
-                D2D1_SWEEP_DIRECTION_CLOCKWISE, largeOuter ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-            sink->AddLine(Polar(kInnerRadius, i1));
-            sink->AddArc(D2D1::ArcSegment(Polar(kInnerRadius, i0), D2D1::SizeF(kInnerRadius, kInnerRadius), 0.0f,
-                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, largeInner ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink->Close();
-            m_geometry.push_back(geometry);
-        }
-    }
-    return index < m_geometry.size() ? m_geometry[index].Get() : nullptr;
 }
 
 void RadialMenu::Render(ID2D1RenderTarget* dc, const UiTheme& theme, IDWriteFactory* dwrite, const ViewportMetrics& vp,
@@ -681,47 +662,44 @@ void RadialMenu::Render(ID2D1RenderTarget* dc, const UiTheme& theme, IDWriteFact
                              (vp.screenW - vp.originX) / vp.scale, (vp.screenH - vp.originY) / vp.scale};
     dc->FillRectangle(screen, theme.BrushByColor(D2D1::ColorF(25.0f / 255, 32.0f / 255, 33.0f / 255, 0.45f)));
 
+    auto& assets = OverlayAssets::Instance();
     const auto wheel = D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(cx, cy) * base;
-    dc->SetTransform(wheel);
     const float hoverT = Smooth(static_cast<float>(now - m_hoverTick) / 120.0f);
-    const std::size_t count = m_slices.size();
-    const float step = count ? kTwoPi / static_cast<float>(count) : kTwoPi;
-    // 外圈与内圈装饰细线（金色暗线），对应菜单的装饰线配色。
-    // Outer and inner decorative hairlines (dim gold), matching the menu's decoration lines.
-    dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(0, 0), kOuterRadius + 12.0f, kOuterRadius + 12.0f), theme.GoldDim(), 1.0f);
-    dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(0, 0), kOuterRadius + 16.0f, kOuterRadius + 16.0f), theme.DecoLine(), 1.0f);
+    const std::size_t count = std::min(m_slices.size(), kRingSlots);
+    const float step = kTwoPi / static_cast<float>(kRingSlots);
+    // [GameCSS] itemquickslotview2.css:257-264 .quickslot-item-equipped-bg* 232x165 与 :245,248-255 .quickslot-item-focus-bg-8-* 232x152：
+    // 精灵以格中心为中心（self-center）并按 rotate-z 旋转；游戏的第 i 格位于 (i+1)*45°（第 7 格为 0°），此处第 0 格位于 0°，八个位置相同。
+    // [GameCSS] itemquickslotview2.css:257-264 .quickslot-item-equipped-bg* 232x165 and :245,248-255 .quickslot-item-focus-bg-8-* 232x152:
+    // sprites are centered on the slot (self-center) and turned by rotate-z; the game's slot i sits at (i+1)*45deg (slot 7 at 0deg), here slot 0 is at 0deg, the same eight positions.
+    const auto plate = D2D1::RectF(-116.0f, -kSlotRadius - 82.5f, 116.0f, -kSlotRadius + 82.5f);
+    const auto focus = D2D1::RectF(-116.0f, -kSlotRadius - 76.0f, 116.0f, -kSlotRadius + 76.0f);
+    for (std::size_t i = 0; i < kRingSlots; ++i) {
+        const bool occupied = i < count;
+        const bool hovered = occupied && static_cast<int>(i) == m_hovered;
+        // 悬停格沿径向外移，并由底板淡入为金边聚焦扇区。
+        // The hovered slot moves outward along its radius and fades from the plate to the gold-rimmed focus segment.
+        const float push = hovered ? 8.0f * hoverT : 0.0f;
+        dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -push) *
+                         D2D1::Matrix3x2F::Rotation(360.0f / static_cast<float>(kRingSlots) * static_cast<float>(i)) * wheel);
+        // [GameCSS] itemquickslotview2.css:126 空槽以 0.3 透明度的类别图示意；这里空格以 40% 透明度的底板显示。
+        // [GameCSS] itemquickslotview2.css:126 marks empty slots with a category image at 0.3 opacity; here an empty slot is the plate at 40%.
+        const float plateOpacity = !occupied ? 0.4f : hovered ? 1.0f - hoverT : 1.0f;
+        if (plateOpacity > 0.0f) assets.DrawSprite(dc, SpriteId::Quickslot_Segment, plate, plateOpacity);
+        if (hovered) assets.DrawSprite(dc, SpriteId::Quickslot_SegmentFocus, focus, hoverT);
+    }
+    dc->SetTransform(wheel);
     for (std::size_t i = 0; i < count; ++i) {
         const bool hovered = static_cast<int>(i) == m_hovered;
         const float mid = step * static_cast<float>(i);
-        // 悬停扇区沿径向外移并以金色高亮。
-        // The hovered slice moves outward along its radius and is highlighted in gold.
-        const float push = hovered ? 8.0f * hoverT : 0.0f;
-        const auto offset = Polar(push, mid);
-        dc->SetTransform(D2D1::Matrix3x2F::Translation(offset.x, offset.y) * wheel);
-        if (auto* geometry = SectorGeometry(dc, i, count)) {
-            // [GameCSS] settingsview.css 半透明暗色底与 #f9d598 金色焦点。
-            // [GameCSS] settingsview.css translucent dark base with the #f9d598 gold focus.
-            dc->FillGeometry(geometry, theme.BrushByColor(D2D1::ColorF(18.0f / 255, 19.0f / 255, 21.0f / 255, 0.82f)));
-            if (hovered) {
-                dc->FillGeometry(geometry, theme.BrushByColor(D2D1::ColorF(249.0f / 255, 213.0f / 255, 152.0f / 255, 0.10f + 0.12f * hoverT)));
-                dc->DrawGeometry(geometry, theme.Gold(), 2.0f);
-            } else {
-                dc->DrawGeometry(geometry, theme.DecoLine(), 1.0f);
-            }
-        }
         const auto& slice = m_slices[i];
-        const float rm = (kOuterRadius + kInnerRadius) * 0.5f;
-        const auto center = Polar(rm, mid);
-        const float chord = 2.0f * rm * std::sin(std::min(step, std::numbers::pi_v<float>) * 0.5f);
+        const auto center = Polar(kSlotRadius + (hovered ? 8.0f * hoverT : 0.0f), mid);
+        const float chord = 2.0f * kSlotRadius * std::sin(step * 0.5f);
         const float width = std::clamp(chord - 18.0f, 70.0f, 170.0f);
         const bool fixed = slice.kind != RadialSliceKind::Mod && slice.kind != RadialSliceKind::Item;
         ID2D1Brush* titleBrush = hovered ? static_cast<ID2D1Brush*>(theme.Gold()) :
             fixed ? static_cast<ID2D1Brush*>(theme.WhiteSoft()) : static_cast<ID2D1Brush*>(theme.White());
         const float titleY = slice.value.empty() && slice.gauge < 0.0f ? center.y : center.y - 13.0f;
-        // 扇区较多时标签改用 17px，减少截断。
-        // With many slices the label uses 17px to reduce truncation.
-        IDWriteTextFormat* titleFormat = count > 8 && m_fmtTitleSmall ? m_fmtTitleSmall.Get() : m_fmtTitle.Get();
-        theme.DrawTextShadowed(dc, Ellipsize(theme, slice.title, titleFormat, width), titleFormat,
+        theme.DrawTextShadowed(dc, Ellipsize(theme, slice.title, m_fmtTitle.Get(), width), m_fmtTitle.Get(),
             D2D1::RectF(center.x - width * 0.5f, titleY - 13.0f, center.x + width * 0.5f, titleY + 13.0f), titleBrush);
         if (!slice.value.empty()) {
             ID2D1Brush* valueBrush = hovered ? static_cast<ID2D1Brush*>(theme.Beige()) : static_cast<ID2D1Brush*>(theme.TextDim());
@@ -739,12 +717,25 @@ void RadialMenu::Render(ID2D1RenderTarget* dc, const UiTheme& theme, IDWriteFact
             dc->DrawRectangle(track, theme.GaugeBorder(), 1.0f);
         }
     }
-    dc->SetTransform(wheel);
-    // 中心圆盘：显示悬停项的完整名称与当前值，或当前层级标题。
-    // Center disc: shows the hovered slice's full name and value, or the current level's title.
-    const float disc = kInnerRadius - 14.0f;
-    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(0, 0), disc, disc), theme.BrushByColor(D2D1::ColorF(14.0f / 255, 15.0f / 255, 16.0f / 255, 0.90f)));
-    dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(0, 0), disc, disc), theme.GoldDim(), 1.5f);
+    // [GameHTML] itemquickslotview2.html:129、quickslotitem.thtml:114-126：指针线从中心指向输入方向，绘制在中心提示之下。
+    // [GameHTML] itemquickslotview2.html:129, quickslotitem.thtml:114-126: the cursor line points from the center toward the input direction, below the center tooltip.
+    const float cursorLength = std::sqrt(m_cursorX * m_cursorX + m_cursorY * m_cursorY);
+    if (m_open && cursorLength >= 1.0f) {
+        const float degrees = std::atan2(m_cursorY, m_cursorX) * 180.0f / std::numbers::pi_v<float>;
+        dc->SetTransform(D2D1::Matrix3x2F::Rotation(degrees) * wheel);
+        // [GameCSS] itemquickslotview2.css:571 .radial-cursor-line：4px 高的 cd_common_gauge_00 与 #c0a778 正片叠底（纹理灰度约 176）。
+        // [GameCSS] itemquickslotview2.css:571 .radial-cursor-line: a 4px cd_common_gauge_00 multiplied with #c0a778 (texture gray about 176).
+        constexpr float gray = 176.0f / 255.0f;
+        assets.DrawSpriteTinted(dc, SpriteId::Common00_Gauge00, D2D1::RectF(0.0f, -2.0f, cursorLength, 2.0f),
+            theme.BrushByColor(D2D1::ColorF(gray * 192.0f / 255, gray * 167.0f / 255, gray * 120.0f / 255, 1.0f)));
+        // [GameCSS] itemquickslotview2.css:573 .radial-cursor-tip.cpp-enter-slot：进入格时末端显示 cd_icon_option_button_L。
+        // [GameCSS] itemquickslotview2.css:573 .radial-cursor-tip.cpp-enter-slot: inside a slot the tip shows cd_icon_option_button_L.
+        if (m_hovered >= 0)
+            assets.DrawSprite(dc, SpriteId::OptionButton_Right, D2D1::RectF(cursorLength - 7.0f, -10.0f, cursorLength + 7.0f, 10.0f));
+        dc->SetTransform(wheel);
+    }
+    // [GameCSS] itemquickslotview2.css:55,60,63 .quickslot-tooltip-wrap：中心提示（270px 宽）显示悬停项名称，名称与数值之间为 250px 噪点装饰线。
+    // [GameCSS] itemquickslotview2.css:55,60,63 .quickslot-tooltip-wrap: the center tooltip (270px wide) shows the hovered name, with a 250px noise rule between name and value.
     std::string title, body, header;
     if (m_hovered >= 0 && static_cast<std::size_t>(m_hovered) < count) {
         const auto& slice = m_slices[static_cast<std::size_t>(m_hovered)];
@@ -765,16 +756,18 @@ void RadialMenu::Render(ID2D1RenderTarget* dc, const UiTheme& theme, IDWriteFact
     } else {
         title = I18nManager::Instance().GetText("cmm_radial_title", "Quick Menu");
     }
-    const float textW = disc * 2.0f - 28.0f;
+    const float textW = 250.0f;
     if (!header.empty())
         theme.DrawTextShadowed(dc, Ellipsize(theme, header, m_fmtValue.Get(), textW), m_fmtValue.Get(),
             D2D1::RectF(-textW * 0.5f, -78.0f, textW * 0.5f, -54.0f), theme.TextDim());
     if (!title.empty())
         theme.DrawTextShadowed(dc, Utf8ToWide(title), m_fmtCenterTitle.Get(),
             D2D1::RectF(-textW * 0.5f, -52.0f, textW * 0.5f, body.empty() ? 30.0f : 8.0f), theme.Yellow());
-    if (!body.empty())
+    if (!body.empty()) {
+        assets.DrawNativeGlow(dc, OverlayAssets::NativeGlow::ModalLine, D2D1::RectF(-textW * 0.5f, 9.0f, textW * 0.5f, 10.0f), 1.0f);
         theme.DrawTextShadowed(dc, Utf8ToWide(body), m_fmtCenterBody.Get(),
-            D2D1::RectF(-textW * 0.5f, 10.0f, textW * 0.5f, 56.0f), theme.White());
+            D2D1::RectF(-textW * 0.5f, 12.0f, textW * 0.5f, 58.0f), theme.White());
+    }
     // [GameCSS] 分页点：当前页金色，其余灰色，黑色外框。
     // [GameCSS] Page dots: the current page in gold, others gray, with black outlines.
     if (m_pageCount > 1) {
