@@ -40,6 +40,10 @@ public:
     void SetDialogBlocking(bool blocking);
     void RenderDialog(ID2D1RenderTarget* dc, float width, float height, const std::string& language);
     bool HasDialogVisual() const noexcept { return m_dialogModel.confirmModal.active; }
+    // 非模态通知在菜单关闭时也绘制于最上层；从不读取、消费或阻断输入。
+    // Non-modal toasts render topmost even while the menu is closed; they never read, consume or block input.
+    void RenderToasts(ID2D1RenderTarget* dc, float width, float height, const std::string& language);
+    void RenderToastsAt(ID2D1RenderTarget* dc, float width, float height, const std::string& language, ULONGLONG now);
     // 菜单打开通知（记录打开动画起始节拍）
     // Menu-opened notification (records the open-animation start tick)
     void NotifyOpened();
@@ -237,6 +241,15 @@ private:
     ULONGLONG m_dialogExitStarted = 0;
     float m_dialogExitAlpha = 1;
     MouseState m_dialogMouse;
+    // 每条可见通知的排版缓存与当前纵向位置，用于平滑补位。
+    // Per-toast layout cache and current vertical position, used to slide the stack smoothly.
+    struct ToastSlot {
+        std::uint64_t id = 0, revision = 0;
+        std::wstring mod, title, text;
+        float height = 0, y = 0;
+    };
+    std::vector<ToastSlot> m_toastSlots;
+    ULONGLONG m_toastTick = 0;
     // 视图状态模型
     // View state model
     UiModel         m_model;

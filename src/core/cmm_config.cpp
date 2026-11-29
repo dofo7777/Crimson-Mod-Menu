@@ -410,6 +410,13 @@ HostConfig HostConfigStore::Load() {
         if (doc.TryGet("Input", "VirtualGamepadOverlay", &val)) {
             loaded.virtual_gamepad_overlay = ParseBoolValue(val, false);
         }
+        if (doc.TryGet("Notifications", "Enabled", &val)) {
+            loaded.toasts_enabled = ParseBoolValue(val, true);
+        }
+        if (doc.TryGet("Notifications", "Position", &val)) {
+            loaded.toast_position = AsciiCaseInsensitiveEquals(TrimUtf8(val), "BottomRight")
+                ? ToastPosition::BottomRight : ToastPosition::TopRight;
+        }
         if (doc.TryGet("General", "AutoSave", &val)) {
             loaded.auto_save = ParseBoolValue(val, false);
         }
@@ -510,6 +517,16 @@ void HostConfigStore::UpdateVirtualGamepadOverlay(bool enabled) {
     g_cfg.virtual_gamepad_overlay = enabled;
 }
 
+void HostConfigStore::UpdateToastsEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.toasts_enabled = enabled;
+}
+
+void HostConfigStore::UpdateToastPosition(ToastPosition position) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.toast_position = position;
+}
+
 // 配置重置为默认值
 // Reset the config to defaults
 void HostConfigStore::ResetDefaults() {
@@ -591,6 +608,8 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
     doc.Set("Input", "ForceVirtualKeyboard", cfg.force_virtual_keyboard ? "true" : "false");
     doc.Set("Input", "VirtualGamepadOverlay", cfg.virtual_gamepad_overlay ? "true" : "false");
     doc.Set("General", "AutoSave", cfg.auto_save ? "true" : "false");
+    doc.Set("Notifications", "Enabled", cfg.toasts_enabled ? "true" : "false");
+    doc.Set("Notifications", "Position", cfg.toast_position == ToastPosition::BottomRight ? "BottomRight" : "TopRight");
     doc.Set("Safety", "CallbackTimeoutMs", std::to_string(cfg.callback_timeout_ms));
 
     const std::string content = doc.Serialize();

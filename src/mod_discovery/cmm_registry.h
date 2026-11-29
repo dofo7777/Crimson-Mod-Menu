@@ -680,6 +680,9 @@ public:
     bool CompleteDialog(CrimsonDialogHandle handle, CrimsonDialogResult result);
     void DispatchDialogResults();
     void ClearDialogs();
+    // 通知显示名称：已加载的模组名、兜底名称或 ID；未注册时返回 false。
+    // Toast display name: the loaded mod name, the fallback name or the ID; returns false when not registered.
+    bool GetModDisplayName(const std::string& mod_id, std::string& name) const;
 
     // 监听和模组生命周期共用串行边界；回调可安全更新或移除自身。
     // Listeners and mod lifetimes share a serialization boundary; callbacks can safely update or remove themselves.

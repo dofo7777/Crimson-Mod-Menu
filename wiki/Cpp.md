@@ -18,6 +18,8 @@ Client::Connect accepts an optional HMODULE. A connected Client exposes its tabl
 | IsAudioAvailable() | Check current audio output readiness |
 | AudioApi() | Access the negotiated CrimsonAudioApiV1 |
 | PlaySound(sound, volume) | Request a catalogue sound by enum or event name, with volume defaulting to 1.0f |
+| HasToasts() | Check optional toast export support |
+| Toasts() | Access the resolved toast export pointers |
 | RefreshMods() | Refresh the mod list metadata |
 | IsMenuOpen() | Query menu visibility |
 | DrawText(target, text, x, y, width, height, params) | Draw UTF 8 or wide text according to the overload |
@@ -50,8 +52,13 @@ Construct Mod with a Client reference and a stable identity string. Each method 
 | GetVisibleItems | items, capacity, total | Query visible settings |
 | ShowDialog | options | Return a dialog handle |
 | CloseDialog | dialog | Cancel an owned dialog |
+| ShowToast | text, optional severity, title, duration_ms, flags; or a CrimsonToast | Return a toast ID, or 0 |
+| UpdateToast | toast_id, toast | Replace an owned toast's content |
+| DismissToast | toast_id | Fade out or remove an owned toast |
 
 Register and Unregister are explicit lifetime operations. Arrange Unregister before mod state is destroyed. Refresh with a populated tab and the default scope selects CRIMSON_REFRESH_TAB automatically.
+
+[Toasts](Toasts.md) documents limits, rate limiting, and player settings. crimson::LoadToastApi separately resolves the optional toast exports; Client::Connect also resolves them without requiring them.
 
 [Hotkey listeners](Hotkeys.md) documents binding syntax, event data, threading, and complete usage examples. LoadHotkeyApi separately queries the optional extension; Client::Connect also queries it without requiring its availability.
 

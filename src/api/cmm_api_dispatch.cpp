@@ -9,6 +9,8 @@
 #include "crimson_mod_menu_language_api.h"
 #include "crimson_mod_menu_table_api.h"
 #include "crimson_mod_menu_ui_api.h"
+#include "crimson_mod_menu_toast_api.h"
+#include "mod_discovery/cmm_toasts.h"
 #include "bridge/cmm_i18n.h"
 #include <cstring>
 
@@ -27,6 +29,21 @@ extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetItemPresentation(const char* m
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetItemIcon(const char* mod, const char* tab, const char* item, const CrimsonItemIcon* icon) {
     if (!mod || !tab || !item) return 0;
     try { return cmm::ModRegistry::Instance().SetItemIcon(mod, tab, item, icon); } catch (...) { return 0; }
+}
+
+// 通知导出在返回前复制全部输入，可从任意线程调用。
+// Toast exports copy all input before returning and may be called from any thread.
+extern "C" CRIMSON_HOST_API uint64_t CrimsonModMenu_ShowToast(const char* mod_id, const CrimsonToast* toast) {
+    if (!mod_id || !toast) return 0;
+    try { return cmm::ShowModToast(mod_id, toast); } catch (...) { return 0; }
+}
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_DismissToast(const char* mod_id, uint64_t toast_id) {
+    if (!mod_id || !toast_id) return 0;
+    try { return cmm::DismissModToast(mod_id, toast_id) ? 1 : 0; } catch (...) { return 0; }
+}
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_UpdateToast(const char* mod_id, uint64_t toast_id, const CrimsonToast* toast) {
+    if (!mod_id || !toast_id || !toast) return 0;
+    try { return cmm::UpdateModToast(mod_id, toast_id, toast) ? 1 : 0; } catch (...) { return 0; }
 }
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetTableCellStyles(const char* mod_id, const char* tab_key,

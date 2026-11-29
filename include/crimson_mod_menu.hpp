@@ -10,4 +10,6 @@ using v1::TextEditor;
 using v1::LoadApi;
 using v1::LoadHotkeyApi;
 using v1::LoadAudioApi;
+using v1::LoadToastApi;
+using v1::ToastApi;
 }

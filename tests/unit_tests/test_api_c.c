@@ -5,6 +5,7 @@
 #include "crimson_mod_menu_overlay_status.h"
 #include "crimson_mod_menu_hotkey_api.h"
 #include "crimson_mod_menu_audio_api.h"
+#include "crimson_mod_menu_toast_api.h"
 #include <string.h>
 
 static void CConsumerHotkey(const CrimsonHotkeyEvent* event, void* user_data) {
@@ -16,6 +17,15 @@ int TestApiFromC(void) {
     CrimsonModSettingItem restart_item = {0};
     restart_item.requires_restart = 1;
     if (sizeof(restart_item) != 240 || restart_item.reserved[0] != 1 || restart_item.reserved[1] != 0) return 1;
+    {
+        // 通知扩展可由纯 C 使用；未注册模组的请求被拒绝。
+        // The toast extension is usable from C; requests from unregistered mods are rejected.
+        CrimsonToast toast = {0};
+        toast.struct_size = sizeof(toast);
+        toast.text_utf8 = "c";
+        if (sizeof(CrimsonToast) != 32 || CrimsonModMenu_ShowToast("c_unregistered_toast_mod", &toast) != 0 ||
+            CrimsonModMenu_DismissToast("c_unregistered_toast_mod", 1) != 0) return 1;
+    }
     CrimsonAudioApiV1 audio = {0};
     if (!CrimsonModMenu_GetAudioApi(CRIMSON_AUDIO_API_VERSION_1, &audio, sizeof(audio)) ||
         !audio.event_name(CRIMSON_SOUND_CONFIRM) || !audio.play(CRIMSON_SOUND_SILENT,1.0f)) return 1;

@@ -38,6 +38,7 @@ The default menu shortcut is F5. On an Xbox style controller, hold LB and press 
 | [Overlays](Overlays.md) | Layer registration, ordering, drawing, and display context |
 | [Text](Text.md) | Text drawing, interactive editors, styling, and edit results |
 | [Dialogs](Dialogs.md) | Confirmation requests, hold durations, and result callbacks |
+| [Toasts](Toasts.md) | Non-modal notifications shown during gameplay, limits, and player settings |
 | [Audio](Audio.md) | Native menu sounds, volume, optional playback API, and lifetime |
 | [Fonts](Fonts.md) | Font selection and the game font extension |
 | [Localization](Localization.md) | Supported language codes and localized content |

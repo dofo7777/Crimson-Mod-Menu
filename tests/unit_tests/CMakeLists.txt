@@ -14,6 +14,7 @@ add_executable(cmm_unit_tests
     test_api_versions.cpp
     test_ui_audio.cpp
     test_dialogs.cpp
+    test_toasts.cpp
     test_restart_required.cpp
     test_api_c.c
     ${CMAKE_SOURCE_DIR}/src/api/cmm_api_dispatch.cpp
@@ -43,6 +44,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/core/cmm_config.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_registry.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_dialogs.cpp
+    ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_toasts.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_hotkeys.cpp
     ${CMAKE_SOURCE_DIR}/src/bridge/cmm_i18n.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_assets.cpp
@@ -60,6 +62,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_widgets.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_controller.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_dialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_toasts.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_text_editor_api.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_renderer.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay.cpp

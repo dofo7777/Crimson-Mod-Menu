@@ -5,6 +5,7 @@
 #include "hook/cmm_dxgi_present_hook.h"
 #include "../bridge/cmm_i18n.h"
 #include "../core/cmm_log.h"
+#include "../mod_discovery/cmm_toasts.h"
 #include "audio/cmm_ui_audio.h"
 
 // 本文件：cmm::Overlay 实现 —— 单例生命周期、菜单开关、Present 钩子启动/停止与后台线程
@@ -164,7 +165,10 @@ bool Overlay::Start(HMODULE selfModule) {
         }
         // 只要菜单打开、正在播放关闭淡出动画，或有已启用的游戏叠加层，就需要进入渲染管线
         // Enter the render pipeline whenever the menu is open, fading out, or any game overlay layer is enabled
-        return IsOpen() || IsClosing() || ModRegistry::Instance().HasEnabledOverlayLayers() || ModRegistry::Instance().HasDialogWork() || OverlayRenderer::Instance().Controller().HasDialogVisual();
+        // 通知仅在队列非空（含淡出期间）时计入，空队列只是一次原子读取，不破坏空闲提前返回。
+        // Toasts count only while the queue is non-empty (fade-outs included); an empty queue is one atomic load and keeps the idle early-out.
+        return IsOpen() || IsClosing() || ModRegistry::Instance().HasEnabledOverlayLayers() || ModRegistry::Instance().HasDialogWork() || OverlayRenderer::Instance().Controller().HasDialogVisual() ||
+            ToastQueue::Instance().HasWork();
     };
 
     // 渲染回调：每帧先清屏为全透明（避免关闭菜单后叠加层仍激活时残留菜单旧帧），再绘制游戏叠加层与菜单 UI
@@ -206,6 +210,9 @@ bool Overlay::Start(HMODULE selfModule) {
             OverlayInput::Instance().SetMenuOpen(true);
             OverlayRenderer::Instance().Controller().RenderDialog(dc, width, height, lang);
         }
+        // 非模态通知绘制在最上层，不改变输入隔离状态。
+        // Non-modal toasts render topmost without changing input isolation.
+        OverlayRenderer::Instance().Controller().RenderToasts(dc, width, height, lang);
 
         return true;
     };
@@ -234,6 +241,7 @@ bool Overlay::Start(HMODULE selfModule) {
 void Overlay::Stop() {
     if (m_stopping.exchange(true, std::memory_order_acq_rel)) return;
     ModRegistry::Instance().ClearDialogs();
+    ToastQueue::Instance().Clear();
     OverlayRenderer::Instance().Controller().SetDialogBlocking(false);
     Close();
 

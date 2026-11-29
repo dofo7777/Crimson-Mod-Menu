@@ -38,6 +38,9 @@ The v1 table contains api_version, struct_size, and the following 24 operations.
 | CrimsonModMenu_GetApi | int | uint32_t api_version, void* out_api, uint32_t out_size | Negotiate an exact API table |
 | CrimsonModMenu_GetHotkeyApi | int | uint32_t api_version, void* out_api, uint32_t out_size | Negotiate the optional [hotkey listener](Hotkeys.md) table |
 | CrimsonModMenu_GetAudioApi | int | uint32_t api_version, void* out_api, uint32_t out_size | Negotiate the optional [audio](Audio.md) table |
+| CrimsonModMenu_ShowToast | uint64_t | const char* mod_id, const CrimsonToast* toast | Queue an optional non-modal [toast](Toasts.md) |
+| CrimsonModMenu_UpdateToast | int | const char* mod_id, uint64_t toast_id, const CrimsonToast* toast | Replace a present [toast](Toasts.md) |
+| CrimsonModMenu_DismissToast | int | const char* mod_id, uint64_t toast_id | Fade out or remove a [toast](Toasts.md) |
 | CrimsonModMenu_Shutdown | void | None | Stop the host through its lifecycle entry point |
 | CrimsonModMenu_CopyGameFont | int | wchar_t* family, uint32_t family_capacity, void** collection | Acquire the current game font with an owned collection reference |
 | CrimsonModMenu_GameFontRevision | uint64_t | None | Observe game font state changes |

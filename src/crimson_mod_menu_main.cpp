@@ -8,6 +8,7 @@
 #include "core/cmm_log.h"
 #include "core/cmm_callback_watchdog.h"
 #include "mod_discovery/cmm_registry.h"
+#include "mod_discovery/cmm_toasts.h"
 #include "bridge/cmm_i18n.h"
 #include "overlay/cmm_overlay.h"
 #include "overlay/cmm_overlay_input.h"
@@ -217,6 +218,74 @@ const LangText kSelfSecTesting[] = {
     { "fre", "Tests et accessibilité" }, { "spa-es", "Pruebas y accesibilidad" }, { "spa-mx", "Pruebas y accesibilidad" },
     { "por-br", "Testes e acessibilidade" }, { "rus", "Тестирование и доступность" }, { "ita", "Test e accessibilità" },
     { "pol", "Testy i dostępność" }, { "tur", "Test ve Erişilebilirlik" }, { "ara", "الاختبار وإمكانية الوصول" }
+};
+
+// "模组通知" 分组、开关与位置设置的多语言表
+// Localized texts of the "Mod Notifications" section, its switch and its position setting
+const LangText kSelfSecToasts[] = {
+    { "eng", "Mod Notifications" }, { "zho-cn", "模组通知" }, { "zho-tw", "模組通知" },
+    { "kor", "모드 알림" }, { "jpn", "Mod通知" }, { "ger", "Mod-Benachrichtigungen" },
+    { "fre", "Notifications des mods" }, { "spa-es", "Notificaciones de mods" }, { "spa-mx", "Notificaciones de mods" },
+    { "por-br", "Notificações de mods" }, { "rus", "Уведомления модов" }, { "ita", "Notifiche dei mod" },
+    { "pol", "Powiadomienia modów" }, { "tur", "Mod Bildirimleri" }, { "ara", "إشعارات التعديلات" }
+};
+
+const LangText kSelfToastsTitle[] = {
+    { "eng", "Show Mod Notifications" }, { "zho-cn", "显示模组通知" }, { "zho-tw", "顯示模組通知" },
+    { "kor", "모드 알림 표시" }, { "jpn", "Mod通知を表示" }, { "ger", "Mod-Benachrichtigungen anzeigen" },
+    { "fre", "Afficher les notifications des mods" }, { "spa-es", "Mostrar notificaciones de mods" }, { "spa-mx", "Mostrar notificaciones de mods" },
+    { "por-br", "Mostrar notificações de mods" }, { "rus", "Показывать уведомления модов" }, { "ita", "Mostra notifiche dei mod" },
+    { "pol", "Pokazuj powiadomienia modów" }, { "tur", "Mod Bildirimlerini Göster" }, { "ara", "إظهار إشعارات التعديلات" }
+};
+
+const LangText kSelfToastsDesc[] = {
+    { "eng", "Lets mods show short messages in a screen corner, also during gameplay. Notifications never take keyboard, mouse or gamepad input." },
+    { "zho-cn", "允许模组在屏幕角落显示简短消息，游戏过程中同样有效。通知不会占用键盘、鼠标或手柄输入。" },
+    { "zho-tw", "允許模組在螢幕角落顯示簡短訊息，遊戲過程中同樣有效。通知不會佔用鍵盤、滑鼠或手把輸入。" },
+    { "kor", "모드가 화면 모서리에 짧은 메시지를 표시하도록 허용합니다. 게임 플레이 중에도 표시되며 키보드, 마우스, 게임패드 입력을 가로채지 않습니다." },
+    { "jpn", "Modが画面の隅に短いメッセージを表示できるようにします。プレイ中も表示され、キーボード・マウス・コントローラーの入力は奪いません。" },
+    { "ger", "Mods dürfen kurze Meldungen in einer Bildschirmecke anzeigen, auch während des Spielens. Meldungen fangen keine Tastatur-, Maus- oder Gamepad-Eingaben ab." },
+    { "fre", "Permet aux mods d'afficher de courts messages dans un coin de l'écran, y compris en jeu. Les notifications ne captent jamais le clavier, la souris ou la manette." },
+    { "spa-es", "Permite que los mods muestren mensajes breves en una esquina de la pantalla, también durante el juego. Las notificaciones nunca capturan teclado, ratón ni mando." },
+    { "spa-mx", "Permite que los mods muestren mensajes breves en una esquina de la pantalla, también durante el juego. Las notificaciones nunca capturan teclado, mouse ni control." },
+    { "por-br", "Permite que os mods mostrem mensagens curtas em um canto da tela, inclusive durante o jogo. As notificações nunca capturam teclado, mouse ou controle." },
+    { "rus", "Моды могут показывать короткие сообщения в углу экрана, в том числе во время игры. Уведомления не перехватывают клавиатуру, мышь или геймпад." },
+    { "ita", "Consente ai mod di mostrare brevi messaggi in un angolo dello schermo, anche durante il gioco. Le notifiche non catturano mai tastiera, mouse o gamepad." },
+    { "pol", "Pozwala modom wyświetlać krótkie komunikaty w rogu ekranu, także podczas gry. Powiadomienia nigdy nie przechwytują klawiatury, myszy ani pada." },
+    { "tur", "Modların ekran köşesinde kısa mesajlar göstermesine izin verir, oyun sırasında da. Bildirimler klavye, fare veya oyun kolu girişini asla almaz." },
+    { "ara", "يسمح للتعديلات بعرض رسائل قصيرة في زاوية الشاشة، حتى أثناء اللعب. لا تستحوذ الإشعارات أبدًا على إدخال لوحة المفاتيح أو الفأرة أو ذراع التحكم." }
+};
+
+const LangText kSelfToastPosTitle[] = {
+    { "eng", "Notification Position" }, { "zho-cn", "通知位置" }, { "zho-tw", "通知位置" },
+    { "kor", "알림 위치" }, { "jpn", "通知の位置" }, { "ger", "Position der Benachrichtigungen" },
+    { "fre", "Position des notifications" }, { "spa-es", "Posición de las notificaciones" }, { "spa-mx", "Posición de las notificaciones" },
+    { "por-br", "Posição das notificações" }, { "rus", "Положение уведомлений" }, { "ita", "Posizione delle notifiche" },
+    { "pol", "Położenie powiadomień" }, { "tur", "Bildirim Konumu" }, { "ara", "موضع الإشعارات" }
+};
+
+const LangText kSelfToastPosDesc[] = {
+    { "eng", "Screen corner where mod notifications appear." }, { "zho-cn", "模组通知出现的屏幕角落。" }, { "zho-tw", "模組通知出現的螢幕角落。" },
+    { "kor", "모드 알림이 나타나는 화면 모서리입니다." }, { "jpn", "Mod通知が表示される画面の隅です。" }, { "ger", "Bildschirmecke, in der Mod-Benachrichtigungen erscheinen." },
+    { "fre", "Coin de l'écran où apparaissent les notifications des mods." }, { "spa-es", "Esquina de la pantalla donde aparecen las notificaciones de mods." },
+    { "spa-mx", "Esquina de la pantalla donde aparecen las notificaciones de mods." }, { "por-br", "Canto da tela onde as notificações de mods aparecem." },
+    { "rus", "Угол экрана, в котором появляются уведомления модов." }, { "ita", "Angolo dello schermo in cui compaiono le notifiche dei mod." },
+    { "pol", "Róg ekranu, w którym pojawiają się powiadomienia modów." }, { "tur", "Mod bildirimlerinin göründüğü ekran köşesi." },
+    { "ara", "زاوية الشاشة التي تظهر فيها إشعارات التعديلات." }
+};
+
+const LangText kSelfToastTopRight[] = {
+    { "eng", "Top Right" }, { "zho-cn", "右上角" }, { "zho-tw", "右上角" }, { "kor", "오른쪽 위" }, { "jpn", "右上" },
+    { "ger", "Oben rechts" }, { "fre", "En haut à droite" }, { "spa-es", "Arriba a la derecha" }, { "spa-mx", "Arriba a la derecha" },
+    { "por-br", "Superior direito" }, { "rus", "Справа вверху" }, { "ita", "In alto a destra" }, { "pol", "Prawy górny róg" },
+    { "tur", "Sağ Üst" }, { "ara", "أعلى اليمين" }
+};
+
+const LangText kSelfToastBottomRight[] = {
+    { "eng", "Bottom Right" }, { "zho-cn", "右下角" }, { "zho-tw", "右下角" }, { "kor", "오른쪽 아래" }, { "jpn", "右下" },
+    { "ger", "Unten rechts" }, { "fre", "En bas à droite" }, { "spa-es", "Abajo a la derecha" }, { "spa-mx", "Abajo a la derecha" },
+    { "por-br", "Inferior direito" }, { "rus", "Справа внизу" }, { "ita", "In basso a destra" }, { "pol", "Prawy dolny róg" },
+    { "tur", "Sağ Alt" }, { "ara", "أسفل اليمين" }
 };
 
 // "强制显示手柄界面" 设置项标题与描述的多语言表
@@ -569,7 +638,9 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         static thread_local CrimsonModSettingItem s_input_items[3];
         static thread_local CrimsonModSettingItem s_persist_items[2];
         static thread_local CrimsonModSettingItem s_test_items[3];
-        static thread_local CrimsonModSection s_sections[4];
+        static thread_local CrimsonModSettingItem s_toast_items[2];
+        static thread_local std::array<const char*, 2> s_toast_positions{};
+        static thread_local CrimsonModSection s_sections[5];
 
         const auto& langs = cmm::I18nManager::GetSupportedLanguages();
         // 下拉框第 0 项为“自动”：优先跟随游戏语言，无法读取时使用系统语言
@@ -685,8 +756,24 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             PickByLang(lang_code, kSelfForceKeyboardDesc, std::size(kSelfForceKeyboardDesc), kSelfForceKeyboardDesc[0].text));
         s_test_items[2].current_value = crimson::Value(cfg.force_virtual_keyboard);
 
-        // 组装 General 页的四个区块：本地化 / 快捷键 / 持久化 / 测试与辅助
-        // Assemble the four General-page sections: localization / hotkeys / persistence / testing & accessibility
+        // 模组通知开关与锚定角（Notifications.Enabled / Notifications.Position）
+        // Mod notification switch and anchor corner (Notifications.Enabled / Notifications.Position)
+        s_toast_items[0] = crimson::Toggle(
+            "Notifications.Enabled",
+            PickByLang(lang_code, kSelfToastsTitle, std::size(kSelfToastsTitle), kSelfToastsTitle[0].text), true,
+            PickByLang(lang_code, kSelfToastsDesc, std::size(kSelfToastsDesc), kSelfToastsDesc[0].text));
+        s_toast_items[0].current_value = crimson::Value(cfg.toasts_enabled);
+        s_toast_positions[0] = PickByLang(lang_code, kSelfToastTopRight, std::size(kSelfToastTopRight), kSelfToastTopRight[0].text);
+        s_toast_positions[1] = PickByLang(lang_code, kSelfToastBottomRight, std::size(kSelfToastBottomRight), kSelfToastBottomRight[0].text);
+        s_toast_items[1] = crimson::Item(CRIMSON_CONTROL_DROPDOWN, "Notifications.Position",
+            PickByLang(lang_code, kSelfToastPosTitle, std::size(kSelfToastPosTitle), kSelfToastPosTitle[0].text), crimson::Value(0));
+        s_toast_items[1].description = PickByLang(lang_code, kSelfToastPosDesc, std::size(kSelfToastPosDesc), kSelfToastPosDesc[0].text);
+        s_toast_items[1].constraints.options = s_toast_positions.data();
+        s_toast_items[1].constraints.option_count = static_cast<uint32_t>(s_toast_positions.size());
+        s_toast_items[1].current_value = crimson::Value(cfg.toast_position == cmm::ToastPosition::BottomRight ? 1 : 0);
+
+        // 组装 General 页的五个区块：本地化 / 快捷键 / 持久化 / 模组通知 / 测试与辅助
+        // Assemble the five General-page sections: localization / hotkeys / persistence / mod notifications / testing & accessibility
         s_sections[0] = {
             "sec_self_localization",
             PickByLang(lang_code, kSelfSecLocalization, std::size(kSelfSecLocalization), "Language & Localization"),
@@ -706,6 +793,12 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             2
         };
         s_sections[3] = {
+            "sec_self_notifications",
+            PickByLang(lang_code, kSelfSecToasts, std::size(kSelfSecToasts), kSelfSecToasts[0].text),
+            s_toast_items,
+            2
+        };
+        s_sections[4] = {
             "sec_self_testing",
             PickByLang(lang_code, kSelfSecTesting, std::size(kSelfSecTesting), "Testing & Accessibility"),
             s_test_items,
@@ -713,7 +806,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         };
 
         out_content->sections = s_sections;
-        out_content->section_count = 4;
+        out_content->section_count = 5;
         return 1;
     }
 
@@ -924,6 +1017,14 @@ void SelfOnSettingChanged(const char*, const char* key, const CrimsonSettingValu
         cmm::HostConfigStore::Instance().UpdateVirtualGamepadOverlay(val->bool_val != 0);
     } else if (std::strcmp(key, "General.ForceVirtualKeyboard") == 0 && val->type == CRIMSON_VALUE_BOOL) {
         cmm::HostConfigStore::Instance().UpdateForceVirtualKeyboard(val->bool_val != 0);
+    // 关闭通知时立即移除已显示和等待中的通知
+    // Turning notifications off removes visible and waiting toasts immediately
+    } else if (std::strcmp(key, "Notifications.Enabled") == 0 && val->type == CRIMSON_VALUE_BOOL) {
+        cmm::HostConfigStore::Instance().UpdateToastsEnabled(val->bool_val != 0);
+        if (!val->bool_val) cmm::ToastQueue::Instance().Clear();
+    } else if (std::strcmp(key, "Notifications.Position") == 0 && val->type == CRIMSON_VALUE_INT) {
+        cmm::HostConfigStore::Instance().UpdateToastPosition(
+            val->int_val == 1 ? cmm::ToastPosition::BottomRight : cmm::ToastPosition::TopRight);
     // 叠加层开关与排序：原生排序控件组响应
     // Overlay toggle and order: native reorder control group response
     } else if (std::strncmp(key, "Overlay.Layer:", 14) == 0 && val->type == CRIMSON_VALUE_BOOL) {

@@ -51,6 +51,7 @@ set(CMM_CORE_SOURCES
     src/core/cmm_config.cpp
     src/mod_discovery/cmm_registry.cpp
     src/mod_discovery/cmm_dialogs.cpp
+    src/mod_discovery/cmm_toasts.cpp
     src/mod_discovery/cmm_hotkeys.cpp
     src/bridge/cmm_i18n.cpp
     src/overlay/cmm_overlay_assets.cpp
@@ -68,6 +69,7 @@ set(CMM_CORE_SOURCES
     src/overlay/ui/cmm_ui_widgets.cpp
     src/overlay/ui/cmm_ui_controller.cpp
     src/overlay/ui/cmm_ui_dialog.cpp
+    src/overlay/ui/cmm_ui_toasts.cpp
     src/overlay/ui/cmm_text_editor_api.cpp
     src/overlay/cmm_overlay_renderer.cpp
     src/overlay/cmm_overlay.cpp

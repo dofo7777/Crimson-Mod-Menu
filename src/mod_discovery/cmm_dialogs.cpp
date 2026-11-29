@@ -88,4 +88,12 @@ void ModRegistry::ClearDialogs() {
     m_dialogs.clear();
     m_dialog_results.clear();
 }
+
+bool ModRegistry::GetModDisplayName(const std::string& mod_id, std::string& name) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = std::find_if(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; });
+    if (it == m_mods.end()) return false;
+    name = !it->mod_name.empty() ? it->mod_name : !it->fallback_name.empty() ? it->fallback_name : it->mod_id;
+    return true;
+}
 }

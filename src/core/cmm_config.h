@@ -13,6 +13,9 @@ namespace cmm {
 // 手柄图标外观独立于输入设备与按键绑定，默认沿用 Xbox。
 // Gamepad icon appearance is independent of the input device and bindings, defaulting to Xbox.
 enum class GamepadIconStyle { Xbox, PlayStation };
+// 非模态通知锚定的屏幕角，默认右上角。
+// Screen corner that non-modal toasts anchor to, top-right by default.
+enum class ToastPosition { TopRight, BottomRight };
 
 // 宿主自身配置（通过后台线程异步读写 CrimsonModMenu.ini，绝不在游戏线程执行磁盘 I/O）
 // Host's own config (read/written asynchronously via a background thread; never do disk I/O on the game thread)
@@ -41,6 +44,10 @@ struct HostConfig {
     bool        force_virtual_keyboard = false;
     bool        virtual_gamepad_overlay = false; // 显示可点击的虚拟手柄测试面板，用鼠标模拟手柄按键驱动 UI
                                                  // Show clickable virtual gamepad test overlay to drive the UI with simulated gamepad buttons
+    // 关闭后模组通知请求被拒绝，已显示的通知立即移除。
+    // When off, mod toast requests are rejected and visible toasts are removed immediately.
+    bool        toasts_enabled = true;
+    ToastPosition toast_position = ToastPosition::TopRight;
 };
 
 // 配置仓库单例：内存快照 + 后台线程异步落盘
@@ -81,6 +88,8 @@ public:
     void UpdateForceGamepadUi(bool enabled);
     void UpdateForceVirtualKeyboard(bool enabled);
     void UpdateVirtualGamepadOverlay(bool enabled);
+    void UpdateToastsEnabled(bool enabled);
+    void UpdateToastPosition(ToastPosition position);
     // 恢复为内置默认值
     // Restore built-in default values
     void ResetDefaults();

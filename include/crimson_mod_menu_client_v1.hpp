@@ -4,6 +4,7 @@
 #include "crimson_mod_menu_api_v1.h"
 #include "crimson_mod_menu_hotkey_api.h"
 #include "crimson_mod_menu_audio_api.h"
+#include "crimson_mod_menu_toast_api.h"
 #include <windows.h>
 #include <string>
 #include <utility>
@@ -82,14 +83,35 @@ inline bool LoadAudioApi(CrimsonAudioApiV1& out, HMODULE host = detail::HostModu
     return true;
 }
 
+// 通知导出为可选扩展；旧宿主缺少导出时三个指针均为空。
+// Toast exports are an optional extension; on older hosts without them all three pointers stay null.
+struct ToastApi {
+    CrimsonModMenuShowToastFn show = nullptr;
+    CrimsonModMenuDismissToastFn dismiss = nullptr;
+    CrimsonModMenuUpdateToastFn update = nullptr;
+};
+inline bool LoadToastApi(ToastApi& out, HMODULE host = detail::HostModule()) {
+    out = {};
+    if (!host) return false;
+    ToastApi api{};
+    api.show = reinterpret_cast<CrimsonModMenuShowToastFn>(GetProcAddress(host, "CrimsonModMenu_ShowToast"));
+    api.dismiss = reinterpret_cast<CrimsonModMenuDismissToastFn>(GetProcAddress(host, "CrimsonModMenu_DismissToast"));
+    api.update = reinterpret_cast<CrimsonModMenuUpdateToastFn>(GetProcAddress(host, "CrimsonModMenu_UpdateToast"));
+    if (!api.show || !api.dismiss || !api.update) return false;
+    out = api;
+    return true;
+}
+
 class Client {
 public:
     bool Connect(HMODULE host = detail::HostModule()) {
         hotkeys_ = {};
         audio_ = {};
+        toasts_ = {};
         if (!LoadApi(api_, host)) return false;
         LoadHotkeyApi(hotkeys_, host);
         LoadAudioApi(audio_, host);
+        LoadToastApi(toasts_, host);
         return true;
     }
     explicit operator bool() const noexcept { return api_.register_mod != nullptr; }
@@ -99,6 +121,8 @@ public:
     const CrimsonAudioApiV1& AudioApi() const noexcept { return audio_; }
     bool HasAudio() const noexcept { return audio_.play != nullptr; }
     bool IsAudioAvailable() const { return audio_.is_available && audio_.is_available(); }
+    const ToastApi& Toasts() const noexcept { return toasts_; }
+    bool HasToasts() const noexcept { return toasts_.show != nullptr; }
     bool PlaySound(CrimsonUiSound sound, float volume = 1.0f) const {
         return audio_.play && audio_.play(static_cast<uint32_t>(sound), volume);
     }
@@ -117,6 +141,7 @@ private:
     CrimsonModMenuApiV1 api_{};
     CrimsonHotkeyApiV1 hotkeys_{};
     CrimsonAudioApiV1 audio_{};
+    ToastApi toasts_{};
 };
 
 // Client 必须比 Mod 活得更久；显式注册与注销，析构不调用宿主。
@@ -188,6 +213,25 @@ public:
     }
     bool CloseDialog(CrimsonDialogHandle dialog) const {
         return Api().close_dialog && Api().close_dialog(id_.c_str(), dialog);
+    }
+    // 返回通知 ID，0 表示被拒绝或宿主不支持通知。
+    // Returns the toast ID, or 0 when rejected or when the host has no toast support.
+    uint64_t ShowToast(const char* text, CrimsonToastSeverity severity = CRIMSON_TOAST_INFO, const char* title = nullptr,
+                       uint32_t duration_ms = 0, uint32_t flags = 0) const {
+        const CrimsonToast toast{sizeof(CrimsonToast), static_cast<uint32_t>(severity), title, text, duration_ms, flags};
+        return ShowToast(toast);
+    }
+    uint64_t ShowToast(const CrimsonToast& toast) const {
+        const auto show = client_.Toasts().show;
+        return show ? show(id_.c_str(), &toast) : 0;
+    }
+    bool UpdateToast(uint64_t toast_id, const CrimsonToast& toast) const {
+        const auto update = client_.Toasts().update;
+        return update && update(id_.c_str(), toast_id, &toast);
+    }
+    bool DismissToast(uint64_t toast_id) const {
+        const auto dismiss = client_.Toasts().dismiss;
+        return dismiss && dismiss(id_.c_str(), toast_id);
     }
 private:
     const CrimsonModMenuApiV1& Api() const { return client_.Api(); }

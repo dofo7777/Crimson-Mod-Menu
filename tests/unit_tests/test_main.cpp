@@ -2872,6 +2872,7 @@ int TestApiVersionNegotiation();
 int TestApiClientNegotiation();
 int TestApiOperations();
 int TestModDialogs();
+int TestToasts();
 int TestRestartRequired();
 int TestCallbackWatchdog();
 int TestCallbackTimeoutConfig();
@@ -2895,6 +2896,13 @@ int main() {
     }
     if (std::getenv("CMM_BENCH_MENU")) return BenchmarkMenuScrolling();
     if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
+    if (std::getenv("CMM_TEST_TOASTS_ONLY") || std::getenv("CMM_DUMP_TOASTS")) {
+        const int result = TestToasts();
+        cmm::Overlay::Instance().Stop();
+        cmm::OverlayAssets::Instance().ReleaseResources();
+        cmm::FontLoader::Instance().Shutdown();
+        return result;
+    }
     if (TestCallbackWatchdog() != 0) return 1;
     if (TestCallbackTimeoutConfig() != 0) return 1;
     if (std::getenv("CMM_TEST_BINDINGS_ONLY")) {
@@ -2908,6 +2916,7 @@ int main() {
     if (TestApiOperations() != 0) return 1;
     if (TestHotkeyListeners() != 0) return 1;
     if (TestModDialogs() != 0) return 1;
+    if (TestToasts() != 0) return 1;
     if (TestRestartRequired() != 0) return 1;
     if (std::getenv("CMM_TEST_FILE_BROWSER_ONLY")) return TestNewControlsAndFileBrowser();
     if (std::getenv("CMM_TEST_CONTROLS_ONLY")) {

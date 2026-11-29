@@ -3,6 +3,7 @@
 #include "cmm_control_values.h"
 #include "cmm_numeric_step.h"
 #include "cmm_registry.h"
+#include "cmm_toasts.h"
 #include "crimson_mod_menu_helpers.hpp"
 #include "../bridge/cmm_i18n.h"
 #include "../core/cmm_log.h"
@@ -540,6 +541,7 @@ void ModRegistry::Clear() {
     m_custom_page = {};
     m_pending_page_exits.clear();
     m_custom_page_thread = 0;
+    ToastQueue::Instance().Clear();
     ++m_revision;
 }
 
@@ -616,6 +618,7 @@ bool ModRegistry::UnregisterMod(const std::string& mod_id) {
     const auto prev = m_mods.size();
     std::erase_if(m_dialogs, [&](const auto& d) { return d->mod_id == mod_id; });
     std::erase_if(m_dialog_results, [&](const auto& d) { return d.first->mod_id == mod_id; });
+    ToastQueue::Instance().RemoveMod(mod_id);
     std::erase_if(m_mods, [&](const RegisteredMod& m) { return m.mod_id == mod_id; });
     std::erase_if(m_overlay_layers, [&](const RegisteredOverlayLayer& l) { return l.mod_id == mod_id; });
     std::erase_if(m_pending_page_exits, [&](const ActiveCustomPage& page) { return page.mod_id == mod_id; });
