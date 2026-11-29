@@ -2,6 +2,8 @@
 // 文件用途：模组控件取值的安全校验工具（内联函数，供注册表与配置解析复用）
 // File purpose: safety validation helpers for mod control values (inline functions reused by the registry and config parsing)
 #include "mod_discovery/cmm_registry.h"
+#include "crimson_mod_menu_helpers.hpp"
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <string_view>
@@ -80,6 +82,17 @@ inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
     case CRIMSON_CONTROL_MULTILINE_TEXT:
         return true;                                  // 多行文本允许任意内容
                                                      // Multiline text allows any content
+    case CRIMSON_CONTROL_FILE_PATH:
+        return text.find_first_of("\r\n")==text.npos; // 路径为单行文本
+                                                     // A path is single-line text
+    case CRIMSON_CONTROL_RANGE_SLIDER: {
+        // 范围值须可解析为有限的 "low,high"，且在有效范围内时落在 [min_value, max_value]。
+        // A range value must parse as a finite "low,high" and lie within [min_value, max_value] when that range is valid.
+        float low=0.0f, high=0.0f;
+        if (text.find_first_of("\r\n")!=text.npos ||!crimson::ParseRangeValue(text,low,high) ||
+            !std::isfinite(low) || !std::isfinite(high)) return false;
+        return !(item.min_value<item.max_value) || (low>=item.min_value && high<=item.max_value);
+    }
     default: return false;
     }
 }

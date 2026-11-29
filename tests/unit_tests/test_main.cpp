@@ -2874,6 +2874,7 @@ int TestApiOperations();
 int TestModDialogs();
 int TestRestartRequired();
 int TestHostPersistence();
+int TestStoredRangeAndPathValues();
 int TestCallbackWatchdog();
 int TestCallbackTimeoutConfig();
 int TestHotkeyListeners();
@@ -2911,6 +2912,7 @@ int main() {
     if (TestModDialogs() != 0) return 1;
     if (TestRestartRequired() != 0) return 1;
     if (TestHostPersistence() != 0) return 1;
+    if (TestStoredRangeAndPathValues() != 0) return 1;
     if (std::getenv("CMM_TEST_FILE_BROWSER_ONLY")) return TestNewControlsAndFileBrowser();
     if (std::getenv("CMM_TEST_CONTROLS_ONLY")) {
         if (TestControlRefinements() != 0) return 1;

@@ -373,3 +373,39 @@ int TestHostPersistence() {
     return 0;
 #undef PERSIST_CHECK
 }
+
+#include "mod_discovery/cmm_control_values.h"
+
+// 存储值校验也覆盖范围滑块与文件路径，否则这两类设置在加载时不会被套用。
+// Stored-value validation also covers range sliders and file paths; otherwise those settings are never re-applied on load.
+int TestStoredRangeAndPathValues() {
+#define RANGE_CHECK(x) do { if (!(x)) { std::fprintf(stderr, "Stored range/path check failed at %d: %s\n", __LINE__, #x); return 1; } } while (false)
+    cmm::RegisteredItem range;
+    range.control_type = CRIMSON_CONTROL_RANGE_SLIDER;
+    range.min_value = 0.0f;
+    range.max_value = 100.0f;
+    range.max_length = 64;
+    auto text = [](const char* s) {
+        cmm::OwnedSettingValue v;
+        v.type = CRIMSON_VALUE_STRING;
+        v.str_val = s;
+        return v;
+    };
+    RANGE_CHECK(cmm::ValidValue(range, text("20,80")));
+    RANGE_CHECK(cmm::ValidValue(range, text("0,100")));
+    RANGE_CHECK(!cmm::ValidValue(range, text("-5,80")));
+    RANGE_CHECK(!cmm::ValidValue(range, text("20,180")));
+    RANGE_CHECK(!cmm::ValidValue(range, text("garbage")));
+    RANGE_CHECK(!cmm::ValidValue(range, text("20,\n80")));
+    cmm::OwnedSettingValue number;
+    number.type = CRIMSON_VALUE_INT;
+    RANGE_CHECK(!cmm::ValidValue(range, number));
+    cmm::RegisteredItem path;
+    path.control_type = CRIMSON_CONTROL_FILE_PATH;
+    path.max_length = 260;
+    RANGE_CHECK(cmm::ValidValue(path, text("C:/Games/file.ini")));
+    RANGE_CHECK(!cmm::ValidValue(path, text("C:/a\nb")));
+#undef RANGE_CHECK
+    std::printf("[PASS] TestStoredRangeAndPathValues\n");
+    return 0;
+}
