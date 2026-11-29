@@ -895,10 +895,11 @@ void ModRegistry::EnsureTabContentLoaded(std::size_t mod_index, std::size_t tab_
     const auto stored = ReadStoredTab(mod_id, tab_key);
     std::vector<StoredChange> changes;
     CrimsonModOnSettingChangedFn changed_fn = nullptr;
+    bool found = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (auto& m : m_mods) {
-            if (m.mod_id != mod_id) continue;
+            if (found || m.mod_id != mod_id) continue;
             for (auto& t : m.tabs) {
                 if (t.key == tab_key) {
                     for (auto& section : parsed)
@@ -911,14 +912,13 @@ void ModRegistry::EnsureTabContentLoaded(std::size_t mod_index, std::size_t tab_
                     changed_fn = m.on_setting_changed;
                     user_data = m.user_data;
                     callbackModule = m.callbackModule;
-                    goto loaded;
+                    found = true;
+                    break;
                 }
             }
         }
-        return;
     }
-loaded:
-    NotifyStoredChanges(mod_id, changed_fn, user_data, changes);
+    if (found) NotifyStoredChanges(mod_id, changed_fn, user_data, changes);
 }
 
 // 使指定页签（tab_key 为空表示全部）的缓存失效，下次访问时重新向 Mod 拉取
@@ -1829,7 +1829,9 @@ bool ModRegistry::UpdateTabContent(const std::string& mod_id, const std::string&
                     tab.sections.clear();
                 }
                 ++m_revision;
-                goto updated;
+                lock.unlock();
+                NotifyStoredChanges(mod_id, changed_fn, user_data, changes);
+                return true;
             }
         }
         // 若页签尚未加载但传入了 new_content，仅标记页签待按需加载（不强制提前载入非当前页）
@@ -1837,10 +1839,6 @@ bool ModRegistry::UpdateTabContent(const std::string& mod_id, const std::string&
         return true;
     }
     return false;
-updated:
-    lock.unlock();
-    NotifyStoredChanges(mod_id, changed_fn, user_data, changes);
-    return true;
 }
 
 
