@@ -9,6 +9,7 @@
 #include "cmm_external_text_editor.h"
 #include "../cmm_overlay_input.h"
 #include "../../mod_discovery/cmm_registry.h"
+#include "../../mod_discovery/cmm_charts.h"
 
 #include <d2d1.h>
 #include <cstdint>
@@ -139,6 +140,9 @@ struct DisplayRow {
     mutable Microsoft::WRL::ComPtr<ID2D1Bitmap> icon_bitmap;
     mutable ID2D1RenderTarget* icon_target = nullptr;
     mutable std::shared_ptr<const ItemIcon> icon_bitmap_source;
+    // 长文本行附加的图表；数据由 ChartStore 持有，推送采样无需重建行快照。
+    // Chart attached to a long-text row; ChartStore owns the data, so pushed samples need no row-snapshot rebuild.
+    std::shared_ptr<const ChartEntry> chart;
     bool           is_modified = false;
     bool           expanded = false;
     // 分组行是否允许折叠（允许折叠时该行可聚焦、可点击切换展开/收起）

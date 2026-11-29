@@ -481,6 +481,14 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
+        "cmm_chart_no_data",
+        {
+            "No data", "暂无数据", "暫無資料", "데이터 없음", "データなし",
+            "Keine Daten", "Aucune donnée", "Sin datos", "Sin datos", "Sem dados",
+            "Нет данных", "Nessun dato", "Brak danych", "Veri yok", "لا توجد بيانات"
+        }
+    },
+    {
         "cmm_key_parent",
         {
             "Parent", "上级目录", "上層目錄", "상위 폴더", "上の階層",

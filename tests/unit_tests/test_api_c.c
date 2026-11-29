@@ -5,6 +5,7 @@
 #include "crimson_mod_menu_overlay_status.h"
 #include "crimson_mod_menu_hotkey_api.h"
 #include "crimson_mod_menu_audio_api.h"
+#include "crimson_mod_menu_chart_api.h"
 #include <string.h>
 
 static void CConsumerHotkey(const CrimsonHotkeyEvent* event, void* user_data) {
@@ -34,6 +35,25 @@ int TestApiFromC(void) {
     reg.struct_size = sizeof(reg);
     reg.mod_id = "api_c_consumer";
     if (!api.register_mod(&reg)) return 1;
+    // 纯 C 调用方可设置图表并推送采样；布局固定为 32 与 48 字节。
+    // A pure C consumer can set a chart and push samples; the layouts are fixed at 32 and 48 bytes.
+    {
+        const float samples[2] = {1.0f, 2.0f};
+        CrimsonChartSeries series = {0};
+        CrimsonChart chart = {0};
+        if (sizeof(CrimsonChartSeries) != 32 || sizeof(CrimsonChart) != 48) return 1;
+        series.label = "c";
+        series.values = samples;
+        series.value_count = 2;
+        chart.struct_size = sizeof(chart);
+        chart.kind = CRIMSON_CHART_LINE;
+        chart.series = &series;
+        chart.series_count = 1;
+        if (!CrimsonModMenu_SetItemChart(reg.mod_id, "tab", "chart", &chart) ||
+            !CrimsonModMenu_PushChartSample(reg.mod_id, "tab", "chart", 0, 3.0f) ||
+            CrimsonModMenu_PushChartSample(reg.mod_id, "tab", "chart", 1, 3.0f) ||
+            !CrimsonModMenu_SetItemChart(reg.mod_id, "tab", "chart", 0)) return 1;
+    }
     listener.struct_size = sizeof(listener);
     listener.bindings = bindings;
     listener.binding_count = 2;

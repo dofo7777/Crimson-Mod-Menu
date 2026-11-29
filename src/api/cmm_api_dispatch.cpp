@@ -9,6 +9,8 @@
 #include "crimson_mod_menu_language_api.h"
 #include "crimson_mod_menu_table_api.h"
 #include "crimson_mod_menu_ui_api.h"
+#include "crimson_mod_menu_chart_api.h"
+#include "mod_discovery/cmm_charts.h"
 #include "bridge/cmm_i18n.h"
 #include <cstring>
 
@@ -27,6 +29,17 @@ extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetItemPresentation(const char* m
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetItemIcon(const char* mod, const char* tab, const char* item, const CrimsonItemIcon* icon) {
     if (!mod || !tab || !item) return 0;
     try { return cmm::ModRegistry::Instance().SetItemIcon(mod, tab, item, icon); } catch (...) { return 0; }
+}
+
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetItemChart(const char* mod, const char* tab, const char* item, const CrimsonChart* chart) {
+    if (!mod || !tab || !item) return 0;
+    try { return cmm::ModRegistry::Instance().SetItemChart(mod, tab, item, chart) ? 1 : 0; } catch (...) { return 0; }
+}
+// 采样只写入图表环形缓冲，不经过注册表锁或版本。
+// Samples go only into the chart ring buffer, bypassing the registry lock and revision.
+extern "C" CRIMSON_HOST_API int CrimsonModMenu_PushChartSample(const char* mod, const char* tab, const char* item, uint32_t series, float value) {
+    if (!mod || !tab || !item) return 0;
+    try { return cmm::ChartStore::Instance().Push(mod, tab, item, series, value) ? 1 : 0; } catch (...) { return 0; }
 }
 
 extern "C" CRIMSON_HOST_API int CrimsonModMenu_SetTableCellStyles(const char* mod_id, const char* tab_key,

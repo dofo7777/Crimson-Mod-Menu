@@ -2866,6 +2866,7 @@ int TestNativeMouseClickEffect();
 int TestScrollingTextRendering();
 int BenchmarkMenuScrolling();
 int TestControlRefinements();
+int TestChartControl();
 int TestCloseEscapeIsolation();
 int TestBindingFiltersAndNumericSteps();
 int TestApiVersionNegotiation();
@@ -2893,6 +2894,7 @@ int main() {
         if (TestApiClientNegotiation() != 0) return 1;
         return TestHotkeyListeners();
     }
+    if (std::getenv("CMM_TEST_CHART_ONLY")) return TestChartControl();
     if (std::getenv("CMM_BENCH_MENU")) return BenchmarkMenuScrolling();
     if (std::getenv("CMM_BENCH_RENDER")) return TestScrollingTextRendering();
     if (TestCallbackWatchdog() != 0) return 1;
@@ -2927,6 +2929,7 @@ int main() {
     if (TestNativeMouseClickEffect() != 0) return 1;
     if (TestScrollingTextRendering() != 0) return 1;
     if (TestControlRefinements() != 0) return 1;
+    if (TestChartControl() != 0) return 1;
     if (std::getenv("CMM_TEST_NATIVE_ONLY")) return 0;
     if (TestImeTextStore() != 0) return 1;
     if (TestUnifiedTextEditor() != 0) return 1;

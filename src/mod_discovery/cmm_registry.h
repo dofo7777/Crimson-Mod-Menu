@@ -5,6 +5,7 @@
 #include "crimson_mod_menu_api.h"
 #include "crimson_mod_menu_table_api.h"
 #include "crimson_mod_menu_ui_api.h"
+#include "crimson_mod_menu_chart_api.h"
 #include "cmm_hotkeys.h"
 #include "../overlay/cmm_binding_filter.h"
 
@@ -469,6 +470,9 @@ public:
     bool InvokeTabAction(const std::string& mod_id, const std::string& tab, const std::string& key);
     bool SetItemPresentation(const std::string& mod_id, const std::string& tab, const std::string& item, std::uint32_t flags);
     bool SetItemIcon(const std::string& mod_id, const std::string& tab, const std::string& item, const CrimsonItemIcon* icon);
+    // 图表数据保存在 ChartStore；仅当行高或图表存在性改变时增加版本。
+    // Chart data lives in ChartStore; the revision increases only when the row height or chart presence changes.
+    bool SetItemChart(const std::string& mod_id, const std::string& tab, const std::string& item, const CrimsonChart* chart);
     int OverlayState(const std::string& mod_id, const std::string& layer_id) const;
     bool SetTableCellStyles(const std::string& mod_id, const std::string& tab_key,
         const std::string& item_key, const CrimsonTableCellStyle* styles, std::uint32_t count);

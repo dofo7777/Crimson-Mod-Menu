@@ -702,6 +702,14 @@ void UiModel::Rebuild(const std::string& langCode) {
                     }
                     lines += static_cast<int>(row.desc_utf8.size() / 84u);
                     row.row_height = std::clamp(48.0f + static_cast<float>(lines) * 26.0f, 96.0f, 4000.0f);
+                    // 附加图表时按声明的标准行数确定高度，说明文本只作为旧宿主的回退内容。
+                    // An attached chart sets the height from its declared standard rows; the description is only an older host's fallback.
+                    row.chart = ChartStore::Instance().Find(mod.mod_id, curTab.key, item.key);
+                    if (row.chart) {
+                        const float rows = static_cast<float>(row.chart->HeightRows());
+                        row.row_height = rows * Layout::kRowHeight + (rows - 1.0f) * Layout::kRowGap;
+                        row.height_computed = true;
+                    }
                     break;
                 }
                 // 自定义行：高度取控件声明值并夹紧到 [24, 600]

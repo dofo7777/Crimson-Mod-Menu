@@ -29,6 +29,7 @@ add_executable(cmm_unit_tests
     test_mouse_click_effect.cpp
     test_render_performance.cpp
     test_control_refinements.cpp
+    test_chart_control.cpp
     test_close_escape.cpp
     test_text_editor.cpp
     test_ime_text_store.cpp
@@ -44,6 +45,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_registry.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_dialogs.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_hotkeys.cpp
+    ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_charts.cpp
     ${CMAKE_SOURCE_DIR}/src/bridge/cmm_i18n.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_assets.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_font_loader.cpp
@@ -58,6 +60,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_fourway.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_model.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_widgets.cpp
+    ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_chart.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_controller.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_text_editor_api.cpp

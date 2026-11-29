@@ -2,6 +2,7 @@
 // Crimson Mod Menu 覆盖层 UI 控件渲染实现：暗色背景、页签栏、设置列表/详情面板、键位提示条、鼠标光标等控件的 Direct2D 绘制
 // Crimson Mod Menu overlay UI widget rendering: Direct2D drawing of the dark backdrop, tab bar, setting list / details panel, keyguide bar, mouse cursor and other widgets
 #include "cmm_ui_widgets.h"
+#include "cmm_ui_chart.h"
 #include "cmm_ui_shader.h"
 #include "cmm_ui_native_opacity.h"
 #include "../cmm_key_icons.h"
@@ -642,6 +643,14 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
                 if (colored) custom->SetColor(previous);
             }
         }
+        return;
+    }
+
+    // 附加图表的长文本行改为绘制图表：沿用普通设置行的原生底纹，标题与图表替代说明文本。
+    // A long-text row with an attached chart draws the chart instead: it keeps the native setting-row material, with the title and chart replacing the description.
+    if (row.kind == RowKind::LongText && row.chart) {
+        RenderRowBackground(ctx, row, false, false);
+        RenderChartRow(ctx, row);
         return;
     }
 

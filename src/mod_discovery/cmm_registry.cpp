@@ -1,6 +1,7 @@
 // Crimson Mod Menu 模组注册中心实现：Mod 注册/注销、页签与设置项的按需懒加载、设置变更分发、自定义页面/自绘行/叠加层生命周期
 // Crimson Mod Menu mod-registry implementation: mod registration, lazy loading of tabs/items, setting-change dispatch, custom page/row/overlay lifecycles
 #include "cmm_control_values.h"
+#include "cmm_charts.h"
 #include "cmm_numeric_step.h"
 #include "cmm_registry.h"
 #include "crimson_mod_menu_helpers.hpp"
@@ -523,6 +524,10 @@ CrimsonSettingValue OwnedSettingValue::ToC() const {
 // Meyers 单例：线程安全的全局模组注册中心
 // Meyers singleton: the thread-safe global mod registry
 ModRegistry& ModRegistry::Instance() {
+    // 先构造图表存储，使其晚于注册表析构，注销路径始终可以访问。
+    // Construct the chart store first so it is destroyed after the registry and unregister paths can always reach it.
+    static ChartStore& s_charts = ChartStore::Instance();
+    (void)s_charts;
     static ModRegistry s_instance;
     return s_instance;
 }
@@ -534,6 +539,7 @@ void ModRegistry::Clear() {
     std::lock_guard<std::mutex> lock(m_mutex);
     RemoveHotkeysLocked(nullptr);
     m_mods.clear();
+    ChartStore::Instance().Clear();
     m_overlay_layers.clear();
     m_dialogs.clear();
     m_dialog_results.clear();
@@ -595,6 +601,9 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
             // Preserve previously registered button/activated handlers on re-registration
             mod.button_handlers = std::move(existing.button_handlers);
             mod.activated_handlers = std::move(existing.activated_handlers);
+            // 与图标一致，重新注册时清除图表。
+            // Like icons, charts are cleared on re-registration.
+            ChartStore::Instance().RemoveMod(mod.mod_id);
             existing = std::move(mod);
             replaced = true;
             break;
@@ -617,6 +626,7 @@ bool ModRegistry::UnregisterMod(const std::string& mod_id) {
     std::erase_if(m_dialogs, [&](const auto& d) { return d->mod_id == mod_id; });
     std::erase_if(m_dialog_results, [&](const auto& d) { return d.first->mod_id == mod_id; });
     std::erase_if(m_mods, [&](const RegisteredMod& m) { return m.mod_id == mod_id; });
+    ChartStore::Instance().RemoveMod(mod_id);
     std::erase_if(m_overlay_layers, [&](const RegisteredOverlayLayer& l) { return l.mod_id == mod_id; });
     std::erase_if(m_pending_page_exits, [&](const ActiveCustomPage& page) { return page.mod_id == mod_id; });
     if (m_custom_page.active && m_custom_page.mod_id == mod_id) {
@@ -1046,6 +1056,18 @@ bool ModRegistry::SetItemIcon(const std::string& mod_id, const std::string& tab,
             for (auto& section : page.sections) for (auto& item : section.items)
                 if (item.key == key) item.icon = owned;
         ++m_revision;
+        return true;
+    }
+    return false;
+}
+
+bool ModRegistry::SetItemChart(const std::string& mod_id, const std::string& tab, const std::string& key, const CrimsonChart* chart) {
+    if (!SafeModId(mod_id) || !SafeIniName(tab) || !SafeIniName(key)) return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& mod : m_mods) if (mod.mod_id == mod_id) {
+        bool layoutChanged = false;
+        if (!ChartStore::Instance().Set(mod_id, tab, key, chart, layoutChanged)) return false;
+        if (layoutChanged) ++m_revision;
         return true;
     }
     return false;

@@ -52,6 +52,7 @@ set(CMM_CORE_SOURCES
     src/mod_discovery/cmm_registry.cpp
     src/mod_discovery/cmm_dialogs.cpp
     src/mod_discovery/cmm_hotkeys.cpp
+    src/mod_discovery/cmm_charts.cpp
     src/bridge/cmm_i18n.cpp
     src/overlay/cmm_overlay_assets.cpp
     src/overlay/cmm_font_loader.cpp
@@ -66,6 +67,7 @@ set(CMM_CORE_SOURCES
     src/overlay/ui/cmm_ui_fourway.cpp
     src/overlay/ui/cmm_ui_model.cpp
     src/overlay/ui/cmm_ui_widgets.cpp
+    src/overlay/ui/cmm_ui_chart.cpp
     src/overlay/ui/cmm_ui_controller.cpp
     src/overlay/ui/cmm_ui_dialog.cpp
     src/overlay/ui/cmm_text_editor_api.cpp

@@ -42,6 +42,8 @@ The v1 table contains api_version, struct_size, and the following 24 operations.
 | CrimsonModMenu_CopyGameFont | int | wchar_t* family, uint32_t family_capacity, void** collection | Acquire the current game font with an owned collection reference |
 | CrimsonModMenu_GameFontRevision | uint64_t | None | Observe game font state changes |
 | CrimsonModMenu_OverlayState | int state | const char* mod_id, const char* layer_id | Query an absent, disabled, or enabled layer |
+| CrimsonModMenu_SetItemChart | int | const char* mod_id, const char* tab_key, const char* item_key, const CrimsonChart* chart | Attach, replace, or remove a [chart](Charts.md) on a LONG_TEXT row |
+| CrimsonModMenu_PushChartSample | int | const char* mod_id, const char* tab_key, const char* item_key, uint32_t series_index, float value | Append one sample to a [chart](Charts.md) series without rebuilding the page |
 
 Use the negotiated table for normal mod operations. Use unregister_mod for a single mod's cleanup. Check the font exports separately when using the optional font extension.
 
