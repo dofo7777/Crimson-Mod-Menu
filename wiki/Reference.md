@@ -42,6 +42,7 @@ The v1 table contains api_version, struct_size, and the following 24 operations.
 | CrimsonModMenu_CopyGameFont | int | wchar_t* family, uint32_t family_capacity, void** collection | Acquire the current game font with an owned collection reference |
 | CrimsonModMenu_GameFontRevision | uint64_t | None | Observe game font state changes |
 | CrimsonModMenu_OverlayState | int state | const char* mod_id, const char* layer_id | Query an absent, disabled, or enabled layer |
+| CrimsonModMenu_SetItemRadial | int | const char* mod_id, const char* tab_key, const char* item_key, uint32_t flags | Hide or pin a setting in the [radial quick menu](Radial-Menu.md) |
 
 Use the negotiated table for normal mod operations. Use unregister_mod for a single mod's cleanup. Check the font exports separately when using the optional font extension.
 

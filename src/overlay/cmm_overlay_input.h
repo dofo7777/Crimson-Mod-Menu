@@ -80,7 +80,10 @@ enum class OverlayAction : std::uint16_t {
     EditPath,
     // 在默认浏览器打开当前模组的外部主页。
     // Open the current mod's external homepage in the default browser.
-    OpenModHomepage
+    OpenModHomepage,
+    // 轮盘快捷菜单按键或手柄组合刚按下（上升沿）。
+    // The radial quick menu key or pad combo was just pressed (rising edge).
+    RadialTrigger
 };
 
 // 鼠标状态快照（由窗口消息采集，供 UI 每帧消费并清空事件位）
@@ -285,6 +288,30 @@ public:
     bool MatchesToggleKey(UINT vk) const noexcept;
     std::uint32_t GetTogglePadMask() const noexcept { return m_togglePadMask.load(std::memory_order_acquire); }
 
+    // 轮盘快捷菜单绑定（空串表示该侧不触发）；与菜单开关键相同的绑定让位给菜单开关。
+    // Radial quick menu bindings (an empty string disables that side); a binding equal to the menu toggle yields to the toggle.
+    void SetRadialBindings(std::string_view keyBinding, std::string_view padBinding);
+    bool MatchesRadialKey(UINT vk) const noexcept;
+    std::uint32_t GetRadialPadMask() const noexcept { return m_radialPadMask.load(std::memory_order_acquire); }
+    // 轮盘打开期间由叠加层置位：允许再次按下触发键产生 RadialTrigger 以关闭轮盘。
+    // Set by the overlay while the radial is open: lets another trigger press emit RadialTrigger to close it.
+    void SetRadialActive(bool active) noexcept { m_radialActive.store(active, std::memory_order_release); }
+    bool IsRadialActive() const noexcept { return m_radialActive.load(std::memory_order_acquire); }
+    // 触发键或手柄组合当前是否仍被按住（游戏窗口在前台时）。
+    // Whether the trigger key or pad combo is still held (while the game window is foreground).
+    bool IsRadialTriggerHeld() const noexcept {
+        return m_radialKeyHeld.load(std::memory_order_acquire) || m_radialPadHeld.load(std::memory_order_acquire);
+    }
+    // 每帧键盘触发键状态（UpdateFrame 读取物理键后调用；单测可直接驱动）。
+    // Per-frame keyboard trigger state (called by UpdateFrame with the physical key; unit tests may drive it directly).
+    void ProcessRadialKeyState(bool keyDown, bool foreground);
+    // 最近一帧偏移更大的摇杆方向，范围 -1..1，Y 轴向上为正。
+    // Direction of the more deflected stick in the latest frame, -1..1 with Y pointing up.
+    struct StickVector { float x = 0.0f; float y = 0.0f; };
+    StickVector GetRadialStick() const noexcept {
+        return { m_radialStickX.load(std::memory_order_acquire), m_radialStickY.load(std::memory_order_acquire) };
+    }
+
 private:
     OverlayInput() = default;
     ~OverlayInput() { DetachFromWindow(); }
@@ -407,6 +434,20 @@ private:
     // Peak mask recorded during gamepad bind capture and capture start tick
     std::uint32_t                m_capturePadPeakMask = 0;
     ULONGLONG                    m_captureStartTick = 0;
+    // 轮盘快捷菜单绑定与触发状态（默认 F6 与 LB + RB）
+    // Radial quick menu bindings and trigger state (default F6 and LB + RB)
+    std::atomic<std::uint32_t>   m_radialKeyCode{VK_F6};
+    std::atomic<std::uint32_t>   m_radialKeyMods{0};
+    std::atomic<std::uint32_t>   m_radialPadMask{XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER};
+    std::atomic<bool>            m_radialActive{false};
+    std::atomic<bool>            m_radialKeyHeld{false};
+    std::atomic<bool>            m_radialPadHeld{false};
+    std::atomic<float>           m_radialStickX{0.0f};
+    std::atomic<float>           m_radialStickY{0.0f};
+    bool                         m_prevRadialKeyDown = false;
+    bool                         m_prevRadialPadDown = false;
+    bool RadialEdgeAllowed() const noexcept;
+
     // 待确认的单键修饰键按下状态（用于支持单独 Shift / Ctrl / Alt 绑定录制）
     // Pending modifier key pressed state (supports capturing standalone Shift / Ctrl / Alt)
     std::atomic<UINT>            m_pendingModifierVk{0};

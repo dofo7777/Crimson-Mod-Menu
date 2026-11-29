@@ -70,6 +70,8 @@ void RememberRestartBaseline(RegisteredMod& mod, const std::string& tab, const R
 void ApplyTableCellStyles(const RegisteredMod& mod, const std::string& tab, RegisteredItem& item) {
     const auto presentation = mod.item_presentations.find(tab + "\n" + item.key);
     item.presentation = presentation == mod.item_presentations.end() ? 0u : presentation->second;
+    const auto radial = mod.item_radial_flags.find(tab + "\n" + item.key);
+    item.radial_flags = radial == mod.item_radial_flags.end() ? 0u : radial->second;
     const auto icon = mod.item_icons.find(tab + "\n" + item.key);
     item.icon = icon == mod.item_icons.end() ? nullptr : icon->second;
     item.table_text_colors.clear();
@@ -992,6 +994,24 @@ bool ModRegistry::SetItemPresentation(const std::string& mod_id, const std::stri
         for (auto& page : mod.tabs) if (page.key == tab)
             for (auto& section : page.sections) for (auto& item : section.items)
                 if (item.key == key) item.presentation = flags;
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
+// 标志按页签与条目键保存，条目尚未加载时也可预先设置。
+// Flags are stored by tab and item key, so they may be set before the item is first loaded.
+bool ModRegistry::SetItemRadial(const std::string& mod_id, const std::string& tab, const std::string& key, std::uint32_t flags) {
+    constexpr std::uint32_t supported = CRIMSON_RADIAL_HIDE | CRIMSON_RADIAL_PIN;
+    if (!SafeModId(mod_id) || !SafeIniName(tab) || !SafeIniName(key) || (flags & ~supported)) return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
+        const auto id = tab + "\n" + key;
+        if (flags) mod.item_radial_flags[id] = flags; else mod.item_radial_flags.erase(id);
+        for (auto& page : mod.tabs) if (page.key == tab)
+            for (auto& section : page.sections) for (auto& item : section.items)
+                if (item.key == key) item.radial_flags = flags;
         ++m_revision;
         return true;
     }

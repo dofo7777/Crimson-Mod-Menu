@@ -3,6 +3,7 @@
 #include "cmm_ui_model.h"
 #include "cmm_ui_theme.h"
 #include "cmm_ui_click_effect.h"
+#include "cmm_radial_menu.h"
 
 #include <d2d1_1.h>
 #include <dwrite.h>
@@ -40,6 +41,13 @@ public:
     void SetDialogBlocking(bool blocking);
     void RenderDialog(ID2D1RenderTarget* dc, float width, float height, const std::string& language);
     bool HasDialogVisual() const noexcept { return m_dialogModel.confirmModal.active; }
+    // 轮盘快捷菜单：状态由叠加层在 Present 线程驱动，菜单关闭时也可独立显示。
+    // Radial quick menu: driven by the overlay on the Present thread and shown independently of the full menu.
+    RadialMenu& Radial() noexcept { return m_radial; }
+    const RadialMenu& Radial() const noexcept { return m_radial; }
+    // 绘制并推进轮盘一帧；返回 false 表示轮盘已完全关闭。
+    // Draw and advance the radial by one frame; returns false once it is fully closed.
+    bool RenderRadial(ID2D1RenderTarget* dc, float width, float height, const std::string& language);
     // 菜单打开通知（记录打开动画起始节拍）
     // Menu-opened notification (records the open-animation start tick)
     void NotifyOpened();
@@ -240,6 +248,7 @@ private:
     // 视图状态模型
     // View state model
     UiModel         m_model;
+    RadialMenu      m_radial;
     const struct RenderContext* m_currentContext = nullptr;
     MouseState m_frameMouse{};
     MouseClickEffect m_clickEffect;

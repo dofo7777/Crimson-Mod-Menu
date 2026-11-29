@@ -397,6 +397,15 @@ HostConfig HostConfigStore::Load() {
         if (doc.TryGet("Input", "GamepadToggle", &val)) {
             loaded.gamepad_toggle = SanitizeKeyBinding(val, true, "Back,LeftShoulder");
         }
+        if (doc.TryGet("Radial", "Enabled", &val)) {
+            loaded.radial_enabled = ParseBoolValue(val, true);
+        }
+        if (doc.TryGet("Radial", "Key", &val)) {
+            loaded.radial_key = SanitizeKeyBinding(val, false, "F6");
+        }
+        if (doc.TryGet("Radial", "GamepadKey", &val)) {
+            loaded.radial_gamepad = SanitizeKeyBinding(val, true, "LeftShoulder,RightShoulder");
+        }
         if (doc.TryGet("Input", "GamepadIconStyle", &val)) {
             loaded.gamepad_icon_style = AsciiCaseInsensitiveEquals(TrimUtf8(val), "PlayStation")
                 ? GamepadIconStyle::PlayStation : GamepadIconStyle::Xbox;
@@ -463,6 +472,23 @@ void HostConfigStore::UpdateToggleKey(const std::string& binding_str) {
 void HostConfigStore::UpdateGamepadToggle(const std::string& binding_str) {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     g_cfg.gamepad_toggle = SanitizeKeyBinding(binding_str, true, "Back,LeftShoulder");
+}
+
+// 轮盘快捷菜单开关与按键：与菜单开关键使用同一套绑定校验。
+// Radial quick menu switch and bindings share the menu toggle's binding validation.
+void HostConfigStore::UpdateRadialEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.radial_enabled = enabled;
+}
+
+void HostConfigStore::UpdateRadialKey(const std::string& binding_str) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.radial_key = SanitizeKeyBinding(binding_str, false, "F6");
+}
+
+void HostConfigStore::UpdateRadialGamepad(const std::string& binding_str) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.radial_gamepad = SanitizeKeyBinding(binding_str, true, "LeftShoulder,RightShoulder");
 }
 
 // 同步持久化配置与绘制快照；非法枚举值安全回退为 Xbox。
@@ -590,6 +616,9 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
     doc.Set("Input", "GamepadIconStyle", cfg.gamepad_icon_style == GamepadIconStyle::PlayStation ? "PlayStation" : "Xbox");
     doc.Set("Input", "ForceVirtualKeyboard", cfg.force_virtual_keyboard ? "true" : "false");
     doc.Set("Input", "VirtualGamepadOverlay", cfg.virtual_gamepad_overlay ? "true" : "false");
+    doc.Set("Radial", "Enabled", cfg.radial_enabled ? "true" : "false");
+    doc.Set("Radial", "Key", cfg.radial_key);
+    doc.Set("Radial", "GamepadKey", cfg.radial_gamepad);
     doc.Set("General", "AutoSave", cfg.auto_save ? "true" : "false");
     doc.Set("Safety", "CallbackTimeoutMs", std::to_string(cfg.callback_timeout_ms));
 

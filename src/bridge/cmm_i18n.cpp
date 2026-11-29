@@ -193,6 +193,38 @@ constexpr BuiltinL10nRow kBuiltinRows[] = {
         }
     },
     {
+        "cmm_radial_title",
+        {
+            "Quick Menu", "快捷菜单", "快捷選單", "빠른 메뉴", "クイックメニュー",
+            "Schnellmenü", "Menu rapide", "Menú rápido", "Menú rápido", "Menu rápido",
+            "Быстрое меню", "Menu rapido", "Szybkie menu", "Hızlı Menü", "القائمة السريعة"
+        }
+    },
+    {
+        "cmm_radial_more",
+        {
+            "More", "更多", "更多", "더 보기", "次へ",
+            "Mehr", "Plus", "Más", "Más", "Mais",
+            "Ещё", "Altro", "Więcej", "Daha Fazla", "المزيد"
+        }
+    },
+    {
+        "cmm_radial_empty",
+        {
+            "No quick settings", "没有可快速调整的设置", "沒有可快速調整的設定", "빠른 설정 없음", "クイック設定はありません",
+            "Keine Schnelleinstellungen", "Aucun réglage rapide", "Sin ajustes rápidos", "Sin ajustes rápidos", "Nenhuma configuração rápida",
+            "Нет быстрых настроек", "Nessuna impostazione rapida", "Brak szybkich ustawień", "Hızlı ayar yok", "لا توجد إعدادات سريعة"
+        }
+    },
+    {
+        "cmm_radial_unsaved",
+        {
+            "Unsaved changes", "有未保存的更改", "有未儲存的變更", "저장되지 않은 변경 사항", "未保存の変更あり",
+            "Ungespeicherte Änderungen", "Modifications non enregistrées", "Cambios sin guardar", "Cambios sin guardar", "Alterações não salvas",
+            "Есть несохранённые изменения", "Modifiche non salvate", "Niezapisane zmiany", "Kaydedilmemiş değişiklikler", "تغييرات غير محفوظة"
+        }
+    },
+    {
         "cmm_key_clear",
         {
             "Clear", "清除", "清除", "초기화", "クリア",

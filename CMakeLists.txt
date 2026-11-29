@@ -68,6 +68,7 @@ set(CMM_CORE_SOURCES
     src/overlay/ui/cmm_ui_widgets.cpp
     src/overlay/ui/cmm_ui_controller.cpp
     src/overlay/ui/cmm_ui_dialog.cpp
+    src/overlay/ui/cmm_radial_menu.cpp
     src/overlay/ui/cmm_text_editor_api.cpp
     src/overlay/cmm_overlay_renderer.cpp
     src/overlay/cmm_overlay.cpp

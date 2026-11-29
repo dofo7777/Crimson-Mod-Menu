@@ -141,6 +141,7 @@ void UiController::Release() {
     m_model.fileBrowser.fontPreview = {};
     m_dialogModel.fileBrowser.fontPreview = {};
     m_clickEffect = {};
+    m_radial.ReleaseResources();
     m_theme.Release();
     OverlayAssets::Instance().ReleaseResources();
     m_dwriteFactory = nullptr;

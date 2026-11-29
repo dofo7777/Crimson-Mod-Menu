@@ -24,6 +24,10 @@ The bottom prompts describe the actions available in the current view. Text fiel
 
 Mouse users can select rows, click controls, drag sliders, and scroll lists. The active device determines the navigation prompts. PlayStation icon styling is available in the menu configuration.
 
+## Radial quick menu
+
+Hold F6, or LB + RB on a controller, while the menu is closed to open the radial quick menu. Point at a mod and release to open a ring with its switches, option lists, sliders, numbers, and buttons. [Radial quick menu](Radial-Menu.md) describes the controls and saving behavior.
+
 ## Change settings
 
 Select a mod, choose a tab, and navigate its sections. A collapsible section expands or folds when activated. Hidden settings stay outside the displayed list, while settings marked read_only remain informational.

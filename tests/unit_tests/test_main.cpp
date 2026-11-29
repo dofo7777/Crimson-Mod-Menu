@@ -2878,6 +2878,7 @@ int TestCallbackTimeoutConfig();
 int TestHotkeyListeners();
 int TestUiAudio();
 int TestUiAudioDevice();
+int TestRadialMenu();
 
 int main() {
     if (std::getenv("CMM_TEST_IME_ONLY")) {
@@ -2909,6 +2910,14 @@ int main() {
     if (TestHotkeyListeners() != 0) return 1;
     if (TestModDialogs() != 0) return 1;
     if (TestRestartRequired() != 0) return 1;
+    if (std::getenv("CMM_TEST_RADIAL_ONLY")) {
+        const int result = TestRadialMenu();
+        cmm::Overlay::Instance().Stop();
+        cmm::OverlayAssets::Instance().ReleaseResources();
+        cmm::FontLoader::Instance().Shutdown();
+        return result;
+    }
+    if (TestRadialMenu() != 0) return 1;
     if (std::getenv("CMM_TEST_FILE_BROWSER_ONLY")) return TestNewControlsAndFileBrowser();
     if (std::getenv("CMM_TEST_CONTROLS_ONLY")) {
         if (TestControlRefinements() != 0) return 1;

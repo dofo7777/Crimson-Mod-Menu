@@ -31,6 +31,11 @@ struct HostConfig {
     // 默认 LB + View，使用 CrimsonRoute 的逗号分隔名称。
     // Default LB + View, using CrimsonRoute's comma-separated names.
     std::string gamepad_toggle = "Back,LeftShoulder";
+    // 轮盘快捷菜单：按住键盘键或手柄组合打开，默认 F6 与 LB + RB，不与菜单开关键冲突。
+    // Radial quick menu: opened by holding a key or pad combo, default F6 and LB + RB, distinct from the menu toggle.
+    bool        radial_enabled = true;
+    std::string radial_key = "F6";
+    std::string radial_gamepad = "LeftShoulder,RightShoulder";
     GamepadIconStyle gamepad_icon_style = GamepadIconStyle::Xbox;
     bool        auto_save         = false;       // 默认关闭“自动保存”：修改与保存分离，退出前弹窗询问是否保存
                                                  // Auto-save off by default: edits and saves are separated, prompt before exit
@@ -72,6 +77,11 @@ public:
     void UpdateLanguageOverride(const std::string& lang_code);
     void UpdateToggleKey(const std::string& binding_str);
     void UpdateGamepadToggle(const std::string& binding_str);
+    // 轮盘快捷菜单的开关与按键（非法绑定回退为默认值，空串表示解绑）。
+    // Radial quick menu switch and bindings (invalid bindings fall back to defaults, empty unbinds).
+    void UpdateRadialEnabled(bool enabled);
+    void UpdateRadialKey(const std::string& binding_str);
+    void UpdateRadialGamepad(const std::string& binding_str);
     void UpdateGamepadIconStyle(GamepadIconStyle style);
     // 图标绘制使用原子快照，避免逐图标锁定配置或访问磁盘。
     // Icon rendering uses an atomic snapshot without per-icon configuration locks or disk access.

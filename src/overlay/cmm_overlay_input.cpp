@@ -1343,6 +1343,14 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         }
     }
 
+    // 轮盘触发键由每帧轮询识别；菜单关闭时吞掉其按键消息，避免游戏收到同一次按键。
+    // The radial trigger key is detected by per-frame polling; swallow its key messages while closed so the game never sees the press.
+    if (!virtualTextKey && !self.IsMenuOpen() && !self.IsCapturingKeybind() &&
+        (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) &&
+        self.MatchesRadialKey(static_cast<UINT>(wParam))) {
+        return 0;
+    }
+
     if (self.IsMenuOpen()) {
         if (msg == WM_SETCURSOR) {
             // 菜单内隐藏系统光标：先保存当前光标供恢复，渲染层绘制自定义光标
@@ -1958,6 +1966,10 @@ void OverlayInput::UpdateGamepad() {
         m_prevLeftTrigger = 0;
         m_prevRightTrigger = 0;
         m_prevToggleComboDown = false;
+        m_radialPadHeld.store(false, std::memory_order_release);
+        m_prevRadialPadDown = false;
+        m_radialStickX.store(0.0f, std::memory_order_release);
+        m_radialStickY.store(0.0f, std::memory_order_release);
         return;
     }
 
@@ -1987,6 +1999,28 @@ void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
     // 组合键全部按下才算开关组合
     // The whole toggle combo must be held
     const bool toggleComboDown = (padMask != 0u) && ((curPadBits & padMask) == padMask);
+
+    // 轮盘组合键：全部按住才算按下，与菜单开关组合相同时让位给菜单开关。
+    // Radial combo: pressed only while fully held; yields to the menu toggle when both use the same combo.
+    const std::uint32_t radialMask = m_radialPadMask.load(std::memory_order_acquire);
+    const bool foregroundPad = !attached || GetForegroundWindow() == attached;
+    const bool radialPadDown = radialMask != 0u && radialMask != padMask &&
+        (curPadBits & radialMask) == radialMask && foregroundPad;
+    m_radialPadHeld.store(radialPadDown, std::memory_order_release);
+    if (radialPadDown && !m_prevRadialPadDown && RadialEdgeAllowed()) {
+        m_activeDevice.store(InputDevice::Gamepad, std::memory_order_release);
+        PushAction(OverlayAction::RadialTrigger);
+    }
+    m_prevRadialPadDown = radialPadDown;
+    // 选取偏移更大的摇杆作为轮盘方向（右摇杆或左摇杆均可）。
+    // Use the more deflected stick as the radial direction (either the right or the left stick).
+    {
+        const float lx = state.Gamepad.sThumbLX / 32767.0f, ly = state.Gamepad.sThumbLY / 32767.0f;
+        const float rx = state.Gamepad.sThumbRX / 32767.0f, ry = state.Gamepad.sThumbRY / 32767.0f;
+        const bool right = rx * rx + ry * ry > lx * lx + ly * ly;
+        m_radialStickX.store(std::clamp(right ? rx : lx, -1.0f, 1.0f), std::memory_order_release);
+        m_radialStickY.store(std::clamp(right ? ry : ly, -1.0f, 1.0f), std::memory_order_release);
+    }
     if (toggleComboDown && !m_prevToggleComboDown && (!attached || GetForegroundWindow() == attached) &&
         !m_capturingKeybind.load(std::memory_order_acquire)) {
         m_activeDevice.store(InputDevice::Gamepad, std::memory_order_release);
@@ -2219,6 +2253,58 @@ bool OverlayInput::MatchesToggleKey(UINT vk) const noexcept {
     return curMods == reqMods;
 }
 
+// 设置轮盘快捷菜单绑定；空串或无法解析的绑定表示该侧不触发。
+// Set the radial quick menu bindings; an empty or unparsable binding disables that side.
+void OverlayInput::SetRadialBindings(std::string_view keyBinding, std::string_view padBinding) {
+    crimson::Binding kb{};
+    const bool keyOk = !keyBinding.empty() && crimson::ParseBinding(keyBinding, kb) && !kb.gamepad;
+    m_radialKeyCode.store(keyOk ? kb.code : 0u, std::memory_order_release);
+    m_radialKeyMods.store(keyOk ? kb.modifiers : 0u, std::memory_order_release);
+    crimson::Binding pb{};
+    const bool padOk = !padBinding.empty() && crimson::ParseBinding(padBinding, pb, true);
+    m_radialPadMask.store(padOk ? pb.code : 0u, std::memory_order_release);
+    if (!keyOk) { m_radialKeyHeld.store(false, std::memory_order_release); m_prevRadialKeyDown = false; }
+    if (!padOk) { m_radialPadHeld.store(false, std::memory_order_release); m_prevRadialPadDown = false; }
+}
+
+// 键码与修饰键须完全一致；与菜单开关键相同时不匹配（菜单开关优先）。
+// Key code and modifiers must match exactly; a binding identical to the menu toggle never matches (the toggle wins).
+bool OverlayInput::MatchesRadialKey(UINT vk) const noexcept {
+    const std::uint32_t code = m_radialKeyCode.load(std::memory_order_acquire);
+    if (code == 0u) return false;
+    UINT normVk = vk;
+    if (vk == VK_LSHIFT || vk == VK_RSHIFT) normVk = VK_SHIFT;
+    else if (vk == VK_LCONTROL || vk == VK_RCONTROL) normVk = VK_CONTROL;
+    else if (vk == VK_LMENU || vk == VK_RMENU) normVk = VK_MENU;
+    if (normVk != code) return false;
+    const std::uint32_t reqMods = m_radialKeyMods.load(std::memory_order_acquire);
+    if (code == m_toggleKeyCode.load(std::memory_order_acquire) && reqMods == m_toggleKeyMods.load(std::memory_order_acquire)) return false;
+    std::uint32_t curMods = 0u;
+    if (normVk != VK_CONTROL && (::GetKeyState(VK_CONTROL) & 0x8000) != 0) curMods |= 1u;
+    if (normVk != VK_MENU && (::GetKeyState(VK_MENU) & 0x8000) != 0) curMods |= 2u;
+    if (normVk != VK_SHIFT && (::GetKeyState(VK_SHIFT) & 0x8000) != 0) curMods |= 4u;
+    return curMods == reqMods;
+}
+
+// 只有完整菜单与弹窗都未占用输入（或轮盘本身已打开）时，触发键上升沿才产生动作。
+// A trigger rising edge only produces an action while neither the full menu nor a dialog owns input (or the radial itself is open).
+bool OverlayInput::RadialEdgeAllowed() const noexcept {
+    return !m_capturingKeybind.load(std::memory_order_acquire) && !m_textEditing.load(std::memory_order_acquire) &&
+        (!m_menuOpen.load(std::memory_order_acquire) || m_radialActive.load(std::memory_order_acquire));
+}
+
+// 键盘触发键边沿检测：失去前台视为松开，按住期间只产生一次 RadialTrigger。
+// Keyboard trigger edge detection: losing the foreground counts as a release, and a hold emits RadialTrigger once.
+void OverlayInput::ProcessRadialKeyState(bool keyDown, bool foreground) {
+    const bool held = keyDown && foreground;
+    m_radialKeyHeld.store(held, std::memory_order_release);
+    if (held && !m_prevRadialKeyDown && RadialEdgeAllowed()) {
+        m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+        PushAction(OverlayAction::RadialTrigger);
+    }
+    m_prevRadialKeyDown = held;
+}
+
 // 每帧更新：全局热键检测（未附加窗口或被其他 ASI 截获时也能可靠开关）、ESC 延迟兜底、光标兜底与手柄轮询
 // Per-frame update: global hotkey detection (works even without WndProc or if another ASI intercepts it), delayed ESC fallback, cursor fallback and gamepad polling
 void OverlayInput::UpdateFrame() {
@@ -2293,6 +2379,20 @@ void OverlayInput::UpdateFrame() {
         m_escFallbackFired = false;
     }
 
+    // 轮盘触发键读取未屏蔽的物理状态，轮盘打开后仍可检测松开。
+    // The radial trigger reads unfiltered physical state so its release stays detectable while the radial captures input.
+    bool radialKeyDown = false;
+    if (const std::uint32_t radialCode = m_radialKeyCode.load(std::memory_order_acquire); radialCode != 0u) {
+        const std::uint32_t radialMods = m_radialKeyMods.load(std::memory_order_acquire);
+        std::uint32_t cur = 0;
+        if (radialCode != VK_CONTROL && (readKey(VK_CONTROL) & 0x8000)) cur |= 1u;
+        if (radialCode != VK_MENU && (readKey(VK_MENU) & 0x8000)) cur |= 2u;
+        if (radialCode != VK_SHIFT && (readKey(VK_SHIFT) & 0x8000)) cur |= 4u;
+        const bool sameAsToggle = radialCode == code && radialMods == m_toggleKeyMods.load(std::memory_order_acquire);
+        radialKeyDown = !sameAsToggle && (readKey(static_cast<int>(radialCode)) & 0x8000) != 0 && cur == radialMods;
+    }
+    ProcessRadialKeyState(radialKeyDown, fgMatches);
+
     UpdateCursorFallback();
     UpdateGamepad();
 
@@ -2304,7 +2404,7 @@ void OverlayInput::UpdateFrame() {
         snapshot.foreground = attached && fg == attached;
         // 菜单开关键在 35ms 消息兜底等待期间也保留优先级，不能提前触发模组监听。
         // Reserve the menu toggle even during the 35 ms message fallback delay so mod listeners cannot fire first.
-        snapshot.menu_open = IsMenuOpen() || toggleKeyDown || m_prevToggleComboDown;
+        snapshot.menu_open = IsMenuOpen() || toggleKeyDown || m_prevToggleComboDown || radialKeyDown || m_prevRadialPadDown;
         snapshot.editing = IsTextEditing();
         snapshot.capturing = IsCapturingKeybind();
         snapshot.dialog = registry.GetActiveDialog() != nullptr;

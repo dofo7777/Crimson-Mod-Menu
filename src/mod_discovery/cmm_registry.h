@@ -86,6 +86,9 @@ struct ItemIcon {
 // A registered setting item (host-side persistent copy, including constraints and visibility state)
 struct RegisteredItem {
     std::uint32_t presentation = 0;
+    // 轮盘快捷菜单标志（CRIMSON_RADIAL_HIDE / CRIMSON_RADIAL_PIN）
+    // Radial quick menu flags (CRIMSON_RADIAL_HIDE / CRIMSON_RADIAL_PIN)
+    std::uint32_t radial_flags = 0;
     std::shared_ptr<const ItemIcon> icon;
     // 唯一键
     // Unique key
@@ -279,6 +282,7 @@ struct RegisteredMod {
     std::unordered_map<std::string, std::vector<TabAction>> tab_actions;
     std::unordered_set<std::string> managed_tabs;
     std::unordered_map<std::string, std::uint32_t> item_presentations;
+    std::unordered_map<std::string, std::uint32_t> item_radial_flags;
     std::unordered_map<std::string, std::shared_ptr<const ItemIcon>> item_icons;
     std::size_t item_icon_bytes = 0;
     // 模组唯一 ID
@@ -468,6 +472,9 @@ public:
     std::vector<TabAction> GetTabActions(const std::string& mod_id, const std::string& tab) const;
     bool InvokeTabAction(const std::string& mod_id, const std::string& tab, const std::string& key);
     bool SetItemPresentation(const std::string& mod_id, const std::string& tab, const std::string& item, std::uint32_t flags);
+    // 轮盘快捷菜单的隐藏/置顶标志，跨延迟加载与内容刷新保留。
+    // Radial quick menu hide/pin flags, preserved across lazy loading and content refreshes.
+    bool SetItemRadial(const std::string& mod_id, const std::string& tab, const std::string& item, std::uint32_t flags);
     bool SetItemIcon(const std::string& mod_id, const std::string& tab, const std::string& item, const CrimsonItemIcon* icon);
     int OverlayState(const std::string& mod_id, const std::string& layer_id) const;
     bool SetTableCellStyles(const std::string& mod_id, const std::string& tab_key,

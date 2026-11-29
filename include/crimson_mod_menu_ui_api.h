@@ -39,6 +39,16 @@ typedef int (*CrimsonModMenuSetItemIconFn)(const char*, const char*, const char*
 // 自主管理页签由模组负责保存和确认，宿主不把这些值加入未保存状态或配置快照。
 // Managed tabs own saving and confirmation; the host excludes their values from dirty state and config snapshots.
 typedef int (*CrimsonModMenuSetTabManagedFn)(const char*, const char*, int);
+// 轮盘快捷菜单标志：HIDE 不在轮盘中显示该条目，PIN 把条目排在其模组轮盘的最前面；0 恢复默认。
+// Radial quick menu flags: HIDE removes the item from the radial, PIN places it first in its mod's ring; 0 restores the default.
+// 宿主在返回前复制键名；可在条目首次加载前设置，并在内容刷新后保留；完整菜单不受影响。
+// The host copies the keys before returning; flags may be set before the item first loads and survive content refreshes; the full menu is unaffected.
+enum CrimsonItemRadialFlags {
+    CRIMSON_RADIAL_DEFAULT = 0,
+    CRIMSON_RADIAL_HIDE = 1,
+    CRIMSON_RADIAL_PIN = 2
+};
+typedef int (*CrimsonModMenuSetItemRadialFn)(const char*, const char*, const char*, uint32_t);
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -46,6 +56,7 @@ CRIMSON_HOST_API int CrimsonModMenu_SetTabActions(const char* mod_id, const char
 CRIMSON_HOST_API int CrimsonModMenu_SetItemPresentation(const char* mod_id, const char* tab_key, const char* item_key, uint32_t presentation);
 CRIMSON_HOST_API int CrimsonModMenu_SetItemIcon(const char* mod_id, const char* tab_key, const char* item_key, const CrimsonItemIcon* icon);
 CRIMSON_HOST_API int CrimsonModMenu_SetTabManaged(const char* mod_id, const char* tab_key, int managed);
+CRIMSON_HOST_API int CrimsonModMenu_SetItemRadial(const char* mod_id, const char* tab_key, const char* item_key, uint32_t flags);
 #ifdef __cplusplus
 }
 #endif

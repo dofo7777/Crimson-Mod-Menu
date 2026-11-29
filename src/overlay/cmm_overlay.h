@@ -48,6 +48,13 @@ public:
     // 切换菜单开关（带 250ms 防抖）
     // Toggle the menu (with a 250 ms debounce)
     void ToggleOpen();
+    // 打开轮盘快捷菜单：与菜单相同地隔离游戏输入，并把光标移到轮盘中心。
+    // Open the radial quick menu: isolate game input like the menu and move the cursor to the wheel center.
+    void OpenRadial();
+    // 轮盘淡出结束：交还输入（菜单或弹窗仍需要时保持隔离）。
+    // Radial fade-out finished: hand input back (isolation stays while the menu or a dialog still needs it).
+    void FinishRadialClose();
+    bool IsRadialVisible() const;
 
     // 获取捕获到的游戏窗口句柄
     // Get the captured game window handle

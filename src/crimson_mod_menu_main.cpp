@@ -414,6 +414,88 @@ const LangText kSelfPadToggleDesc[] = {
     { "ara", "تركيبة أزرار ذراع التحكم لفتح وإغلاق قائمة التعديلات داخل اللعبة." }
 };
 
+// 轮盘快捷菜单设置区块与条目的多语言表
+// Localized tables for the radial quick menu settings section and items
+const LangText kSelfSecRadial[] = {
+    { "eng", "Radial Quick Menu" }, { "zho-cn", "轮盘快捷菜单" }, { "zho-tw", "輪盤快捷選單" },
+    { "kor", "원형 빠른 메뉴" }, { "jpn", "ラジアルクイックメニュー" }, { "ger", "Radiales Schnellmenü" },
+    { "fre", "Menu radial rapide" }, { "spa-es", "Menú radial rápido" }, { "spa-mx", "Menú radial rápido" },
+    { "por-br", "Menu radial rápido" }, { "rus", "Радиальное быстрое меню" }, { "ita", "Menu radiale rapido" },
+    { "pol", "Szybkie menu kołowe" }, { "tur", "Dairesel Hızlı Menü" }, { "ara", "القائمة الدائرية السريعة" }
+};
+const LangText kSelfRadialEnabledTitle[] = {
+    { "eng", "Enable Radial Quick Menu" }, { "zho-cn", "启用轮盘快捷菜单" }, { "zho-tw", "啟用輪盤快捷選單" },
+    { "kor", "원형 빠른 메뉴 사용" }, { "jpn", "ラジアルクイックメニューを有効化" }, { "ger", "Radiales Schnellmenü aktivieren" },
+    { "fre", "Activer le menu radial rapide" }, { "spa-es", "Activar menú radial rápido" }, { "spa-mx", "Activar menú radial rápido" },
+    { "por-br", "Ativar menu radial rápido" }, { "rus", "Включить радиальное быстрое меню" }, { "ita", "Attiva menu radiale rapido" },
+    { "pol", "Włącz szybkie menu kołowe" }, { "tur", "Dairesel Hızlı Menüyü Etkinleştir" }, { "ara", "تفعيل القائمة الدائرية السريعة" }
+};
+const LangText kSelfRadialEnabledDesc[] = {
+    { "eng", "Hold the radial key in game to change mod settings from a wheel without opening the full menu." },
+    { "zho-cn", "在游戏中按住轮盘键，即可通过轮盘修改模组设置，无需打开完整菜单。" },
+    { "zho-tw", "在遊戲中按住輪盤鍵，即可透過輪盤修改模組設定，無需開啟完整選單。" },
+    { "kor", "게임 중 원형 메뉴 키를 누르고 있으면 전체 메뉴를 열지 않고 휠에서 모드 설정을 변경할 수 있습니다." },
+    { "jpn", "ゲーム中にラジアルキーを押し続けると、フルメニューを開かずにホイールからMOD設定を変更できます。" },
+    { "ger", "Halte im Spiel die Radialtaste gedrückt, um Mod-Einstellungen über ein Rad zu ändern, ohne das ganze Menü zu öffnen." },
+    { "fre", "Maintenez la touche radiale en jeu pour modifier les paramètres des mods depuis une roue, sans ouvrir le menu complet." },
+    { "spa-es", "Mantén pulsada la tecla radial en el juego para cambiar ajustes de mods desde una rueda sin abrir el menú completo." },
+    { "spa-mx", "Mantén presionada la tecla radial en el juego para cambiar ajustes de mods desde una rueda sin abrir el menú completo." },
+    { "por-br", "Segure a tecla radial no jogo para alterar configurações de mods em uma roda sem abrir o menu completo." },
+    { "rus", "Удерживайте радиальную клавишу в игре, чтобы менять настройки модов на колесе, не открывая полное меню." },
+    { "ita", "Tieni premuto il tasto radiale in gioco per modificare le impostazioni dei mod da una ruota senza aprire il menu completo." },
+    { "pol", "Przytrzymaj klawisz menu kołowego w grze, aby zmieniać ustawienia modów na kole bez otwierania pełnego menu." },
+    { "tur", "Tam menüyü açmadan mod ayarlarını bir çarktan değiştirmek için oyunda dairesel menü tuşunu basılı tutun." },
+    { "ara", "اضغط مع الاستمرار على مفتاح القائمة الدائرية داخل اللعبة لتغيير إعدادات التعديلات من عجلة دون فتح القائمة الكاملة." }
+};
+const LangText kSelfRadialKeyTitle[] = {
+    { "eng", "Radial Key (Keyboard)" }, { "zho-cn", "轮盘键（键盘）" }, { "zho-tw", "輪盤鍵（鍵盤）" },
+    { "kor", "원형 메뉴 키 (키보드)" }, { "jpn", "ラジアルキー（キーボード）" }, { "ger", "Radialtaste (Tastatur)" },
+    { "fre", "Touche radiale (Clavier)" }, { "spa-es", "Tecla radial (Teclado)" }, { "spa-mx", "Tecla radial (Teclado)" },
+    { "por-br", "Tecla radial (Teclado)" }, { "rus", "Радиальная клавиша (Клавиатура)" }, { "ita", "Tasto radiale (Tastiera)" },
+    { "pol", "Klawisz menu kołowego (Klawiatura)" }, { "tur", "Dairesel Menü Tuşu (Klavye)" }, { "ara", "مفتاح القائمة الدائرية (لوحة المفاتيح)" }
+};
+const LangText kSelfRadialKeyDesc[] = {
+    { "eng", "Hold to show the radial quick menu; release on a mod to open its settings ring. Must differ from the menu toggle key." },
+    { "zho-cn", "按住显示轮盘快捷菜单，在模组上松开即可打开其设置轮盘。不能与菜单开关键相同。" },
+    { "zho-tw", "按住顯示輪盤快捷選單，在模組上放開即可開啟其設定輪盤。不能與選單開關鍵相同。" },
+    { "kor", "누르고 있으면 원형 빠른 메뉴가 표시되고, 모드에서 놓으면 해당 설정 링이 열립니다. 메뉴 전환 키와 달라야 합니다." },
+    { "jpn", "押し続けるとラジアルクイックメニューを表示し、MODの上で離すとその設定リングを開きます。メニュー切替キーとは別のキーにしてください。" },
+    { "ger", "Gedrückt halten zeigt das radiale Schnellmenü; über einem Mod loslassen öffnet dessen Einstellungsring. Muss sich von der Menütaste unterscheiden." },
+    { "fre", "Maintenir pour afficher le menu radial ; relâcher sur un mod ouvre son anneau de paramètres. Doit différer de la touche du menu." },
+    { "spa-es", "Mantén para mostrar el menú radial; suelta sobre un mod para abrir su anillo de ajustes. Debe ser distinta de la tecla del menú." },
+    { "spa-mx", "Mantén para mostrar el menú radial; suelta sobre un mod para abrir su anillo de ajustes. Debe ser distinta de la tecla del menú." },
+    { "por-br", "Segure para mostrar o menu radial; solte sobre um mod para abrir seu anel de configurações. Deve ser diferente da tecla do menu." },
+    { "rus", "Удерживайте, чтобы показать радиальное меню; отпустите на моде, чтобы открыть кольцо его настроек. Должна отличаться от клавиши меню." },
+    { "ita", "Tieni premuto per mostrare il menu radiale; rilascia su un mod per aprirne l'anello delle impostazioni. Deve essere diverso dal tasto del menu." },
+    { "pol", "Przytrzymaj, aby wyświetlić menu kołowe; puść na modzie, aby otworzyć jego pierścień ustawień. Musi różnić się od klawisza menu." },
+    { "tur", "Dairesel menüyü göstermek için basılı tutun; bir modun üzerinde bırakınca ayar halkası açılır. Menü tuşundan farklı olmalıdır." },
+    { "ara", "اضغط مع الاستمرار لإظهار القائمة الدائرية، وأفلت فوق تعديل لفتح حلقة إعداداته. يجب أن يختلف عن مفتاح القائمة." }
+};
+const LangText kSelfRadialPadTitle[] = {
+    { "eng", "Radial Combo (Gamepad)" }, { "zho-cn", "轮盘组合键（手柄）" }, { "zho-tw", "輪盤組合鍵（手把）" },
+    { "kor", "원형 메뉴 조합 (게임패드)" }, { "jpn", "ラジアル操作（コントローラー）" }, { "ger", "Radial-Kombination (Gamepad)" },
+    { "fre", "Combinaison radiale (Manette)" }, { "spa-es", "Combinación radial (Mando)" }, { "spa-mx", "Combinación radial (Control)" },
+    { "por-br", "Combinação radial (Controle)" }, { "rus", "Радиальная комбинация (Геймпад)" }, { "ita", "Combinazione radiale (Gamepad)" },
+    { "pol", "Kombinacja menu kołowego (Pad)" }, { "tur", "Dairesel Menü Kombinasyonu (Oyun Kolu)" }, { "ara", "تركيبة القائمة الدائرية (ذراع التحكم)" }
+};
+const LangText kSelfRadialPadDesc[] = {
+    { "eng", "Hold this controller combination to show the radial quick menu; aim with a stick. Must differ from the menu toggle combo." },
+    { "zho-cn", "按住该手柄组合显示轮盘快捷菜单，用摇杆选择方向。不能与菜单开关组合相同。" },
+    { "zho-tw", "按住該手把組合顯示輪盤快捷選單，用搖桿選擇方向。不能與選單開關組合相同。" },
+    { "kor", "이 컨트롤러 조합을 누르고 있으면 원형 빠른 메뉴가 표시되며 스틱으로 방향을 선택합니다. 메뉴 전환 조합과 달라야 합니다." },
+    { "jpn", "このボタンの組み合わせを押し続けるとラジアルクイックメニューを表示し、スティックで方向を選びます。メニュー切替操作とは別にしてください。" },
+    { "ger", "Diese Controller-Kombination halten, um das radiale Schnellmenü zu zeigen; mit einem Stick zielen. Muss sich von der Menü-Kombination unterscheiden." },
+    { "fre", "Maintenez cette combinaison pour afficher le menu radial ; visez avec un stick. Doit différer de la combinaison du menu." },
+    { "spa-es", "Mantén esta combinación del mando para mostrar el menú radial; apunta con un stick. Debe ser distinta de la combinación del menú." },
+    { "spa-mx", "Mantén esta combinación del control para mostrar el menú radial; apunta con una palanca. Debe ser distinta de la combinación del menú." },
+    { "por-br", "Segure esta combinação do controle para mostrar o menu radial; mire com um analógico. Deve ser diferente da combinação do menu." },
+    { "rus", "Удерживайте эту комбинацию геймпада, чтобы показать радиальное меню; выбирайте стиком. Должна отличаться от комбинации меню." },
+    { "ita", "Tieni premuta questa combinazione per mostrare il menu radiale; mira con una levetta. Deve essere diversa dalla combinazione del menu." },
+    { "pol", "Przytrzymaj tę kombinację, aby wyświetlić menu kołowe; celuj gałką. Musi różnić się od kombinacji menu." },
+    { "tur", "Dairesel menüyü göstermek için bu kombinasyonu basılı tutun; çubukla yön seçin. Menü kombinasyonundan farklı olmalıdır." },
+    { "ara", "اضغط مع الاستمرار على هذه التركيبة لإظهار القائمة الدائرية ووجّه بالعصا. يجب أن تختلف عن تركيبة القائمة." }
+};
+
 // "修改时自动保存" 设置项标题的多语言表
 // Localized titles of the "Auto-Save on Change" setting item
 const LangText kSelfAutoSaveTitle[] = {
@@ -513,6 +595,10 @@ const AboutLabels& PickAboutLabels(const char* lang_code) {
 // Sync the keyboard/gamepad toggle hotkeys from the config into the overlay input system
 void SyncInputBindingsFromConfig(const cmm::HostConfig& cfg) {
     cmm::OverlayInput::Instance().SetToggleBindings(cfg.toggle_key, cfg.gamepad_toggle);
+    // 关闭轮盘时清空其绑定，触发键不再被吞掉。
+    // Disabling the radial clears its bindings so the trigger key is no longer swallowed.
+    cmm::OverlayInput::Instance().SetRadialBindings(cfg.radial_enabled ? cfg.radial_key : std::string(),
+                                                    cfg.radial_enabled ? cfg.radial_gamepad : std::string());
 }
 
 // 应用自身界面语言索引：夹取到合法范围后设置语言覆盖，并写回配置
@@ -567,9 +653,12 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         static thread_local std::string s_pad_toggle;
         static thread_local CrimsonModSettingItem s_loc_items[1];
         static thread_local CrimsonModSettingItem s_input_items[3];
+        static thread_local std::string s_radial_key;
+        static thread_local std::string s_radial_pad;
+        static thread_local CrimsonModSettingItem s_radial_items[3];
         static thread_local CrimsonModSettingItem s_persist_items[2];
         static thread_local CrimsonModSettingItem s_test_items[3];
-        static thread_local CrimsonModSection s_sections[4];
+        static thread_local CrimsonModSection s_sections[5];
 
         const auto& langs = cmm::I18nManager::GetSupportedLanguages();
         // 下拉框第 0 项为“自动”：优先跟随游戏语言，无法读取时使用系统语言
@@ -627,6 +716,29 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             0, kPadStyles,
             PickByLang(lang_code, kSelfPadStyleDesc, std::size(kSelfPadStyleDesc), kSelfPadStyleDesc[0].text));
         s_input_items[2].current_value = crimson::Value(cfg.gamepad_icon_style == cmm::GamepadIconStyle::PlayStation ? 1 : 0);
+
+        // 轮盘快捷菜单：开关、键盘按住键与手柄组合，与菜单开关键并列展示。
+        // Radial quick menu: switch, keyboard hold key and pad combo, presented next to the menu toggle bindings.
+        s_radial_key = cfg.radial_key;
+        s_radial_pad = cfg.radial_gamepad;
+        s_radial_items[0] = crimson::Toggle(
+            "General.RadialEnabled",
+            PickByLang(lang_code, kSelfRadialEnabledTitle, std::size(kSelfRadialEnabledTitle), kSelfRadialEnabledTitle[0].text),
+            true,
+            PickByLang(lang_code, kSelfRadialEnabledDesc, std::size(kSelfRadialEnabledDesc), kSelfRadialEnabledDesc[0].text));
+        s_radial_items[0].current_value = crimson::Value(cfg.radial_enabled);
+        s_radial_items[1] = crimson::Keybind(
+            "General.RadialKey",
+            PickByLang(lang_code, kSelfRadialKeyTitle, std::size(kSelfRadialKeyTitle), kSelfRadialKeyTitle[0].text),
+            "F6",
+            PickByLang(lang_code, kSelfRadialKeyDesc, std::size(kSelfRadialKeyDesc), kSelfRadialKeyDesc[0].text));
+        s_radial_items[1].current_value = crimson::Value(s_radial_key.c_str());
+        s_radial_items[2] = crimson::GamepadBind(
+            "General.RadialGamepad",
+            PickByLang(lang_code, kSelfRadialPadTitle, std::size(kSelfRadialPadTitle), kSelfRadialPadTitle[0].text),
+            "LeftShoulder,RightShoulder",
+            PickByLang(lang_code, kSelfRadialPadDesc, std::size(kSelfRadialPadDesc), kSelfRadialPadDesc[0].text));
+        s_radial_items[2].current_value = crimson::Value(s_radial_pad.c_str());
 
         // 自动保存开关（General.AutoSave）
         // Auto-save toggle (General.AutoSave)
@@ -700,12 +812,18 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             3
         };
         s_sections[2] = {
+            "sec_self_radial",
+            PickByLang(lang_code, kSelfSecRadial, std::size(kSelfSecRadial), kSelfSecRadial[0].text),
+            s_radial_items,
+            3
+        };
+        s_sections[3] = {
             "sec_self_persistence",
             PickByLang(lang_code, kSelfSecPersistence, std::size(kSelfSecPersistence), "Configuration & Saving"),
             s_persist_items,
             2
         };
-        s_sections[3] = {
+        s_sections[4] = {
             "sec_self_testing",
             PickByLang(lang_code, kSelfSecTesting, std::size(kSelfSecTesting), "Testing & Accessibility"),
             s_test_items,
@@ -713,7 +831,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         };
 
         out_content->sections = s_sections;
-        out_content->section_count = 4;
+        out_content->section_count = 5;
         return 1;
     }
 
@@ -904,6 +1022,17 @@ void SelfOnSettingChanged(const char*, const char* key, const CrimsonSettingValu
     // Gamepad combo changed: persist it to the config and re-sync the input bindings
     } else if (std::strcmp(key, "General.GamepadToggle") == 0 && val->type == CRIMSON_VALUE_STRING) {
         cmm::HostConfigStore::Instance().UpdateGamepadToggle(val->str_val ? val->str_val : "");
+        SyncInputBindingsFromConfig(cmm::HostConfigStore::Instance().GetSnapshot());
+    // 轮盘快捷菜单开关与按键：写回配置并重新同步输入绑定
+    // Radial quick menu switch and bindings: persist them to the config and re-sync the input bindings
+    } else if (std::strcmp(key, "General.RadialEnabled") == 0 && val->type == CRIMSON_VALUE_BOOL) {
+        cmm::HostConfigStore::Instance().UpdateRadialEnabled(val->bool_val != 0);
+        SyncInputBindingsFromConfig(cmm::HostConfigStore::Instance().GetSnapshot());
+    } else if (std::strcmp(key, "General.RadialKey") == 0 && val->type == CRIMSON_VALUE_STRING) {
+        cmm::HostConfigStore::Instance().UpdateRadialKey(val->str_val ? val->str_val : "");
+        SyncInputBindingsFromConfig(cmm::HostConfigStore::Instance().GetSnapshot());
+    } else if (std::strcmp(key, "General.RadialGamepad") == 0 && val->type == CRIMSON_VALUE_STRING) {
+        cmm::HostConfigStore::Instance().UpdateRadialGamepad(val->str_val ? val->str_val : "");
         SyncInputBindingsFromConfig(cmm::HostConfigStore::Instance().GetSnapshot());
     // 图标风格立即更新绘制快照，保存仍遵循宿主的手动保存或自动保存设置。
     // Icon style immediately updates the rendering snapshot; persistence follows the host's manual or automatic save setting.
