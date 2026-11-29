@@ -11,7 +11,7 @@ namespace {
 void InvokeDialogResult(CrimsonDialogResultFn fn, CrimsonDialogHandle handle, CrimsonDialogResult result, void* user) noexcept {
     if (!fn) return;
     __try { fn(handle, result, user); }
-    __except (EXCEPTION_EXECUTE_HANDLER) { LogError("Mod dialog callback raised an exception"); }
+    __except (NoteModCallbackException(GetExceptionCode())) { LogError("Mod dialog callback raised an exception"); }
 }
 }
 

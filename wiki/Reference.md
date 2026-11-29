@@ -47,4 +47,4 @@ Use the negotiated table for normal mod operations. Use unregister_mod for a sin
 
 ## Author implementation guide
 
-[Examples](Examples.md) provides working API usage patterns. [Safety](Safety.md) describes concrete lifetime, thread, ABI, and persistence hazards. [Quickstart](Quickstart.md) gives the shortest integration sequence.
+[Examples](Examples.md) provides working API usage patterns. [Safety](Safety.md) describes concrete lifetime, thread, ABI, and persistence hazards. [Quickstart](Quickstart.md) gives the shortest integration sequence. [Diagnostics](Diagnostics.md) shows how the host reports each mod's callback timeouts, caught exceptions, and call durations.

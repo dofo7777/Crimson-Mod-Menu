@@ -6,6 +6,7 @@
 #include "crimson_mod_menu_table_api.h"
 #include "crimson_mod_menu_ui_api.h"
 #include "cmm_hotkeys.h"
+#include "../core/cmm_callback_watchdog.h"
 #include "../overlay/cmm_binding_filter.h"
 
 #include <cstdint>
@@ -302,6 +303,9 @@ struct RegisteredMod {
     // 是否提供主页
     // Whether a homepage is provided
     bool                         has_homepage = false;
+    // 注册时声明的 ABI 版本（诊断页显示）
+    // ABI version declared at registration (shown on the diagnostics page)
+    std::uint32_t                abi_version = 0;
     // 透传给回调的用户指针
     // User pointer passed through to callbacks
     void*                        user_data = nullptr;
@@ -457,6 +461,20 @@ struct RegisteredOverlayLayer {
     // 绘制快照持有回调模块直到本帧结束。
     // Render snapshots retain the callback module through the end of the frame.
     std::shared_ptr<void> callbackModule;
+};
+
+// 诊断页所需的单个模组健康信息
+// Per-mod health information for the diagnostics page
+struct ModDiagnosticsInfo {
+    std::string mod_id;
+    std::string mod_name;
+    std::string mod_version;
+    std::string mod_author;
+    std::string module_path;
+    std::uint32_t abi_version = 0;
+    std::size_t overlay_layers = 0;
+    std::size_t hotkey_listeners = 0;
+    ModCallbackDiagnostics callbacks;
 };
 
 // 线程安全的模组注册与按需懒加载中心（单例）
@@ -687,6 +705,10 @@ public:
     bool SetHotkeyEnabled(const std::string& mod_id, const std::string& id, bool enabled);
     bool HasHotkeyListeners() const;
     void DispatchHotkeys(const HotkeyInputSnapshot& input);
+
+    // 诊断快照：只在注册表锁内复制计数，模块路径与监视器统计在锁外读取。
+    // Diagnostics snapshot: counts are copied under the registry lock; module paths and watchdog stats are read outside it.
+    std::vector<ModDiagnosticsInfo> GetDiagnosticsSnapshot() const;
 
 private:
     void ResolveHotkeyItem(HotkeyListenerState& listener);

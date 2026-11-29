@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <type_traits>
@@ -20,6 +21,64 @@ void SetCallbackTimeoutMs(std::uint32_t timeoutMs);
 std::uint32_t GetCallbackTimeoutMs();
 bool AreModCallbacksDisabled(const std::string& modId);
 
+// 诊断计数只在已有的短临界区内更新，不为每次调用分配内存；名称均为宿主静态字符串。
+// Diagnostic counters update inside the existing short critical sections without per-call allocation; names are host static strings.
+inline constexpr std::size_t kMaxCallbackKinds = 40;
+
+struct CallbackKindStats {
+    const char* name = nullptr;
+    std::uint64_t calls = 0;
+    std::uint32_t timeouts = 0;
+    std::uint32_t exceptions = 0;
+    std::uint64_t slowest_us = 0;
+    std::uint64_t total_us = 0;
+};
+
+struct CallbackErrorRecord {
+    // 空名称表示尚无错误；超时记录耗时，异常记录 SEH 代码。
+    // A null name means no error yet; timeouts record elapsed time, exceptions record the SEH code.
+    const char* callback = nullptr;
+    bool timeout = false;
+    std::uint32_t exception_code = 0;
+    std::uint64_t elapsed_ms = 0;
+    // UTC FILETIME
+    std::uint64_t system_time = 0;
+};
+
+struct ModCallbackDiagnostics {
+    bool disabled = false;
+    // 仍在模组代码中执行的调用数及其中最长的已运行时间。
+    // Calls still executing inside mod code and the longest elapsed time among them.
+    std::uint32_t running = 0;
+    std::uint64_t running_ms = 0;
+    std::uint64_t calls = 0;
+    std::uint32_t timeouts = 0;
+    std::uint32_t exceptions = 0;
+    std::uint64_t slowest_us = 0;
+    std::uint64_t total_us = 0;
+    const char* slowest_name = nullptr;
+    CallbackErrorRecord last_error;
+    std::uint32_t kind_count = 0;
+    std::array<CallbackKindStats, kMaxCallbackKinds> kinds{};
+};
+
+// 未调用过的模组返回 false 且输出为空记录。
+// Mods that were never called return false with an empty record.
+bool GetModCallbackDiagnostics(const std::string& modId, ModCallbackDiagnostics& out);
+
+enum class CallbackReEnableResult { Enabled, NotDisabled, StillRunning };
+// 只有超时的调用确实返回后才允许恢复；仍在执行时拒绝，避免同一模组被并发重入。
+// Re-enable only after the timed-out call has actually returned; refuse while it still runs to avoid re-entering the mod concurrently.
+CallbackReEnableResult ReEnableModCallbacks(const std::string& modId);
+
+// 超时、异常、恢复或停用模组的调用返回时递增，供诊断页判断是否需要刷新。
+// Incremented on timeouts, exceptions, re-enables and returns of disabled mods' calls so the diagnostics page knows when to refresh.
+std::uint64_t GetCallbackDiagnosticsGeneration();
+
+// 供回调边界的 SEH 过滤表达式使用：记录到当前线程的监视记录并返回 EXCEPTION_EXECUTE_HANDLER。
+// For SEH filter expressions at callback boundaries: record on the current thread's watch scope and return EXCEPTION_EXECUTE_HANDLER.
+int NoteModCallbackException(unsigned long code) noexcept;
+
 struct CallbackWatchState;
 struct CallbackWatchAccess;
 
@@ -38,16 +97,22 @@ public:
 
 private:
     friend struct CallbackWatchAccess;
+    friend int NoteModCallbackException(unsigned long code) noexcept;
     CallbackWatchState* m_state = nullptr;
     CallbackWatchScope* m_previous = nullptr;
     CallbackWatchScope* m_next = nullptr;
+    CallbackWatchScope* m_outer = nullptr;
     const char* m_name = nullptr;
     std::uintptr_t m_address = 0;
     ULONGLONG m_started = 0;
+    LONGLONG m_counterStart = 0;
     DWORD m_threadId = 0;
     std::uint32_t m_limit = 0;
+    std::uint32_t m_exceptions = 0;
+    std::uint32_t m_exceptionCode = 0;
     bool m_allowed = false;
     bool m_linked = false;
+    bool m_entered = false;
 };
 
 // SEH 仍由独立叶函数处理，RAII 在其外层保证异常路径也撤销监视记录。

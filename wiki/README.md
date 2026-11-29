@@ -19,6 +19,7 @@ The default menu shortcut is F5. On an Xbox style controller, hold LB and press 
 | [Configuration](Configuration.md) | Every host configuration option and its default |
 | [Troubleshooting](Troubleshooting.md) | Practical checks for loading, input, persistence, and integration |
 | [Callback timeouts](Callback-Timeouts.md) | Callback time limits, recovery, and fault behavior |
+| [Diagnostics](Diagnostics.md) | Per-mod health, re-enabling a timed-out mod, and the copyable report |
 
 ## Mod author guide
 

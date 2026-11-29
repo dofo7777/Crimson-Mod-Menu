@@ -51,6 +51,7 @@ set(CMM_CORE_SOURCES
     src/core/cmm_config.cpp
     src/mod_discovery/cmm_registry.cpp
     src/mod_discovery/cmm_dialogs.cpp
+    src/mod_discovery/cmm_diagnostics.cpp
     src/mod_discovery/cmm_hotkeys.cpp
     src/bridge/cmm_i18n.cpp
     src/overlay/cmm_overlay_assets.cpp

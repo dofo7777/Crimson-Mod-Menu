@@ -1,7 +1,9 @@
 #include "cmm_callback_watchdog.h"
 #include "cmm_log.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 
@@ -10,16 +12,57 @@ namespace cmm {
 struct CallbackWatchState {
     const std::string* modId = nullptr;
     bool disabled = false;
+    ModCallbackDiagnostics stats;
 };
 
 namespace {
 std::mutex g_watchMutex;
 std::atomic<std::uint32_t> g_timeoutMs{kDefaultCallbackTimeoutMs};
-// 停用状态保持到宿主卸载，重新注册或关闭超时选项都不能重启已超时的模组。
-// Quarantine lasts until host unload; registration and disabling timeouts cannot restart a timed-out mod.
+std::atomic<std::uint64_t> g_generation{0};
+// 停用状态保持到宿主卸载；重新注册或关闭超时选项都不能重启已超时的模组，只有用户在调用返回后显式恢复。
+// Quarantine lasts until host unload; registration and disabling timeouts cannot restart a timed-out mod, only an explicit user re-enable after the call returned.
 std::unordered_map<std::string, CallbackWatchState> g_states;
 CallbackWatchScope* g_active = nullptr;
 PTP_TIMER g_timer = nullptr;
+// 当前线程最内层的模组回调，SEH 过滤器据此归属异常。
+// The innermost mod callback on this thread; SEH filters attribute exceptions through it.
+thread_local CallbackWatchScope* t_current = nullptr;
+
+LONGLONG CounterNow() {
+    LARGE_INTEGER value{};
+    QueryPerformanceCounter(&value);
+    return value.QuadPart;
+}
+
+std::uint64_t CounterMicroseconds(LONGLONG ticks) {
+    static const LONGLONG frequency = [] {
+        LARGE_INTEGER value{};
+        QueryPerformanceFrequency(&value);
+        return value.QuadPart > 0 ? value.QuadPart : 1;
+    }();
+    if (ticks <= 0) return 0;
+    return static_cast<std::uint64_t>(ticks / frequency * 1000000 + ticks % frequency * 1000000 / frequency);
+}
+
+std::uint64_t SystemTimeNow() {
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    return (static_cast<std::uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+}
+
+// 先按指针再按内容匹配，不同翻译单元的同名字面量归为同一类；超出上限时只计入总数。
+// Match by pointer, then by content so identical literals from different translation units share a kind; overflow only counts toward totals.
+CallbackKindStats* FindKind(ModCallbackDiagnostics& stats, const char* name) {
+    if (!name) return nullptr;
+    for (std::uint32_t i = 0; i < stats.kind_count; ++i)
+        if (stats.kinds[i].name == name) return &stats.kinds[i];
+    for (std::uint32_t i = 0; i < stats.kind_count; ++i)
+        if (std::strcmp(stats.kinds[i].name, name) == 0) return &stats.kinds[i];
+    if (stats.kind_count >= stats.kinds.size()) return nullptr;
+    auto& kind = stats.kinds[stats.kind_count++];
+    kind.name = name;
+    return &kind;
+}
 
 struct TimeoutReport {
     const std::string* modId = nullptr;
@@ -45,8 +88,48 @@ struct CallbackWatchAccess {
     static TimeoutReport Expire(CallbackWatchScope& scope, ULONGLONG now) {
         if (scope.m_state->disabled || now - scope.m_started < scope.m_limit) return {};
         scope.m_state->disabled = true;
+        auto& stats = scope.m_state->stats;
+        ++stats.timeouts;
+        if (auto* kind = FindKind(stats, scope.m_name)) ++kind->timeouts;
+        stats.last_error = {scope.m_name, true, 0, now - scope.m_started, SystemTimeNow()};
+        g_generation.fetch_add(1, std::memory_order_relaxed);
         return {scope.m_state->modId, scope.m_name, scope.m_address,
                 scope.m_threadId, now - scope.m_started, scope.m_limit};
+    }
+
+    static std::uint64_t RunningMs(const CallbackWatchState& state, ULONGLONG now) {
+        std::uint64_t longest = 0;
+        for (auto* scope = g_active; scope; scope = scope->m_next)
+            if (scope->m_state == &state) longest = std::max<std::uint64_t>(longest, now - scope->m_started);
+        return longest;
+    }
+
+    // 在 Finish 的临界区内提交一次调用的耗时与异常计数。
+    // Commit one call's duration and exception count inside Finish's critical section.
+    static void Record(CallbackWatchScope& scope, std::uint64_t micros) {
+        auto& stats = scope.m_state->stats;
+        auto* kind = FindKind(stats, scope.m_name);
+        ++stats.calls;
+        stats.total_us += micros;
+        if (!stats.slowest_name || micros > stats.slowest_us) {
+            stats.slowest_us = micros;
+            stats.slowest_name = scope.m_name;
+        }
+        if (kind) {
+            ++kind->calls;
+            kind->total_us += micros;
+            kind->slowest_us = std::max(kind->slowest_us, micros);
+        }
+        if (scope.m_exceptions) {
+            stats.exceptions += scope.m_exceptions;
+            if (kind) kind->exceptions += scope.m_exceptions;
+            stats.last_error = {scope.m_name, false, scope.m_exceptionCode, 0, SystemTimeNow()};
+            g_generation.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (stats.running) --stats.running;
+        // 停用模组的阻塞调用返回后，诊断页需要显示恢复按钮。
+        // When a disabled mod's blocked call returns, the diagnostics page needs to offer re-enabling.
+        if (scope.m_state->disabled) g_generation.fetch_add(1, std::memory_order_relaxed);
     }
 
     static void CALLBACK Poll(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER) {
@@ -109,6 +192,44 @@ bool AreModCallbacksDisabled(const std::string& modId) {
     return found != g_states.end() && found->second.disabled;
 }
 
+bool GetModCallbackDiagnostics(const std::string& modId, ModCallbackDiagnostics& out) {
+    out = {};
+    std::lock_guard lock(g_watchMutex);
+    const auto found = g_states.find(modId);
+    if (found == g_states.end()) return false;
+    out = found->second.stats;
+    out.disabled = found->second.disabled;
+    out.running_ms = CallbackWatchAccess::RunningMs(found->second, GetTickCount64());
+    return true;
+}
+
+CallbackReEnableResult ReEnableModCallbacks(const std::string& modId) {
+    {
+        std::lock_guard lock(g_watchMutex);
+        const auto found = g_states.find(modId);
+        if (found == g_states.end() || !found->second.disabled) return CallbackReEnableResult::NotDisabled;
+        if (found->second.stats.running) return CallbackReEnableResult::StillRunning;
+        found->second.disabled = false;
+        g_generation.fetch_add(1, std::memory_order_relaxed);
+    }
+    LogWarn("Mod callbacks re-enabled by the user: mod=%s", modId.c_str());
+    return CallbackReEnableResult::Enabled;
+}
+
+std::uint64_t GetCallbackDiagnosticsGeneration() {
+    return g_generation.load(std::memory_order_relaxed);
+}
+
+int NoteModCallbackException(unsigned long code) noexcept {
+    // 过滤器只写当前线程自己的记录，不加锁也不分配内存。
+    // The filter writes only this thread's own record, without locking or allocating.
+    if (auto* scope = t_current) {
+        ++scope->m_exceptions;
+        scope->m_exceptionCode = static_cast<std::uint32_t>(code);
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 CallbackWatchScope::CallbackWatchScope(const std::string& modId, const char* callbackName, std::uintptr_t address)
     : m_name(callbackName), m_address(address), m_threadId(GetCurrentThreadId()), m_limit(GetCallbackTimeoutMs()) {
     std::lock_guard lock(g_watchMutex);
@@ -116,7 +237,15 @@ CallbackWatchScope::CallbackWatchScope(const std::string& modId, const char* cal
     m_state = &entry->second;
     if (inserted) m_state->modId = &entry->first;
     m_allowed = !m_state->disabled;
-    if (!m_allowed || !m_limit) return;
+    if (!m_allowed) return;
+    // 计数与线程记录始终启用；超时监视仍只在配置了上限时链接。
+    // Counting and the thread record are always on; timeout monitoring still links only when a limit is configured.
+    m_entered = true;
+    ++m_state->stats.running;
+    m_outer = t_current;
+    t_current = this;
+    m_counterStart = CounterNow();
+    if (!m_limit) return;
     m_started = GetTickCount64();
     m_next = g_active;
     if (m_next) m_next->m_previous = this;
@@ -125,20 +254,26 @@ CallbackWatchScope::CallbackWatchScope(const std::string& modId, const char* cal
 }
 
 CallbackWatchScope::~CallbackWatchScope() {
-    if (m_linked) Finish();
+    if (m_entered) Finish();
 }
 
 bool CallbackWatchScope::Finish() {
     TimeoutReport report;
+    const auto micros = m_entered ? CounterMicroseconds(CounterNow() - m_counterStart) : 0;
     {
         std::lock_guard lock(g_watchMutex);
-        if (!m_linked) return m_allowed = m_allowed && !m_state->disabled;
-        report = CallbackWatchAccess::Expire(*this, GetTickCount64());
+        if (!m_entered) return m_allowed = m_allowed && !m_state->disabled;
+        m_entered = false;
+        if (t_current == this) t_current = m_outer;
+        if (m_linked) {
+            report = CallbackWatchAccess::Expire(*this, GetTickCount64());
+            if (m_previous) m_previous->m_next = m_next;
+            else g_active = m_next;
+            if (m_next) m_next->m_previous = m_previous;
+            m_linked = false;
+        }
         m_allowed = !m_state->disabled;
-        if (m_previous) m_previous->m_next = m_next;
-        else g_active = m_next;
-        if (m_next) m_next->m_previous = m_previous;
-        m_linked = false;
+        CallbackWatchAccess::Record(*this, micros);
     }
     ReportTimeout(report);
     return m_allowed;

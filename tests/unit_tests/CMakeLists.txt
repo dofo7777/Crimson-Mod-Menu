@@ -11,6 +11,7 @@ set_target_properties(cmm_api_query_host PROPERTIES C_STANDARD 11 C_STANDARD_REQ
 add_executable(cmm_unit_tests
     test_main.cpp
     test_callback_watchdog.cpp
+    test_diagnostics.cpp
     test_api_versions.cpp
     test_ui_audio.cpp
     test_dialogs.cpp
@@ -43,6 +44,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/core/cmm_config.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_registry.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_dialogs.cpp
+    ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_diagnostics.cpp
     ${CMAKE_SOURCE_DIR}/src/mod_discovery/cmm_hotkeys.cpp
     ${CMAKE_SOURCE_DIR}/src/bridge/cmm_i18n.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_assets.cpp

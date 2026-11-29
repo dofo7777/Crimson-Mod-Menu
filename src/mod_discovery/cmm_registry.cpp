@@ -137,29 +137,31 @@ bool AllowedBinding(const RegisteredMod& mod,const std::string& tab,const Regist
 
 // 以下叶函数隔离回调边界内的 SEH；外层监视耗时，无法修复内存损坏或中断死循环。
 // These leaf functions contain SEH at the callback boundary; outer timing cannot repair memory corruption or interrupt infinite loops.
+// 过滤表达式把异常代码记到当前回调的监视记录，供诊断页统计。
+// The filter expression records the exception code on the current callback's watch scope for the diagnostics page.
 // 安全调用 Mod 的 get_mod_info 回调
 // Safely invoke the mod's get_mod_info callback
 int SafeInvokeGetInfo(CrimsonModGetInfoFn fn, const char* lang, CrimsonModInfo* out, void* ud) noexcept {
     if (!fn) return 0;
-    __try { return fn(lang, out, ud); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    __try { return fn(lang, out, ud); } __except (NoteModCallbackException(GetExceptionCode())) { return 0; }
 }
 // 安全调用 Mod 的 get_homepage 回调
 // Safely invoke the mod's get_homepage callback
 int SafeInvokeGetHomepage(CrimsonModGetHomepageFn fn, const char* lang, CrimsonModHomepage* out, void* ud) noexcept {
     if (!fn) return 0;
-    __try { return fn(lang, out, ud); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    __try { return fn(lang, out, ud); } __except (NoteModCallbackException(GetExceptionCode())) { return 0; }
 }
 // 安全调用 Mod 的 get_tabs 回调
 // Safely invoke the mod's get_tabs callback
 int SafeInvokeGetTabs(CrimsonModGetTabsFn fn, const char* lang, CrimsonModTabList* out, void* ud) noexcept {
     if (!fn) return 0;
-    __try { return fn(lang, out, ud); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    __try { return fn(lang, out, ud); } __except (NoteModCallbackException(GetExceptionCode())) { return 0; }
 }
 // 安全调用 Mod 的 get_tab_content 回调
 // Safely invoke the mod's get_tab_content callback
 int SafeInvokeGetTabContent(CrimsonModGetTabContentFn fn, const char* tab, const char* lang, CrimsonModTabContent* out, void* ud) noexcept {
     if (!fn) return 0;
-    __try { return fn(tab, lang, out, ud); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    __try { return fn(tab, lang, out, ud); } __except (NoteModCallbackException(GetExceptionCode())) { return 0; }
 }
 
 // 安全分发 on_setting_changed 回调（tab_key 缺省时传空串）
@@ -172,7 +174,7 @@ void SafeInvokeChanged(CrimsonModOnSettingChangedFn fn,
     if (!fn || !item_key || !val) return;
     __try {
         fn(tab_key ? tab_key : "", item_key, val, user_data);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod on_setting_changed raised an exception for key=%s", item_key);
     }
 }
@@ -186,7 +188,7 @@ void SafeInvokeItemActivated(CrimsonModOnItemActivatedFn fn,
     if (!fn || !item_key) return;
     __try {
         fn(tab_key ? tab_key : "", item_key, user_data);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod on_item_activated raised an exception for key=%s", item_key);
     }
 }
@@ -200,7 +202,7 @@ void SafeInvokeButtonClicked(CrimsonModOnButtonClickedFn fn,
     if (!fn || !item_key) return;
     __try {
         fn(tab_key ? tab_key : "", item_key, user_data);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod on_button_clicked raised an exception for key=%s", item_key);
     }
 }
@@ -211,7 +213,7 @@ void SafeInvokeResetDefaults(CrimsonModResetDefaultsFn fn, const char* tab_key, 
     if (!fn) return;
     __try {
         fn(tab_key, user_data);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod reset_defaults raised an exception");
     }
 }
@@ -223,7 +225,7 @@ bool SafeInvokeSaveConfig(CrimsonModSaveConfigFn fn, const CrimsonModConfigEntry
     __try {
         fn(entries, count, user_data);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod on_save_config raised an exception");
         return false;
     }
@@ -233,7 +235,7 @@ bool SafeInvokeSaveConfig(CrimsonModSaveConfigFn fn, const CrimsonModConfigEntry
 // Safely invoke custom-row on_custom_row_enter
 void SafeInvokeCustomRowEnter(CrimsonModCustomRowEnterFn fn, const char* tab_key, const char* item_key, void* user_data) noexcept {
     if (!fn) return;
-    __try { fn(tab_key, item_key, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+    __try { fn(tab_key, item_key, user_data); } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod on_custom_row_enter raised an exception for %s/%s", tab_key, item_key);
     }
 }
@@ -242,7 +244,7 @@ void SafeInvokeCustomRowEnter(CrimsonModCustomRowEnterFn fn, const char* tab_key
 // Safely invoke custom-row on_custom_row_exit
 void SafeInvokeCustomRowExit(CrimsonModCustomRowExitFn fn, const char* tab_key, const char* item_key, void* user_data) noexcept {
     if (!fn) return;
-    __try { fn(tab_key, item_key, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+    __try { fn(tab_key, item_key, user_data); } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod on_custom_row_exit raised an exception for %s/%s", tab_key, item_key);
     }
 }
@@ -251,7 +253,7 @@ void SafeInvokeCustomRowExit(CrimsonModCustomRowExitFn fn, const char* tab_key, 
 // Safely invoke custom-row on_custom_row_render
 void SafeInvokeCustomRowRender(CrimsonModCustomRowRenderFn fn, const char* tab_key, const char* item_key, const CrimsonCustomRenderContext* ctx, void* user_data) noexcept {
     if (!fn) return;
-    __try { fn(tab_key, item_key, ctx, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+    __try { fn(tab_key, item_key, ctx, user_data); } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod on_custom_row_render raised an exception for %s/%s", tab_key, item_key);
     }
 }
@@ -260,7 +262,7 @@ void SafeInvokeCustomRowRender(CrimsonModCustomRowRenderFn fn, const char* tab_k
 // Safely invoke custom-row on_custom_row_input; returns whether the event was consumed
 int SafeInvokeCustomRowInput(CrimsonModCustomRowInputFn fn, const char* tab_key, const char* item_key, const CrimsonCustomInputEvent* ev, void* user_data) noexcept {
     if (!fn) return 0;
-    __try { return fn(tab_key, item_key, ev, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+    __try { return fn(tab_key, item_key, ev, user_data); } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod on_custom_row_input raised an exception for %s/%s", tab_key, item_key);
         return 0;
     }
@@ -270,7 +272,7 @@ int SafeInvokeCustomRowInput(CrimsonModCustomRowInputFn fn, const char* tab_key,
 // Safely invoke custom-page on_enter
 void SafeInvokeCustomPageEnter(void (*fn)(const char*, void*), const char* page_id, void* user_data) noexcept {
     if (!fn) return;
-    __try { fn(page_id, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+    __try { fn(page_id, user_data); } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod custom page on_enter raised an exception for %s", page_id);
     }
 }
@@ -279,7 +281,7 @@ void SafeInvokeCustomPageEnter(void (*fn)(const char*, void*), const char* page_
 // Safely invoke custom-page on_render
 void SafeInvokeCustomPageRender(void (*fn)(const char*, const CrimsonCustomRenderContext*, void*), const char* page_id, const CrimsonCustomRenderContext* ctx, void* user_data) noexcept {
     if (!fn) return;
-    __try { fn(page_id, ctx, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+    __try { fn(page_id, ctx, user_data); } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod custom page on_render raised an exception for %s", page_id);
     }
 }
@@ -288,7 +290,7 @@ void SafeInvokeCustomPageRender(void (*fn)(const char*, const CrimsonCustomRende
 // Safely invoke custom-page on_input; returns whether the event was consumed
 int SafeInvokeCustomPageInput(int (*fn)(const char*, const CrimsonCustomInputEvent*, void*), const char* page_id, const CrimsonCustomInputEvent* ev, void* user_data) noexcept {
     if (!fn) return 0;
-    __try { return fn(page_id, ev, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+    __try { return fn(page_id, ev, user_data); } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod custom page on_input raised an exception for %s", page_id);
         return 0;
     }
@@ -298,7 +300,7 @@ int SafeInvokeCustomPageInput(int (*fn)(const char*, const CrimsonCustomInputEve
 // Safely invoke custom-page on_exit
 void SafeInvokeCustomPageExit(void (*fn)(const char*, void*), const char* page_id, void* user_data) noexcept {
     if (!fn) return;
-    __try { fn(page_id, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+    __try { fn(page_id, user_data); } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod custom page on_exit raised an exception for %s", page_id);
     }
 }
@@ -307,7 +309,7 @@ void SafeInvokeCustomPageExit(void (*fn)(const char*, void*), const char* page_i
 // Safely invoke an overlay layer's render_fn
 void SafeInvokeOverlayRender(CrimsonModOverlayRenderFn fn, const char* layer_id, const CrimsonOverlayRenderContext* ctx, void* user_data) noexcept {
     if (!fn) return;
-    __try { fn(layer_id, ctx, user_data); } __except (EXCEPTION_EXECUTE_HANDLER) {
+    __try { fn(layer_id, ctx, user_data); } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Mod overlay render_fn raised an exception for %s", layer_id);
     }
 }
@@ -318,7 +320,7 @@ void SafeInvokeButtonHandler(CrimsonModButtonCallbackFn fn, const char* mod_id, 
     if (!fn) return;
     __try {
         fn(mod_id, item_key, user_data);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Registered button handler raised an exception for %s/%s", mod_id, item_key);
     }
 }
@@ -329,7 +331,7 @@ void SafeInvokeActivatedHandler(CrimsonModItemActivatedFn fn, const char* mod_id
     if (!fn) return;
     __try {
         fn(mod_id, tab_key ? tab_key : "", item_key, user_data);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteModCallbackException(GetExceptionCode())) {
         LogError("Registered item activated handler raised an exception for %s/%s", mod_id, item_key);
     }
 }
@@ -570,6 +572,7 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg) {
     mod.mod_version = SafeStr(reg->mod_version);
     mod.mod_author = SafeStr(reg->mod_author);
     mod.has_homepage = (reg->has_homepage != 0);
+    mod.abi_version = reg->abi_version;
     mod.user_data = reg->user_data;
     mod.callbackModule = RetainCallbackModule(reg->get_tab_content ? reinterpret_cast<void(*)()>(reg->get_tab_content) : reinterpret_cast<void(*)()>(reg->get_mod_info));
     mod.get_mod_info = reg->get_mod_info;

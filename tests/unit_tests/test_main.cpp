@@ -2875,6 +2875,7 @@ int TestModDialogs();
 int TestRestartRequired();
 int TestCallbackWatchdog();
 int TestCallbackTimeoutConfig();
+int TestModDiagnostics();
 int TestHotkeyListeners();
 int TestUiAudio();
 int TestUiAudioDevice();
@@ -2927,6 +2928,7 @@ int main() {
     if (TestNativeMouseClickEffect() != 0) return 1;
     if (TestScrollingTextRendering() != 0) return 1;
     if (TestControlRefinements() != 0) return 1;
+    if (TestModDiagnostics() != 0) return 1;
     if (std::getenv("CMM_TEST_NATIVE_ONLY")) return 0;
     if (TestImeTextStore() != 0) return 1;
     if (TestUnifiedTextEditor() != 0) return 1;

@@ -47,7 +47,7 @@ bool MatchesKeyboard(const crimson::Binding& binding, const HotkeyInputSnapshot&
 // SEH 在叶函数中隔离；外层看门狗负责耗时观测。
 // Isolate SEH in a leaf function; the outer watchdog observes callback duration.
 void SafeHotkeyCallback(CrimsonHotkeyCallbackFn fn, const CrimsonHotkeyEvent* event, void* data) noexcept {
-    __try { fn(event, data); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { fn(event, data); } __except (NoteModCallbackException(GetExceptionCode())) {}
 }
 }
 

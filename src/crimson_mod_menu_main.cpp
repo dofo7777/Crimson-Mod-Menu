@@ -8,6 +8,7 @@
 #include "core/cmm_log.h"
 #include "core/cmm_callback_watchdog.h"
 #include "mod_discovery/cmm_registry.h"
+#include "mod_discovery/cmm_diagnostics.h"
 #include "bridge/cmm_i18n.h"
 #include "overlay/cmm_overlay.h"
 #include "overlay/cmm_overlay_input.h"
@@ -536,18 +537,21 @@ int SelfGetModInfo(const char* lang_code, CrimsonModInfo* out_info, void*) {
     return 1;
 }
 
-// 宿主回调：返回固定的 "General"、"Overlays" 与 "About" 三个标签
-// Host callback: return the three fixed tabs "General", "Overlays" and "About"
+// 宿主回调：返回固定的 "General"、"Overlays"、"Diagnostics" 与 "About" 四个标签
+// Host callback: return the four fixed tabs "General", "Overlays", "Diagnostics" and "About"
 int SelfGetTabs(const char* lang_code, CrimsonModTabList* out_tabs, void*) {
     if (!out_tabs) return 0;
     // thread_local 静态缓冲：地址稳定，可以安全地返回给宿主持有
     // thread_local static buffer: stable address, safe to hand to the host for retention
-    static thread_local CrimsonModTabDescriptor s_tabs[3];
+    static thread_local CrimsonModTabDescriptor s_tabs[4];
+    static thread_local std::string s_diag_title;
+    s_diag_title = cmm::I18nManager::Instance().GetTextForLanguage(lang_code ? lang_code : "", "cmm_diag_tab", "Diagnostics");
     s_tabs[0] = { "General",  PickByLang(lang_code, kSelfTabGeneral,  std::size(kSelfTabGeneral),  "General") };
     s_tabs[1] = { "Overlays", PickByLang(lang_code, kSelfTabOverlays, std::size(kSelfTabOverlays), "Overlays") };
-    s_tabs[2] = { "About",    PickByLang(lang_code, kSelfTabAbout,    std::size(kSelfTabAbout),    "About") };
+    s_tabs[2] = { cmm::kDiagnosticsTabKey, s_diag_title.c_str() };
+    s_tabs[3] = { "About",    PickByLang(lang_code, kSelfTabAbout,    std::size(kSelfTabAbout),    "About") };
     out_tabs->tabs = s_tabs;
-    out_tabs->tab_count = 3;
+    out_tabs->tab_count = 4;
     return 1;
 }
 
@@ -862,9 +866,21 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         return 1;
     }
 
+    // "Diagnostics" 页：每个模组的回调健康状况、重新启用与复制报告
+    // "Diagnostics" page: per-mod callback health, re-enable and copy report
+    if (std::strcmp(tab_key, cmm::kDiagnosticsTabKey) == 0) {
+        return cmm::BuildDiagnosticsTab(lang_code, out_content) ? 1 : 0;
+    }
+
     // 未知标签键：返回 0 表示该标签没有内容
     // Unknown tab key: return 0 to indicate there is no content for it
     return 0;
+}
+
+// 宿主回调：诊断页按钮（复制报告、刷新、重新启用模组）
+// Host callback: diagnostics page buttons (copy report, refresh, re-enable a mod)
+void SelfOnButtonClicked(const char*, const char* item_key, void*) {
+    cmm::HandleDiagnosticsButton(item_key);
 }
 
 // 自绘行复用已有徽记图集；玩法与输入状态在渲染线程内维护。
@@ -1002,6 +1018,7 @@ void RegisterMenu() {
     reg.on_custom_row_input = &SelfCustomRowInput;
     reg.on_custom_row_exit = &SelfCustomRowExit;
     reg.on_setting_changed = &SelfOnSettingChanged;
+    reg.on_button_clicked = &SelfOnButtonClicked;
     reg.reset_defaults = &SelfResetDefaults;
     reg.on_save_config = &SelfSaveConfig;
     cmm::ModRegistry::Instance().RegisterMod(&reg);
@@ -1041,6 +1058,9 @@ DWORD WINAPI RunMenu(void* pinned_module) {
             if (res == WAIT_OBJECT_0 + 1) {
                 cmm::HostConfigStore::Instance().FlushPendingSave();
             }
+            // 新的超时、异常或恢复记录使诊断页在下次显示时重建。
+            // New timeouts, exceptions or re-enables rebuild the diagnostics page on its next display.
+            cmm::RefreshDiagnosticsIfChanged();
             const ULONGLONG now = GetTickCount64();
             // 距上次采样已达 60000ms（60 秒）：写一条性能采样日志
             // 60000 ms (60 s) elapsed since the last sample: emit a performance sample log line
