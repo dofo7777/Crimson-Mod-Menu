@@ -120,6 +120,7 @@ target_compile_definitions(cmm_miniz PUBLIC MINIZ_NO_STDIO MINIZ_NO_ZLIB_COMPATI
 add_library(CrimsonModMenu SHARED
     ${MINHOOK_SOURCES}
     ${CMM_CORE_SOURCES}
+    src/resources/cmm_version.rc
 )
 add_dependencies(CrimsonModMenu cmm_generated_headers)
 

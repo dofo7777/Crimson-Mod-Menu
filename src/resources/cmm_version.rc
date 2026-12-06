@@ -1,0 +1,37 @@
+#include <windows.h>
+#include <winver.h>
+#include "crimson_mod_menu_version.h"
+
+#define CMM_PE_VERSION CRIMSON_MOD_MENU_VERSION_MAJOR, CRIMSON_MOD_MENU_VERSION_MINOR, CRIMSON_MOD_MENU_VERSION_PATCH, 0
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+VS_VERSION_INFO VERSIONINFO
+    FILEVERSION CMM_PE_VERSION
+    PRODUCTVERSION CMM_PE_VERSION
+    FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+    FILEFLAGS 0
+    FILEOS VOS_NT_WINDOWS32
+    FILETYPE VFT_DLL
+    FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "Comments", "https://github.com/dofo7777/Crimson-Mod-Menu"
+            VALUE "CompanyName", "Crimson Mod Menu contributors"
+            VALUE "FileDescription", "In-game mod menu for Crimson Desert"
+            VALUE "FileVersion", CRIMSON_MOD_MENU_VERSION_STRING ".0"
+            VALUE "InternalName", "CrimsonModMenu"
+            VALUE "LegalCopyright", "Copyright (c) 2026 dofo7777"
+            VALUE "OriginalFilename", "CrimsonModMenu.asi"
+            VALUE "ProductName", "Crimson Mod Menu"
+            VALUE "ProductVersion", CRIMSON_MOD_MENU_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
