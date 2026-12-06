@@ -2097,10 +2097,6 @@ void RegisterMenu() {
         cmm::ChartStore::Instance().Push(kSelfModId, "Diagnostics", key, 0, milliseconds);
     });
 
-    // 打开菜单时默认落在诊断页：占用曲线在这里就能读到实时数据，不必先手动翻页
-    // The menu opens on the diagnostics page by default, where the usage curves already have live data to show
-    cmm::ModRegistry::Instance().SetDefaultPage(kSelfModId, "Diagnostics");
-
     // 占用曲线的采样：只在菜单打开且诊断页可见时按秒推送内存/显存与 CPU/GPU，其余时间不读性能计数器。
     // Usage curve sampling: memory/VRAM and CPU/GPU are pushed once per second only while the menu is open on the
     // diagnostics page, so the performance counters stay idle the rest of the time.
