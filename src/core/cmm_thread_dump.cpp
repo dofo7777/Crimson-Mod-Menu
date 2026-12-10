@@ -3,10 +3,14 @@
 #include "cmm_diagnostics.h"
 #include "cmm_log.h"
 #include <dbghelp.h>
+#include <tlhelp32.h>
 #include <wct.h>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
+#include <cwctype>
 #include <string>
+#include <string_view>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -125,6 +129,21 @@ void PruneReports() noexcept {
     }
 }
 
+// 模块区间与短名，用于把线程栈上的地址映射到所属模块。
+// Module range plus short name, used to map a stack address to its owning module.
+struct ModuleRange {
+    std::uintptr_t begin = 0;
+    std::uintptr_t end = 0;
+    std::wstring name;
+};
+
+// 线程 CPU 记账值，单位是 100 纳秒，由 FILETIME 直接换算而来。
+// Thread CPU accounting in 100-nanosecond units, taken straight from FILETIME.
+struct CpuSample {
+    ULONGLONG user = 0;
+    ULONGLONG kernel = 0;
+};
+
 struct WindowEpisode {
     HWND window = nullptr;
     DWORD tid = 0;
@@ -132,7 +151,261 @@ struct WindowEpisode {
     ULONGLONG since = 0, lastProbe = 0;
     bool reported = false;
     std::wstring logPath;
+    // 卡顿起点的线程与进程 CPU 基线，恢复时用差值回答“这段时间是谁在吃 CPU”。
+    // Thread and process CPU baselines taken when the stall starts, so the recovery can answer who consumed the CPU.
+    std::map<DWORD, CpuSample> cpuBase;
+    ULONGLONG processUserBase = 0, processKernelBase = 0;
 };
+
+using QueryThreadInformation = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+
+// 把 FILETIME 转成 100 纳秒计数。
+// Convert a FILETIME into a 100-nanosecond count.
+ULONGLONG FileTimeTicks(const FILETIME& value) {
+    ULARGE_INTEGER combined{};
+    combined.LowPart = value.dwLowDateTime;
+    combined.HighPart = value.dwHighDateTime;
+    return combined.QuadPart;
+}
+
+std::string Narrow(std::wstring_view text) {
+    if (text.empty()) return {};
+    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (length <= 0) return {};
+    std::string narrow(static_cast<std::size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), narrow.data(), length, nullptr, nullptr);
+    return narrow;
+}
+
+// 模块快照必须在挂起任何线程之前完成，快照 API 会进入加载器锁。
+// The module snapshot must happen before any thread is suspended, because the snapshot API enters the loader lock.
+std::vector<ModuleRange> SnapshotModules() {
+    std::vector<ModuleRange> modules;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+    if (snapshot == INVALID_HANDLE_VALUE) return modules;
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Module32FirstW(snapshot, &entry)) {
+        do {
+            const auto begin = reinterpret_cast<std::uintptr_t>(entry.modBaseAddr);
+            modules.push_back({begin, begin + entry.modBaseSize, std::wstring(entry.szModule)});
+        } while (Module32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    std::sort(modules.begin(), modules.end(), [](const ModuleRange& left, const ModuleRange& right) { return left.begin < right.begin; });
+    return modules;
+}
+
+const ModuleRange* FindModule(const std::vector<ModuleRange>& modules, std::uintptr_t address) {
+    const auto next = std::upper_bound(modules.begin(), modules.end(), address,
+        [](std::uintptr_t value, const ModuleRange& module) { return value < module.begin; });
+    if (next == modules.begin()) return nullptr;
+    const auto& candidate = *(next - 1);
+    return address < candidate.end ? &candidate : nullptr;
+}
+
+std::string ModuleLabel(const std::vector<ModuleRange>& modules, std::uintptr_t address) {
+    if (!address) return {};
+    const auto* module = FindModule(modules, address);
+    if (!module) return {};
+    char offset[32]{};
+    std::snprintf(offset, sizeof(offset), "+0x%llX", static_cast<unsigned long long>(address - module->begin));
+    return Narrow(module->name) + offset;
+}
+
+QueryThreadInformation ThreadInformationQuery() {
+    static const auto query = reinterpret_cast<QueryThreadInformation>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
+    return query;
+}
+
+// 线程栈基址取自该线程自己的 TEB，启动链的帧始终留在栈顶下方。
+// The stack base comes from the thread own TEB, and the start chain frames always stay just below the stack top.
+std::uintptr_t ThreadStackBase(QueryThreadInformation query, HANDLE thread) {
+    if (!query) return 0;
+    struct BasicInformation {
+        LONG status;
+        void* teb;
+        void* clientId[2];
+        std::uintptr_t affinity;
+        LONG priority;
+        ULONG basePriority;
+    } info{};
+    if (query(thread, 0, &info, sizeof(info), nullptr) < 0 || !info.teb) return 0;
+    struct TibHeader {
+        void* exceptionList;
+        void* stackBase;
+    } header{};
+    SIZE_T read = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), info.teb, &header, sizeof(header), &read) || read != sizeof(header)) return 0;
+    return reinterpret_cast<std::uintptr_t>(header.stackBase);
+}
+
+void* ThreadStartAddress(QueryThreadInformation query, HANDLE thread) {
+    if (!query) return nullptr;
+    void* start = nullptr;
+    if (query(thread, 9, &start, sizeof(start), nullptr) < 0) return nullptr;
+    return start;
+}
+
+// 返回地址前一条指令必须是 call，否则该槽位只是栈上的普通数据。
+// A return address must be preceded by a call instruction, otherwise the slot is plain stack data.
+bool IsReturnAddress(std::uintptr_t address) {
+    if (address < 8) return false;
+    unsigned char bytes[8]{};
+    SIZE_T read = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address - 8), bytes, sizeof(bytes), &read) ||
+        read != sizeof(bytes))
+        return false;
+    if (bytes[3] == 0xE8) return true;
+    return bytes[2] == 0xFF && (bytes[3] == 0x15 || bytes[3] == 0x55);
+}
+
+// 从栈顶往下扫描：启动链固定经过 RtlUserThreadStart、BaseThreadInitThunk 与 CRT，第一个不属于启动链的模块即线程归属。
+// Scan downward from the stack top: the start chain always runs through RtlUserThreadStart, BaseThreadInitThunk and the CRT, and the first module outside that chain owns the thread.
+void WriteThreadLine(FILE* log, DWORD tid, const std::vector<ModuleRange>& modules, QueryThreadInformation query) {
+    const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
+    if (!thread) {
+        std::fprintf(log, "thread tid=%lu owner=unknown top=unknown start=unknown win32_error=%lu\n", tid, GetLastError());
+        return;
+    }
+    std::uintptr_t owner = 0, top = 0;
+    const void* start = ThreadStartAddress(query, thread);
+    if (SuspendThread(thread) != static_cast<DWORD>(-1)) {
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_CONTROL;
+        const std::uintptr_t stackBase = ThreadStackBase(query, thread);
+        if (GetThreadContext(thread, &context) && stackBase > static_cast<std::uintptr_t>(context.Rsp)) {
+            constexpr std::size_t kWindow = 2048;
+            const std::size_t window = (std::min)(kWindow, static_cast<std::size_t>(stackBase - static_cast<std::uintptr_t>(context.Rsp)));
+            std::vector<unsigned char> bytes(window);
+            SIZE_T read = 0;
+            if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(stackBase - window), bytes.data(), window, &read) &&
+                read >= sizeof(std::uint64_t)) {
+                std::size_t offset = (static_cast<std::size_t>(read) / sizeof(std::uint64_t)) * sizeof(std::uint64_t);
+                while (offset >= sizeof(std::uint64_t)) {
+                    offset -= sizeof(std::uint64_t);
+                    std::uint64_t value = 0;
+                    std::memcpy(&value, bytes.data() + offset, sizeof(value));
+                    const auto address = static_cast<std::uintptr_t>(value);
+                    const auto* module = FindModule(modules, address);
+                    if (!module || !IsReturnAddress(address)) continue;
+                    if (!top) top = address;
+                    if (!IsThreadStartModule(module->name)) {
+                        owner = address;
+                        break;
+                    }
+                }
+            }
+        }
+        ResumeThread(thread);
+    }
+    const auto ownerLabel = ModuleLabel(modules, owner);
+    const auto topLabel = ModuleLabel(modules, top);
+    const auto startLabel = ModuleLabel(modules, reinterpret_cast<std::uintptr_t>(start));
+    std::fprintf(log, "thread tid=%lu owner=%s top=%s start=%s\n", tid,
+                 ownerLabel.empty() ? "unknown" : ownerLabel.c_str(),
+                 topLabel.empty() ? "unknown" : topLabel.c_str(),
+                 startLabel.empty() ? "unknown" : startLabel.c_str());
+    CloseHandle(thread);
+}
+
+void WriteThreadOwners(FILE* log) {
+    const auto modules = SnapshotModules();
+    const auto query = ThreadInformationQuery();
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    std::vector<DWORD> threads;
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 entry{};
+        entry.dwSize = sizeof(entry);
+        const DWORD pid = GetCurrentProcessId();
+        const DWORD self = GetCurrentThreadId();
+        if (Thread32First(snapshot, &entry)) {
+            do {
+                if (entry.th32OwnerProcessID != pid || entry.th32ThreadID == self) continue;
+                threads.push_back(entry.th32ThreadID);
+            } while (Thread32Next(snapshot, &entry));
+        }
+        CloseHandle(snapshot);
+    }
+    std::fprintf(log, "threads_begin count=%zu\n", threads.size());
+    if (!modules.empty())
+        for (const DWORD tid : threads) WriteThreadLine(log, tid, modules, query);
+    std::fprintf(log, "threads_end\n");
+}
+
+std::map<DWORD, CpuSample> SnapshotThreadCpu() {
+    std::map<DWORD, CpuSample> samples;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return samples;
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof(entry);
+    const DWORD pid = GetCurrentProcessId();
+    if (Thread32First(snapshot, &entry)) {
+        do {
+            if (entry.th32OwnerProcessID != pid) continue;
+            const HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ThreadID);
+            if (!thread) continue;
+            FILETIME created{}, exited{}, user{}, kernel{};
+            if (GetThreadTimes(thread, &created, &exited, &user, &kernel))
+                samples[entry.th32ThreadID] = {FileTimeTicks(user), FileTimeTicks(kernel)};
+            CloseHandle(thread);
+        } while (Thread32Next(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return samples;
+}
+
+// 记录卡顿起点的 CPU 基线，恢复时用差值得出这段时间的真实消耗。
+// Record CPU baselines when the stall starts so the recovery can report real consumption for the interval.
+void CaptureCpuBaseline(WindowEpisode& episode) {
+    episode.cpuBase = SnapshotThreadCpu();
+    FILETIME created{}, exited{}, user{}, kernel{};
+    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &user, &kernel)) {
+        episode.processUserBase = FileTimeTicks(user);
+        episode.processKernelBase = FileTimeTicks(kernel);
+    }
+}
+
+// 卡顿结束后追加 CPU 账目：进程级总量说明是不是本进程在吃 CPU，线程级前列说明具体是哪条线程。
+// Append the CPU ledger after the stall: the process total shows whether this process consumed the CPU, and the top threads show which ones.
+void WriteCpuDelta(FILE* log, const WindowEpisode& episode, ULONGLONG elapsedMs) {
+    const auto now = SnapshotThreadCpu();
+    struct ThreadDelta {
+        DWORD tid;
+        ULONGLONG user;
+        ULONGLONG kernel;
+    };
+    std::vector<ThreadDelta> deltas;
+    ULONGLONG threadUser = 0, threadKernel = 0;
+    for (const auto& [tid, sample] : now) {
+        const auto base = episode.cpuBase.find(tid);
+        if (base == episode.cpuBase.end()) continue;
+        const ULONGLONG userDelta = sample.user > base->second.user ? sample.user - base->second.user : 0;
+        const ULONGLONG kernelDelta = sample.kernel > base->second.kernel ? sample.kernel - base->second.kernel : 0;
+        if (!userDelta && !kernelDelta) continue;
+        threadUser += userDelta;
+        threadKernel += kernelDelta;
+        deltas.push_back({tid, userDelta, kernelDelta});
+    }
+    std::sort(deltas.begin(), deltas.end(), [](const ThreadDelta& left, const ThreadDelta& right) {
+        return left.user + left.kernel > right.user + right.kernel;
+    });
+    ULONGLONG processUser = 0, processKernel = 0;
+    FILETIME created{}, exited{}, user{}, kernel{};
+    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &user, &kernel)) {
+        const ULONGLONG totalUser = FileTimeTicks(user), totalKernel = FileTimeTicks(kernel);
+        processUser = totalUser > episode.processUserBase ? totalUser - episode.processUserBase : 0;
+        processKernel = totalKernel > episode.processKernelBase ? totalKernel - episode.processKernelBase : 0;
+    }
+    std::fprintf(log, "cpu_during_stall elapsed_ms=%llu process_user_ms=%llu process_kernel_ms=%llu thread_user_ms=%llu thread_kernel_ms=%llu threads=%zu\n",
+                 elapsedMs, processUser / 10000, processKernel / 10000, threadUser / 10000, threadKernel / 10000, deltas.size());
+    constexpr std::size_t kListedThreads = 8;
+    for (std::size_t index = 0; index < deltas.size() && index < kListedThreads; ++index) {
+        std::fprintf(log, "cpu_thread tid=%lu user_ms=%llu kernel_ms=%llu\n", deltas[index].tid,
+                     deltas[index].user / 10000, deltas[index].kernel / 10000);
+    }
+}
 
 ULONGLONG AwakeMilliseconds() {
     ULONGLONG ticks = 0;
@@ -206,6 +479,7 @@ void CaptureWindowHang(WindowEpisode& episode, ULONGLONG elapsed) {
                utc.wHour, utc.wMinute, utc.wSecond, utc.wMilliseconds);
     const auto base = hangPrefix + timestamp;
     episode.logPath = base + L".log";
+    CaptureCpuBaseline(episode);
     FILE* log = nullptr;
     _wfopen_s(&log, episode.logPath.c_str(), L"wb");
     if (log) {
@@ -213,6 +487,8 @@ void CaptureWindowHang(WindowEpisode& episode, ULONGLONG elapsed) {
                      GetCurrentProcessId(), episode.tid, static_cast<void*>(episode.window), elapsed);
         std::fflush(log);
         WriteWaitChain(log, episode.tid);
+        std::fflush(log);
+        WriteThreadOwners(log);
         std::fflush(log);
     }
     const auto path = base + L".dmp";
@@ -252,6 +528,7 @@ void ProbeWindow(WindowEpisode& episode) {
             if (!_wfopen_s(&log, episode.logPath.c_str(), L"r+b")) {
                 if (!_fseeki64(log, 0, SEEK_END))
                     std::fprintf(log, "window_responding observed_duration_ms=%llu\n", end - episode.since);
+                WriteCpuDelta(log, episode, end - episode.since);
                 std::fclose(log);
             }
         }
@@ -346,6 +623,21 @@ void Submit(Kind kind, DWORD tid, EXCEPTION_POINTERS* ep) {
     }
     ReleaseSRWLockShared(&lifetime);
 }
+}
+
+bool IsThreadStartModule(std::wstring_view name) {
+    // 线程启动链固定经过 ntdll、kernel32 与 CRT 运行时，真正的归属模块在其上层。
+    // The thread start chain always runs through ntdll, kernel32 and the CRT runtime, and the real owner module sits above them.
+    static constexpr std::wstring_view kExact[] = {
+        L"ntdll.dll", L"kernel32.dll", L"kernelbase.dll", L"ucrtbase.dll",
+        L"msvcp_win.dll", L"msvcrt.dll", L"vcruntime140.dll"};
+    std::wstring lowered;
+    lowered.reserve(name.size());
+    for (const wchar_t character : name) lowered.push_back(static_cast<wchar_t>(std::towlower(character)));
+    for (const auto candidate : kExact) {
+        if (lowered == candidate) return true;
+    }
+    return lowered.starts_with(L"msvcp140") || lowered.starts_with(L"vcruntime140");
 }
 
 void SetRetentionLimit(int limit) {

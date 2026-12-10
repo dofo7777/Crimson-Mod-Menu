@@ -105,6 +105,9 @@ int VerifyWindowWatchdog(const std::wstring& prefix) {
     });
     DUMP_CHECK(Until([] { return probeWindow.load() != nullptr; }));
     const auto prefixPath = std::filesystem::path(prefix + L"window-hang-");
+    wchar_t executablePath[MAX_PATH]{};
+    DUMP_CHECK(GetModuleFileNameW(nullptr, executablePath, MAX_PATH) != 0);
+    const std::string executable = std::filesystem::path(executablePath).filename().string();
     auto files = [&](const wchar_t* extension) {
         std::vector<std::filesystem::path> result;
         for (const auto& entry : std::filesystem::directory_iterator(prefixPath.parent_path())) {
@@ -144,6 +147,12 @@ int VerifyWindowWatchdog(const std::wstring& prefix) {
                 if (log.find("window_responding observed_duration_ms=") == std::string::npos ||
                     log.find("type=mutex") == std::string::npos || log.find(owner) == std::string::npos ||
                     log.find("minidump_win32_error=0") == std::string::npos) return false;
+                // 线程归属必须解析到本测试程序，卡顿结束后的 CPU 账目必须存在。
+                // The thread ownership must resolve to this test executable, and the CPU ledger must exist after the stall.
+                if (log.find("threads_begin count=") == std::string::npos ||
+                    log.find("thread tid=") == std::string::npos ||
+                    log.find("owner=" + executable + "+0x") == std::string::npos ||
+                    log.find("cpu_during_stall elapsed_ms=") == std::string::npos) return false;
             }
             return true;
         }));
@@ -204,6 +213,25 @@ int VerifyReportRetention(const std::wstring& base) {
 }
 }
 
+namespace {
+int VerifyThreadStartModuleNames() {
+    using cmm::thread_dump::IsThreadStartModule;
+    DUMP_CHECK(IsThreadStartModule(L"ntdll.dll"));
+    DUMP_CHECK(IsThreadStartModule(L"KERNEL32.DLL"));
+    DUMP_CHECK(IsThreadStartModule(L"KernelBase.dll"));
+    DUMP_CHECK(IsThreadStartModule(L"ucrtbase.dll"));
+    DUMP_CHECK(IsThreadStartModule(L"msvcp_win.dll"));
+    DUMP_CHECK(IsThreadStartModule(L"msvcp140.dll"));
+    DUMP_CHECK(IsThreadStartModule(L"msvcp140_atomic_wait.dll"));
+    DUMP_CHECK(IsThreadStartModule(L"vcruntime140_1.dll"));
+    DUMP_CHECK(!IsThreadStartModule(L"CrimsonRoute.asi"));
+    DUMP_CHECK(!IsThreadStartModule(L"nvwgf2umx.dll"));
+    DUMP_CHECK(!IsThreadStartModule(L"CrimsonModMenu.asi"));
+    DUMP_CHECK(!IsThreadStartModule(L""));
+    return 0;
+}
+}
+
 int TestThreadDump() {
     wchar_t temp[MAX_PATH]{}, base[MAX_PATH]{};
     DUMP_CHECK(GetTempPathW(MAX_PATH, temp) && GetTempFileNameW(temp, L"cmm", 0, base));
@@ -218,6 +246,7 @@ int TestThreadDump() {
             DeleteFileW(base);
         }
     } cleanup{base, prefix};
+    DUMP_CHECK(VerifyThreadStartModuleNames() == 0);
     DUMP_CHECK(VerifyReportRetention(base) == 0);
     DUMP_CHECK(cmm::thread_dump::Start(base, [] { return probeWindow.load(); }));
     std::jthread peer([](std::stop_token token) { while (!token.stop_requested()) Sleep(10); });
