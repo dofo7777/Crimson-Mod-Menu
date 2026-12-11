@@ -73,6 +73,10 @@ public:
     // Release GPU resources (waitForGpu=true only during unload, when waiting for the GPU to go idle)
     void ReleaseGpuResources(bool waitForGpu);
 
+    // 交换链身份之外是否仍可沿用当前绑定：尺寸、格式与 D3D12 设备一致时，另一条交换链可直接复用同一套后端资源
+    // Whether the current binding can still serve this swap chain: another swap chain reuses the same backend resources while size, format and the D3D12 device match
+    bool CanSubmitOn(IDXGISwapChain* swapChain) const;
+
     // 彻底释放全部资源（包括 D2D/DWrite 工厂）
     // Release everything, including the D2D/DWrite factories
     void ReleaseAll();
@@ -100,8 +104,8 @@ public:
         bool keepOpen = true;
         bool recreateTarget = false;
         bool submitted = false;
-        // 交换链尺寸/格式/缓冲数已与绑定时不同（未被钩住的 resize 或同地址重建），需要重新绑定
-        // The swap chain's size/format/buffer count differs from the bound state (untracked resize or recreate at the same address); a rebind is needed
+        // 交换链尺寸/格式已与绑定时不同（未被钩住的 resize 或同地址重建），需要重新绑定
+        // The swap chain's size/format differs from the bound state (untracked resize or recreate at the same address); a rebind is needed
         bool swapChainChanged = false;
     };
     FrameResult RenderAndSubmit(IDXGISwapChain* swapChain, ID3D12CommandQueue* perFrameQueue,
@@ -143,6 +147,12 @@ private:
     // 释放硬件 GPU D2D 目标资源
     // Release the hardware GPU D2D target resources
     void ReleaseGpuD2dTarget();
+    // 释放 GPU 资源；preserveGpuD2d 为真时保留 D3D11 设备、共享纹理、D2D 目标与图集缓存，供紧随其后的重绑复用
+    // Release GPU resources; when preserveGpuD2d is set, keep the D3D11 device, shared textures, D2D target and atlas cache for the rebind that follows
+    void ReleaseGpuResourcesInternal(bool waitForGpu, bool preserveGpuD2d);
+    // 重绑后的交换链能否继续使用保留下来的 GPU D2D 链（适配器、设备身份、尺寸与格式都必须一致）
+    // Whether the retained GPU D2D chain still fits the rebind (adapter, device identity, size and format must all match)
+    bool CanReuseGpuD2dChain(UINT width, UINT height, DXGI_FORMAT format) const;
     // 等待 D3D12 队列空闲
     // Wait for the D3D12 queue to go idle
     void WaitD3D12Idle();
@@ -212,6 +222,13 @@ private:
     ID3D12Fence*         m_gpuFence12 = nullptr;
     UINT64               m_gpuFenceValue = 0, m_gpuWriteDone = 0, m_gpuReadDone = 0;
     ID2D1RenderTarget*    m_gpuD2dTarget = nullptr;
+    // 保留链所属的适配器、D3D12 设备身份与表面尺寸，用于判断重绑时能否跳过整套重建
+    // Adapter, D3D12 device identity and surface size of the retained chain, used to skip the full rebuild on rebind
+    LUID                  m_gpuD2dLuid{};
+    std::uintptr_t        m_gpuD2dDeviceToken = 0;
+    UINT                  m_gpuD2dWidth = 0;
+    UINT                  m_gpuD2dHeight = 0;
+    DXGI_FORMAT           m_gpuD2dFormat = DXGI_FORMAT_UNKNOWN;
 
     // D3D12 资源
     // D3D12 resources

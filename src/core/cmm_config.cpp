@@ -265,8 +265,8 @@ void HostConfigStore::SetPath(std::wstring path) {
     g_cfg_path = std::move(path);
 }
 
-// 由自身模块路径推导默认 INI 路径：传入模块句柄时归入托管目录 CrimsonModMenu\<宿主 id>\<宿主 id>.ini，否则用模块目录下的 CrimsonModMenu.ini
-// Derive the default INI path from the own module: the managed folder CrimsonModMenu\<host id>\<host id>.ini when a handle is given, else CrimsonModMenu.ini in the module directory
+// 默认 INI 路径固定为托管目录 CrimsonModMenu\<宿主 id>\<宿主 id>.ini，托管目录不可用时保持空路径且不落盘
+// The default INI path is always the managed folder CrimsonModMenu\<host id>\<host id>.ini; when that folder is unavailable the path stays empty and nothing is written
 void HostConfigStore::InitDefaultPath(HMODULE self_module) {
     // 32768 字符缓冲，兼容超过 MAX_PATH 的长路径
     // 32768-char buffer, safe for paths longer than MAX_PATH
@@ -274,33 +274,18 @@ void HostConfigStore::InitDefaultPath(HMODULE self_module) {
     const DWORD len = GetModuleFileNameW(self_module, pathBuf.data(), static_cast<DWORD>(pathBuf.size()));
     if (len == 0 || len >= pathBuf.size()) return;
     std::wstring base(pathBuf.data(), len);
-    if (self_module) {
-        // 宿主与其他模组共用托管目录接口：目录与文件名都取宿主 id，模块旁的旧 ini 走同一套导入规则
-        // The host shares the managed folder interface with every mod: folder and file take the host id, and the legacy ini beside the module moves through the same import rule
-        std::wstring folder;
-        if (cmm::HostManagedFolderPath(&folder) && !folder.empty()) {
-            const std::size_t sep = base.find_last_of(L"\\/");
-            const std::wstring dir = (sep == std::wstring::npos) ? std::wstring{} : base.substr(0, sep + 1);
-            const std::string legacy_utf8 = WideToUtf8(dir + kHostModWide + L".ini");
-            const std::string target_utf8 = WideToUtf8(kHostModWide + std::wstring(L".ini"));
-            cmm::HostManagedImportLegacy(legacy_utf8.c_str(), target_utf8.c_str(), false);
-            SetPath(folder + L"\\" + kHostModWide + L".ini");
-            return;
-        }
-        // 托管目录不可用时退回模块同级目录
-        // Fall back to the module directory when the managed folder is unavailable
-        const std::size_t sep = base.find_last_of(L"\\/");
-        const std::wstring dir = (sep == std::wstring::npos) ? std::wstring{} : base.substr(0, sep + 1);
-        SetPath(dir + L"CrimsonModMenu.ini");
-        return;
-    }
-    {
-        // 未传模块句柄：取模块所在目录，使用固定文件名
-        // No module handle: use the module directory with the fixed file name
-        const std::size_t sep = base.find_last_of(L"\\/");
-        const std::wstring dir = (sep == std::wstring::npos) ? std::wstring{} : base.substr(0, sep + 1);
-        SetPath(dir + L"CrimsonModMenu.ini");
-    }
+    // 配置文件只放在宿主托管目录，模块旁不再写任何文件
+    // The configuration lives only in the host managed folder; nothing is written beside the module
+    std::wstring folder;
+    if (!cmm::HostManagedFolderPath(&folder) || folder.empty()) return;
+    const std::size_t sep = base.find_last_of(L"\\/");
+    const std::wstring dir = (sep == std::wstring::npos) ? std::wstring{} : base.substr(0, sep + 1);
+    // 模块旁的旧 ini 走托管目录的导入规则，之后不再读取该位置
+    // The legacy ini beside the module moves through the managed folder import rule and is never read from there again
+    const std::string legacy_utf8 = WideToUtf8(dir + kHostModWide + L".ini");
+    const std::string target_utf8 = WideToUtf8(kHostModWide + std::wstring(L".ini"));
+    cmm::HostManagedImportLegacy(legacy_utf8.c_str(), target_utf8.c_str(), false);
+    SetPath(folder + L"\\" + kHostModWide + L".ini");
 }
 
 // 获取当前配置文件路径（加锁）

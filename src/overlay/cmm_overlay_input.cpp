@@ -909,6 +909,54 @@ void OverlayInput::UninstallGameInputSuppression() {
     g_iatSlots.swap(remaining);
 }
 
+// IAT 槽 Hook 入口与诊断位：日志按这张表把已改写槽归位
+// IAT slot hook entry and diagnostics bit: the log maps patched slots through this table
+struct IatDiagnosticBit {
+    void* hook;
+    std::uint32_t bit;
+};
+
+// 只读快照：取已发布的 IAT / XInput / 子类状态，安装锁串行化但不阻塞 Hook 调用路径
+// Read-only snapshot: published IAT, XInput and subclass state under install locks that never block the hook call path
+OverlayInput::InputHookDiagnostics OverlayInput::ReadHookDiagnostics() {
+    // 函数内静态表：函数指针属于运行期值，不能写成常量表达式
+    // Function-local static table: function pointers are runtime values and cannot form a constant expression
+    static const IatDiagnosticBit kIatDiagnosticBits[] = {
+        {reinterpret_cast<void*>(&HookGetRawInputData), 0x001u},
+        {reinterpret_cast<void*>(&HookGetRawInputBuffer), 0x002u},
+        {reinterpret_cast<void*>(&HookGetAsyncKeyState), 0x004u},
+        {reinterpret_cast<void*>(&HookGetKeyState), 0x008u},
+        {reinterpret_cast<void*>(&HookGetKeyboardState), 0x010u},
+        {reinterpret_cast<void*>(&HookSetCursorPos), 0x020u},
+        {reinterpret_cast<void*>(&HookGetCursorPos), 0x040u},
+        {reinterpret_cast<void*>(&HookClipCursor), 0x080u},
+        {reinterpret_cast<void*>(&HookXInputGetState), 0x100u},
+    };
+    InputHookDiagnostics out{};
+    {
+        std::lock_guard<std::mutex> lock(g_iatMutex);
+        out.iatSlots = static_cast<std::uint32_t>(g_iatSlots.size());
+        for (const auto& slot : g_iatSlots) {
+            for (const auto& known : kIatDiagnosticBits) {
+                if (slot.hook != known.hook) continue;
+                out.iatMask |= known.bit;
+                break;
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_xinputHookMutex);
+        out.xinputModules = static_cast<std::uint32_t>(g_xinputModuleHooks.size());
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_subclassMutex);
+        for (const auto& record : m_subclasses) {
+            if (record.inChain.load(std::memory_order_acquire)) ++out.subclassWindows;
+        }
+    }
+    return out;
+}
+
 bool OverlayInput::IsSafeToUnload() {
     if (!m_tsfDetached.load(std::memory_order_acquire)) return false;
     for (const auto& slot : m_subclasses)

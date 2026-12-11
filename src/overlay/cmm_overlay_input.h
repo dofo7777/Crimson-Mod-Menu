@@ -226,6 +226,16 @@ public:
     // Poll and install late-loaded XInput inline hooks on a background thread so MinHook scans never stall the Present render thread
     void PollLateLoadedInputHooks();
     bool IsSafeToUnload();
+
+    // 输入 Hook 诊断快照：已改写的游戏 EXE IAT 槽掩码与数量、XInput 内联模块数量、子类窗口数量
+    // Input hook diagnostics snapshot: patched game EXE IAT slot mask and count, XInput inline module count and subclassed window count
+    struct InputHookDiagnostics {
+        std::uint32_t iatMask = 0;
+        std::uint32_t iatSlots = 0;
+        std::uint32_t xinputModules = 0;
+        std::uint32_t subclassWindows = 0;
+    };
+    InputHookDiagnostics ReadHookDiagnostics();
     // 关闭开始后拒绝 AttachToWindow（Present 线程仍可能每帧请求附加）
     // Refuse AttachToWindow once shutdown has started (the Present thread may still request an attach every frame)
     void SetShuttingDown(bool shuttingDown) noexcept { m_shuttingDown.store(shuttingDown, std::memory_order_release); }

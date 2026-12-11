@@ -77,7 +77,6 @@ set(CMM_CORE_SOURCES
     src/audio/cmm_ui_audio.cpp
     src/core/cmm_log.cpp
     src/core/cmm_thread_dump.cpp
-    src/core/cmm_loaded_modules.cpp
     src/core/cmm_log_export.cpp
     src/core/cmm_diagnostics.cpp
     src/core/cmm_environment.cpp
@@ -107,6 +106,7 @@ set(CMM_CORE_SOURCES
     src/overlay/hook/cmm_present_compositor.cpp
     src/overlay/cmm_present_batch.cpp
     src/overlay/hook/cmm_dxgi_present_hook.cpp
+    src/overlay/hook/cmm_hook_diagnostics.cpp
     src/overlay/ui/cmm_ui_theme.cpp
     src/overlay/ui/cmm_ui_font_preview.cpp
     src/overlay/ui/cmm_ui_fourway.cpp
@@ -213,5 +213,8 @@ endforeach()
 set_property(SOURCE "${CMM_RESOURCE_SCRIPT}" APPEND PROPERTY OBJECT_DEPENDS ${CMM_TEXTURE_RESOURCES})
 add_subdirectory(tests/sample_mod)
 add_subdirectory(examples/cpp/starter_mod)
+# 深红幽灵示例模组与格式单元测试
+# Crimson Ghost example mod and its format unit tests
+add_subdirectory(examples/cdghost)
 add_subdirectory(tests/unit_tests)
 add_dependencies(cmm_unit_tests cmm_generated_headers)

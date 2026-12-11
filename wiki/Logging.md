@@ -84,6 +84,6 @@ With [Diagnostics Performance](Configuration.md) enabled, the host appends diag_
 
 ## Session module inventory
 
-Each Crimson Mod Menu session creates CrimsonModMenu-modules-YYYYMMDD-HHMMSS-mmmZ.log beside CrimsonModMenu.asi in the game Bin64 folder. The startup snapshot records the game executable, game file version, process identifier, and every loaded DLL, ASI, and EXE with its full path, image base, and image size. Windows loader notifications then append later module loads and reloads with UTC timestamps.
+Every session records the loaded module inventory directly in its session log, as ModuleInventory and LoadedModule entries. The snapshot row names the game executable, the install path, the game file version, the process identifier, and the module count. One LoadedModule row follows for each loaded DLL, ASI, and EXE with its name, full path, kind, image base, and image size. Windows loader notifications then append later module loads and reloads with UTC timestamps and loader flags. No separate inventory file exists, so the managed folder holds only the session logs, the crash reports, and the configuration.
 
-The Diagnostics tab shows the current inventory path under Module inventory. Export support logs includes this inventory with the host and mod session logs. The inventory writer uses its own background thread and does not call the host asynchronous logger from a loader notification.
+The Diagnostics tab no longer lists a separate inventory path because the records live in the session log shown there. Export support logs includes that log with the host and mod session logs. The inventory writer uses its own background thread, so a loader notification never calls the asynchronous logger from inside the loader callback.

@@ -69,7 +69,6 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/core/cmm_log.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cmm_log_export.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cmm_thread_dump.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/cmm_loaded_modules.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cmm_diagnostics.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cmm_environment.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cmm_mod_log.cpp
@@ -98,6 +97,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_function_hooks.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_managed_hooks.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_dxgi_present_hook.cpp
+    ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_hook_diagnostics.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_theme.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_font_preview.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/ui/cmm_ui_fourway.cpp

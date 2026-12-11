@@ -11,7 +11,6 @@
 #include "core/cmm_log_export.h"
 #include "core/cmm_background_task.h"
 #include "core/cmm_mod_log.h"
-#include "core/cmm_loaded_modules.h"
 #include "core/cmm_memory_scanner.h"
 #include "overlay/hook/cmm_managed_hooks.h"
 #include "core/cmm_browser_launcher.h"
@@ -491,8 +490,7 @@ const char* const kSelfDiagEnvKeys[] = {
     "Diagnostics.Env.Version", "Diagnostics.Env.Game", "Diagnostics.Env.Renderer",
     "Diagnostics.Env.Presented", "Diagnostics.Env.Display", "Diagnostics.Env.Gpu",
     "Diagnostics.Env.Cpu", "Diagnostics.Env.Windows", "Diagnostics.Env.Language",
-    "Diagnostics.Env.Mods", "Diagnostics.Env.Config", "Diagnostics.Env.Log",
-    "Diagnostics.Env.Modules"
+    "Diagnostics.Env.Mods", "Diagnostics.Env.Config", "Diagnostics.Env.Log"
 };
 
 // "叠加层管理" 区块标题的多语言表
@@ -1527,10 +1525,10 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         static thread_local CrimsonModSettingItem s_usage_items[2];
         static thread_local CrimsonModSettingItem s_frame_items[2];
         static thread_local std::vector<CrimsonModSettingItem> s_env_items;
-        // 配置、宿主日志与模块清单各自成组，每组只有一行路径。
-        // Config, host logs and the module inventory each become their own group holding a single path row.
-        static thread_local CrimsonModSettingItem s_file_items[3];
-        static thread_local CrimsonModSection s_sections[7];
+        // 配置与宿主日志各自成组，每组只有一行路径。
+        // Config and host logs each become their own group holding a single path row.
+        static thread_local CrimsonModSettingItem s_file_items[2];
+        static thread_local CrimsonModSection s_sections[6];
         static thread_local std::vector<CrimsonModSettingItem> s_layer_items;
         static thread_local std::vector<std::string> s_layer_keys;
         static thread_local std::vector<std::string> s_layer_titles;
@@ -1692,14 +1690,13 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         cmm::hook::DxgiPresentHookEngine::Instance().GetFrameStats(&frameIndex, nullptr, nullptr, nullptr);
         const std::string configPath = WideToUtf8(cmm::HostConfigStore::Instance().GetPath());
         const std::string logPath = WideToUtf8(cmm::GetLogFilePath());
-        const std::string moduleLogPath = WideToUtf8(cmm::GetLoadedModuleLogPath());
 
         const auto& text = cmm::GetDiagnosticsText(lang_code ? lang_code : "eng");
         // 环境信息逐项成行：内存与显存已移到页首曲线，这里只保留不可量化的文字事实。
         // The environment entries become one row each: memory and VRAM moved to the curves at the top of the page, so only
         // text facts remain here.
         s_env_values.clear();
-        s_env_values.reserve(13);
+        s_env_values.reserve(12);
         s_env_values.push_back(std::format("{} & API {} B", CRIMSON_MOD_MENU_VERSION_STRING, sizeof(CrimsonModMenuApiV1)));
         s_env_values.push_back(env.game_exe.empty() ? std::string("--") : std::format("{} {}", env.game_exe, env.game_version));
         // 渲染器行用技术短名描述色彩模式，单行即可读，不依赖右栏截断。
@@ -1727,7 +1724,6 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
                                            drawnLayerCount, text.layers));
         s_env_values.push_back(configPath.empty() ? std::string("--") : configPath);
         s_env_values.push_back(logPath.empty() ? std::string("--") : logPath);
-        s_env_values.push_back(moduleLogPath.empty() ? std::string("--") : moduleLogPath);
 
         s_env_items.clear();
         s_env_items.reserve(s_env_values.size());
@@ -1756,7 +1752,6 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         // kind and the group contains the path alone.
         s_file_items[0] = crimson::LongText(kSelfDiagEnvKeys[10], "", s_env_values[10].c_str());
         s_file_items[1] = crimson::LongText(kSelfDiagEnvKeys[11], "", s_env_values[11].c_str());
-        s_file_items[2] = crimson::LongText(kSelfDiagEnvKeys[12], "", s_env_values[12].c_str());
 
         s_usage_items[0] = crimson::LongText(
             "Diagnostics.MemoryChart",
@@ -1812,14 +1807,8 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             &s_file_items[1],
             1
         };
-        s_sections[6] = {
-            "sec_self_diag_modules",
-            text.labels[14],
-            &s_file_items[2],
-            1
-        };
         out_content->sections = s_sections;
-        out_content->section_count = 7;
+        out_content->section_count = 6;
         return 1;
     }
 
@@ -2222,7 +2211,6 @@ void RegisterMenu() {
 // Background worker thread: install the crash handler and logging, register the menu, then run the event loop
 DWORD WINAPI RunMenu(void*) {
     cmm::InitLog(g_self_module);
-    cmm::InitializeLoadedModuleLog(g_self_module);
     cmm::InstallCrashHandler([] { return cmm::Overlay::Instance().GetGameWindow(); });
     if (!cmm::StartCallbackWatchdog()) {
         cmm::LogWarn("Callback watchdog unavailable; elapsed time will only be checked when callbacks return");
@@ -2277,7 +2265,7 @@ DWORD WINAPI RunMenu(void*) {
     }
     cmm::scanner::ResetScannerCaches();
     cmm::ModLogStore::Instance().Shutdown();
-    cmm::ShutdownLoadedModuleLog();
+    cmm::ShutdownModuleInventory();
     if (!cmm::UninstallCrashHandler()) {
         cmm::LogError("crash_dump_worker_pending=1; self_pin_retained=1");
         g_worker_exit_code.store(1, std::memory_order_release);

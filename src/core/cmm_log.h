@@ -4,6 +4,8 @@
 // Header for the logging and crash-diagnostics module
 
 #include <windows.h>
+
+#include <cstdint>
 #include <string>
 
 namespace cmm {
@@ -17,6 +19,18 @@ void ShutdownLog();
 // 同步刷盘当前已入队的宿主日志，供导出支持日志前调用
 // Synchronously flush currently queued host logs, e.g. before exporting support logs
 void FlushLog();
+// 捕获进程模块库存并写入会话日志，随后记录运行中加载的模块
+// Capture the process module inventory into the session log, then record modules loaded at runtime
+void CaptureModuleInventory();
+// 加载器通知入口：只复制有界路径并排队，不在回调内写日志
+// Loader notification entry: copy the bounded path and queue it without logging inside the callback
+void OnModuleLoadNotification(std::uint32_t reason, const void* notification_data) noexcept;
+// 补发模块记录写线程的唤醒信号
+// Resend the wake signal of the module record writer
+void ModuleInventoryTick();
+// 注销加载通知并等待模块记录写线程退出
+// Unregister load notifications and wait for the module record writer to exit
+void ShutdownModuleInventory();
 // 写入一条示例日志（用于验证日志管线是否正常）
 // Write a sample log entry (to verify the log pipeline works)
 void SampleLog();

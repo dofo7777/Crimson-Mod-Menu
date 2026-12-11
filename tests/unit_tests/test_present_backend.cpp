@@ -220,6 +220,25 @@ int TestPresentBackendBackBufferLifetime() {
     }
     BACKEND_EXPECT(WaitQueueIdle(device.Get(), queue.Get()));
 
+    // 同尺寸重绑必须沿用已建立的 GPU D2D 链：不重建独立 D3D11 设备，也不重新解码整套图集。
+    // A same-size rebind must keep the existing GPU D2D chain: the standalone D3D11 device is not recreated and the atlas set is not decoded again.
+    BACKEND_EXPECT(backend.TryReleaseGpuResourcesWithoutWait());
+    queue->AddRef();
+    BACKEND_EXPECT(backend.BindD3D12(chain.Get(), queue.Get(), DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, false));
+    BACKEND_EXPECT(backend.IsBound());
+    frame = backend.RenderAndSubmit(chain.Get(), queue.Get(), self, draw);
+    BACKEND_EXPECT(frame.submitted && !frame.swapChainChanged && drawCount == 7);
+    BACKEND_EXPECT(SUCCEEDED(chain->Present(0, 0)));
+    BACKEND_EXPECT(WaitQueueIdle(device.Get(), queue.Get()));
+
+    // 缓冲数变化不再算作描述不一致：帧生成的原生链与应用链缓冲数本就不同，不应因此逐帧重绑。
+    // A buffer-count change no longer counts as a desc mismatch: the frame-generation native chain and the app chain differ there by design and must not trigger per-frame rebinds.
+    BACKEND_EXPECT(SUCCEEDED(chain->ResizeBuffers(3, 64, 48, DXGI_FORMAT_UNKNOWN, 0)));
+    frame = backend.RenderAndSubmit(chain.Get(), queue.Get(), self, draw);
+    BACKEND_EXPECT(frame.submitted && !frame.swapChainChanged && drawCount == 8);
+    BACKEND_EXPECT(SUCCEEDED(chain->Present(0, 0)));
+    BACKEND_EXPECT(WaitQueueIdle(device.Get(), queue.Get()));
+
     BACKEND_EXPECT(TestQueueSwitch(backend, chain.Get(), device.Get(), queue.Get()) == 0);
 
     // 2. 后端仍处于绑定状态时，游戏直接 ResizeBuffers（未经过我们的 resize 钩子）必须成功。

@@ -236,20 +236,27 @@ void PresentBackend::WaitD3D12Idle() {
 bool PresentBackend::TryReleaseGpuResourcesWithoutWait() {
     if (!m_bound) return true;
     if (m_isD3D12 && !IsD3D12GpuIdle()) return false;
-    ReleaseGpuResources(false);
+    ReleaseGpuResourcesInternal(false, true);
     return true;
 }
 
 // 释放全部 GPU/D2D/DIB 资源；waitForGpu=true 时先等待 D3D12 GPU 空闲（仅卸载阶段使用）
 // Release all GPU/D2D/DIB resources; when waitForGpu is true, wait for the D3D12 GPU to go idle first (unload phase only)
 void PresentBackend::ReleaseGpuResources(bool waitForGpu) {
+    ReleaseGpuResourcesInternal(waitForGpu, false);
+}
+
+void PresentBackend::ReleaseGpuResourcesInternal(bool waitForGpu, bool preserveGpuD2d) {
     if (waitForGpu && !IsD3D12GpuIdle()) {
         WaitD3D12Idle();
         if (!IsD3D12GpuIdle()) return;
     }
     m_boundChainIdentity = 0;
     m_boundColorSpace.store(-1, std::memory_order_release);
-    ReleaseGpuD2dTarget();
+    // 保留链时不同步释放 D2D 目标，重绑后继续复用，避免重新创建设备与解码全部图集
+    // With a preserved chain the D2D target is not released here; the rebind keeps using it instead of recreating devices and decoding every atlas
+    const bool keepGpuD2d = preserveGpuD2d && m_gpuOverlayActive && m_gpuD2dTarget;
+    if (!keepGpuD2d) ReleaseGpuD2dTarget();
     ReleaseSoftwareDib();
 
     for (std::size_t i = 0; i < kFrameSlots; ++i) {
@@ -263,7 +270,9 @@ void PresentBackend::ReleaseGpuResources(bool waitForGpu) {
         m_slotFenceValues[i] = 0;
     }
     SafeRelease(&m_sceneTex);
-    SafeRelease(&m_overlayTex);
+    // 保留链时共享叠加层纹理属于 D2D 链，跨重绑继续使用；场景纹理始终按当前格式重建
+    // With a preserved chain the shared overlay texture belongs to the D2D chain and survives the rebind; the scene texture is always rebuilt for the current format
+    if (!keepGpuD2d) SafeRelease(&m_overlayTex);
     SafeRelease(&m_srvHeap);
     SafeRelease(&m_psoOverwrite);
     SafeRelease(&m_psoBlend);
@@ -463,6 +472,9 @@ bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
     if (!m_isD3D12 || !m_d3d12Device || !m_srvHeap || m_width == 0 || m_height == 0) return false;
     if (m_gpuOverlayAttempted) return false;
     m_gpuOverlayAttempted = true;
+    // 记录建链耗时：这条链包含独立 D3D11 设备、共享纹理、fence 与整套图集解码，重绑时绝不能被重复触发
+    // Measure chain creation cost: it covers a standalone D3D11 device, shared textures, fences and the whole atlas decode, which a rebind must never repeat
+    const ULONGLONG initStartTick = GetTickCount64();
 
     if (!EnsureSharedFactories()) return false;
 
@@ -622,7 +634,15 @@ bool PresentBackend::EnsureGpuD2dTarget(HMODULE selfModule) {
     m_gpuD2dTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     OverlayRenderer::Instance().Initialize(m_gpuD2dTarget, m_dwriteFactory, selfModule);
     m_gpuOverlayActive = true;
-    LogInfo("GPU D2D overlay target initialized (hardware D3D11 shared texture -> D3D12 %ux%u)", m_width, m_height);
+    // 记录保留下来的链身份，重绑时据此判断能否跳过整套重建
+    // Record the retained chain identity so a rebind can decide whether the full rebuild is skippable
+    m_gpuD2dLuid = m_d3d12Device->GetAdapterLuid();
+    m_gpuD2dDeviceToken = CanonicalComIdentityToken(m_d3d12Device);
+    m_gpuD2dWidth = m_width;
+    m_gpuD2dHeight = m_height;
+    m_gpuD2dFormat = m_format;
+    LogInfo("GPU D2D overlay target initialized (hardware D3D11 shared texture -> D3D12 %ux%u); init_ms=%llu",
+            m_width, m_height, static_cast<unsigned long long>(GetTickCount64() - initStartTick));
     return true;
 }
 
@@ -693,6 +713,9 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
         directQueue->Release();
         return false;
     }
+    // 绑定耗时与是否复用 D2D 链一起落日志：重绑曾因为重建整条链把 Present 线程拖到数秒
+    // Log the bind cost together with D2D chain reuse: rebinds used to stall the Present thread for seconds by rebuilding the whole chain
+    const ULONGLONG bindStartTick = GetTickCount64();
     DXGI_SWAP_CHAIN_DESC desc{};
     if (FAILED(swapChain->GetDesc(&desc)) || desc.BufferDesc.Width == 0 || desc.BufferDesc.Height == 0 ||
         desc.BufferCount == 0 || desc.BufferCount > kMaxBackBuffers) {
@@ -725,11 +748,18 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     m_bufferCount = desc.BufferCount;
     ConfigureColorSpace(desc.BufferDesc.Format, m_hwnd, hintedColorSpace, colorSpaceHintValid);
 
+    // 设备、尺寸与格式都没变时沿用已建立的 GPU D2D 链（D3D11 设备、共享纹理、D2D 目标、字体与图集缓存）
+    // Keep the existing GPU D2D chain when device, size and format are unchanged (D3D11 device, shared textures, D2D target, fonts and atlas cache)
+    const bool reuseGpuD2d = CanReuseGpuD2dChain(m_width, m_height, m_format);
+    if (m_gpuOverlayActive && !reuseGpuD2d) ReleaseGpuD2dTarget();
+
     // 1. RTV 描述符堆（RTV 在每帧提交时针对当前后台缓冲重写）
     // 1. RTV descriptor heap (the RTV is rewritten for the current back buffer on every submit)
     D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
     rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    rtvDesc.NumDescriptors = m_bufferCount;
+    // 堆容量按上限预留：绑定可以在缓冲数不同的两条交换链之间复用，纹理索引始终落在堆内
+    // Size the heap to the cap: one binding serves both swap chains even when their buffer counts differ, so the texture index always stays inside the heap
+    rtvDesc.NumDescriptors = kMaxBackBuffers;
     if (FAILED(m_d3d12Device->CreateDescriptorHeap(&rtvDesc, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&m_rtvHeap)))) {
         ReleaseGpuResources(false);
         return false;
@@ -843,13 +873,19 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     texDesc.MipLevels = 1;
     texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     texDesc.SampleDesc.Count = 1;
-    if (FAILED(m_d3d12Device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc,
-                                                      D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                                      __uuidof(ID3D12Resource), reinterpret_cast<void**>(&m_overlayTex)))) {
-        ReleaseGpuResources(false);
-        return false;
+    // 复用链时共享叠加层纹理已存在（由 GPU D2D 链持有），不能再建一张普通纹理覆盖它
+    // When the chain is reused the shared overlay texture already exists (owned by the GPU D2D chain), so no plain texture may overwrite it
+    if (!reuseGpuD2d) {
+        if (FAILED(m_d3d12Device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc,
+                                                          D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                          __uuidof(ID3D12Resource), reinterpret_cast<void**>(&m_overlayTex)))) {
+            ReleaseGpuResources(false);
+            return false;
+        }
+        m_overlayTexState = D3D12_RESOURCE_STATE_COPY_DEST;
+    } else {
+        m_overlayTexState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     }
-    m_overlayTexState = D3D12_RESOURCE_STATE_COPY_DEST;
 
     // 场景纹理与后台缓冲同格式，用于 HDR PQ 路径下先拷贝原场景再做 PQ 编码合成
     // The scene texture matches the back-buffer format; in the HDR PQ path the original frame is copied here before PQ-encoded compositing
@@ -916,8 +952,9 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     m_isD3D12 = true;
     m_bound = true;
     m_boundChainIdentity = CanonicalComIdentityToken(m_swapChain);
-    LogInfo("Present backend bound (D3D12): %ux%u buffers=%u format=%u hdr_mode=%.0f white=%.1f",
-            m_width, m_height, m_bufferCount, static_cast<unsigned>(m_format), m_colorMode.load(), m_sdrWhiteNits.load());
+    LogInfo("Present backend bound (D3D12): %ux%u buffers=%u format=%u hdr_mode=%.0f white=%.1f; bind_ms=%llu; gpu_d2d_reused=%d",
+            m_width, m_height, m_bufferCount, static_cast<unsigned>(m_format), m_colorMode.load(), m_sdrWhiteNits.load(),
+            static_cast<unsigned long long>(GetTickCount64() - bindStartTick), reuseGpuD2d ? 1 : 0);
     return true;
 }
 
@@ -938,6 +975,9 @@ bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
         dev->Release();
         return false;
     }
+    // D3D11 交换链用不上 GPU D2D 链，这里显式释放，避免重绑后残留独立设备与共享纹理
+    // A D3D11 swap chain cannot use the GPU D2D chain, so release it here instead of keeping a stray device and shared texture after the rebind
+    ReleaseGpuD2dTarget();
     m_d3d11Device = dev;
     m_d3d11Device->GetImmediateContext(&m_d3d11Ctx);
     if (FAILED(m_d3d11Device->CreateDeferredContext(0, &m_d3d11DrawCtx))) {
@@ -1096,7 +1136,9 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
         return false;
     const UINT bbIndex = swapChain3->GetCurrentBackBufferIndex();
     swapChain3->Release();
-    if (bbIndex >= m_bufferCount) return false;
+    // RTV 堆按上限预留，索引上限用堆容量而不是本链缓冲数
+    // The RTV heap is sized to the cap, so the index bound follows the heap capacity rather than this chain's buffer count
+    if (bbIndex >= kMaxBackBuffers) return false;
     // 本帧取当前后台缓冲，离开函数即释放：GPU 使用期间由交换链自身保活，我们的引用不得跨帧
     // Fetch the current back buffer for this frame and release it on return: the swap chain keeps it alive while the GPU uses it; our reference must not outlive the frame
     struct BackBufferRef {
@@ -1337,13 +1379,40 @@ bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain) {
     return SUCCEEDED(recorded);
 }
 
-// 交换链当前描述是否仍与绑定时一致（尺寸、格式，D3D12 下还有缓冲数）
-// Whether the swap chain's current desc still matches the bound state (size, format and, for D3D12, buffer count)
+// 交换链当前描述是否仍与绑定时一致（尺寸与格式；缓冲数不参与，因为帧生成的原生链与应用链缓冲数本就不同）
+// Whether the swap chain's current desc still matches the bound state (size and format; buffer count is excluded because the frame-generation native chain and the app chain differ there by design)
 bool PresentBackend::SwapChainMatchesBinding(IDXGISwapChain* swapChain) const {
     DXGI_SWAP_CHAIN_DESC desc{};
     if (!swapChain || FAILED(swapChain->GetDesc(&desc))) return false;
     return desc.BufferDesc.Width == m_width && desc.BufferDesc.Height == m_height &&
-        desc.BufferDesc.Format == m_format && (!m_isD3D12 || desc.BufferCount == m_bufferCount);
+        desc.BufferDesc.Format == m_format;
+}
+
+// 该交换链能否直接沿用当前绑定，不触发重绑
+// Whether this swap chain can reuse the current binding without a rebind
+bool PresentBackend::CanSubmitOn(IDXGISwapChain* swapChain) const {
+    if (!m_bound || !swapChain) return false;
+    if (!SwapChainMatchesBinding(swapChain)) return false;
+    if (!m_isD3D12) return true;
+    // 同一条链直接复用；换成另一条链（帧生成原生链）时再核对 D3D12 设备身份
+    // Reuse straight away for the same chain; when another chain (the frame-generation native one) is used, verify the D3D12 device identity first
+    if (CanonicalComIdentityToken(swapChain) == m_boundChainIdentity) return true;
+    ID3D12Device* device = nullptr;
+    if (FAILED(swapChain->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&device))) || !device)
+        return false;
+    const bool sameDevice = m_d3d12Device && SameCanonicalComIdentity(device, m_d3d12Device);
+    device->Release();
+    return sameDevice;
+}
+
+// 重绑后的交换链能否继续使用保留下来的 GPU D2D 链
+// Whether the rebind can keep using the retained GPU D2D chain
+bool PresentBackend::CanReuseGpuD2dChain(UINT width, UINT height, DXGI_FORMAT format) const {
+    if (!m_gpuOverlayActive || !m_gpuD2dTarget || !m_d3d12Device) return false;
+    if (width != m_gpuD2dWidth || height != m_gpuD2dHeight || format != m_gpuD2dFormat) return false;
+    if (CanonicalComIdentityToken(m_d3d12Device) != m_gpuD2dDeviceToken) return false;
+    const LUID luid = m_d3d12Device->GetAdapterLuid();
+    return luid.LowPart == m_gpuD2dLuid.LowPart && luid.HighPart == m_gpuD2dLuid.HighPart;
 }
 
 // 仅完成 D2D 叠加层绘制并刷新共享纹理，不提交到交换链后缓冲（用于帧生成后置合成：游戏线程画 UI，呈现线程合成到真实帧与插帧）

@@ -7,12 +7,12 @@
 #include "cmm_overlay_assets.h"
 #include "cmm_overlay_renderer.h"
 #include "hook/cmm_dxgi_present_hook.h"
+#include "hook/cmm_hook_diagnostics.h"
 #include "hook/cmm_function_hooks.h"
 #include <MinHook.h>
 #include "hook/cmm_managed_hooks.h"
 #include "../bridge/cmm_i18n.h"
 #include "../core/cmm_log.h"
-#include "../core/cmm_loaded_modules.h"
 #include "../core/cmm_diagnostics.h"
 #include "../core/cmm_environment.h"
 #include "audio/cmm_ui_audio.h"
@@ -133,6 +133,19 @@ DWORD WINAPI Overlay::WorkerThreadEntry(void* param) {
     return 0;
 }
 
+// 组装 Hook 诊断上下文：输入子系统提供 IAT、XInput 与子类状态，Present 后端由调用方给出
+// Build the hook diagnostics context: the input subsystem supplies IAT, XInput and subclass state while the caller states the Present backend
+static hook::HookDiagnosticsContext BuildHookDiagnosticsContext(bool presentBackend) {
+    const OverlayInput::InputHookDiagnostics input = OverlayInput::Instance().ReadHookDiagnostics();
+    hook::HookDiagnosticsContext context{};
+    context.present_backend = presentBackend;
+    context.input.iat_mask = input.iatMask;
+    context.input.iat_slots = input.iatSlots;
+    context.input.xinput_modules = input.xinputModules;
+    context.input.subclass_windows = input.subclassWindows;
+    return context;
+}
+
 // 后台线程主循环：监听游戏选项目录文件变更（零轮询热同步语言），并维护后加载的 Streamline 与游戏窗口句柄
 // Background loop: watches the game option directory for file-change events (zero-poll language sync) and maintains late-loaded Streamline & game window handle
 void Overlay::WorkerLoop() {
@@ -166,7 +179,7 @@ void Overlay::WorkerLoop() {
         const DWORD waitRes = UsesComposition()
             ? DcompBackend::WaitForWorkerEvents(handleCount, waitHandles, frameWait)
             : WaitForMultipleObjects(handleCount, waitHandles, FALSE, 250);
-        LoadedModuleBackgroundTick();
+        ModuleInventoryTick();
         if (waitRes == WAIT_OBJECT_0) {
             break;
         }
@@ -184,6 +197,9 @@ void Overlay::WorkerLoop() {
             }
         }
         hook::DxgiPresentHookEngine::Instance().PollLateLoadedStreamline();
+        // 状态变化时补一条 Hook 快照日志，覆盖交换链捕获与输入钩子的后加载
+        // Emit a hook snapshot log whenever state changes, covering swap-chain capture and late-loaded input hooks
+        hook::TickHookDiagnostics(BuildHookDiagnosticsContext(!UsesComposition()));
         if (UsesComposition()) {
             const ULONGLONG start = GetTickCount64();
             if (start >= nextCompositionTick) {
@@ -449,6 +465,9 @@ bool Overlay::Start(HMODULE selfModule) {
         audio::Shutdown();
         return false;
     }
+    // Present 钩子安装完成后立即留一条基线快照，便于后续对比哪一项从未就绪
+    // Emit a baseline snapshot right after the Present hooks are installed so the log shows which entry never became ready
+    hook::LogHookDiagnosticsSnapshot("present_bootstrap", BuildHookDiagnosticsContext(!UsesComposition()));
 
     // 创建停止事件与后台维护线程
     // Create the stop event and the background maintenance thread
