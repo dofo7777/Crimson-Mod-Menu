@@ -27,13 +27,13 @@ FontStackCache& FontStackCache::Instance() {
     return *s_instance;
 }
 
-rendering::FontStack* FontStackCache::Get(const std::string& language) {
+std::shared_ptr<rendering::FontStack> FontStackCache::Get(const std::string& language) {
     auto& loader = FontLoader::Instance();
     const auto revision = loader.GameFontRevision();
     std::lock_guard<std::mutex> lock(mutex_);
-    if (entry_ && entry_->revision == revision && entry_->language == language) return &entry_->stack;
+    if (entry_ && entry_->revision == revision && entry_->language == language) return {entry_, &entry_->stack};
 
-    auto entry = std::make_unique<Entry>();
+    auto entry = std::make_shared<Entry>();
     entry->revision = revision;
     entry->language = language;
     // 归档字节由加载器共享持有，缓存保留一份以维持字形数据有效。
@@ -64,7 +64,7 @@ rendering::FontStack* FontStackCache::Get(const std::string& language) {
 
     for (const auto& face : entry->faces) entry->stack.Add(face);
     entry_ = std::move(entry);
-    return &entry_->stack;
+    return {entry_, &entry_->stack};
 }
 
 void FontStackCache::Invalidate() {

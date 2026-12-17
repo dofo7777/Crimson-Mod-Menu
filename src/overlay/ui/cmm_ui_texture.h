@@ -2,7 +2,7 @@
 
 #include "cmm_ui_webp.h"
 
-#include <d2d1.h>
+#include "rendering/cmm_types.h"
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -69,7 +69,7 @@ inline bool ReadUiTextureCrop(IWICImagingFactory* wic, HMODULE module, int resou
 
 // [GameCSS] templatecommon.css:1538 background-blend-mode:multiply：源颜色乘 tint 后仅预乘一次 alpha。
 // [GameCSS] templatecommon.css:1538 background-blend-mode:multiply: multiply source color by tint, then premultiply alpha once.
-inline void MultiplyUiTexture(const UiTexturePixels& source, const D2D1_COLOR_F& tint,
+inline void MultiplyUiTexture(const UiTexturePixels& source, const rendering::Color& tint,
                                std::vector<std::uint8_t>& output) {
     output.resize(source.bgra.size());
     const float channels[3] = {tint.b, tint.g, tint.r};
@@ -85,7 +85,7 @@ inline void MultiplyUiTexture(const UiTexturePixels& source, const D2D1_COLOR_F&
 // [GameCSS] knowledgepanel2.css:174 #KnowledgeInfoDiscriptionText: background color and image multiply into an opaque result.
 // 按 CSS 的分层覆盖计算：底图不透明处乘上底色，其余位置保留底色本身。
 // The layered CSS coverage keeps the base color where the image is transparent and multiplies it where the image is opaque.
-inline void MultiplyUiTextureOverBase(const UiTexturePixels& source, const D2D1_COLOR_F& base,
+inline void MultiplyUiTextureOverBase(const UiTexturePixels& source, const rendering::Color& base,
                                        std::vector<std::uint8_t>& output) {
     output.resize(source.bgra.size());
     const float baseChannels[3] = {base.b, base.g, base.r};
@@ -103,7 +103,7 @@ inline void MultiplyUiTextureOverBase(const UiTexturePixels& source, const D2D1_
 // [GameCSS] knowledgepanel2.css:163,188、templatecommon.css:588：源图按平铺铺放后，用遮罩 alpha、不透明度、multiply 底色与边缘渐隐合成预乘像素。
 // [GameCSS] knowledgepanel2.css:163,188, templatecommon.css:588: lay the source out (tiled or 1:1) and compose premultiplied pixels with mask alpha, opacity, a multiply tint and edge fades.
 inline bool ComposeMaskedLayer(const UiTexturePixels& source, bool tile,
-                               const UiTexturePixels* mask, float opacity, const D2D1_COLOR_F* tint,
+                               const UiTexturePixels* mask, float opacity, const rendering::Color* tint,
                                float fadeX, float fadeY, UINT width, UINT height, UiTexturePixels& output) {
     output = {};
     if (!source.width || !source.height || !width || !height) return false;

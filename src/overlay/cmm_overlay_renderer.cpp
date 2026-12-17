@@ -76,7 +76,7 @@ int DrawTextWideEx(
     }
     format->SetParagraphAlignment(valign);
     format->SetWordWrapping(gfx::TextWrap::Wrap);
-    if (custom.Size() > 0) format->SetFonts(&custom);
+    if (custom.Size() > 0) format->SetFonts(std::make_shared<rendering::FontStack>(std::move(custom)));
 
     gfx::TextLayoutHolder layout(dc->CreateTextLayout(std::wstring_view(text_wide), format.get(), width, height));
     if (!layout) return 0;

@@ -1,3 +1,4 @@
+#include "test_surface.h"
 #include "test_api_access.h"
 #include "overlay/ui/cmm_ui_controller.h"
 #include "overlay/ui/cmm_ui_widgets.h"
@@ -31,7 +32,7 @@ struct ControlRefinementTestAccess {
         else c.ProcessInputs(vp, actions, mouse, "eng");
     }
     static void Layout(UiController& c, const ViewportMetrics& vp) { c.ComputeLayout(vp, InputDevice::KeyboardMouse, "eng"); }
-    static void Theme(UiController& c, ID2D1RenderTarget* dc, IDWriteFactory* dw) { c.m_theme.EnsureResources(dc, dw, GetModuleHandleW(nullptr), "eng"); }
+    static void Theme(UiController& c, cmm::gfx::Surface* dc) { c.m_theme.EnsureResources(dc, GetModuleHandleW(nullptr), "eng"); }
     static bool RightClick(UiController& c, const ViewportMetrics& vp, float x = 10, float y = 10) {
         MouseState mouse;
         mouse.valid = mouse.rightClicked = true;
@@ -60,20 +61,13 @@ int TestControlRefinements() {
     struct ComScope { ~ComScope() { CoUninitialize(); } } comScope;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmap> bitmap;
-    ComPtr<ID2D1Factory> factory;
-    ComPtr<ID2D1RenderTarget> target;
-    ComPtr<IDWriteFactory> dwrite;
+    cmm::test::TestSurface target;
     CONTROL_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
     CONTROL_CHECK(SUCCEEDED(wic->CreateBitmap(1200, 400, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
-    CONTROL_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())));
-    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-    CONTROL_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
-    CONTROL_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-        reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+    CONTROL_CHECK(target.Bind(bitmap.Get()));
     UiController controller;
-    CONTROL_CHECK(controller.Initialize(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr)));
-    ControlRefinementTestAccess::Theme(controller, target.Get(), dwrite.Get());
+    CONTROL_CHECK(controller.Initialize(&target, GetModuleHandleW(nullptr)));
+    ControlRefinementTestAccess::Theme(controller, &target);
     auto& model = controller.TestModel();
     const auto vp = ComputeViewportMetrics(1920, 1080);
     InitializeSystemFonts();
@@ -254,13 +248,13 @@ int TestControlRefinements() {
     model.selectedRowIndex = 1;
     ControlRefinementTestAccess::Layout(controller, vp);
     RenderContext ctx;
-    ctx.dc = target.Get(); ctx.theme = &controller.GetTheme(); ctx.model = &model; ctx.viewport = vp;
+    ctx.dc = &target; ctx.theme = &controller.GetTheme(); ctx.model = &model; ctx.viewport = vp;
     std::vector<BYTE> low(1200 * 400 * 4), high(low.size());
     const auto draw = [&](unsigned thumb, auto& pixels) {
         model.activeRangeThumb = static_cast<std::uint8_t>(thumb);
-        target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0, 0, 0));
+        target.BeginDraw(); target.Clear(cmm::gfx::MakeColor(0, 0, 0, 0));
         Widgets::RenderSettingList(ctx);
-        return SUCCEEDED(target->EndDraw()) && SUCCEEDED(bitmap->CopyPixels(nullptr, 1200 * 4, static_cast<UINT>(pixels.size()), pixels.data()));
+        return SUCCEEDED(target.EndDraw()) && SUCCEEDED(bitmap->CopyPixels(nullptr, 1200 * 4, static_cast<UINT>(pixels.size()), pixels.data()));
     };
     CONTROL_CHECK(draw(0, low) && draw(1, high));
     const auto& row = model.rows[1];
@@ -391,24 +385,24 @@ int TestControlRefinements() {
 
         if (const char* dumpPath = std::getenv("CMM_DUMP_BUTTON_PREVIEW")) {
             ComPtr<IWICBitmap> previewBmp;
-            ComPtr<ID2D1RenderTarget> previewTarget;
+            cmm::test::TestSurface previewTarget;
             CONTROL_CHECK(SUCCEEDED(wic->CreateBitmap(1920, 420, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &previewBmp)));
-            CONTROL_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(previewBmp.Get(), props, &previewTarget)));
+            CONTROL_CHECK(previewTarget.Bind(previewBmp.Get()));
             UiTheme previewTheme;
-            previewTheme.EnsureResources(previewTarget.Get(), dwrite.Get(), GetModuleHandleW(nullptr), "eng");
+            previewTheme.EnsureResources(&previewTarget, GetModuleHandleW(nullptr), "eng");
             RenderContext pctx = ctx;
-            pctx.dc = previewTarget.Get();
+            pctx.dc = &previewTarget;
             pctx.theme = &previewTheme;
             pctx.mouseX = (model.rows[2].controlBounds.left + model.rows[2].controlBounds.right) * 0.5f;
             pctx.mouseY = (model.rows[2].bounds.top + model.rows[2].bounds.bottom) * 0.5f;
             pctx.focusLineAlpha = 1.0f;
             pctx.hoverAlpha = 1.0f;
-            previewTarget->BeginDraw();
-            previewTarget->Clear(D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f));
-            OverlayAssets::Instance().DrawNativeGlow(previewTarget.Get(), OverlayAssets::NativeGlow::SettingsBackdrop,
-                                                      D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f), 0.9f);
+            previewTarget.BeginDraw();
+            previewTarget.Clear(cmm::gfx::MakeColor(0.05f, 0.05f, 0.06f, 1.0f));
+            OverlayAssets::Instance().DrawNativeGlow(&previewTarget, OverlayAssets::NativeGlow::SettingsBackdrop,
+                                                      cmm::gfx::MakeRect(0.0f, 0.0f, 1920.0f, 1080.0f), 0.9f);
             Widgets::RenderSettingList(pctx);
-            CONTROL_CHECK(SUCCEEDED(previewTarget->EndDraw()));
+            CONTROL_CHECK(SUCCEEDED(previewTarget.EndDraw()));
             const std::wstring wpath(dumpPath, dumpPath + std::strlen(dumpPath));
             ComPtr<IWICStream> stream;
             ComPtr<IWICBitmapEncoder> encoder;

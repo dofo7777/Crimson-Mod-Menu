@@ -84,6 +84,8 @@ bool ShapeRun(NativeFont* font, const std::vector<Codepoint>& codepoints, std::s
     }
     std::vector<PositionedGlyph> shaped;
     if (!font->ShapeLine(utf8, size, shaped)) return false;
+    // ShapeLine includes the pen advance within the run. Offset it only by preceding runs.
+    const float runStart = originX + cursor;
     for (const auto& glyph : shaped) {
         // HarfBuzz 以 UTF-8 字节给出簇起点，取不大于该字节的最后一个码元起点。
         // HarfBuzz reports cluster starts as UTF-8 byte offsets; take the last codepoint starting at or before it.
@@ -92,7 +94,7 @@ bool ShapeRun(NativeFont* font, const std::vector<Codepoint>& codepoints, std::s
             if (stop.bytes > glyph.cluster) break;
             position = stop.position;
         }
-        out.push_back({fontIndex, glyph.index, position, originX + cursor + glyph.x, glyph.y, glyph.advance});
+        out.push_back({fontIndex, glyph.index, position, runStart + glyph.x, glyph.y, glyph.advance});
         cursor += glyph.advance;
     }
     return true;

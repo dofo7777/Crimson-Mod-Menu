@@ -129,6 +129,14 @@ public:
     // Get HDR reference paper white luminance (in nits)
     float GetPaperWhiteNits() const noexcept { return m_sdrWhiteNits; }
 
+#ifdef CMM_UNIT_TESTS
+    bool SimulateFailedGpuInit() {
+        if (!m_bound || m_overlayPipelineAttempted || m_nativeDraw12.Ready() || m_nativeDraw11.Ready()) return false;
+        m_overlayPipelineAttempted = true;
+        return true;
+    }
+#endif
+
 private:
     // 编译并缓存合成着色器字节码（不再需要 Direct2D/DirectWrite 工厂）
     // Compile and cache the composite shader blobs (no Direct2D/DirectWrite factories any more)
@@ -208,6 +216,8 @@ private:
     // The last (swap chain, back buffer, generation) the overlay was drawn onto
     std::uintptr_t          m_overlayDrawnChain = 0;
     UINT                    m_overlayDrawnIndex = 0;
+    UINT                    m_overlayPresentCount = 0;
+    bool                    m_havePresentCount = false;
     std::uint64_t           m_overlayDrawnGeneration = 0;
 
     // D3D12 资源

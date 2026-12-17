@@ -31,6 +31,7 @@
 #include "audio/cmm_ui_audio.h"
 
 namespace {
+namespace gfx = cmm::gfx;
 
 // C API：注册 Mod，成功返回 1
 // C API: register a mod, returns 1 on success

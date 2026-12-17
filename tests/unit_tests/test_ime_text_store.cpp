@@ -1,3 +1,4 @@
+#include "rendering/cmm_gfx.h"
 #include "overlay/cmm_ime_text_store.h"
 #include "overlay/cmm_overlay_input.h"
 #include "overlay/cmm_ime_candidates.h"
@@ -92,10 +93,7 @@ int TestImeTextStore() {
     IME_EXPECT(cmm::ime::ExtractCandidateSnapshot(&candidates, snapshot));
     IME_EXPECT(!snapshot.expanded && snapshot.candidates.size() == 5 && snapshot.pageCount == 24 && candidates.reads == 5);
     cmm::ui::UiTheme theme;
-    Microsoft::WRL::ComPtr<IDWriteFactory> dwrite;
-    IME_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-        reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
-    theme.EnsureResources(nullptr, dwrite.Get(), GetModuleHandleW(nullptr), "eng");
+    theme.EnsureResources(nullptr, GetModuleHandleW(nullptr), "eng");
     IME_EXPECT(theme.FormatValueLeft() != nullptr);
     candidates.count = 120; candidates.readable = candidates.count;
     IME_EXPECT(cmm::ime::ExtractCandidateSnapshot(&candidates, snapshot));

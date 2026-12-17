@@ -236,7 +236,6 @@ private:
         gfx::Bitmap* bitmap = nullptr;
         NativeGlow kind = NativeGlow::Keyguide;
         UINT width = 0, height = 0;
-        UINT capacityWidth = 0, capacityHeight = 0;
         std::uint64_t used = 0;
         float maskOffsetX = 0;
     };

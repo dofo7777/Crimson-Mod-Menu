@@ -1,5 +1,6 @@
 // 验证跨线程弹窗、回调生命周期及真实渲染输入隔离。
 // Verify cross-thread dialogs, callback lifetime and isolation through real rendering/input paths.
+#include "test_surface.h"
 #include "crimson_mod_menu.hpp"
 #include "mod_discovery/cmm_registry.h"
 #include "overlay/cmm_overlay.h"
@@ -165,26 +166,20 @@ int TestModDialogs() {
     DIALOG_CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmap> bitmap;
-    ComPtr<ID2D1Factory> d2d;
-    ComPtr<IDWriteFactory> dwrite;
-    ComPtr<ID2D1RenderTarget> target;
+    cmm::test::TestSurface target;
     DIALOG_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
     DIALOG_CHECK(SUCCEEDED(wic->CreateBitmap(1920, 1080, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
-    DIALOG_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf())));
-    DIALOG_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
-    auto props = D2D1::RenderTargetProperties();
-    props.pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
-    DIALOG_CHECK(SUCCEEDED(d2d->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
+    DIALOG_CHECK(target.Bind(bitmap.Get()));
     auto& renderer = OverlayRenderer::Instance();
-    DIALOG_CHECK(renderer.Initialize(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr)));
+    DIALOG_CHECK(renderer.Initialize(GetModuleHandleW(nullptr)));
     auto& controller = renderer.Controller();
     auto& modal = controller.TestDialogModel().confirmModal;
     auto render = [&] {
         overlay.PrepareDialogs();
-        target->BeginDraw(); target->Clear(D2D1::ColorF(0,0,0,0));
-        if (overlay.IsOpen()) renderer.RenderFrame(target.Get(), 1920, 1080, "eng");
-        controller.RenderDialog(target.Get(), 1920, 1080, "eng");
-        return SUCCEEDED(target->EndDraw());
+        target.BeginDraw(); target.Clear(cmm::gfx::MakeColor(0,0,0,0));
+        if (overlay.IsOpen()) renderer.RenderFrame(&target, 1920, 1080, "eng");
+        controller.RenderDialog(&target, 1920, 1080, "eng");
+        return SUCCEEDED(target.EndDraw());
     };
     auto saveInputFrame = [&](const wchar_t* name) {
         if (!std::getenv("CMM_DUMP_FRAMES")) return true;
@@ -647,10 +642,10 @@ int TestModDialogs() {
     auto backdrop = [&](MenuBackgroundMode mode, unsigned percent) {
         HostConfigStore::Instance().UpdateMenuBackground(mode);
         HostConfigStore::Instance().UpdateMenuBackgroundOpacity(percent);
-        ui::RenderContext context{}; context.dc = target.Get(); context.theme = &controller.GetTheme();
-        target->BeginDraw(); target->Clear(D2D1::ColorF(0,0,0,0));
+        ui::RenderContext context{}; context.dc = &target; context.theme = &controller.GetTheme();
+        target.BeginDraw(); target.Clear(cmm::gfx::MakeColor(0,0,0,0));
         ui::Widgets::RenderBackdrop(context,1920,1080);
-        if (FAILED(target->EndDraw()) || FAILED(bitmap->CopyPixels(&probe,4,4,pixel))) return -1;
+        if (FAILED(target.EndDraw()) || FAILED(bitmap->CopyPixels(&probe,4,4,pixel))) return -1;
         return int(pixel[3]);
     };
     for (const auto mode : {MenuBackgroundMode::Menu, MenuBackgroundMode::Gameplay}) {
@@ -699,7 +694,7 @@ int TestModDialogs() {
     }
     registry.Clear(); overlay.PrepareDialogs(); input.Reset();
     renderer.Release(); OverlayAssets::Instance().ReleaseResources();
-    target.Reset(); dwrite.Reset(); bitmap.Reset(); d2d.Reset(); wic.Reset();
+    target.Reset(); bitmap.Reset(); wic.Reset();
     CoUninitialize();
     std::printf("[PASS] TestModDialogs\n");
     return 0;

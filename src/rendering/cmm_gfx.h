@@ -96,6 +96,7 @@ public:
     const Color& GetColor() const noexcept { return color_; }
     void SetOpacity(float value) noexcept { opacity_ = value; }
     float GetOpacity() const noexcept { return opacity_; }
+    Color PaintedColor() const noexcept { return {color_.r, color_.g, color_.b, color_.a * opacity_}; }
     void SetStartPoint(const Point& value) noexcept { start_ = value; gradient_ = true; }
     void SetEndPoint(const Point& value) noexcept { end_ = value; gradient_ = true; }
     // 渐变终点颜色与纯色分开保存，纯色画刷的 SetColor 语义不受影响。
@@ -189,13 +190,13 @@ public:
     rendering::TextStyle& Style() noexcept { return style_; }
     // 独立的字体栈用于字体预览等显式选择字体的场景；为空时跟随绘制目标的栈。
     // An explicit font stack serves font previews that choose a face themselves; empty follows the surface stack.
-    void SetFonts(rendering::FontStack* value) noexcept { stack_ = value; }
-    rendering::FontStack* Fonts() const noexcept { return stack_; }
+    void SetFonts(std::shared_ptr<rendering::FontStack> value) noexcept { stack_ = std::move(value); }
+    rendering::FontStack* Fonts() const noexcept { return stack_.get(); }
 
 private:
     friend class Surface;
     rendering::TextStyle style_{};
-    rendering::FontStack* stack_ = nullptr;
+    std::shared_ptr<rendering::FontStack> stack_;
 };
 
 // 已排版文本；度量与命中测试沿用 TextLayout 的 UTF-16 口径。
@@ -218,6 +219,7 @@ public:
 private:
     friend class Surface;
     TextLayoutView() = default;
+    std::shared_ptr<rendering::FontStack> stack_;
     rendering::TextLayout layout_{};
 };
 
@@ -288,7 +290,8 @@ public:
 
     // decoration 为位掩码：1 阴影、2 描边、4 仅阴影，样式沿用主题的 2px 阴影与 1px 描边。
     // decoration is a bitmask: 1 shadow, 2 stroke, 4 shadow only, matching the theme's 2px shadow and 1px stroke.
-    void DrawTextLayout(const Point& origin, TextLayoutView* layout, Brush* brush, int decoration = 0);
+    void DrawTextLayout(const Point& origin, TextLayoutView* layout, Brush* brush, int decoration = 0,
+                        float shadowAlpha = 1.f, float strokeAlpha = .4f);
     // 一次性排版并绘制；返回排版结果供调用方复用度量。
     TextLayoutView* CreateTextLayout(std::wstring_view text, TextFormat* format, float maxWidth, float maxHeight);
     void DrawText(std::wstring_view text, TextFormat* format, const Rect& box, Brush* brush);

@@ -1,3 +1,4 @@
+#include "test_surface.h"
 #include "test_api_access.h"
 #include "crimson_mod_menu.hpp"
 #include "rendering/cmm_native_text.h"
@@ -385,22 +386,15 @@ int TestChartRegistryAndRendering() {
     struct ComScope { ~ComScope() { CoUninitialize(); } } comScope;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmap> bitmap;
-    ComPtr<ID2D1Factory> factory;
-    ComPtr<ID2D1RenderTarget> target;
-    ComPtr<IDWriteFactory> dwrite;
+    cmm::test::TestSurface target;
     constexpr UINT kW = 1920, kH = 1080;
     CHART_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
     CHART_CHECK(SUCCEEDED(wic->CreateBitmap(kW, kH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
-    CHART_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, factory.GetAddressOf())));
-    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-    CHART_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
-    CHART_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-        reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+    CHART_CHECK(target.Bind(bitmap.Get()));
 
     auto& renderer = OverlayRenderer::Instance();
     auto& input = OverlayInput::Instance();
-    CHART_CHECK(renderer.Initialize(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr)));
+    CHART_CHECK(renderer.Initialize(GetModuleHandleW(nullptr)));
     struct RendererScope { OverlayRenderer& r; ~RendererScope() { r.Release(); OverlayAssets::Instance().ReleaseResources(); } } rendererScope{renderer};
     I18nManager::Instance().SetActiveLanguage("eng");
     renderer.NotifyOpened();
@@ -409,10 +403,10 @@ int TestChartRegistryAndRendering() {
     const auto render = [&](int frames) {
         bool ok = true;
         for (int i = 0; i < frames; ++i) {
-            target->BeginDraw();
-            target->Clear(D2D1::ColorF(0.08f, 0.07f, 0.06f, 1.0f));
-            ok = renderer.RenderFrame(target.Get(), static_cast<float>(kW), static_cast<float>(kH), "eng") && ok;
-            ok = SUCCEEDED(target->EndDraw()) && ok;
+            target.BeginDraw();
+            target.Clear(cmm::gfx::MakeColor(0.08f, 0.07f, 0.06f, 1.0f));
+            ok = renderer.RenderFrame(&target, static_cast<float>(kW), static_cast<float>(kH), "eng") && ok;
+            ok = SUCCEEDED(target.EndDraw()) && ok;
             Sleep(10);
         }
         return ok;
@@ -455,7 +449,7 @@ int TestChartRegistryAndRendering() {
     }
     // 移除图表后该行回到长文本绘制，像素必然不同。
     // Removing the chart returns the row to long-text drawing, so its pixels must differ.
-    const D2D1_RECT_F bounds = findRow("ping")->bounds;
+    const cmm::gfx::Rect bounds = findRow("ping")->bounds;
     CHART_CHECK(TestApi().set_item_chart(kModId, "perf", "ping", nullptr));
     CHART_CHECK(render(3));
     CHART_CHECK(!findRow("ping")->chart);

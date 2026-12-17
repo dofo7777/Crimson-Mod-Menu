@@ -23,7 +23,7 @@ public:
 
     // 返回当前语言可用的字体栈；语言或字体修订变化前指针保持有效。
     // Returns the stack for the language; the pointer stays valid until the language or font revision changes.
-    rendering::FontStack* Get(const std::string& language);
+    std::shared_ptr<rendering::FontStack> Get(const std::string& language);
     // 字体或语言变化后丢弃缓存，下一次取用时重建。
     // Drop the cache after a font or language change so the next read rebuilds it.
     void Invalidate();
@@ -44,7 +44,7 @@ private:
     };
 
     mutable std::mutex mutex_;
-    std::unique_ptr<Entry> entry_;
+    std::shared_ptr<Entry> entry_;
 };
 
 } // namespace cmm

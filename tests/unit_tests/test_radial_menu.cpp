@@ -1,5 +1,6 @@
 // 轮盘快捷菜单：方向选择、分页与返回状态机、控件筛选、经注册表应用修改、触发键与输入隔离，以及离屏渲染预览。
 // Radial quick menu: direction selection, paging/back state machine, control filtering, registry-driven changes, trigger and input isolation, and offscreen preview rendering.
+#include "test_surface.h"
 #include "crimson_mod_menu.hpp"
 #include "test_api_access.h"
 #include "test_keyboard_state.h"
@@ -100,7 +101,7 @@ CrimsonModRegistration MakeRegistration(RadialMod& mod) {
 
 // 固定 8 格环上第 index 格的中心点（1080p 虚拟坐标）。
 // Center of ring slot index on the fixed 8-slot ring (1080p virtual coordinates).
-D2D1_POINT_2F SlicePoint(std::size_t index, float radius = 220.0f) {
+cmm::gfx::Point SlicePoint(std::size_t index, float radius = 220.0f) {
     const float angle = 2.0f * std::numbers::pi_v<float> * static_cast<float>(index) /
                         static_cast<float>(cmm::ui::RadialMenu::kRingSlots);
     return {960.0f + radius * std::sin(angle), 540.0f - radius * std::cos(angle)};
@@ -180,7 +181,7 @@ int TestRadialMenu() {
     RADIAL_CHECK(responsiveGuides[3].bounds.right < 2100.0f);
     // [GameCSS] templatecommon.css:1875 与 tabbar.css:40-41：40×40px 按键命中区完整包围 32×32px 可见图标。
     // [GameCSS] templatecommon.css:1875 and tabbar.css:40-41: each 40x40px button contains its complete 32x32px visible icon.
-    const auto containsTabIcon = [](const D2D1_RECT_F& hit, float iconCenterX) {
+    const auto containsTabIcon = [](const cmm::gfx::Rect& hit, float iconCenterX) {
         return hit.left <= iconCenterX - 16.0f && hit.right >= iconCenterX + 16.0f &&
                hit.top <= 269.0f && hit.bottom >= 301.0f;
     };
@@ -203,28 +204,24 @@ int TestRadialMenu() {
         RADIAL_CHECK(SUCCEEDED(bubbleComScope.hr));
         ComPtr<IWICImagingFactory> wic;
         ComPtr<IWICBitmap> bitmap;
-        ComPtr<ID2D1Factory> factory;
-        ComPtr<ID2D1RenderTarget> target;
+        cmm::test::TestSurface target;
         RADIAL_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                                 IID_PPV_ARGS(&wic))));
         RADIAL_CHECK(SUCCEEDED(wic->CreateBitmap(160, 40, GUID_WICPixelFormat32bppPBGRA,
                                                 WICBitmapCacheOnLoad, &bitmap)));
-        RADIAL_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())));
-        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-        RADIAL_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
+        RADIAL_CHECK(target.Bind(bitmap.Get()));
         auto& assets = OverlayAssets::Instance();
-        RADIAL_CHECK(assets.LoadResources(target.Get(), GetModuleHandleW(nullptr)));
+        RADIAL_CHECK(assets.LoadResources(&target, GetModuleHandleW(nullptr)));
         // [GameCSS] templatecommon.css:360-363：中央最小 46×27px，左右 35×27px；测试标签让中央扩展到 70px。
         // [GameCSS] templatecommon.css:360-363: center minimum 46x27px and sides 35x27px; the test label grows the center to 70px.
-        const D2D1_RECT_F center{45, 6, 115, 33};
-        const D2D1_RECT_F left{10, 6, 45, 33};
-        const D2D1_RECT_F right{115, 6, 150, 33};
+        const cmm::gfx::Rect center{45, 6, 115, 33};
+        const cmm::gfx::Rect left{10, 6, 45, 33};
+        const cmm::gfx::Rect right{115, 6, 150, 33};
         const auto render = [&](bool pressed, bool focus, std::vector<BYTE>& pixels) {
-            target->BeginDraw();
-            target->Clear(D2D1::ColorF(0, 0.0f));
-            assets.DrawInteractionBubble(target.Get(), center, left, right, pressed, focus);
-            return SUCCEEDED(target->EndDraw()) &&
+            target.BeginDraw();
+            target.Clear(cmm::gfx::MakeColor(0, 0, 0, 0));
+            assets.DrawInteractionBubble(&target, center, left, right, pressed, focus);
+            return SUCCEEDED(target.EndDraw()) &&
                 SUCCEEDED(bitmap->CopyPixels(nullptr, 160 * 4, 160 * 4 * 40, pixels.data()));
         };
         const auto alphaAt = [](const std::vector<BYTE>& pixels, int x, int y) {
@@ -941,17 +938,10 @@ int TestRadialMenu() {
         struct ComScope { ~ComScope() { CoUninitialize(); } } comScope;
         ComPtr<IWICImagingFactory> wic;
         ComPtr<IWICBitmap> bitmap;
-        ComPtr<ID2D1Factory> factory;
-        ComPtr<ID2D1RenderTarget> target;
-        ComPtr<IDWriteFactory> dwrite;
+        cmm::test::TestSurface target;
         RADIAL_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
         RADIAL_CHECK(SUCCEEDED(wic->CreateBitmap(1920, 1080, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
-        RADIAL_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())));
-        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-        RADIAL_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
-        RADIAL_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-            reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+        RADIAL_CHECK(target.Bind(bitmap.Get()));
         const char* dump = std::getenv("CMM_DUMP_RADIAL");
         if (dump) {
             const char* root = std::getenv("CMM_BENCH_GAME_ROOT");
@@ -959,20 +949,20 @@ int TestRadialMenu() {
                 std::filesystem::path(root ? root : "C:/Program Files (x86)/Steam/steamapps/common/Crimson Desert"));
         }
         UiController controller;
-        RADIAL_CHECK(controller.Initialize(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr)));
+        RADIAL_CHECK(controller.Initialize(&target, GetModuleHandleW(nullptr)));
         auto& preview = controller.Radial();
         // 一万选项也只绘制当前十项圆点，像素范围不能超过原生控件宽度。
         // Ten thousand options still draw only the current ten dots within the native control width.
         {
             UiTheme dotsTheme;
-            dotsTheme.EnsureResources(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr), lang);
+            dotsTheme.EnsureResources(&target, GetModuleHandleW(nullptr), lang);
             RADIAL_CHECK(dotsTheme.White() && dotsTheme.DotGray());
             RenderContext dots{};
-            dots.dc = target.Get(); dots.theme = &dotsTheme;
-            target->BeginDraw();
-            target->Clear(D2D1::ColorF(0, 0.0f));
+            dots.dc = &target; dots.theme = &dotsTheme;
+            target.BeginDraw();
+            target.Clear(cmm::gfx::MakeColor(0, 0, 0, 0));
             Widgets::RenderSelectionDots(dots, 960, 540, 10000, 9999);
-            RADIAL_CHECK(SUCCEEDED(target->EndDraw()));
+            RADIAL_CHECK(SUCCEEDED(target.EndDraw()));
             const WICRect row{0, 532, 1920, 16};
             std::vector<BYTE> pixels(1920 * 16 * 4);
             RADIAL_CHECK(SUCCEEDED(bitmap->CopyPixels(&row, 1920 * 4, static_cast<UINT>(pixels.size()), pixels.data())));
@@ -988,18 +978,18 @@ int TestRadialMenu() {
             RADIAL_CHECK(groups == 10);
         }
         const auto draw = [&](const char* name) -> bool {
-            target->BeginDraw();
+            target.BeginDraw();
             // 模拟游戏画面的暗色渐变背景，便于检查半透明扇区。
             // A dark gradient backdrop standing in for the game, so translucent slices can be inspected.
-            target->Clear(D2D1::ColorF(0.30f, 0.27f, 0.22f, 1.0f));
-            ComPtr<ID2D1SolidColorBrush> brush;
-            target->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.16f, 0.20f, 1.0f), &brush);
+            target.Clear(cmm::gfx::MakeColor(0.30f, 0.27f, 0.22f, 1.0f));
+            ComPtr<cmm::gfx::Brush> brush;
+            target.CreateSolidColorBrush(cmm::gfx::MakeColor(0.12f, 0.16f, 0.20f, 1.0f), &brush);
             for (int band = 0; band < 12; ++band) {
-                brush->SetColor(D2D1::ColorF(0.10f + band * 0.02f, 0.13f + band * 0.015f, 0.16f + band * 0.01f, 1.0f));
-                target->FillRectangle(D2D1::RectF(0, band * 45.0f, 1920, band * 45.0f + 46.0f), brush.Get());
+                brush->SetColor(cmm::gfx::MakeColor(0.10f + band * 0.02f, 0.13f + band * 0.015f, 0.16f + band * 0.01f, 1.0f));
+                target.FillRectangle(cmm::gfx::MakeRect(0, band * 45.0f, 1920, band * 45.0f + 46.0f), brush.Get());
             }
-            const bool ok = controller.RenderRadial(target.Get(), 1920, 1080, lang);
-            const bool drawn = SUCCEEDED(target->EndDraw());
+            const bool ok = controller.RenderRadial(&target, 1920, 1080, lang);
+            const bool drawn = SUCCEEDED(target.EndDraw());
             if (!ok || !drawn) return false;
             if (!dump) return true;
             std::filesystem::create_directories(dump);

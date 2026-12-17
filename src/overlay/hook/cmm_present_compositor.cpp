@@ -259,6 +259,7 @@ void PresentBackend::ReleaseGpuResourcesInternal(bool waitForGpu) {
     m_overlayDrawnChain = 0;
     m_overlayDrawnIndex = 0;
     m_overlayDrawnGeneration = 0;
+    m_havePresentCount = false;
 
     for (std::size_t i = 0; i < kFrameSlots; ++i) {
         SafeRelease(&m_cmdLists[i]);
@@ -1126,7 +1127,7 @@ PresentBackend::FrameResult PresentBackend::RenderOverlayOnly(
 
     // 字体按游戏字体策略取当前语言的回退栈，第一个字面用于度量
     // Fonts follow the game font policy: the fallback stack of the active language, whose first face measures text
-    rendering::FontStack* fonts =
+    auto fonts =
         cmm::FontStackCache::Instance().Get(cmm::I18nManager::Instance().GetActiveLanguage());
     if (!fonts || fonts->Size() == 0) return res;
     if (!EnsureOverlayPipeline(selfModule)) return res;
@@ -1135,10 +1136,9 @@ PresentBackend::FrameResult PresentBackend::RenderOverlayOnly(
     // Begin clears the previous frame's instances and rewinds the atlas cursors (glyph and UI atlases stay
     // resident), so every frame records from scratch and no stale instance survives
     m_overlayBatch.Begin(fonts->Font(0));
-    m_overlayBatch.SetFonts(fonts);
     const float width = static_cast<float>(m_width);
     const float height = static_cast<float>(m_height);
-    m_overlaySurface.Attach(&m_overlayBatch, fonts, m_width, m_height);
+    m_overlaySurface.Attach(&m_overlayBatch, fonts.get(), m_width, m_height);
     res.keepOpen = renderCb(&m_overlaySurface, width, height);
     m_overlaySurface.Detach();
 
@@ -1195,7 +1195,11 @@ PresentBackend::FrameResult PresentBackend::SubmitPreparedOverlay(
         swapChain3->Release();
     }
     const std::uintptr_t chainToken = CanonicalComIdentityToken(swapChain);
-    if (haveIndex && chainToken == m_overlayDrawnChain && bbIndex == m_overlayDrawnIndex &&
+    // A resize can return the index to zero while the last batch is still pending.
+    UINT presentCount = 0;
+    const bool haveCount = SUCCEEDED(swapChain->GetLastPresentCount(&presentCount));
+    if (haveIndex && haveCount && m_havePresentCount && presentCount == m_overlayPresentCount &&
+        chainToken == m_overlayDrawnChain && bbIndex == m_overlayDrawnIndex &&
         m_overlayDrawnGeneration == m_overlayBatchGeneration) {
         // 该后缓冲上已经有本帧的叠加层，无需重复绘制
         // That back buffer already carries this frame's overlay, so nothing is drawn again
@@ -1208,6 +1212,8 @@ PresentBackend::FrameResult PresentBackend::SubmitPreparedOverlay(
     if (res.submitted) {
         m_overlayDrawnChain = chainToken;
         m_overlayDrawnIndex = bbIndex;
+        m_overlayPresentCount = presentCount;
+        m_havePresentCount = haveCount;
         m_overlayDrawnGeneration = m_overlayBatchGeneration;
     }
     return res;
@@ -1291,6 +1297,7 @@ PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
         // Record the back buffer of this submit so one frame is never drawn onto one image twice
         IDXGISwapChain3* swapChain3 = nullptr;
         m_overlayDrawnChain = CanonicalComIdentityToken(swapChain);
+        m_havePresentCount = SUCCEEDED(swapChain->GetLastPresentCount(&m_overlayPresentCount));
         m_overlayDrawnIndex = 0;
         if (SUCCEEDED(swapChain->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&swapChain3))) &&
             swapChain3) {
