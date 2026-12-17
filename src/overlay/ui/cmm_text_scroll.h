@@ -1,6 +1,6 @@
 #pragma once
 
-#include <d2d1.h>
+#include "rendering/cmm_types.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -11,7 +11,7 @@ namespace cmm::ui {
 // [GameCSS] cdcommon.css:72-78 .builtin-scroll-container and horizontal/vertical tracks: shared state and geometry for every text field.
 struct TextScroll {
     float x = 0, y = 0, maxX = 0, maxY = 0;
-    D2D1_RECT_F viewport{}, track{}, thumb{};
+    rendering::Rect viewport{}, track{}, thumb{};
     bool vertical = false, dragging = false;
     float dragOffset = 0;
     std::size_t lastCaret = SIZE_MAX, lastAnchor = SIZE_MAX;

@@ -83,7 +83,7 @@ bool Surface::CreateLinearGradientBrush(const Color& start, const Color& end, co
 
 bool Surface::CreateBitmapFromPixels(const std::uint8_t* pixels, unsigned width, unsigned height, unsigned stride,
                                      Bitmap** out) const {
-    if (!out || !pixels || !width || !height || stride < width * 4u) return false;
+    if (!out || !pixels || !width || !height || stride < size_t(width) * 4u) return false;
     // 单调递增的身份，保证图集登记与地址复用无关。
     // A monotonic identity keeps atlas registration independent of address reuse.
     static std::atomic<std::uint64_t> s_nextBitmapId{1};
@@ -108,6 +108,7 @@ bool Surface::CreateBitmapBrush(Bitmap* bitmap, Brush** out) const {
     if (!bitmap || !out) return false;
     auto* brush = new (std::nothrow) Brush;
     if (!brush) return false;
+    brush->color_ = {1, 1, 1, 1};
     brush->bitmap_ = bitmap;
     brush->tiled_ = true;
     *out = brush;
@@ -124,7 +125,7 @@ bool Surface::CreateLayer(Layer** out) const {
 
 void Surface::FillOpacityMask(Bitmap* bitmap, Brush* brush, int, const Rect& destination, const Rect& source) {
     if (!brush) return;
-    FillBitmap(bitmap, destination, source, brush->GetColor());
+    FillBitmap(bitmap, destination, source, brush->PaintedColor());
 }
 
 // 位图填充：画刷带位图时按画刷变换平铺，否则绘制单张图。
@@ -135,9 +136,9 @@ void Surface::FillRectangleBitmap(const Rect& rect, Brush* brush) {
     const Matrix& transform = brush->GetTransform();
     const float tileWidth = float(bitmap->GetWidth()) * (std::isfinite(transform.m11) ? transform.m11 : 1.0f);
     const float tileHeight = float(bitmap->GetHeight()) * (std::isfinite(transform.m22) ? transform.m22 : 1.0f);
-    const auto bounds = TransformRect(rect);
+    const auto& bounds = rect;
     if (bounds.Empty() || tileWidth < 1.0f || tileHeight < 1.0f) return;
-    const Rect* clip = Clips();
+    PushAxisAlignedClip(rect);
     const float offsetX = std::fmod(transform.dx, tileWidth);
     const float offsetY = std::fmod(transform.dy, tileHeight);
     const float startX = bounds.left + offsetX - (offsetX > 0.0f ? tileWidth : 0.0f);
@@ -146,10 +147,10 @@ void Surface::FillRectangleBitmap(const Rect& rect, Brush* brush) {
     for (float y = startY; y < bounds.bottom; y += tileHeight) {
         for (float x = startX; x < bounds.right; x += tileWidth) {
             if (x + tileWidth <= bounds.left || y + tileHeight <= bounds.top) continue;
-            FillBitmap(bitmap, {x, y, x + tileWidth, y + tileHeight}, source, brush->GetColor());
+            FillBitmap(bitmap, {x, y, x + tileWidth, y + tileHeight}, source, brush->PaintedColor());
         }
     }
-    (void)clip;
+    PopAxisAlignedClip();
 }
 
 Rect Surface::TransformRect(const Rect& rect) const {
@@ -200,50 +201,53 @@ void Surface::FillRectangle(const Rect& rect, Brush* brush) {
                 }
                 if (part.Empty()) continue;
                 batch_->Gradient(part.left, part.top, part.right, part.bottom,
-                                 Pack(stops[i].color, opacity_), Pack(stops[i + 1].color, opacity_), vertical);
+                                 Pack(stops[i].color, opacity_ * brush->GetOpacity()),
+                                 Pack(stops[i + 1].color, opacity_ * brush->GetOpacity()), vertical);
             }
             return;
         }
-        FillGradient(rect, brush->GetColor(), brush->EndColor(), brush->Vertical());
+        auto end = brush->EndColor();
+        end.a *= brush->GetOpacity();
+        FillGradient(rect, brush->PaintedColor(), end, brush->Vertical());
         return;
     }
-    Emit(rect, brush->GetColor(), 0.0f, 0.0f, 0.0f, Clips());
+    Emit(rect, brush->PaintedColor(), 0.0f, 0.0f, 0.0f, Clips());
 }
 
 void Surface::DrawRectangle(const Rect& rect, Brush* brush, float stroke) {
     if (!brush) return;
-    Emit(rect, brush->GetColor(), 0.0f, stroke, 0.0f, Clips());
+    Emit(rect, brush->PaintedColor(), 0.0f, stroke, 0.0f, Clips());
 }
 
 void Surface::FillRoundedRectangle(const RoundedRect& shape, Brush* brush) {
     if (!brush) return;
-    Emit(shape.rect, brush->GetColor(), 0.0f, 0.0f, shape.radiusX, Clips());
+    Emit(shape.rect, brush->PaintedColor(), 0.0f, 0.0f, shape.radiusX, Clips());
 }
 
 void Surface::DrawRoundedRectangle(const RoundedRect& shape, Brush* brush, float stroke) {
     if (!brush) return;
-    Emit(shape.rect, brush->GetColor(), 0.0f, stroke, shape.radiusX, Clips());
+    Emit(shape.rect, brush->PaintedColor(), 0.0f, stroke, shape.radiusX, Clips());
 }
 
 void Surface::FillEllipse(const Ellipse& shape, Brush* brush) {
     if (!brush) return;
     const Rect bounds{shape.center.x - shape.radiusX, shape.center.y - shape.radiusY,
                       shape.center.x + shape.radiusX, shape.center.y + shape.radiusY};
-    Emit(bounds, brush->GetColor(), 1.0f, 0.0f, 0.0f, Clips());
+    Emit(bounds, brush->PaintedColor(), 1.0f, 0.0f, 0.0f, Clips());
 }
 
 void Surface::DrawEllipse(const Ellipse& shape, Brush* brush, float stroke) {
     if (!brush) return;
     const Rect bounds{shape.center.x - shape.radiusX, shape.center.y - shape.radiusY,
                       shape.center.x + shape.radiusX, shape.center.y + shape.radiusY};
-    Emit(bounds, brush->GetColor(), 1.0f, stroke, 0.0f, Clips());
+    Emit(bounds, brush->PaintedColor(), 1.0f, stroke, 0.0f, Clips());
 }
 
 void Surface::DrawLine(const Point& from, const Point& to, Brush* brush, float stroke) {
     if (!brush || !batch_) return;
     const Point a = transform_.Apply(from.x, from.y);
     const Point b = transform_.Apply(to.x, to.y);
-    batch_->Shape({a.x, a.y, b.x, b.y}, Pack(brush->GetColor(), opacity_), 2.0f, stroke, 0.0f, Clips());
+    batch_->Shape({a.x, a.y, b.x, b.y}, Pack(brush->PaintedColor(), opacity_), 2.0f, stroke, 0.0f, Clips());
 }
 
 void Surface::FillGradient(const Rect& rect, const Color& start, const Color& end, bool vertical) {
@@ -266,14 +270,13 @@ void Surface::DrawBitmap(Bitmap* bitmap, const Rect& destination, const Rect& so
 }
 
 void Surface::FillBitmap(Bitmap* bitmap, const Rect& destination, const Rect& source, const Color& tint) {
-    if (!batch_ || !bitmap) return;
-    if (!batch_->AddUiBitmap(bitmap->GetId(), bitmap->Pixels().data(), bitmap->GetWidth(), bitmap->GetHeight(),
-                             bitmap->Stride(), bitmap->GetRevision())) return;
+    if (!batch_ || !bitmap || (Clips() && Clips()->Empty())) return;
     const auto bounds = TransformRect(destination);
-    if (bounds.Empty()) return;
     const Rect clip = Clips() ? *Clips() : Rect{0.0f, 0.0f, float(width_), float(height_)};
-    batch_->UiQuad(bitmap->GetId(), bounds.left, bounds.top, bounds.right, bounds.bottom, source,
-                   Pack(tint, opacity_), clip);
+    if (Intersect(bounds, clip).Empty()) return;
+    batch_->UiQuad(bitmap->GetId(), bitmap->GetRevision(), bitmap->Pixels().data(),
+                   bitmap->GetWidth(), bitmap->GetHeight(), bounds, source,
+                   {tint.r, tint.g, tint.b, std::clamp(tint.a * opacity_, 0.f, 1.f)}, clip);
 }
 
 TextLayoutView* Surface::CreateTextLayout(std::wstring_view text, TextFormat* format, float maxWidth,
@@ -283,6 +286,7 @@ TextLayoutView* Surface::CreateTextLayout(std::wstring_view text, TextFormat* fo
     if (!stack || !stack->Size()) return nullptr;
     auto* view = new (std::nothrow) TextLayoutView;
     if (!view) return nullptr;
+    view->stack_ = format->stack_;
     if (!view->layout_.Build(*stack, text, format->Style(), maxWidth, maxHeight)) {
         delete view;
         return nullptr;
@@ -300,15 +304,18 @@ void Surface::DrawText(std::wstring_view text, TextFormat* format, const Rect& b
     DrawTextLayout({box.left, box.top}, layout.get(), brush);
 }
 
-void Surface::DrawTextLayout(const Point& origin, TextLayoutView* layout, Brush* brush, int decoration) {
-    if (!batch_ || !layout || !brush) return;
-    const auto color = Pack(brush->GetColor(), opacity_);
+void Surface::DrawTextLayout(const Point& origin, TextLayoutView* layout, Brush* brush, int decoration,
+                             float shadowAlpha, float strokeAlpha) {
+    if (!batch_ || !layout || !brush || (Clips() && Clips()->Empty())) return;
+    const auto color = Pack(brush->PaintedColor(), opacity_);
     const Rect clip = Clips() ? *Clips() : Rect{0.0f, 0.0f, float(width_), float(height_)};
     // 文字按逻辑坐标排版，绘制时按当前变换的缩放在设备像素栅格化。
     // Text lays out in logical coordinates and rasterizes in device pixels at the transform's scale.
     const float scale = std::isfinite(transform_.m11) && transform_.m11 > 0.0f ? transform_.m11 : 1.0f;
+    if (layout->stack_) batch_->SetFonts(layout->stack_.get());
     batch_->AddLayout(layout->Layout(), origin.x * scale + transform_.dx, origin.y * scale + transform_.dy,
-                      scale, color, clip, decoration);
+                      scale, color, clip, decoration, shadowAlpha * opacity_, strokeAlpha * opacity_);
+    if (layout->stack_) batch_->SetFonts(fonts_);
 }
 
 void Surface::PushAxisAlignedClip(const Rect& rect) {

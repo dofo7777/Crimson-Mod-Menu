@@ -42,7 +42,7 @@ int TestGameFontFallbacks() {
             // 绘制栈先放游戏字体，再以语言兜底族与 Segoe UI 收尾；每种主语言都要能显示其他语言的代表字符。
             // The drawing stack holds the game fonts first, then the language fallback family and Segoe UI; every primary
             // language must render representative characters of the other languages.
-            auto* stack = cmm::FontStackCache::Instance().Get(language.code);
+            auto stack = cmm::FontStackCache::Instance().Get(language.code);
             FONT_EXPECT(stack && stack->Size() > 0);
             for (const std::uint32_t sample : {0x4E2Du, 0x7E41u, 0x41u, 0xD55Cu, 0x3042u, 0xC4u, 0x153u, 0xF1u,
                                                0xE3u, 0x416u, 0xE8u, 0x142u, 0x11Fu, 0x639u}) {

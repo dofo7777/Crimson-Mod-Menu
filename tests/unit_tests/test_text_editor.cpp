@@ -1,3 +1,4 @@
+#include "test_surface.h"
 #include "test_api_access.h"
 #include "overlay/cmm_overlay_renderer.h"
 #include "overlay/cmm_overlay_input.h"
@@ -73,26 +74,17 @@ int TestUnifiedTextEditor() {
 int TestExternalTextEditorRendering() {
     using Microsoft::WRL::ComPtr;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    ComPtr<ID2D1Factory> d2d;
-    ComPtr<IDWriteFactory> dwrite;
-    ComPtr<ID2D1DCRenderTarget> target;
-    EDIT_EXPECT(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr, reinterpret_cast<void**>(d2d.GetAddressOf()))));
-    EDIT_EXPECT(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
-    HDC dc = CreateCompatibleDC(nullptr);
+    cmm::test::TestSurface target;
+    EDIT_EXPECT(target.Bind(1920, 1080));
+    std::vector<std::uint32_t> output(1920 * 1080);
+    void* pixels = output.data();
     BITMAPINFO info{};
     info.bmiHeader = {sizeof(BITMAPINFOHEADER), 1920, -1080, 1, 32, BI_RGB};
-    void* pixels = nullptr;
-    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
-    auto oldBitmap = SelectObject(dc, bitmap);
-    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    EDIT_EXPECT(SUCCEEDED(d2d->CreateDCRenderTarget(&props, &target)));
-    RECT rect{0,0,1920,1080};
-    EDIT_EXPECT(SUCCEEDED(target->BindDC(dc, &rect)));
     auto& renderer = cmm::OverlayRenderer::Instance();
     auto& input = cmm::OverlayInput::Instance();
     auto& registry = cmm::ModRegistry::Instance();
     registry.Clear(); input.Reset(); input.SetMenuOpen(true); input.SetActiveDevice(cmm::InputDevice::KeyboardMouse);
-    EDIT_EXPECT(renderer.Initialize(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr)));
+    EDIT_EXPECT(renderer.Initialize(GetModuleHandleW(nullptr)));
     renderer.NotifyOpened();
     struct Page {
         CrimsonTextEditorHandle handle = 0;
@@ -127,9 +119,9 @@ int TestExternalTextEditorRendering() {
     EDIT_EXPECT(TestApi().open_custom_page(mod.mod_id, "editor", &callbacks, &page));
     EDIT_EXPECT(page.enters == 0);
     auto render = [&] {
-        target->BeginDraw(); target->Clear(D2D1::ColorF(0,0,0,0));
-        const bool keep = renderer.RenderFrame(target.Get(), 1920, 1080, "zho-cn");
-        return SUCCEEDED(target->EndDraw()) && keep;
+        target.BeginDraw(); target.Clear(cmm::gfx::MakeColor(0,0,0,0));
+        const bool keep = renderer.RenderFrame(&target, 1920, 1080, "zho-cn");
+        return SUCCEEDED(target.EndDraw()) && target.ReadPixels(pixels, 1920 * 4) && keep;
     };
     EDIT_EXPECT(render());
     EDIT_EXPECT(page.enters == 1 && (page.flags & CRIMSON_EDITOR_FOCUSED));
@@ -269,7 +261,7 @@ int TestExternalTextEditorRendering() {
         if (key.kind == cmm::ui::VirtualKeyKind::PreviousCandidatePage || key.kind == cmm::ui::VirtualKeyKind::NextCandidatePage) EDIT_EXPECT(key.label.empty());
     }
     EDIT_EXPECT(candidateKeys == 9);
-    D2D1_RECT_F pageKeyBounds{};
+    cmm::gfx::Rect pageKeyBounds{};
     for (const auto& key : model.virtualKeyboard.keys)
         if (key.kind == cmm::ui::VirtualKeyKind::PreviousCandidatePage) pageKeyBounds = key.bounds;
     auto pagePixels = [&] {
@@ -300,7 +292,7 @@ int TestExternalTextEditorRendering() {
     cmm::TsfImeManager::Instance().SetImmFallbackSnapshot(candidates);
     EDIT_EXPECT(render());
     candidateKeys=0;
-    D2D1_RECT_F longCandidate{}, previousPage{}, nextPage{};
+    cmm::gfx::Rect longCandidate{}, previousPage{}, nextPage{};
     for (const auto& key : model.virtualKeyboard.keys) {
         if (key.kind==cmm::ui::VirtualKeyKind::Candidate) { ++candidateKeys;longCandidate=key.bounds; }
         if (key.kind==cmm::ui::VirtualKeyKind::PreviousCandidatePage) previousPage=key.bounds;
@@ -392,8 +384,8 @@ int TestExternalTextEditorRendering() {
     EDIT_EXPECT(TestApi().get_text_editor_text(page.handle, nullptr, 0) == 0);
     field.reset();
     renderer.Release(); registry.Clear(); input.SetMenuOpen(false);
-    target.Reset(); dwrite.Reset(); d2d.Reset();
-    SelectObject(dc, oldBitmap); DeleteObject(bitmap); DeleteDC(dc);
+    target.Reset();
+
     CoUninitialize();
     std::printf("[PASS] TestExternalTextEditorRendering\n");
     return 0;

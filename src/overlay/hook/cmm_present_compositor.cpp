@@ -259,6 +259,7 @@ void PresentBackend::ReleaseGpuResourcesInternal(bool waitForGpu) {
     m_overlayDrawnChain = 0;
     m_overlayDrawnIndex = 0;
     m_overlayDrawnGeneration = 0;
+    m_havePresentCount = false;
 
     for (std::size_t i = 0; i < kFrameSlots; ++i) {
         SafeRelease(&m_cmdLists[i]);
@@ -271,7 +272,6 @@ void PresentBackend::ReleaseGpuResourcesInternal(bool waitForGpu) {
     SafeRelease(&m_overlayTex);
     SafeRelease(&m_srvHeap);
     SafeRelease(&m_psoOverwrite);
-    SafeRelease(&m_psoBlend);
     SafeRelease(&m_rootSig);
     SafeRelease(&m_rtvHeap);
     SafeRelease(&m_fence);
@@ -284,11 +284,11 @@ void PresentBackend::ReleaseGpuResourcesInternal(bool waitForGpu) {
     SafeRelease(&m_d3d11SceneSrv);
     SafeRelease(&m_d3d11SceneTex);
     SafeRelease(&m_d3d11OverlaySrv);
+    SafeRelease(&m_d3d11OverlayRtv);
     SafeRelease(&m_d3d11OverlayTex);
     SafeRelease(&m_d3d11Sampler);
     SafeRelease(&m_d3d11Raster);
     SafeRelease(&m_d3d11Overwrite);
-    SafeRelease(&m_d3d11Blend);
     SafeRelease(&m_d3d11Cb);
     SafeRelease(&m_d3d11Ps);
     SafeRelease(&m_d3d11Vs);
@@ -474,7 +474,7 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     // 堆容量按上限预留：绑定可以在缓冲数不同的两条交换链之间复用，纹理索引始终落在堆内
     // Size the heap to the cap: one binding serves both swap chains even when their buffer counts differ, so the texture index always stays inside the heap
-    rtvDesc.NumDescriptors = kMaxBackBuffers;
+    rtvDesc.NumDescriptors = kMaxBackBuffers + 1; // Last slot is the HDR10 overlay.
     if (FAILED(m_d3d12Device->CreateDescriptorHeap(&rtvDesc, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&m_rtvHeap)))) {
         ReleaseGpuResources(false);
         return false;
@@ -489,8 +489,7 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     }
     probeBuffer->Release();
 
-    // 2. 根签名 + 着色器 + 两条 PSO（混合 / 覆盖）
-    // 2. Root signature + shaders + two PSOs (alpha-blend / overwrite)
+    // 2. HDR10 composite pipeline
     // 两个 SRV 描述符表（t0 overlay、t1 scene）+ 4 个 32bit 根常量（b0：mode/white/studio/pad）
     // Two SRV descriptor tables (t0 overlay, t1 scene) + 4 32-bit root constants (b0: mode/white/studio/pad)
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
@@ -536,17 +535,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     pso.pRootSignature = m_rootSig;
     pso.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
     pso.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
-    auto& rtBlend = pso.BlendState.RenderTarget[0];
-    // 预乘 alpha 混合：src 直接相加，dst 乘 (1 - srcA)，用于 SDR/scRGB 路径
-    // Premultiplied-alpha blend: src added directly, dst scaled by (1 - srcA), used for SDR/scRGB paths
-    rtBlend.BlendEnable = TRUE;
-    rtBlend.SrcBlend = D3D12_BLEND_ONE;
-    rtBlend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
-    rtBlend.BlendOp = D3D12_BLEND_OP_ADD;
-    rtBlend.SrcBlendAlpha = D3D12_BLEND_ONE;
-    rtBlend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-    rtBlend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-    rtBlend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    // The shader blends in linear light and writes the final PQ value.
+    pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     pso.SampleMask = UINT_MAX;
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -555,13 +545,8 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = m_format;
     pso.SampleDesc.Count = 1;
-    hr = m_d3d12Device->CreateGraphicsPipelineState(&pso, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&m_psoBlend));
-    if (SUCCEEDED(hr)) {
-        // HDR PQ 路径下合成在着色器内完成（先拷贝场景再编码），直接覆盖即可，关闭混合
-        // In the HDR PQ path the composite happens in-shader (scene is copied first, then encoded), so plain overwrite suffices and blending is disabled
-        rtBlend.BlendEnable = FALSE;
-        hr = m_d3d12Device->CreateGraphicsPipelineState(&pso, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&m_psoOverwrite));
-    }
+    hr = m_d3d12Device->CreateGraphicsPipelineState(&pso, __uuidof(ID3D12PipelineState),
+                                                    reinterpret_cast<void**>(&m_psoOverwrite));
     SafeRelease(&vs);
     SafeRelease(&ps);
     if (FAILED(hr)) { ReleaseGpuResources(false); return false; }
@@ -588,6 +573,7 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
     texDesc.MipLevels = 1;
     texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     texDesc.SampleDesc.Count = 1;
+    texDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     // 叠加层纹理每次绑定都按当前尺寸新建（共享纹理随 Direct2D 叠加层链一起移除）
     // The overlay texture is recreated at the current size on every bind (the shared texture went away with the Direct2D overlay chain)
     SafeRelease(&m_overlayTex);
@@ -598,11 +584,15 @@ bool PresentBackend::BindD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* di
         return false;
     }
     m_overlayTexState = D3D12_RESOURCE_STATE_COPY_DEST;
+    auto overlayRtv = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    overlayRtv.ptr += static_cast<SIZE_T>(kMaxBackBuffers) * m_rtvStride;
+    m_d3d12Device->CreateRenderTargetView(m_overlayTex, nullptr, overlayRtv);
 
     // 场景纹理与后台缓冲同格式，用于 HDR PQ 路径下先拷贝原场景再做 PQ 编码合成
     // The scene texture matches the back-buffer format; in the HDR PQ path the original frame is copied here before PQ-encoded compositing
     D3D12_RESOURCE_DESC sceneDesc = texDesc;
     sceneDesc.Format = m_format;
+    sceneDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
     if (FAILED(m_d3d12Device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &sceneDesc,
                                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
                                                       __uuidof(ID3D12Resource), reinterpret_cast<void**>(&m_sceneTex)))) {
@@ -729,13 +719,13 @@ bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
     D3D11_BUFFER_DESC cbDesc{ 16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateBuffer(&cbDesc, nullptr, &m_d3d11Cb);
 
-    // overlay 纹理：DEFAULT + RENDER_TARGET + SHADER_RESOURCE，纹理合成回退路径取样用
-    // Overlay texture: DEFAULT + RENDER_TARGET + SHADER_RESOURCE, sampled by the texture-composite fallback path
+    // Render the native UI here before compositing it into HDR10.
     D3D11_TEXTURE2D_DESC td{};
     td.Width = m_width; td.Height = m_height; td.MipLevels = 1; td.ArraySize = 1;
     td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateTexture2D(&td, nullptr, &m_d3d11OverlayTex);
+    if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateRenderTargetView(m_d3d11OverlayTex, nullptr, &m_d3d11OverlayRtv);
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateShaderResourceView(m_d3d11OverlayTex, nullptr, &m_d3d11OverlaySrv);
 
     // 场景纹理：与后台缓冲同格式，HDR PQ 路径下用于暂存原场景
@@ -745,19 +735,8 @@ bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateTexture2D(&sd, nullptr, &m_d3d11SceneTex);
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateShaderResourceView(m_d3d11SceneTex, nullptr, &m_d3d11SceneSrv);
 
-    // 混合态：预乘 alpha 混合（SDR/scRGB 用）；随后关闭混合再建覆盖态（HDR PQ 用）
-    // Blend state: premultiplied-alpha blend (SDR/scRGB); then an overwrite state with blending off (HDR PQ)
     D3D11_BLEND_DESC bd{};
-    bd.RenderTarget[0].BlendEnable = TRUE;
-    bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
-    bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
-    bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-    bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-    bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-    bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateBlendState(&bd, &m_d3d11Blend);
-    bd.RenderTarget[0].BlendEnable = FALSE;
     if (SUCCEEDED(hr)) hr = m_d3d11Device->CreateBlendState(&bd, &m_d3d11Overwrite);
 
     D3D11_RASTERIZER_DESC rd{};
@@ -780,10 +759,12 @@ bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
 // 提交一帧 D3D12 合成命令：选槽、拷贝 overlay、HDR 时先拷贝场景、绘制全屏三角形、记录 fence
 // Submit one D3D12 composite frame: pick a slot, copy the overlay, copy the scene first in HDR, draw the fullscreen triangle, record the fence
 bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* queueOverride,
-                                 const rendering::GpuDrawBatch* nativeBatch, bool clearTarget) {
+                                 const rendering::GpuDrawBatch& nativeBatch, bool clearTarget) {
     ID3D12CommandQueue* activeQueue = queueOverride ? queueOverride : m_d3d12Queue;
     if (!m_d3d12Device || !activeQueue || !m_fence) return false;
-    if (!nativeBatch && (!m_overlayTex || !m_srvHeap)) {
+    const int mode = GetColorMode();
+    const bool hdrPq = mode == 2;
+    if (hdrPq && (!m_overlayTex || !m_sceneTex || !m_srvHeap)) {
         m_gpuSubmitFailed.store(true, std::memory_order_release);
         LogError("D3D12 overlay texture or descriptor heap unavailable; requesting rebind");
         return false;
@@ -860,53 +841,38 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
         list->ResourceBarrier(1, &b);
     };
 
-    if (nativeBatch) {
-        auto* backBuffer = bbRef.p;
-        auto rtv = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
-        rtv.ptr += static_cast<SIZE_T>(bbIndex) * m_rtvStride;
-        m_d3d12Device->CreateRenderTargetView(backBuffer, nullptr, rtv);
-        barrier(backBuffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        if (clearTarget) {
-            constexpr float transparent[4]{};
-            list->ClearRenderTargetView(rtv, transparent, 0, nullptr);
-        }
-        const float white = m_colorMode > .5f ? m_sdrWhiteNits.load() : 0.f;
-        if (!m_nativeDraw12.Record(list, static_cast<unsigned>(slot), rtv, m_width, m_height, *nativeBatch, white)) {
-            list->Close();
-            return false;
-        }
-        barrier(backBuffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    auto* bb = bbRef.p;
+    auto rtv = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += static_cast<SIZE_T>(bbIndex) * m_rtvStride;
+    m_d3d12Device->CreateRenderTargetView(bb, nullptr, rtv);
+
+    // PQ cannot use hardware alpha blending. Draw premultiplied sRGB first, then blend in nits.
+    auto target = rtv;
+    if (hdrPq) {
+        target = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+        target.ptr += static_cast<SIZE_T>(kMaxBackBuffers) * m_rtvStride;
+        barrier(m_overlayTex, m_overlayTexState, D3D12_RESOURCE_STATE_RENDER_TARGET);
     } else {
-        // 纹理合成回退路径：叠加层纹理随 Direct2D 链与 CPU 回读一起失去了写入方，
-        // 保留该分支只为让合成着色器与 PSO 仍然完整可用；原生批次是所有调用方的实际路径。
-        // Texture-composite fallback: the overlay texture lost its writer together with the Direct2D chain and
-        // the CPU readback, so this branch is kept only to keep the composite shaders and PSOs complete;
-        // the native batch is the path every caller actually takes.
-        barrier(m_overlayTex, m_overlayTexState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        barrier(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
+    if (hdrPq || clearTarget) {
+        constexpr float transparent[4]{};
+        list->ClearRenderTargetView(target, transparent, 0, nullptr);
+    }
+    const float white = mode == 1 ? m_sdrWhiteNits.load() : 0.f;
+    if (!m_nativeDraw12.Record(list, static_cast<unsigned>(slot), target, m_width, m_height, nativeBatch, white, hdrPq)) {
+        list->Close();
+        return false;
+    }
+    if (hdrPq) {
+        barrier(m_overlayTex, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         m_overlayTexState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-
-        ID3D12Resource* bb = bbRef.p;
-        // m_colorMode > 1.5 即 HDR10 PQ：需要先把原场景拷贝到 sceneTex，供着色器做 PQ 解码/重编码合成
-        // m_colorMode > 1.5 means HDR10 PQ: copy the original frame into sceneTex first so the shader can PQ-decode and re-encode the composite
-        const bool hdrPq = (m_colorMode > 1.5f);
-        if (hdrPq) {
-            barrier(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            barrier(m_sceneTex, m_sceneTexState, D3D12_RESOURCE_STATE_COPY_DEST);
-            list->CopyResource(m_sceneTex, bb);
-            barrier(m_sceneTex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-            m_sceneTexState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-            barrier(bb, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        } else {
-            // SDR/scRGB 路径直接在后台缓冲上渲染，混合由 PSO 完成
-            // SDR/scRGB path renders straight into the back buffer; blending is handled by the PSO
-            barrier(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        }
-
-        D3D12_CPU_DESCRIPTOR_HANDLE rtv = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
-        rtv.ptr += static_cast<SIZE_T>(bbIndex) * m_rtvStride;
-        // RTV 描述符在记录 OMSetRenderTargets 时即被读取，因此每帧重写是安全的
-        // RTV descriptors are read when OMSetRenderTargets is recorded, so rewriting it every frame is safe
-        m_d3d12Device->CreateRenderTargetView(bb, nullptr, rtv);
+        barrier(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        barrier(m_sceneTex, m_sceneTexState, D3D12_RESOURCE_STATE_COPY_DEST);
+        list->CopyResource(m_sceneTex, bb);
+        barrier(m_sceneTex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        m_sceneTexState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        barrier(bb, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         const D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(m_width), static_cast<float>(m_height), 0.0f, 1.0f };
         const D3D12_RECT scissor{ 0, 0, static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
         // 根常量 b0：mode（颜色模式）、white（SDR 白亮度 nits）、studio（是否 limited range）、pad
@@ -918,7 +884,7 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
         list->SetGraphicsRootSignature(m_rootSig);
         // HDR PQ 用覆盖 PSO，其余用预乘 alpha 混合 PSO
         // HDR PQ uses the overwrite PSO; other modes use the premultiplied-alpha blend PSO
-        list->SetPipelineState(hdrPq ? m_psoOverwrite : m_psoBlend);
+        list->SetPipelineState(m_psoOverwrite);
         D3D12_GPU_DESCRIPTOR_HANDLE gpu0 = m_srvHeap->GetGPUDescriptorHandleForHeapStart();
         D3D12_GPU_DESCRIPTOR_HANDLE gpu1 = gpu0;
         gpu1.ptr += m_srvStride;
@@ -932,9 +898,8 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
         // 无顶点缓冲的全屏三角形（3 个实例化顶点由 VS 的 SV_VertexID 生成）
         // Fullscreen triangle without a vertex buffer (the 3 vertices are generated from SV_VertexID in the VS)
         list->DrawInstanced(3, 1, 0, 0);
-
-        barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     }
+    barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     const bool queueChanged = activeQueue != m_lastSubmitQueue &&
         (!m_lastSubmitQueue || !SameCanonicalComIdentity(activeQueue, m_lastSubmitQueue));
     // 上一队列的完成标记同时保护场景纹理和所有命令槽。
@@ -977,7 +942,7 @@ bool PresentBackend::SubmitD3D12(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
 
 // 提交 D3D11 原生绘制或 GPU 纹理合成，兼容 HDR
 // Submit D3D11 native drawing or GPU texture compositing with HDR support
-bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain, const rendering::GpuDrawBatch* nativeBatch) {
+bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain, const rendering::GpuDrawBatch& nativeBatch) {
     if (!swapChain || !m_d3d11Device || !m_d3d11Ctx || !m_d3d11DrawCtx || !m_d3d11OverlayTex) return false;
     if (m_gpuSubmitFailed.load(std::memory_order_acquire)) return false;
 
@@ -1003,29 +968,28 @@ bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain, const rendering::Gpu
     } restore{m_d3d11StateCtx};
     if (m_d3d11StateCtx) m_d3d11StateCtx->SwapDeviceContextState(m_d3d11PrivateState, &restore.previous);
 
-    if (nativeBatch) {
-        const float white = m_colorMode > .5f ? m_sdrWhiteNits.load() : 0.f;
-        if (!m_nativeDraw11.Record(m_d3d11DrawCtx, rtv, m_width, m_height, *nativeBatch, white)) {
-            rtv->Release();
-            bb->Release();
-            return false;
-        }
-    } else {
-        const bool hdrPq = (m_colorMode > 1.5f);
-        // HDR PQ：先把后台缓冲拷进场景纹理，着色器内完成 PQ 合成后覆盖写回
-        // HDR PQ: copy the back buffer into the scene texture first; the shader composites in PQ and overwrites the result
-        if (hdrPq && m_d3d11SceneTex) {
-            m_d3d11DrawCtx->CopyResource(m_d3d11SceneTex, bb);
-        }
-
+    const int mode = GetColorMode();
+    const bool hdrPq = mode == 2;
+    auto* target = hdrPq ? m_d3d11OverlayRtv : rtv;
+    if (hdrPq) {
+        constexpr float transparent[4]{};
+        m_d3d11DrawCtx->ClearRenderTargetView(target, transparent);
+    }
+    const float white = mode == 1 ? m_sdrWhiteNits.load() : 0.f;
+    if (!m_nativeDraw11.Record(m_d3d11DrawCtx, target, m_width, m_height, nativeBatch, white)) {
+        rtv->Release();
+        bb->Release();
+        return false;
+    }
+    if (hdrPq) {
+        m_d3d11DrawCtx->OMSetRenderTargets(0, nullptr, nullptr);
+        m_d3d11DrawCtx->CopyResource(m_d3d11SceneTex, bb);
         const float consts[4]{ m_colorMode, m_sdrWhiteNits, m_studioRange, 0.0f };
         m_d3d11DrawCtx->UpdateSubresource(m_d3d11Cb, 0, nullptr, consts, 0, 0);
         const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(m_width), static_cast<float>(m_height), 0.0f, 1.0f };
         const float bf[4]{ 0, 0, 0, 0 };
         m_d3d11DrawCtx->OMSetRenderTargets(1, &rtv, nullptr);
-        // 混合因子全 0，采样掩码 0xffffffff：HDR 用覆盖态，其余用预乘 alpha 混合态
-        // Blend factors all zero, sample mask 0xffffffff: overwrite state for HDR, premultiplied blend otherwise
-        m_d3d11DrawCtx->OMSetBlendState(hdrPq ? m_d3d11Overwrite : m_d3d11Blend, bf, 0xffffffffu);
+        m_d3d11DrawCtx->OMSetBlendState(m_d3d11Overwrite, bf, 0xffffffffu);
         m_d3d11DrawCtx->RSSetState(m_d3d11Raster);
         m_d3d11DrawCtx->RSSetViewports(1, &vp);
         m_d3d11DrawCtx->IASetInputLayout(nullptr);
@@ -1126,7 +1090,7 @@ PresentBackend::FrameResult PresentBackend::RenderOverlayOnly(
 
     // 字体按游戏字体策略取当前语言的回退栈，第一个字面用于度量
     // Fonts follow the game font policy: the fallback stack of the active language, whose first face measures text
-    rendering::FontStack* fonts =
+    auto fonts =
         cmm::FontStackCache::Instance().Get(cmm::I18nManager::Instance().GetActiveLanguage());
     if (!fonts || fonts->Size() == 0) return res;
     if (!EnsureOverlayPipeline(selfModule)) return res;
@@ -1135,10 +1099,9 @@ PresentBackend::FrameResult PresentBackend::RenderOverlayOnly(
     // Begin clears the previous frame's instances and rewinds the atlas cursors (glyph and UI atlases stay
     // resident), so every frame records from scratch and no stale instance survives
     m_overlayBatch.Begin(fonts->Font(0));
-    m_overlayBatch.SetFonts(fonts);
     const float width = static_cast<float>(m_width);
     const float height = static_cast<float>(m_height);
-    m_overlaySurface.Attach(&m_overlayBatch, fonts, m_width, m_height);
+    m_overlaySurface.Attach(&m_overlayBatch, fonts.get(), m_width, m_height);
     res.keepOpen = renderCb(&m_overlaySurface, width, height);
     m_overlaySurface.Detach();
 
@@ -1195,7 +1158,11 @@ PresentBackend::FrameResult PresentBackend::SubmitPreparedOverlay(
         swapChain3->Release();
     }
     const std::uintptr_t chainToken = CanonicalComIdentityToken(swapChain);
-    if (haveIndex && chainToken == m_overlayDrawnChain && bbIndex == m_overlayDrawnIndex &&
+    // A resize can return the index to zero while the last batch is still pending.
+    UINT presentCount = 0;
+    const bool haveCount = SUCCEEDED(swapChain->GetLastPresentCount(&presentCount));
+    if (haveIndex && haveCount && m_havePresentCount && presentCount == m_overlayPresentCount &&
+        chainToken == m_overlayDrawnChain && bbIndex == m_overlayDrawnIndex &&
         m_overlayDrawnGeneration == m_overlayBatchGeneration) {
         // 该后缓冲上已经有本帧的叠加层，无需重复绘制
         // That back buffer already carries this frame's overlay, so nothing is drawn again
@@ -1203,11 +1170,13 @@ PresentBackend::FrameResult PresentBackend::SubmitPreparedOverlay(
         return res;
     }
 
-    res.submitted = m_isD3D12 ? SubmitD3D12(swapChain, perFrameQueue, &m_overlayBatch)
-                             : SubmitD3D11(swapChain, &m_overlayBatch);
+    res.submitted = m_isD3D12 ? SubmitD3D12(swapChain, perFrameQueue, m_overlayBatch)
+                             : SubmitD3D11(swapChain, m_overlayBatch);
     if (res.submitted) {
         m_overlayDrawnChain = chainToken;
         m_overlayDrawnIndex = bbIndex;
+        m_overlayPresentCount = presentCount;
+        m_havePresentCount = haveCount;
         m_overlayDrawnGeneration = m_overlayBatchGeneration;
     }
     return res;
@@ -1239,8 +1208,8 @@ bool PresentBackend::SubmitNativeHud(IDXGISwapChain* swapChain, ID3D12CommandQue
     }
     if (!m_nativeHudBatch.AcceptedAll()) return false;
     if (m_nativeHudBatch.Instances().empty() && !clearTarget) return true;
-    const bool submitted = m_isD3D12 ? SubmitD3D12(swapChain, queue, &m_nativeHudBatch, clearTarget)
-                                     : SubmitD3D11(swapChain, &m_nativeHudBatch);
+    const bool submitted = m_isD3D12 ? SubmitD3D12(swapChain, queue, m_nativeHudBatch, clearTarget)
+                                     : SubmitD3D11(swapChain, m_nativeHudBatch);
     if (submitted && measure) {
         LARGE_INTEGER end{};
         if (QueryPerformanceCounter(&end))
@@ -1281,16 +1250,14 @@ PresentBackend::FrameResult PresentBackend::RenderAndSubmit(
         return res;
     }
 
-    // 叠加层内容就在刚录制好的批次里，原生绘制路径直接提交它（不再有可合成的叠加层纹理）
-    // The overlay content lives in the batch that was just recorded, so the native draw path submits it
-    // (there is no longer an overlay texture to composite)
-    res.submitted = m_isD3D12 ? SubmitD3D12(swapChain, perFrameQueue, &m_overlayBatch)
-                             : SubmitD3D11(swapChain, &m_overlayBatch);
+    res.submitted = m_isD3D12 ? SubmitD3D12(swapChain, perFrameQueue, m_overlayBatch)
+                             : SubmitD3D11(swapChain, m_overlayBatch);
     if (res.submitted) {
         // 记录本次提交的后缓冲，避免同一帧被重复画到同一图像上
         // Record the back buffer of this submit so one frame is never drawn onto one image twice
         IDXGISwapChain3* swapChain3 = nullptr;
         m_overlayDrawnChain = CanonicalComIdentityToken(swapChain);
+        m_havePresentCount = SUCCEEDED(swapChain->GetLastPresentCount(&m_overlayPresentCount));
         m_overlayDrawnIndex = 0;
         if (SUCCEEDED(swapChain->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&swapChain3))) &&
             swapChain3) {

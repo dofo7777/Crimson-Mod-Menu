@@ -9,6 +9,7 @@
 #include <SheenBidi/SheenBidi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -74,7 +75,10 @@ struct NativeFont::Impl {
     }
 };
 
-NativeFont::NativeFont(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+NativeFont::NativeFont(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {
+    static std::atomic<std::uint64_t> nextId{1};
+    id_ = nextId.fetch_add(1, std::memory_order_relaxed);
+}
 NativeFont::~NativeFont() = default;
 
 std::vector<NativeFaceInfo> NativeFont::Describe(const std::vector<std::uint8_t>& bytes) {

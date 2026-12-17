@@ -1,3 +1,4 @@
+#include "test_surface.h"
 #include "overlay/ui/cmm_ui_theme.h"
 #include "overlay/ui/cmm_ui_model.h"
 #include "overlay/ui/cmm_ui_text_shadow.h"
@@ -66,27 +67,15 @@ int BenchmarkMenuScrolling() {
     MENU_CHECK(SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)));
     DXGI_ADAPTER_DESC desc{};adapter->GetDesc(&desc);
     std::printf("[BENCH] hardware=%ls\n",desc.Description);
-    ComPtr<ID2D1Factory> factory;
-    ComPtr<IDWriteFactory> dwrite;
-    MENU_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,factory.GetAddressOf())));
-    MENU_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
     if (const auto gameRoot=std::getenv("CMM_BENCH_GAME_ROOT"))
         MENU_CHECK(FontLoader::Instance().Initialize(GetModuleHandleW(nullptr),gameRoot));
     for (const UINT height : {1080u,1200u}) {
-        D3D11_TEXTURE2D_DESC td{};
-        td.Width=1920;td.Height=height;td.MipLevels=td.ArraySize=1;
-        td.Format=DXGI_FORMAT_B8G8R8A8_UNORM;td.SampleDesc.Count=1;
-        td.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
-        ComPtr<ID3D11Texture2D> texture;ComPtr<IDXGISurface> surface;
-        ComPtr<ID2D1RenderTarget> target;
-        MENU_CHECK(SUCCEEDED(device->CreateTexture2D(&td,nullptr,&texture)) && SUCCEEDED(texture.As(&surface)));
-        const auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_HARDWARE,
-            D2D1::PixelFormat(td.Format,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
-        MENU_CHECK(SUCCEEDED(factory->CreateDxgiSurfaceRenderTarget(surface.Get(),props,&target)));
+        cmm::test::TestSurface target;
+        MENU_CHECK(target.Bind(1920, height, device.Get()));
         D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT,0};ComPtr<ID3D11Query> done;
         MENU_CHECK(SUCCEEDED(device->CreateQuery(&qd,&done)));
         UiController controller;
-        MENU_CHECK(controller.Initialize(target.Get(),dwrite.Get(),GetModuleHandleW(nullptr)));
+        MENU_CHECK(controller.Initialize(&target,GetModuleHandleW(nullptr)));
         controller.NotifyOpened();
         auto& model=controller.TestModel();
         model.inDetail=true;model.activeModId=registration.mod_id;model.fadeProgress=1;
@@ -101,10 +90,10 @@ int BenchmarkMenuScrolling() {
                 model.scrollOffset=model.targetScrollOffset=float(frame*7);
                 model.fadeLastTick=GetTickCount64()-16;
                 const auto start=std::chrono::steady_clock::now();
-                target->BeginDraw();
-                target->Clear(D2D1::ColorF(0,0,0,0));
-                MENU_CHECK(controller.RenderFrame(target.Get(),1920,float(height),language));
-                MENU_CHECK(SUCCEEDED(target->EndDraw()));
+                target.BeginDraw();
+                target.Clear(cmm::gfx::MakeColor(0,0,0,0));
+                MENU_CHECK(controller.RenderFrame(&target,1920,float(height),language));
+                MENU_CHECK(SUCCEEDED(target.EndDraw()));
                 cpu.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
                 context->End(done.Get());context->Flush();
                 HRESULT finished;
@@ -137,19 +126,12 @@ int TestScrollingTextRendering() {
     struct ComScope { ~ComScope() { CoUninitialize(); } } comScope;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmap> bitmap;
-    ComPtr<ID2D1Factory> factory;
-    ComPtr<ID2D1RenderTarget> target;
-    ComPtr<IDWriteFactory> dwrite;
+    cmm::test::TestSurface target;
     RENDER_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
     RENDER_CHECK(SUCCEEDED(wic->CreateBitmap(640, 320, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
-    RENDER_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())));
-    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-    RENDER_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
-    RENDER_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-        reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+    RENDER_CHECK(target.Bind(bitmap.Get()));
     UiTheme theme;
-    theme.EnsureResources(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr), "eng");
+    theme.EnsureResources(&target, GetModuleHandleW(nullptr), "eng");
     const bool benchmark = std::getenv("CMM_BENCH_RENDER") != nullptr;
     const auto hash = [](const auto& bytes, std::uint64_t value = 1469598103934665603ull) {
         for (const auto byte : bytes) { value ^= byte; value *= 1099511628211ull; }
@@ -162,19 +144,19 @@ int TestScrollingTextRendering() {
         const int frames = benchmark ? 120 : 24;
         for (int frame = 0; frame < frames; ++frame) {
             const auto start = std::chrono::steady_clock::now();
-            target->BeginDraw();
-            target->Clear(D2D1::ColorF(0, 0, 0, 0));
-            target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
+            target.BeginDraw();
+            target.Clear(cmm::gfx::MakeColor(0, 0, 0, 0));
+            target.SetTransform(cmm::gfx::Matrix::Scale(scale, scale));
             for (int row = 0; row < 6; ++row) {
                 // [GameCSS] cdcommon_font.css:6-45：只改变位置与文字内容，始终使用同一原生字体阴影和描边路径。
                 // [GameCSS] cdcommon_font.css:6-45: vary position and content while keeping the same native shadow and stroke paths.
                 const float y = 12.0f + row * 32.0f - (frame % 12) * 1.25f;
                 const auto text = L"Scrolling setting " + std::to_wstring(row) + L"  Minimum & Maximum";
-                const auto bounds = D2D1::RectF(12, y, 410, y + 28);
-                if (row % 2) theme.DrawTextStroked(target.Get(), text, theme.FormatSmall(), bounds, theme.White(), false);
-                else theme.DrawTextShadowed(target.Get(), text, theme.FormatSmall(), bounds, theme.White());
+                const auto bounds = cmm::gfx::MakeRect(12, y, 410, y + 28);
+                if (row % 2) theme.DrawTextStroked(&target, text, theme.FormatSmall(), bounds, theme.White(), false);
+                else theme.DrawTextShadowed(&target, text, theme.FormatSmall(), bounds, theme.White());
             }
-            RENDER_CHECK(SUCCEEDED(target->EndDraw()));
+            RENDER_CHECK(SUCCEEDED(target.EndDraw()));
             milliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             RENDER_CHECK(SUCCEEDED(bitmap->CopyPixels(nullptr, 640 * 4, static_cast<UINT>(pixels.size()), pixels.data())));
             pixelHash = hash(pixels, pixelHash);
@@ -223,12 +205,12 @@ int TestScrollingTextRendering() {
         // [GameHTML] itemquickslotview2.html:57; [GameCSS] templatecommon.css:1907,1918: the wheel vignette must retain its alpha contour and animation must reuse static material surfaces.
         auto& assets=cmm::OverlayAssets::Instance();
         const auto drawRadial=[&](float alpha) {
-            target->BeginDraw();
-            target->SetTransform(D2D1::Matrix3x2F::Identity());
-            target->Clear(D2D1::ColorF(0,0,0,0));
-            assets.DrawRadialBackdrop(target.Get(),{0,0,640,320},alpha);
-            assets.DrawRadialHeaderChrome(target.Get(),{320,420},alpha,alpha);
-            return SUCCEEDED(target->EndDraw()) &&
+            target.BeginDraw();
+            target.SetTransform(cmm::gfx::Matrix::Identity());
+            target.Clear(cmm::gfx::MakeColor(0,0,0,0));
+            assets.DrawRadialBackdrop(&target,{0,0,640,320},alpha);
+            assets.DrawRadialHeaderChrome(&target,{320,420},alpha,alpha);
+            return SUCCEEDED(target.EndDraw()) &&
                 SUCCEEDED(bitmap->CopyPixels(nullptr,640*4,static_cast<UINT>(pixels.size()),pixels.data()));
         };
         RENDER_CHECK(drawRadial(1));

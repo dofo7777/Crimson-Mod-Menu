@@ -20,7 +20,7 @@ constexpr unsigned kAtlasPitch = GpuDrawBatch::AtlasWidth * 4;
 // Row pitch of the resident UI atlas, whose size is independent of the glyph atlas.
 constexpr unsigned kUiAtlasPitch = GpuDrawBatch::UiAtlasWidth * 4;
 
-std::uint64_t NextGlyphRevision() {
+std::uint64_t NextAtlasRevision() {
     static std::atomic<std::uint64_t> revision{0};
     return 1 + revision.fetch_add(1, std::memory_order_relaxed);
 }
@@ -67,6 +67,8 @@ Vertex VS(uint vertex : SV_VertexID, uint id : SV_InstanceID) {
         float2 perpendicular = float2(-axis.y, axis.x);
         float pad = item.params.y * 0.5 + 1;
         position = start + axis * lerp(-pad, length0 + pad, uv.x) + perpendicular * lerp(-pad, pad, uv.y);
+    } else if (kind == 4 && item.params.y > 0) {
+        position += lerp(-1.0, 1.0, uv);
     } else if (kind < 2) {
         float pad = 1.0 + item.params.y * 0.5;
         position += lerp(-pad, pad, uv);
@@ -79,6 +81,21 @@ Vertex VS(uint vertex : SV_VertexID, uint id : SV_InstanceID) {
 float3 LinearSrgb(float3 value) {
     return lerp(pow((value + 0.055) / 1.055, 2.4), value / 12.92, step(value, 0.04045));
 }
+float GlyphFilter(Instance item, float2 p, bool blur) {
+    const float2 stepUV = (item.uvRect.zw - item.uvRect.xy) / (item.bounds.zw - item.bounds.xy);
+    float coverage = 0;
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            float2 q = p + float2(x, y);
+            float2 uv = item.uvRect.xy + (q - item.bounds.xy) * stepUV;
+            float a = atlas.SampleLevel(sampler0, uv, 0).a;
+            if (any(q < item.bounds.xy) || any(q >= item.bounds.zw)) a = 0;
+            float weight = (x == 0 ? 2 : 1) * (y == 0 ? 2 : 1) / 16.0;
+            coverage = blur ? coverage + a * weight : max(coverage, a);
+        }
+    }
+    return coverage;
+}
 float4 PS(Vertex input) : SV_TARGET {
     Instance item = instances[input.shapeId];
     float kind = item.params.x;
@@ -87,7 +104,9 @@ float4 PS(Vertex input) : SV_TARGET {
     float4 color = item.color;
     if (kind == 6) {
         float2 t = (p - item.bounds.xy) / (item.bounds.zw - item.bounds.xy);
-        float4 texel = uiAtlas.Sample(sampler0, lerp(item.uvRect.xy, item.uvRect.zw, t));
+        float2 edge = min(0.5 / 2048.0, (item.uvRect.zw - item.uvRect.xy) * 0.5);
+        float2 uv = clamp(lerp(item.uvRect.xy, item.uvRect.zw, t), item.uvRect.xy + edge, item.uvRect.zw - edge);
+        float4 texel = uiAtlas.Sample(sampler0, uv);
         color = float4(texel.rgb / max(texel.a, 0.00001) * item.color.rgb, texel.a * item.color.a);
         if (white > 0) color.rgb = LinearSrgb(color.rgb) * (white / 80.0);
         return float4(color.rgb * color.a, color.a);
@@ -106,7 +125,22 @@ float4 PS(Vertex input) : SV_TARGET {
             uv = clamp(uv, item.uvRect.xy + halfTexel, item.uvRect.zw - halfTexel);
         }
         float4 texel = atlas.Sample(sampler0, uv);
-        if (kind == 4) color.a *= texel.a;
+        if (kind == 4) {
+            float coverage = texel.a;
+            if (item.params.y == 1) coverage = GlyphFilter(item, p, true);
+            if (item.params.y == 2) {
+                // Overlapping outlines share one pixel. Only the first quad blends it.
+                coverage = GlyphFilter(item, p, false);
+                for (uint i = uint(item.params.z); i < uint(item.params.w); ++i) {
+                    if (i == input.shapeId) continue;
+                    Instance other = instances[i];
+                    if (any(p < other.bounds.xy - 1) || any(p >= other.bounds.zw + 1)) continue;
+                    if (i < input.shapeId) discard;
+                    coverage = max(coverage, GlyphFilter(other, p, false));
+                }
+            }
+            color.a *= coverage;
+        }
         else color = float4(texel.rgb / max(texel.a, 0.00001), texel.a);
     } else {
         float distance0;
@@ -180,7 +214,7 @@ void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,
 void GpuDrawBatch::SetFont(NativeFont* font) {
     if (font == font_) return;
     font_ = font;
-    glyphRevision_ = NextGlyphRevision();
+    glyphRevision_ = NextAtlasRevision();
     glyphs_.clear();
     glyphX_ = glyphY_ = glyphRowHeight_ = 0;
 }
@@ -188,11 +222,12 @@ void GpuDrawBatch::SetFont(NativeFont* font) {
 void GpuDrawBatch::Begin(NativeFont* font) {
     SetFont(font);
     if (glyphY_ + glyphRowHeight_ > AtlasHeight / 2) {
-        glyphRevision_ = NextGlyphRevision();
+        glyphRevision_ = NextAtlasRevision();
         glyphs_.clear();
         glyphX_ = glyphY_ = glyphRowHeight_ = 0;
     }
     instances_.clear();
+    for (auto& image : images_) image.second.draws.clear();
     imageX_ = imageRowHeight_ = 0;
     imageY_ = AtlasHeight;
     glyphRows_ = 0;
@@ -287,7 +322,7 @@ bool GpuDrawBatch::AddGradient(const CrimsonDrawCommand& command) {
 }
 
 void GpuDrawBatch::PutGlyph(const Region& region, const GlyphMask& mask) {
-    glyphRevision_ = NextGlyphRevision();
+    glyphRevision_ = NextAtlasRevision();
     for (unsigned y = 0; y < mask.height; ++y) {
         auto* row = atlas_.data() + size_t(region.y + y) * kAtlasPitch + region.x * 4;
         for (unsigned x = 0; x < mask.width; ++x) {
@@ -350,7 +385,7 @@ bool GpuDrawBatch::TextLine(std::string_view text, const CrimsonDrawCommand& com
     const float baseline = top + fontSize;
     const auto color = style.color ? *style.color : CrimsonColorRGBA{255,255,255,255};
     for (const auto& glyph : shaped_) {
-        const auto key = (uint64_t(std::lround(fontSize * 64.f)) << 32) | glyph.index;
+        const GlyphKey key{font_->Id(), std::uint32_t(std::lround(fontSize * 64.f)), glyph.index};
         auto entry = glyphs_.find(key);
         if (entry == glyphs_.end()) {
             GlyphMask mask;
@@ -405,89 +440,124 @@ bool GpuDrawBatch::Gradient(float left, float top, float right, float bottom,
     return true;
 }
 
-bool GpuDrawBatch::AddUiBitmap(std::uint64_t id, const std::uint8_t* pixels, unsigned width, unsigned height,
-                               unsigned stride, std::uint64_t revision) {
-    if (!id || !pixels || !width || !height || width > UiAtlasWidth || height > UiAtlasHeight) return false;
-    if (std::uint64_t(width) * 4 > stride) return false;
-    auto found = images_.find(id);
-    if (found != images_.end() && found->second.revision == revision) return true;
-    if (uiAtlas_.empty()) uiAtlas_.resize(size_t(UiAtlasWidth) * UiAtlasHeight * 4);
-    // 货架式分配：行内递增，行满换行；整张放不下时清空重排，下一帧重新登记。
-    // Shelf packing: advance within a row, wrap when full, and repack from scratch when nothing fits.
-    const auto allocate = [&](Region& region) {
-        if (uiX_ + width > UiAtlasWidth) {
-            uiY_ += uiRowHeight_;
-            uiX_ = 0;
-            uiRowHeight_ = 0;
-        }
-        if (uiY_ + height > UiAtlasHeight) return false;
-        region = {uiX_, uiY_, width, height};
-        uiX_ += width;
-        uiRowHeight_ = (std::max)(uiRowHeight_, height);
-        return true;
-    };
-    Region region{};
-    if (!allocate(region)) {
-        images_.clear();
-        uiX_ = uiY_ = uiRowHeight_ = 0;
-        std::fill(uiAtlas_.begin(), uiAtlas_.end(), 0);
-        ++uiRevision_;
-        if (!allocate(region)) return false;
+bool GpuDrawBatch::AllocateUi(unsigned width, unsigned height, Region& region) {
+    if (uiX_ + width > UiAtlasWidth) {
+        uiY_ += uiRowHeight_;
+        uiX_ = uiRowHeight_ = 0;
     }
-    for (unsigned y = 0; y < height; ++y)
-        std::memcpy(uiAtlas_.data() + (size_t(region.y + y) * UiAtlasWidth + region.x) * 4,
-                    pixels + size_t(y) * stride, size_t(width) * 4);
-    images_[id] = CachedImage{region, revision};
-    ++uiRevision_;
+    if (uiY_ + height > UiAtlasHeight) return false;
+    region = {uiX_, uiY_, width, height};
+    uiX_ += width;
+    uiRowHeight_ = (std::max)(uiRowHeight_, height);
     return true;
 }
 
-bool GpuDrawBatch::UiQuad(std::uint64_t id, float left, float top, float right, float bottom,
-                          const Rect& source, CrimsonColorRGBA tint, const Rect& clip) {
-    if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) || !std::isfinite(bottom))
-        return acceptedAll_ = false;
-    if (right <= left || bottom <= top) return true;
-    const auto found = images_.find(id);
-    if (found == images_.end()) return false;
+// Drop only unused regions. Relocate any UVs already emitted in this batch before
+// the old pixels go away, including when a new menu opens on a nearly full atlas.
+bool GpuDrawBatch::RepackUi(unsigned width, unsigned height, Region& region) {
+    CachedImage incoming{{0, 0, width, height}};
+    std::vector<CachedImage*> live{&incoming};
+    for (auto it = images_.begin(); it != images_.end();) {
+        if (it->second.draws.empty()) it = images_.erase(it);
+        else {
+            live.push_back(&it->second);
+            ++it;
+        }
+    }
+    std::sort(live.begin(), live.end(), [](auto* a, auto* b) { return a->region.height > b->region.height; });
+    std::vector<Region> packed(live.size());
+    uiX_ = uiY_ = uiRowHeight_ = 0;
+    for (size_t i = 0; i < live.size(); ++i) {
+        const Region old = live[i]->region;
+        if (!AllocateUi(old.width, old.height, packed[i])) {
+            uiY_ = UiAtlasHeight;
+            return false;
+        }
+    }
+
+    std::vector<std::uint8_t> next(uiAtlas_.size());
+    for (size_t i = 0; i < live.size(); ++i) {
+        auto& image = *live[i];
+        const Region dst = packed[i];
+        if (&image == &incoming) {
+            region = dst;
+            continue;
+        }
+        const Region old = image.region;
+        for (unsigned y = 0; y < old.height; ++y)
+            std::memcpy(next.data() + size_t(dst.y + y) * kUiAtlasPitch + dst.x * 4,
+                        uiAtlas_.data() + size_t(old.y + y) * kUiAtlasPitch + old.x * 4, old.width * 4);
+        for (auto index : image.draws) {
+            auto& uv = instances_[index].texture;
+            const float dx = (float(dst.x) - old.x) / UiAtlasWidth;
+            const float dy = (float(dst.y) - old.y) / UiAtlasHeight;
+            uv[0] += dx; uv[2] += dx;
+            uv[1] += dy; uv[3] += dy;
+        }
+        image.region = dst;
+    }
+    uiAtlas_.swap(next);
+    return true;
+}
+
+bool GpuDrawBatch::UiQuad(std::uint64_t id, std::uint64_t revision, const std::uint8_t* pixels,
+                          unsigned width, unsigned height, const Rect& destination, const Rect& source,
+                          Color tint, const Rect& clip) {
+    if (!pixels || !id || !std::isfinite(destination.left) || !std::isfinite(destination.top) ||
+        !std::isfinite(destination.right) || !std::isfinite(destination.bottom)) return acceptedAll_ = false;
+    if (destination.Empty() || clip.Empty() || tint.a <= 0) return true;
     if (instances_.size() >= MaxInstances) return acceptedAll_ = false;
-    const auto& region = found->second.region;
-    const float u0 = (float(region.x) + (std::max)(0.0f, source.left)) / UiAtlasWidth;
-    const float v0 = (float(region.y) + (std::max)(0.0f, source.top)) / UiAtlasHeight;
-    const float u1 = (float(region.x) + (std::min)(float(region.width), source.right)) / UiAtlasWidth;
-    const float v1 = (float(region.y) + (std::min)(float(region.height), source.bottom)) / UiAtlasHeight;
-    Instance instance{{left, top, right, bottom},
-        {tint.r / 255.f, tint.g / 255.f, tint.b / 255.f, tint.a / 255.f},
-        {6.f, 0.f, 0.f, 0.f},
-        {u0, v0, u1, v1},
-        {clip.left, clip.top, clip.right, clip.bottom}};
-    instances_.push_back(instance);
+    const float left = (std::max)(0.f, source.left), top = (std::max)(0.f, source.top);
+    const float right = (std::min)(float(width), source.right), bottom = (std::min)(float(height), source.bottom);
+    if (right <= left || bottom <= top) return true;
+    // Keep one neighboring texel for linear interpolation at the edge of a sprite.
+    const unsigned x = unsigned((std::max)(0.f, left - 1)), y = unsigned((std::max)(0.f, top - 1));
+    const unsigned w = (std::min)(width, unsigned(std::ceil(right)) + 1) - x;
+    const unsigned h = (std::min)(height, unsigned(std::ceil(bottom)) + 1) - y;
+    if (w > UiAtlasWidth || h > UiAtlasHeight) return false;
+    const std::array<std::uint64_t, 4> key{id, revision, (std::uint64_t(x) << 32) | y, (std::uint64_t(w) << 32) | h};
+    auto found = images_.find(key);
+    if (found == images_.end()) {
+        if (uiAtlas_.empty()) uiAtlas_.resize(size_t(kUiAtlasPitch) * UiAtlasHeight);
+        Region region{};
+        if (!AllocateUi(w, h, region) && !RepackUi(w, h, region)) return false;
+        for (unsigned row = 0; row < h; ++row)
+            std::memcpy(uiAtlas_.data() + size_t(region.y + row) * kUiAtlasPitch + region.x * 4,
+                        pixels + (size_t(y + row) * width + x) * 4, w * 4);
+        found = images_.emplace(key, CachedImage{region}).first;
+        uiRevision_ = NextAtlasRevision();
+    }
+    auto& image = found->second;
+    const float u = float(image.region.x) - x, v = float(image.region.y) - y;
+    image.draws.push_back(instances_.size());
+    instances_.push_back({{destination.left, destination.top, destination.right, destination.bottom},
+        {tint.r, tint.g, tint.b, tint.a}, {6.f, 0.f, 0.f, 0.f},
+        {(u + left) / UiAtlasWidth, (v + top) / UiAtlasHeight, (u + right) / UiAtlasWidth, (v + bottom) / UiAtlasHeight},
+        {clip.left, clip.top, clip.right, clip.bottom}});
     return true;
 }
 
 bool GpuDrawBatch::AddLayout(const TextLayout& layout, float originX, float originY, float scale,
-                             CrimsonColorRGBA color, const Rect& clip, int decoration) {
+                             CrimsonColorRGBA color, const Rect& clip, int decoration, float shadowAlpha, float strokeAlpha) {
     if (!fonts_ || !layout.Valid()) return false;
     if (!std::isfinite(scale) || scale <= 0.f || scale > 16.f) return false;
     const float size = layout.Size() * scale;
     if (!std::isfinite(size) || size < 1.f || size > 512.f) return false;
-    // 阴影与描边复用同一份排版，只改变偏移与颜色；描边按四向平移叠加。
-    // Shadow and stroke reuse one layout and only change the offset and colour; the stroke layers four shifted copies.
-    static constexpr float kShadow[1][2] = {{2.0f, 2.0f}};
-    static constexpr float kStroke[4][2] = {{-1.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, -1.0f}, {0.0f, 1.0f}};
     CrimsonDrawCommand clipCommand{};
     clipCommand.left = clip.left;
     clipCommand.top = clip.top;
     clipCommand.right = clip.right;
     clipCommand.bottom = clip.bottom;
 
-    const auto emit = [&](float offsetX, float offsetY, CrimsonColorRGBA tint) {
+    const auto emit = [&](float offsetX, float offsetY, CrimsonColorRGBA tint, float filter) {
+        if (!tint.a) return true;
         for (const auto& line : layout.Lines()) {
+            const size_t first = instances_.size();
             const float baseline = originY + (line.top + line.baseline) * scale + offsetY;
             for (const auto& placed : line.glyphs) {
                 NativeFont* face = fonts_->Font(placed.font);
                 if (!face) continue;
-                const std::uint64_t key = (std::uint64_t(placed.font) << 56) |
-                    (std::uint64_t(std::lround(size * 64.f)) << 32) | placed.index;
+                const GlyphKey key{face->Id(), std::uint32_t(std::lround(size * 64.f)), placed.index};
                 auto entry = glyphs_.find(key);
                 if (entry == glyphs_.end()) {
                     GlyphMask mask;
@@ -506,7 +576,19 @@ bool GpuDrawBatch::AddLayout(const TextLayout& layout, float originX, float orig
                     glyphX + float(region.width) <= clip.left || glyphY + float(region.height) <= clip.top) continue;
                 if (instances_.size() >= MaxInstances) return false;
                 Quad(glyphX, glyphY, glyphX + float(region.width), glyphY + float(region.height),
-                     tint, 4, 0, 0, &region, &clipCommand);
+                     tint, 4, filter, 0, &region, &clipCommand);
+            }
+            if (filter == 2) {
+                // A glyph normally overlaps only its immediate neighbors.
+                const size_t end = instances_.size();
+                for (size_t i = first; i < end; ++i) {
+                    auto& item = instances_[i];
+                    size_t lo = i, hi = i + 1;
+                    while (lo > first && instances_[lo - 1].bounds[2] + 2 > item.bounds[0]) --lo;
+                    while (hi < end && instances_[hi].bounds[0] < item.bounds[2] + 2) ++hi;
+                    item.params[2] = float(lo);
+                    item.params[3] = float(hi);
+                }
             }
         }
         return true;
@@ -514,16 +596,14 @@ bool GpuDrawBatch::AddLayout(const TextLayout& layout, float originX, float orig
 
     // 装饰位：1 阴影、2 描边、4 仅阴影；按阴影、描边、正文的次序绘制。
     // Decoration bits: 1 shadow, 2 stroke, 4 shadow only; drawn as shadow, stroke, body.
-    const CrimsonColorRGBA shadow{24, 24, 24, color.a};
-    if ((decoration & 1) && !emit(kShadow[0][0], kShadow[0][1], shadow)) return false;
-    if (decoration & 4) return true;
-    if (decoration & 2) {
-        const CrimsonColorRGBA stroke{0, 0, 0, std::uint8_t(102)};
-        for (const auto& offset : kStroke) {
-            if (!emit(offset[0], offset[1], stroke)) return false;
-        }
+    const auto alpha = [](float a) { return std::uint8_t(std::lround(std::clamp(a, 0.f, 1.f) * 255)); };
+    if (decoration & 5) {
+        const CrimsonColorRGBA shadow{24, 24, 24, (decoration & 4) ? color.a : alpha(shadowAlpha)};
+        if (!emit(2 * scale, 2 * scale, shadow, 1)) return false;
     }
-    return emit(0.0f, 0.0f, color);
+    if (decoration & 4) return true;
+    if ((decoration & 2) && !emit(0, 0, {0, 0, 0, alpha(strokeAlpha)}, 2)) return false;
+    return emit(0, 0, color, 0);
 }
 
 bool GpuDraw11::Initialize(ID3D11Device* device) {
@@ -715,6 +795,13 @@ bool GpuDraw12::Initialize(ID3D12Device* device, DXGI_FORMAT format, unsigned sl
     state.RTVFormats[0] = format;
     state.SampleDesc.Count = 1;
     if (FAILED(device->CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&ready.pipeline_)))) return false;
+    // SetColorSpace1 can switch to PQ without resizing. Keep both target formats ready.
+    if (format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+        ready.overlayPipeline_ = ready.pipeline_;
+    } else {
+        state.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM;
+        if (FAILED(device->CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&ready.overlayPipeline_)))) return false;
+    }
     // 描述符堆比帧槽多一格，最后一格固定为共享界面图集。
     // The descriptor heap has one entry more than the frame slots; the last one holds the shared UI atlas.
     const D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, slots + 1,
@@ -758,7 +845,7 @@ bool GpuDraw12::EnsureFrame(Frame& frame, unsigned slot, bool useAtlas) {
     return true;
 }
 
-bool GpuDraw12::EnsureUiAtlas(ID3D12GraphicsCommandList* list, const GpuDrawBatch& batch) {
+bool GpuDraw12::EnsureUiAtlas(ID3D12GraphicsCommandList* list, Frame& frame, const GpuDrawBatch& batch) {
     // 空图集没有内容可传，仅保证调用安全。
     // An empty atlas has nothing to upload, so the call simply returns.
     if (batch.UiAtlas().empty()) return true;
@@ -776,8 +863,6 @@ bool GpuDraw12::EnsureUiAtlas(ID3D12GraphicsCommandList* list, const GpuDrawBatc
         desc.SampleDesc.Count = 1;
         if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
             D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&uiAtlas_)))) return false;
-        if (!Buffer(device_.Get(), size_t(kUiAtlasPitch) * GpuDrawBatch::UiAtlasHeight,
-                    uiUpload_.GetAddressOf())) return false;
         // 描述符写在帧槽之后，帧槽索引因此保持不变。
         // The descriptor sits after the frame slots, so their indices stay unchanged.
         auto handle = descriptors_->GetCPUDescriptorHandleForHeapStart();
@@ -790,17 +875,20 @@ bool GpuDraw12::EnsureUiAtlas(ID3D12GraphicsCommandList* list, const GpuDrawBatc
         device_->CreateShaderResourceView(uiAtlas_.Get(), &view, handle);
     }
     if (uiReady_ && uiRevision_ == batch.UiRevision()) return true;
+    // A queued copy still reads its staging memory until this slot's fence completes.
+    if (!frame.uiUpload && !Buffer(device_.Get(), size_t(kUiAtlasPitch) * GpuDrawBatch::UiAtlasHeight,
+                                   frame.uiUpload.GetAddressOf())) return false;
     // 上传缓冲常驻，整张图集一次复制；版本未变时整段跳过。
     // The upload buffer is resident and the whole atlas is copied at once; the block is skipped while the revision holds.
     void* mapped = nullptr;
     const D3D12_RANGE noRead{};
-    if (FAILED(uiUpload_->Map(0, &noRead, &mapped))) return false;
+    if (FAILED(frame.uiUpload->Map(0, &noRead, &mapped))) return false;
     std::memcpy(mapped, batch.UiAtlas().data(), size_t(kUiAtlasPitch) * GpuDrawBatch::UiAtlasHeight);
-    uiUpload_->Unmap(0, nullptr);
+    frame.uiUpload->Unmap(0, nullptr);
     if (uiReady_)
         Transition(list, uiAtlas_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION src{};
-    src.pResource = uiUpload_.Get();
+    src.pResource = frame.uiUpload.Get();
     src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     src.PlacedFootprint.Footprint = {DXGI_FORMAT_B8G8R8A8_UNORM, GpuDrawBatch::UiAtlasWidth,
                                      GpuDrawBatch::UiAtlasHeight, 1, kUiAtlasPitch};
@@ -814,7 +902,8 @@ bool GpuDraw12::EnsureUiAtlas(ID3D12GraphicsCommandList* list, const GpuDrawBatc
 }
 
 bool GpuDraw12::Record(ID3D12GraphicsCommandList* list, unsigned slot, D3D12_CPU_DESCRIPTOR_HANDLE target,
-                       unsigned width, unsigned height, const GpuDrawBatch& batch, float sdrWhiteNits) {
+                       unsigned width, unsigned height, const GpuDrawBatch& batch, float sdrWhiteNits,
+                       bool overlayTarget) {
     if (!Ready() || !list || slot >= frames_.size() || !width || !height || !batch.AcceptedAll()) return false;
     if (batch.Instances().empty()) return true;
     auto& frame = frames_[slot];
@@ -824,7 +913,7 @@ bool GpuDraw12::Record(ID3D12GraphicsCommandList* list, unsigned slot, D3D12_CPU
     if (!EnsureFrame(frame, slot, useAtlas)) return false;
     // 共享界面图集在所有帧槽之间复用，仅在本批次的界面内容变化时重传。
     // The shared UI atlas is reused by every frame slot and only re-sent when this batch's UI content changes.
-    if (!batch.UiAtlas().empty() && !EnsureUiAtlas(list, batch)) return false;
+    if (!batch.UiAtlas().empty() && !EnsureUiAtlas(list, frame, batch)) return false;
     void* mapped = nullptr;
     const D3D12_RANGE noRead{};
     const size_t instanceBytes = batch.Instances().size() * sizeof(GpuDrawBatch::Instance);
@@ -876,17 +965,18 @@ bool GpuDraw12::Record(ID3D12GraphicsCommandList* list, unsigned slot, D3D12_CPU
     const float constants[]{float(width), float(height), sdrWhiteNits, 0.f};
     list->SetDescriptorHeaps(1, &heap);
     list->SetGraphicsRootSignature(root_.Get());
-    list->SetPipelineState(pipeline_.Get());
+    list->SetPipelineState(overlayTarget ? overlayPipeline_.Get() : pipeline_.Get());
     list->SetGraphicsRootShaderResourceView(0, frame.instances->GetGPUVirtualAddress());
     list->SetGraphicsRootDescriptorTable(1, srv);
     list->SetGraphicsRoot32BitConstants(2, 4, constants, 0);
     // 界面图集存在时绑定最后一项描述符；其余实例类型不访问 t2。
     // Bind the last descriptor entry once the UI atlas exists; the other instance kinds never touch t2.
+    auto uiSrv = srv;
     if (uiAtlas_) {
-        auto uiSrv = heap->GetGPUDescriptorHandleForHeapStart();
+        uiSrv = heap->GetGPUDescriptorHandleForHeapStart();
         uiSrv.ptr += frames_.size() * size_t(descriptorSize_);
-        list->SetGraphicsRootDescriptorTable(3, uiSrv);
     }
+    list->SetGraphicsRootDescriptorTable(3, uiSrv);
     list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     list->RSSetViewports(1, &viewport);
     list->RSSetScissorRects(1, &clip);

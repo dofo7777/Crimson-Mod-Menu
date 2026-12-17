@@ -1,3 +1,4 @@
+#include "test_surface.h"
 #include "crimson_mod_menu.hpp"
 #include "core/cmm_config.h"
 #include "mod_discovery/cmm_registry.h"
@@ -255,18 +256,12 @@ int TestToastRendering() {
     struct ComScope { ~ComScope() { CoUninitialize(); } } comScope;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmap> bitmap;
-    ComPtr<ID2D1Factory> factory;
-    ComPtr<ID2D1RenderTarget> target;
-    ComPtr<IDWriteFactory> dwrite;
+    cmm::test::TestSurface target;
     constexpr UINT width=1920,height=1080;
     const auto output=std::getenv("CMM_DUMP_TOASTS");
     TOAST_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic))));
     TOAST_CHECK(SUCCEEDED(wic->CreateBitmap(width,height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bitmap)));
-    TOAST_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,factory.GetAddressOf())));
-    const auto properties=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
-    TOAST_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(),properties,&target)));
-    TOAST_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+    TOAST_CHECK(target.Bind(bitmap.Get()));
     if (output && *output) {
         // 人工预览明确使用已安装游戏归档；常规测试可在无游戏环境运行，预览不能冒充游戏字体。
         // Manual previews explicitly use installed game archives; ordinary tests may run without the game, but previews must not mislabel system fonts.
@@ -287,18 +282,18 @@ int TestToastRendering() {
                     family.c_str(),fonts.GetLoadedGameFontCount(),fontBytes.size());
     }
     ui::UiController controller;
-    TOAST_CHECK(controller.Initialize(target.Get(),dwrite.Get(),GetModuleHandleW(nullptr)));
+    TOAST_CHECK(controller.Initialize(&target,GetModuleHandleW(nullptr)));
     TOAST_CHECK(FontLoader::Instance().IsReady());
     auto& input=OverlayInput::Instance();
     input.Reset(); input.SetMenuOpen(false);
     auto toast=CrimsonToastDefaults();
     std::vector<BYTE> pixels(width*height*4);
     const auto render=[&](uint64_t now,const char* filename) {
-        target->BeginDraw();
-        target->SetTransform(D2D1::Matrix3x2F::Identity());
-        target->Clear(D2D1::ColorF(0,0.0f));
-        controller.RenderToasts(target.Get(),float(width),float(height),"zho-cn",now);
-        if (FAILED(target->EndDraw()) || input.IsMenuOpen()) return false;
+        target.BeginDraw();
+        target.SetTransform(cmm::gfx::Matrix::Identity());
+        target.Clear(cmm::gfx::MakeColor(0, 0, 0, 0));
+        controller.RenderToasts(&target,float(width),float(height),"zho-cn",now);
+        if (FAILED(target.EndDraw()) || input.IsMenuOpen()) return false;
         if (output && *output && filename && !SavePng(wic.Get(),bitmap.Get(),std::filesystem::path(output)/filename)) return false;
         return SUCCEEDED(bitmap->CopyPixels(nullptr,width*4,static_cast<UINT>(pixels.size()),pixels.data()));
     };

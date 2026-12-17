@@ -100,6 +100,9 @@ int TestTextLayout() {
         // A single line lays glyphs out with increasing advance.
         const auto& line = layout.Lines().front();
         CMM_EXPECT(line.glyphs.size() == 5);
+        float advance = 0;
+        for (const auto& glyph : line.glyphs) advance += glyph.advance;
+        CMM_EXPECT(std::abs(line.width - advance) < 0.5f);
         float previous = -1.0f;
         for (const auto& glyph : line.glyphs) {
             CMM_EXPECT(glyph.x >= previous);

@@ -1,3 +1,4 @@
+#include "test_surface.h"
 #include "core/cmm_background_task.h"
 #include "overlay/ui/cmm_ui_font_preview.h"
 #include "overlay/ui/cmm_ui_widgets.h"
@@ -62,19 +63,12 @@ int TestBackgroundFontPreview() {
     struct ComScope { ~ComScope() { CoUninitialize(); } } com;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmap> image;
-    ComPtr<ID2D1Factory> factory;
-    ComPtr<ID2D1RenderTarget> target;
-    ComPtr<IDWriteFactory> dwrite;
+    cmm::test::TestSurface target;
     PREVIEW_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
     PREVIEW_CHECK(SUCCEEDED(wic->CreateBitmap(1920, 1080, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &image)));
-    PREVIEW_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())));
-    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-    PREVIEW_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(image.Get(), props, &target)));
-    PREVIEW_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-        reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+    PREVIEW_CHECK(target.Bind(image.Get()));
     UiTheme theme;
-    theme.EnsureResources(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr), "eng");
+    theme.EnsureResources(&target, GetModuleHandleW(nullptr), "eng");
     UiModel model;
     auto& browser = model.fileBrowser;
     browser.active = browser.fontPicker = true;
@@ -84,13 +78,13 @@ int TestBackgroundFontPreview() {
     browser.entries[0].name_utf8 = browser.entries[0].full_path_utf8 = "Segoe UI";
     browser.entries[1].name_utf8 = browser.entries[1].full_path_utf8 = "Arial";
     RenderContext context;
-    context.dc = target.Get(); context.dwrite = dwrite.Get(); context.theme = &theme; context.model = &model;
+    context.dc = &target; context.theme = &theme; context.model = &model;
     context.viewport = ComputeViewportMetrics(1920, 1080);
     auto draw = [&] {
-        target->BeginDraw();
-        target->Clear(D2D1::ColorF(0, 0, 0, 0));
+        target.BeginDraw();
+        target.Clear(cmm::gfx::MakeColor(0, 0, 0, 0));
         Widgets::RenderFileBrowserModal(context);
-        return SUCCEEDED(target->EndDraw());
+        return SUCCEEDED(target.EndDraw());
     };
     {
         PreviewProbe probe;
@@ -161,7 +155,7 @@ int TestBackgroundFontPreview() {
     PREVIEW_CHECK(visible > 100 && visible < pixels->pixels.size() / 4);
     PREVIEW_CHECK(Await([] { return !IsBackgroundLaneBusy(BackgroundLane::FontPreview); }));
     const auto previous = browser.fontPreview.task;
-    target->SetTransform(D2D1::Matrix3x2F::Scale(.75f, .75f));
+    target.SetTransform(cmm::gfx::Matrix::Scale(.75f, .75f));
     PREVIEW_CHECK(draw() && browser.fontPreview.task != previous);
     PREVIEW_CHECK(Await([&] { return browser.fontPreview.task->Status() != BackgroundStatus::Pending; }));
     PREVIEW_CHECK(draw() && browser.fontPreview.bitmap && browser.fontPreview.request.scaleX == .75f);

@@ -7,7 +7,9 @@
 #include <d3d11.h>
 #include <d3d12.h>
 #include <wrl/client.h>
+#include <array>
 #include <cstdint>
+#include <map>
 #include <vector>
 #include <unordered_map>
 
@@ -48,7 +50,7 @@ public:
     // Draw a laid-out paragraph, rasterizing each glyph into the atlas.
     // decoration is a bitmask: 1 shadow, 2 stroke, 4 shadow only; scale is the device-pixel zoom.
     bool AddLayout(const TextLayout& layout, float originX, float originY, float scale, CrimsonColorRGBA color,
-                   const Rect& clip, int decoration = 0);
+                   const Rect& clip, int decoration = 0, float shadowAlpha = 1.f, float strokeAlpha = .4f);
     // 直接追加图形实例：kind 0 矩形/圆角、1 椭圆、2 线段；clip 为空表示不裁剪。
     // Append a shape instance straight from the UI drawing target: kind 0 rect/rounded, 1 ellipse, 2 line;
     // a null clip means no clipping.
@@ -70,17 +72,10 @@ public:
         }
         return true;
     }
-    // 注册一张常驻界面位图；id 与 revision 不变时不重复上传。
-    // Register a resident UI bitmap; it is not re-uploaded while id and revision stay the same.
-    // id 由位图自身给出且进程内唯一，因此释放后地址被复用的新位图不会命中旧图集区域。
-    // The id comes from the bitmap and is process-wide unique, so a new bitmap at a reused address misses the old region.
-    bool AddUiBitmap(std::uint64_t id, const std::uint8_t* pixels, unsigned width, unsigned height,
-                     unsigned stride, std::uint64_t revision);
-    // 用常驻界面位图填充目标矩形；source 为像素源矩形，tint 在合成前乘算。
-    // Fill the target rectangle from a resident UI bitmap; source is the pixel source rectangle and
-    // tint multiplies before compositing.
-    bool UiQuad(std::uint64_t id, float left, float top, float right, float bottom,
-                const Rect& source, CrimsonColorRGBA tint, const Rect& clip);
+    // Cache the sampled part of a bitmap. A frame can use sprites from many different sheets.
+    bool UiQuad(std::uint64_t id, std::uint64_t revision, const std::uint8_t* pixels,
+                unsigned width, unsigned height, const Rect& destination, const Rect& source,
+                Color tint, const Rect& clip);
     const std::vector<std::uint8_t>& UiAtlas() const noexcept { return uiAtlas_; }
     // 界面图集内容版本；上传端只在版本变化时重传。
     // Revision of the UI atlas contents; the upload path only re-sends on change.
@@ -96,7 +91,12 @@ public:
 private:
     struct Region { unsigned x, y, width, height; };
     struct CachedGlyph { Region region; int left, top; };
-    struct CachedImage { Region region; std::uint64_t revision = 0; };
+    struct CachedImage {
+        Region region{};
+        std::vector<size_t> draws;
+    };
+    bool AllocateUi(unsigned width, unsigned height, Region& region);
+    bool RepackUi(unsigned width, unsigned height, Region& region);
     bool AddShape(const CrimsonDrawCommand& command);
     bool AddText(const CrimsonDrawCommand& command);
     bool AddImage(const CrimsonDrawCommand& command);
@@ -113,7 +113,19 @@ private:
 
     NativeFont* font_ = nullptr;
     const FontStack* fonts_ = nullptr;
-    std::unordered_map<std::uint64_t, CachedGlyph> glyphs_;
+    // The same fallback slot may select different faces in different layouts.
+    struct GlyphKey {
+        std::uint64_t face;
+        std::uint32_t size, index;
+        bool operator==(const GlyphKey&) const = default;
+    };
+    struct GlyphHash {
+        size_t operator()(const GlyphKey& key) const noexcept {
+            return std::hash<std::uint64_t>{}((std::uint64_t(key.size) << 32) | key.index) ^
+                   (key.face * 0x9e3779b97f4a7c15ULL);
+        }
+    };
+    std::unordered_map<GlyphKey, CachedGlyph, GlyphHash> glyphs_;
     std::vector<PositionedGlyph> shaped_;
     std::vector<Instance> instances_;
     std::vector<std::uint8_t> atlas_;
@@ -121,7 +133,7 @@ private:
     unsigned imageX_ = 0, imageY_ = AtlasHeight, imageRowHeight_ = 0;
     unsigned glyphRows_ = 0;
     std::uint64_t glyphRevision_ = 0;
-    std::unordered_map<std::uint64_t, CachedImage> images_;
+    std::map<std::array<std::uint64_t, 4>, CachedImage> images_;
     std::vector<std::uint8_t> uiAtlas_;
     unsigned uiX_ = 0, uiY_ = 0, uiRowHeight_ = 0;
     std::uint64_t uiRevision_ = 0;
@@ -167,13 +179,15 @@ class GpuDraw12 {
 public:
     bool Initialize(ID3D12Device* device, DXGI_FORMAT format, unsigned slots);
     bool Record(ID3D12GraphicsCommandList* list, unsigned slot, D3D12_CPU_DESCRIPTOR_HANDLE target,
-                unsigned width, unsigned height, const GpuDrawBatch& batch, float sdrWhiteNits = 0.f);
+                unsigned width, unsigned height, const GpuDrawBatch& batch, float sdrWhiteNits = 0.f,
+                bool overlayTarget = false);
     bool Ready() const noexcept { return pipeline_ != nullptr; }
 
 private:
     struct Frame {
         Microsoft::WRL::ComPtr<ID3D12Resource> instances;
         Microsoft::WRL::ComPtr<ID3D12Resource> upload;
+        Microsoft::WRL::ComPtr<ID3D12Resource> uiUpload;
         Microsoft::WRL::ComPtr<ID3D12Resource> atlas;
         bool initialized = false;
         std::uint64_t uploadedGlyphRevision = 0;
@@ -182,14 +196,13 @@ private:
     bool EnsureFrame(Frame& frame, unsigned slot, bool useAtlas);
     // 常驻界面图集由所有帧槽共享，上传受内容版本约束。
     // The resident UI atlas is shared by all frame slots and uploads are gated by its content revision.
-    bool EnsureUiAtlas(ID3D12GraphicsCommandList* list, const GpuDrawBatch& batch);
+    bool EnsureUiAtlas(ID3D12GraphicsCommandList* list, Frame& frame, const GpuDrawBatch& batch);
     Microsoft::WRL::ComPtr<ID3D12Device> device_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline_, overlayPipeline_;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> descriptors_;
     unsigned descriptorSize_ = 0;
     Microsoft::WRL::ComPtr<ID3D12Resource> uiAtlas_;
-    Microsoft::WRL::ComPtr<ID3D12Resource> uiUpload_;
     std::uint64_t uiRevision_ = 0;
     bool uiReady_ = false;
     std::vector<Frame> frames_;

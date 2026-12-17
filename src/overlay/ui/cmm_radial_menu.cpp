@@ -1121,7 +1121,7 @@ void RadialMenu::EnsureFormats(const std::string& lang) {
     m_fmtLang = lang; m_fmtFamily = family;
     // 选字体交给语言字体栈：格式只引用栈，不再持有或探测字体集。
     // Face selection belongs to the language font stack: formats reference the stack instead of owning or probing a collection.
-    rendering::FontStack* fonts = FontStackCache::Instance().Get(lang);
+    auto fonts = FontStackCache::Instance().Get(lang);
     if (!fonts || !fonts->Size()) return;
     const auto make = [&](float size, bool wrap, Microsoft::WRL::ComPtr<gfx::TextFormat>& out) {
         gfx::TextFormatHolder format = gfx::CreateTextFormat();

@@ -184,6 +184,33 @@ int TestGfxSurface() {
         CMM_EXPECT(batch.Instances().size() == 2);
     }
 
+    // A cache miss under pressure must preserve previously emitted UVs and pixels.
+    {
+        auto solid = [&](unsigned width, unsigned height, std::uint8_t value) {
+            std::vector<std::uint8_t> pixels(size_t(width) * height * 4, value);
+            Bitmap* raw = nullptr;
+            surface.CreateBitmapFromPixels(pixels.data(), width, height, width * 4, &raw);
+            return BitmapHolder(raw);
+        };
+        auto old = solid(1900, 1600, 11);
+        auto first = solid(120, 120, 22);
+        auto second = solid(1024, 1024, 33);
+        CMM_EXPECT(old && first && second);
+        batch.Begin(nullptr);
+        surface.DrawBitmap(old.get(), {0, 0, 100, 100});
+        batch.Begin(nullptr);
+        surface.DrawBitmap(first.get(), {0, 0, 120, 120});
+        surface.DrawBitmap(second.get(), {120, 0, 220, 100});
+        CMM_EXPECT(batch.Instances().size() == 2);
+        const auto sample = [&](size_t index) {
+            const auto& uv = batch.Instances()[index].texture;
+            const auto x = size_t(uv[0] * GpuDrawBatch::UiAtlasWidth);
+            const auto y = size_t(uv[1] * GpuDrawBatch::UiAtlasHeight);
+            return batch.UiAtlas()[(y * GpuDrawBatch::UiAtlasWidth + x) * 4];
+        };
+        CMM_EXPECT(sample(0) == 22 && sample(1) == 33);
+    }
+
     // 文字：排版后逐字形写入批次，裁剪框来自当前裁剪栈。
     // Text lays out and emits glyph instances clipped by the active clip stack.
     if (font) {

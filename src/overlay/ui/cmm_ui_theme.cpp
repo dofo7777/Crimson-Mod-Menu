@@ -317,7 +317,7 @@ void UiTheme::CreateTextFormats(const std::string& langCode) {
     ++m_textFormatRevision;
     ClearLayoutCache();
     ReleaseTextFormats();
-    rendering::FontStack* fonts = FontStackCache::Instance().Get(langCode);
+    auto fonts = FontStackCache::Instance().Get(langCode);
     if (!fonts || !fonts->Size()) return;
     m_lastLangCode = langCode;
 
@@ -436,7 +436,7 @@ void UiTheme::DrawTextShadowed(gfx::Surface* dc, const std::wstring& text,
     if (!layout) return;
     // 装饰位 1：2px 偏移的 #181818 阴影加正文。
     // Decoration 1: the 2px-offset #181818 shadow plus the body.
-    dc->DrawTextLayout({rect.left, rect.top}, layout.get(), fg, 1);
+    dc->DrawTextLayout({rect.left, rect.top}, layout.get(), fg, 1, m_shadowBrush ? m_shadowBrush->GetOpacity() : 1.f);
 }
 
 
@@ -477,12 +477,12 @@ void UiTheme::DrawTextStroked(gfx::Surface* dc, const std::wstring& text,
                               gfx::Brush* fg, bool shadow3, float strokeAlpha) const {
     if (!dc || !fmt || !fg || text.empty()) return;
     (void)shadow3;
-    (void)strokeAlpha;
     TextLayoutHolder layout(AcquireTextLayout(text, fmt, rect.Width(), rect.Height()));
     if (!layout) return;
     // [GameCSS] templatecommon.css:366：阴影、1px 描边与正文共用一次排版；装饰位 3 按阴影、描边、正文的次序绘制。
     // [GameCSS] templatecommon.css:366: shadow, 1px stroke and body share one layout; decoration 3 draws shadow, stroke, body.
-    dc->DrawTextLayout({rect.left, rect.top}, layout.get(), fg, 3);
+    dc->DrawTextLayout({rect.left, rect.top}, layout.get(), fg, 3,
+                       m_shadowBrush ? m_shadowBrush->GetOpacity() : 1.f, strokeAlpha);
 }
 
 

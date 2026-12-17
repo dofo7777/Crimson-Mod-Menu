@@ -1,3 +1,4 @@
+#include "test_surface.h"
 #include "overlay/cmm_overlay_input.h"
 #include "overlay/ui/cmm_ui_controller.h"
 #include "overlay/ui/cmm_ui_widgets.h"
@@ -150,24 +151,17 @@ int TestRowTooltips() {
     constexpr UINT kW = 1920, kH = 1080;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmap> bitmap;
-    ComPtr<ID2D1Factory> factory;
-    ComPtr<ID2D1RenderTarget> target;
-    ComPtr<IDWriteFactory> dwrite;
+    cmm::test::TestSurface target;
     TIP_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
     TIP_CHECK(SUCCEEDED(wic->CreateBitmap(kW, kH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
-    TIP_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())));
-    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-    TIP_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
-    TIP_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-        reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+    TIP_CHECK(target.Bind(bitmap.Get()));
     auto& input = OverlayInput::Instance();
     input.Reset();
     input.SetTextEditing(false, false);
     input.CancelKeybindCapture();
     input.SetMenuOpen(true);
     UiController controller;
-    TIP_CHECK(controller.Initialize(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr)));
+    TIP_CHECK(controller.Initialize(&target, GetModuleHandleW(nullptr)));
     g_tooltipNow = 10000;
     TooltipTestAccess::Clock(controller, &TooltipClock);
     controller.NotifyOpened();
@@ -175,10 +169,10 @@ int TestRowTooltips() {
     const auto& tip = model.tooltip;
     const auto frame = [&](ULONGLONG advance) {
         g_tooltipNow += advance;
-        target->BeginDraw();
-        target->Clear(D2D1::ColorF(0, 0, 0, 1));
-        const bool keep = controller.RenderFrame(target.Get(), float(kW), float(kH), "eng");
-        return SUCCEEDED(target->EndDraw()) && keep;
+        target.BeginDraw();
+        target.Clear(cmm::gfx::MakeColor(0, 0, 0, 1));
+        const bool keep = controller.RenderFrame(&target, float(kW), float(kH), "eng");
+        return SUCCEEDED(target.EndDraw()) && keep;
     };
     const auto key = [&](WPARAM vk) {
         input.HandleWin32Message(nullptr, WM_KEYDOWN, vk, 0);
@@ -217,7 +211,7 @@ int TestRowTooltips() {
     // 提示框位于光标下方且在视口内；面板像素与隐藏时不同。
     // The tooltip sits below the cursor inside the viewport; panel pixels differ from the hidden frame.
     RenderContext ctx;
-    ctx.dc = target.Get(); ctx.theme = &controller.GetTheme(); ctx.model = &model;
+    ctx.dc = &target; ctx.theme = &controller.GetTheme(); ctx.model = &model;
     ctx.viewport = ComputeViewportMetrics(float(kW), float(kH));
     const auto box = Widgets::LayoutRowTooltip(ctx, 300, 50);
     TIP_CHECK(box.left > tip.anchorX && box.top > tip.anchorY && box.right <= kW - 16 && box.bottom <= kH - 16);

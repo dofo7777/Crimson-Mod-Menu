@@ -45,6 +45,7 @@ public:
     static std::vector<NativeFaceInfo> Describe(const std::vector<std::uint8_t>& bytes);
     static std::unique_ptr<NativeFont> Open(std::vector<std::uint8_t> bytes, unsigned faceIndex = 0);
     ~NativeFont();
+    std::uint64_t Id() const noexcept { return id_; }
 
     // 单段单行文字按视觉顺序排列，保留 UTF-8 字节索引用于命中定位。
     // Shape one paragraph line in visual order with UTF-8 byte offsets for hit testing.
@@ -61,6 +62,7 @@ private:
     struct Impl;
     explicit NativeFont(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
+    std::uint64_t id_;
 };
 
 }

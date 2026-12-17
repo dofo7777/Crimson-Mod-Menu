@@ -139,7 +139,9 @@ int TestNativeMouseClickEffect() {
     // The animation advances: the radius grows and the band narrows, so the recorded geometry must change.
     CLICK_CHECK(middleFrame.front().bounds[2] - middleFrame.front().bounds[0] > ring.bounds[2] - ring.bounds[0]);
     CLICK_CHECK(middleFrame.front().params[1] < ring.params[1]);
-    CLICK_CHECK(ringCovers(middleFrame.front(), 67.6f, 67.6f));
+    const float center = 64.f + middle.centerOffset;
+    CLICK_CHECK(ringCovers(middleFrame.front(), center + middle.radius, center));
+    CLICK_CHECK(!ringCovers(middleFrame.front(), center, center));
     CLICK_CHECK(render(1350) && record.Instances().empty());
     ctx.device = InputDevice::Gamepad;
     CLICK_CHECK(render(1000) && record.Instances().empty());

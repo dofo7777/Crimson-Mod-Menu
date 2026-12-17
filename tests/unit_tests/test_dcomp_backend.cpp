@@ -1,9 +1,9 @@
+#include "rendering/cmm_gfx.h"
 #include "overlay/cmm_dcomp_backend.h"
 #include "overlay/cmm_dcomp_render_target.h"
 #include "rendering/cmm_native_composition.h"
 #include "rendering/cmm_gpu_draw.h"
 #include "overlay/cmm_system_fonts.h"
-#include <d2d1_1.h>
 #include <wrl/client.h>
 
 #include <cstdio>
@@ -117,7 +117,7 @@ struct DcompBackendTestAccess {
         bool rendered = false;
         backend.Configure(GetModuleHandleW(nullptr),
             [](HWND) { return true; },
-            [&rendered](ID2D1RenderTarget* target, float, float) {
+            [&rendered](cmm::gfx::Surface* target, float, float) {
                 rendered = target != nullptr;
                 return true;
             });
@@ -127,25 +127,25 @@ struct DcompBackendTestAccess {
             WS_POPUP | WS_VISIBLE, -512, -512, 64, 48, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!parent) return false;
         struct WindowScope { HWND hwnd; ~WindowScope() { DestroyWindow(hwnd); } } scope{parent};
-        Microsoft::WRL::ComPtr<ID2D1RenderTarget> firstTarget;
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+        cmm::gfx::Surface* firstTarget = nullptr;
+        Microsoft::WRL::ComPtr<cmm::gfx::Brush> brush;
         int draws = 0;
         bool valid = true;
         bool active = true;
         backend.Configure(GetModuleHandleW(nullptr), [&](HWND) { return active; },
-            [&](ID2D1RenderTarget* target, float width, float height) {
+            [&](cmm::gfx::Surface* target, float width, float height) {
                 cr_output::DcompTargetEntry entry{};
                 RECT client{};
                 GetClientRect(parent, &client);
                 valid = valid && cr_output::GetDcompTargetEntry(&entry) && entry.target == target &&
-                        entry.writeFactory && width == client.right && height == client.bottom;
+                        target->Ready() && width == client.right && height == client.bottom;
                 if (!firstTarget) {
                     firstTarget = target;
-                    valid = valid && SUCCEEDED(target->CreateSolidColorBrush(
-                        D2D1::ColorF(D2D1::ColorF::White), &brush));
+                    valid = valid && target->CreateSolidColorBrush(
+                        cmm::gfx::MakeColor(1, 1, 1, 1), &brush);
                 }
-                valid = valid && firstTarget.Get() == target;
-                if (brush) target->FillRectangle(D2D1::RectF(0, 0, width, height), brush.Get());
+                valid = valid && firstTarget == target;
+                if (brush) target->FillRectangle(cmm::gfx::MakeRect(0, 0, width, height), brush.Get());
                 ++draws;
                 return true;
             });

@@ -1,3 +1,4 @@
+#include "rendering/cmm_gfx.h"
 #include "overlay/hook/cmm_present_backend.h"
 #include "overlay/hook/cmm_dxgi_present_hook.h"
 #include "overlay/cmm_overlay_renderer.h"
@@ -8,7 +9,10 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 
+#include <array>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 
 #define BACKEND_EXPECT(condition) do { if (!(condition)) { \
@@ -47,14 +51,16 @@ HRESULT CreateChain(IDXGIFactory4* factory, ID3D12CommandQueue* queue, HWND hwnd
     return hr;
 }
 
-int VerifyRoutePixels(ID3D12Device* device, ID3D12CommandQueue* queue, IDXGISwapChain* chain,
-                      cmm::hook::PresentBackend& backend, HMODULE module) {
+using Pixels = std::array<UINT, 64 * 48>;
+
+int ReadPixels12(ID3D12Device* device, ID3D12CommandQueue* queue, IDXGISwapChain* chain, Pixels& pixels) {
     ComPtr<IDXGISwapChain3> chain3;
     ComPtr<ID3D12Resource> buffer, readback;
     BACKEND_EXPECT(SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&chain3))));
     BACKEND_EXPECT(SUCCEEDED(chain->GetBuffer(chain3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer))));
     const auto desc = buffer->GetDesc();
-    BACKEND_EXPECT(desc.Width == 64 && desc.Height == 48 && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
+    BACKEND_EXPECT(desc.Width == 64 && desc.Height == 48 &&
+        (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM));
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
     UINT64 bytes = 0;
     device->GetCopyableFootprints(&desc, 0, 1, 0, &layout, nullptr, nullptr, &bytes);
@@ -86,30 +92,43 @@ int VerifyRoutePixels(ID3D12Device* device, ID3D12CommandQueue* queue, IDXGISwap
     list->ResourceBarrier(1, &barrier);
     BACKEND_EXPECT(SUCCEEDED(list->Close()));
 
+    ID3D12CommandList* copies[] = { list.Get() };
+    queue->ExecuteCommandLists(1, copies);
+    BACKEND_EXPECT(WaitQueueIdle(device, queue));
+    void* mapped = nullptr;
+    BACKEND_EXPECT(SUCCEEDED(readback->Map(0, nullptr, &mapped)));
+    for (int y = 0; y < 48; ++y) {
+        const auto* row = static_cast<const BYTE*>(mapped) + layout.Offset + y * layout.Footprint.RowPitch;
+        std::memcpy(pixels.data() + y * 64, row, 64 * sizeof(UINT));
+    }
+    D3D12_RANGE noWrites{};
+    readback->Unmap(0, &noWrites);
+    return 0;
+}
+
+int VerifyRoutePixels(ID3D12Device* device, ID3D12CommandQueue* queue, IDXGISwapChain* chain,
+                      cmm::hook::PresentBackend& backend, HMODULE module) {
     struct Segment { int left, right, y; };
     for (const Segment route : { Segment{21, 43, 24}, Segment{-9, 8, 17}, Segment{0, 3, 0} }) {
-        auto frame = backend.RenderAndSubmit(chain, queue, module, [](ID2D1RenderTarget* rt, float, float) {
-            rt->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+        auto frame = backend.RenderAndSubmit(chain, queue, module, [](cmm::gfx::Surface* rt, float, float) {
+            rt->Clear(cmm::gfx::MakeColor(0, 0, 0, 1));
             return true;
         });
         BACKEND_EXPECT(frame.submitted);
-        frame = backend.RenderAndSubmit(chain, queue, module, [route](ID2D1RenderTarget* rt, float, float) {
-            rt->Clear(D2D1::ColorF(0, 0, 0, 0));
-            ComPtr<ID2D1SolidColorBrush> brush;
-            if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &brush))) return false;
-            rt->FillRectangle(D2D1::RectF(static_cast<float>(route.left), static_cast<float>(route.y),
+        frame = backend.RenderAndSubmit(chain, queue, module, [route](cmm::gfx::Surface* rt, float, float) {
+            rt->Clear(cmm::gfx::MakeColor(0, 0, 0, 0));
+            ComPtr<cmm::gfx::Brush> brush;
+            if (!rt->CreateSolidColorBrush(cmm::gfx::MakeColor(1, 1, 1, 1), &brush)) return false;
+            rt->FillRectangle(cmm::gfx::MakeRect(static_cast<float>(route.left), static_cast<float>(route.y),
                 static_cast<float>(route.right), static_cast<float>(route.y + 1)), brush.Get());
             return true;
         });
         BACKEND_EXPECT(frame.submitted);
-        ID3D12CommandList* copies[] = { list.Get() };
-        queue->ExecuteCommandLists(1, copies);
-        BACKEND_EXPECT(WaitQueueIdle(device, queue));
-        void* mapped = nullptr;
-        BACKEND_EXPECT(SUCCEEDED(readback->Map(0, nullptr, &mapped)));
+        Pixels pixels{};
+        BACKEND_EXPECT(ReadPixels12(device, queue, chain, pixels) == 0);
         bool matches = true;
         for (int y = 0; y < 48 && matches; ++y) {
-            const auto* row = static_cast<const BYTE*>(mapped) + layout.Offset + y * layout.Footprint.RowPitch;
+            const auto* row = reinterpret_cast<const BYTE*>(pixels.data() + y * 64);
             for (int x = 0; x < 64; ++x) {
                 const int expected = y == route.y && x >= route.left && x < route.right ? 255 : 0;
                 const auto* pixel = row + x * 4;
@@ -121,13 +140,114 @@ int VerifyRoutePixels(ID3D12Device* device, ID3D12CommandQueue* queue, IDXGISwap
                 }
             }
         }
-        D3D12_RANGE noWrites{};
-        readback->Unmap(0, &noWrites);
         BACKEND_EXPECT(matches);
     }
     return 0;
 }
 
+int ReadPixels11(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chain, Pixels& pixels) {
+    ComPtr<ID3D11Texture2D> buffer, staging;
+    BACKEND_EXPECT(SUCCEEDED(chain->GetBuffer(0, IID_PPV_ARGS(&buffer))));
+    D3D11_TEXTURE2D_DESC desc{};
+    buffer->GetDesc(&desc);
+    BACKEND_EXPECT(desc.Width == 64 && desc.Height == 48 && desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = desc.MiscFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    BACKEND_EXPECT(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &staging)));
+    ctx->CopyResource(staging.Get(), buffer.Get());
+    D3D11_MAPPED_SUBRESOURCE map{};
+    BACKEND_EXPECT(SUCCEEDED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map)));
+    for (int y = 0; y < 48; ++y)
+        std::memcpy(pixels.data() + y * 64, static_cast<const BYTE*>(map.pData) + y * map.RowPitch, 64 * sizeof(UINT));
+    ctx->Unmap(staging.Get(), 0);
+    return 0;
+}
+
+int VerifyHdr10(IDXGIFactory4* factory, ID3D12Device* device, ID3D12CommandQueue* queue, IDXGIAdapter* warp) {
+    ComPtr<ID3D11Device> device11;
+    ComPtr<ID3D11DeviceContext> ctx;
+    if (!queue) {
+        BACKEND_EXPECT(SUCCEEDED(D3D11CreateDevice(warp, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+            D3D11_SDK_VERSION, &device11, nullptr, &ctx)));
+    }
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = 64;
+    desc.Height = 48;
+    desc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    ComPtr<IDXGISwapChain1> chain;
+    IUnknown* producer = queue ? static_cast<IUnknown*>(queue) : device11.Get();
+    BACKEND_EXPECT(SUCCEEDED(factory->CreateSwapChainForComposition(producer, &desc, nullptr, &chain)));
+    cmm::hook::PresentBackend backend;
+    const auto sdr = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    if (queue) {
+        queue->AddRef();
+        BACKEND_EXPECT(backend.BindD3D12(chain.Get(), queue, sdr, true));
+    } else {
+        BACKEND_EXPECT(backend.BindD3D11(chain.Get(), sdr, true));
+    }
+    const auto identity = cmm::hook::CanonicalComIdentityToken(chain.Get());
+    const auto self = GetModuleHandleW(nullptr);
+    for (auto space : { DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020 }) {
+        BACKEND_EXPECT(backend.RefreshBoundColorSpace(identity, space, true));
+        BACKEND_EXPECT(backend.GetColorMode() == 2);
+        auto frame = backend.RenderAndSubmit(chain.Get(), queue, self, [](cmm::gfx::Surface* rt, float, float) {
+            rt->Clear(cmm::gfx::MakeColor(1, 1, 1, 1));
+            return true;
+        });
+        BACKEND_EXPECT(frame.submitted);
+        frame = backend.RenderAndSubmit(chain.Get(), queue, self, [](cmm::gfx::Surface* rt, float, float) {
+            rt->Clear(cmm::gfx::MakeColor(0, 0, 0, 0));
+            ComPtr<cmm::gfx::Brush> black, gold;
+            if (!rt->CreateSolidColorBrush({0, 0, 0, 0.5f}, &black) ||
+                !rt->CreateSolidColorBrush({1, 210.f / 255, 127.f / 255, 1}, &gold)) return false;
+            rt->FillRectangle(cmm::gfx::MakeRect(16, 0, 32, 48), black.Get());
+            rt->FillRectangle(cmm::gfx::MakeRect(32, 0, 48, 48), gold.Get());
+            return true;
+        });
+        BACKEND_EXPECT(frame.submitted);
+        Pixels pixels{};
+        BACKEND_EXPECT((queue ? ReadPixels12(device, queue, chain.Get(), pixels)
+                              : ReadPixels11(device11.Get(), ctx.Get(), chain.Get(), pixels)) == 0);
+        const bool studio = space == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020;
+        const double white = backend.GetPaperWhiteNits();
+        // Reference ST 2084 codes for untouched white, half-shaded white and sRGB #FFD27F in Rec.2020.
+        auto check = [&](int x, int channel, double scale) {
+            const double p = std::pow(white * scale / 10000., 2610. / 16384.);
+            const double pq = std::pow((3424. + 2413. * 32. * p) / (4096. + 2392. * 32. * p), 2523. / 32.);
+            const int expected = static_cast<int>(std::round(studio ? 64 + 876 * pq : 1023 * pq));
+            const int actual = (pixels[24 * 64 + x] >> (10 * channel)) & 1023;
+            if (std::abs(expected - actual) <= 2) return true;
+            std::fprintf(stderr, "D3D%d studio=%d x=%d channel=%d expected %d, got %d\n",
+                queue ? 12 : 11, studio, x, channel, expected, actual);
+            return false;
+        };
+        constexpr double gold[] = {0.848812, 0.664133, 0.263187};
+        for (int c = 0; c < 3; ++c) {
+            BACKEND_EXPECT(check(8, c, 1.0));
+            BACKEND_EXPECT(check(24, c, 0.5));
+            BACKEND_EXPECT(check(40, c, gold[c]));
+        }
+    }
+    // A 10-bit buffer can return to SDR without a resize. Use the direct pipeline again.
+    BACKEND_EXPECT(backend.RefreshBoundColorSpace(identity, sdr, true));
+    const auto frame = backend.RenderAndSubmit(chain.Get(), queue, self, [](cmm::gfx::Surface* rt, float, float) {
+        rt->Clear(cmm::gfx::MakeColor(1, 1, 1, 1));
+        return true;
+    });
+    BACKEND_EXPECT(frame.submitted);
+    Pixels pixels{};
+    BACKEND_EXPECT((queue ? ReadPixels12(device, queue, chain.Get(), pixels)
+                          : ReadPixels11(device11.Get(), ctx.Get(), chain.Get(), pixels)) == 0);
+    BACKEND_EXPECT((pixels[24 * 64 + 40] & 0x3fffffffu) == 0x3fffffffu);
+    backend.ReleaseAll();
+    std::printf("[PASS] HDR10 composition D3D%d\n", queue ? 12 : 11);
+    return 0;
+}
 
 }
 
@@ -173,18 +293,14 @@ int TestPresentBackendBackBufferLifetime() {
     }
 
     int drawCount = 0;
-    const cmm::hook::PresentRenderCallback draw = [&drawCount](ID2D1RenderTarget* target, float, float) {
+    const cmm::hook::PresentRenderCallback draw = [&drawCount](cmm::gfx::Surface* target, float, float) {
         ++drawCount;
-        const auto factory = cmm::OverlayRenderer::Instance().GetDWriteFactory();
-        ComPtr<IDWriteTextFormat> format;
-        ComPtr<ID2D1SolidColorBrush> brush;
-        if (!factory || FAILED(factory->CreateTextFormat(
-                L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-us", &format)) ||
-            FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &brush)))
-            return false;
-        target->Clear(D2D1::ColorF(0.2f, 0.4f, 0.6f, 0.5f));
-        target->DrawText(L"Menu", 4, format.Get(), D2D1::RectF(0, 0, 64, 48), brush.Get());
+        cmm::gfx::TextFormat format;
+        format.SetFontSize(12.0f);
+        ComPtr<cmm::gfx::Brush> brush;
+        if (!target->CreateSolidColorBrush({1, 1, 1, 1}, &brush)) return false;
+        target->Clear(cmm::gfx::MakeColor(0.2f, 0.4f, 0.6f, 0.5f));
+        target->DrawText(L"Menu", &format, cmm::gfx::MakeRect(0, 0, 64, 48), brush.Get());
         return true;
     };
     const HMODULE self = GetModuleHandleW(nullptr);
@@ -227,8 +343,7 @@ int TestPresentBackendBackBufferLifetime() {
     }
     BACKEND_EXPECT(WaitQueueIdle(device.Get(), queue.Get()));
 
-    // 同尺寸重绑必须沿用已建立的 GPU D2D 链：不重建独立 D3D11 设备，也不重新解码整套图集。
-    // A same-size rebind must keep the existing GPU D2D chain: the standalone D3D11 device is not recreated and the atlas set is not decoded again.
+    // Rebinding the same size should still allow the next native draw.
     BACKEND_EXPECT(backend.TryReleaseGpuResourcesWithoutWait());
     queue->AddRef();
     BACKEND_EXPECT(backend.BindD3D12(chain.Get(), queue.Get(), DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, false));
@@ -274,8 +389,7 @@ int TestPresentBackendBackBufferLifetime() {
     if (FAILED(recreateHr)) std::fprintf(stderr, "recreate hr=0x%08X\n", static_cast<unsigned>(recreateHr));
     BACKEND_EXPECT(SUCCEEDED(recreateHr) && recreated);
 
-    // GPU 初始化失败后，软件路径仍能提交。
-    // A failed GPU target setup must leave the software upload path usable.
+    // A failed pipeline setup must skip submission and keep the menu open.
     cmm::hook::PresentBackend fallback;
     queue->AddRef();
     BACKEND_EXPECT(fallback.BindD3D12(recreated.Get(), queue.Get(), DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, false));
@@ -287,6 +401,8 @@ int TestPresentBackendBackBufferLifetime() {
 
     BACKEND_EXPECT(WaitQueueIdle(device.Get(), queue.Get()));
     backend.ReleaseAll();
+    BACKEND_EXPECT(VerifyHdr10(factory.Get(), device.Get(), queue.Get(), warp.Get()) == 0);
+    BACKEND_EXPECT(VerifyHdr10(factory.Get(), nullptr, nullptr, warp.Get()) == 0);
     std::printf("[PASS] TestPresentBackendBackBufferLifetime\n");
     return 0;
 }

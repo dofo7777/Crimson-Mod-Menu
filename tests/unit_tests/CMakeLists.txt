@@ -151,8 +151,6 @@ target_link_libraries(cmm_unit_tests PRIVATE
     dcomp
     dxgi
     d3dcompiler
-    d2d1
-    dwrite
     windowscodecs
     xinput9_1_0
     xaudio2

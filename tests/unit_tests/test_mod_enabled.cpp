@@ -1,6 +1,7 @@
 // 验证模组启停：配置往返、注册时应用、叠加层/热键/页面/弹窗屏蔽、监听通知次数、需重启路径与模组列表交互。
 // Verify mod enabling: config round trip, application at registration, overlay/hotkey/page/dialog gating, listener call counts,
 // the restart-required path and mod list interaction.
+#include "test_surface.h"
 #include "crimson_mod_menu.hpp"
 #include "test_api_access.h"
 #include "mod_discovery/cmm_registry.h"
@@ -11,7 +12,6 @@
 #include "core/cmm_config.h"
 #include "bridge/cmm_i18n.h"
 
-#include <d2d1.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -343,24 +343,17 @@ int TestModEnabler() {
         struct ComScope { ~ComScope() { CoUninitialize(); } } comScope;
         ComPtr<IWICImagingFactory> wic;
         ComPtr<IWICBitmap> bitmap;
-        ComPtr<ID2D1Factory> factory;
-        ComPtr<ID2D1RenderTarget> target;
-        ComPtr<IDWriteFactory> dwrite;
+        cmm::test::TestSurface target;
         ENABLE_CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
         ENABLE_CHECK(SUCCEEDED(wic->CreateBitmap(1920, 1080, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
-        ENABLE_CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())));
-        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-        ENABLE_CHECK(SUCCEEDED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target)));
-        ENABLE_CHECK(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-            reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))));
+        ENABLE_CHECK(target.Bind(bitmap.Get()));
         // 截图固定使用英文，与系统语言无关。
         // The screenshot always uses English regardless of the system language.
         const auto previousLanguage = I18nManager::Instance().GetActiveLanguage();
         I18nManager::Instance().SetActiveLanguage("eng");
         {
             UiController view;
-            ENABLE_CHECK(view.Initialize(target.Get(), dwrite.Get(), GetModuleHandleW(nullptr)));
+            ENABLE_CHECK(view.Initialize(&target, GetModuleHandleW(nullptr)));
             view.NotifyOpened();
             auto& viewModel = view.TestModel();
             viewModel.Rebuild("eng");
@@ -370,10 +363,10 @@ int TestModEnabler() {
                 viewModel.selectedRowIndex = focus;
                 viewModel.fadeProgress = 1;
                 viewModel.fadeLastTick = GetTickCount64() - 16;
-                target->BeginDraw();
-                target->Clear(D2D1::ColorF(0.07f, 0.075f, 0.08f, 1));
-                ENABLE_CHECK(view.RenderFrame(target.Get(), 1920, 1080, I18nManager::Instance().GetActiveLanguage()));
-                ENABLE_CHECK(SUCCEEDED(target->EndDraw()));
+                target.BeginDraw();
+                target.Clear(cmm::gfx::MakeColor(0.07f, 0.075f, 0.08f, 1));
+                ENABLE_CHECK(view.RenderFrame(&target, 1920, 1080, I18nManager::Instance().GetActiveLanguage()));
+                ENABLE_CHECK(SUCCEEDED(target.EndDraw()));
                 Sleep(10);
             }
             const std::filesystem::path filename(dump);
