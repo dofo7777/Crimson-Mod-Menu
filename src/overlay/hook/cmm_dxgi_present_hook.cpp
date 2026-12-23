@@ -645,7 +645,10 @@ CreateDxgiFactory2Fn g_originalCreateStreamlineDxgiFactory2 = nullptr;
                 PresentRendererResizeState::Idle) {
             return;
         }
-        std::lock_guard<std::timed_mutex> lock(g_overlayRenderMutex);
+        // 应用线程仍在录制时，跳过本次合成，不阻塞原生呈现。
+        // Skip this composite if recording is busy. Never stall native Present on the render lock.
+        std::unique_lock<std::timed_mutex> lock(g_overlayRenderMutex, std::try_to_lock);
+        if (!lock.owns_lock()) return;
         if (g_resizeInProgress.load(std::memory_order_acquire) != 0) return;
         const PresentRendererResizeState resizeState =
             g_presentRendererResizeState.load(std::memory_order_acquire);
