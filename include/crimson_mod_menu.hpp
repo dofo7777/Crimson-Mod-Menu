@@ -3928,7 +3928,14 @@ public:
         stopping_.store(owned, std::memory_order_release);
         if (owned) {
             owner_ = mod_.RegisterOwned(reg);
-            if (!owner_) return false;
+            if (!owner_) {
+                // 注册失败必须恢复 stopping_：否则重试成功前 CallbackScope 拒绝所有回调，且 StopInternal 因
+                // !started_ 提前返回也清理不掉这个标志。
+                // A failed registration must restore stopping_: until a retry succeeds CallbackScope would reject
+                // every callback, and StopInternal returns early on !started_ without clearing the flag.
+                stopping_.store(false, std::memory_order_release);
+                return false;
+            }
             if (do_log) mod_.ConfigureLog(log_files, log_level, log_flags);
             if (do_persist && mod_.EnableHostPersistence(persist_flags)) RestoreAllPersistedValues();
             else SnapshotSavedValues();
