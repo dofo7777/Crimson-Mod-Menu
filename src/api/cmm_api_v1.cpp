@@ -1164,19 +1164,22 @@ int SubmitDrawCommands(const CrimsonDrawCommand* commands, uint32_t count) {
         const bool fromPoints = c.kind == CRIMSON_DRAW_PATH_FILL || c.kind == CRIMSON_DRAW_PATH_STROKE;
         // 状态与图层先处理：它们不改颜色，也不需要画刷。
         // State and layer kinds come first: they change no colour and need no brush.
+        // 裁剪命令记录的状态标签必须与命令类型一致：跨批次深度校验按标签统计各种裁剪的深度。
+        // The state tag a clip command records must match its command kind: cross-batch depth validation counts
+        // each clip kind's depth by tag.
         if (c.kind == CRIMSON_DRAW_STATE_CLIP) {
             target->PushAxisAlignedClip(rect);
-            StatePush(ModDrawState::Kind::EllipseClip);
+            StatePush(ModDrawState::Kind::Clip);
             continue;
         }
         if (c.kind == CRIMSON_DRAW_STATE_CLIP_ELLIPSE) {
             if (!target->PushEllipseClip(rect)) return 0;
-            StatePush(ModDrawState::Kind::PathClip);
+            StatePush(ModDrawState::Kind::EllipseClip);
             continue;
         }
         if (c.kind == CRIMSON_DRAW_STATE_CLIP_PATH) {
             if (!target->PushPathClip(c.path_points, c.path_point_count, rect)) return 0;
-            StatePush(ModDrawState::Kind::Clip);
+            StatePush(ModDrawState::Kind::PathClip);
             continue;
         }
         if (c.kind == CRIMSON_DRAW_STATE_TRANSFORM) {
