@@ -629,8 +629,14 @@ bool DisableFunctionHooks(const std::vector<FunctionHook*>& hooks) {
     return success;
 }
 
-// 批量卸载函数 Hook：先 QueueDisable + ApplyQueued 禁用，再逐个 RemoveHook 并清空描述
-// Batch-remove function hooks: QueueDisable + ApplyQueued first, then RemoveHook each and clear the descriptor
+// 批量卸载函数 Hook：先逐个禁用，再逐个移除并清空描述；单个失败不中断遍历，失败项保留描述供下次重试。
+// Batch-remove function hooks: disable each one, then remove each and clear the descriptor; a single failure does not stop the
+// traversal, and failed entries keep their descriptor so a later call can retry.
+// 移除使用 MH_RemoveHookRetainingTrampoline：无法证明"已进入 detour 但尚未增加在途计数"的线程已经退出（入口跳转与计数增加之间存在
+// 窗口），释放跳板会让这类在途调用跳进已释放内存，因此跳板保留至进程退出。
+// Removal uses MH_RemoveHookRetainingTrampoline: a thread that entered the detour but has not yet incremented the in-flight
+// counter cannot be proven to have exited (there is a window between the entry jump and the counter increment), and freeing the
+// trampoline would let such an in-flight call jump into freed memory, so trampolines are retained until process exit.
 bool RemoveFunctionHooks(const std::vector<FunctionHook*>& hooks) {
     std::lock_guard<std::mutex> lock(g_functionHooksMutex);
     // 收集仍处于安装状态且字段完整的有效 Hook
@@ -645,28 +651,30 @@ bool RemoveFunctionHooks(const std::vector<FunctionHook*>& hooks) {
     }
     if (active.empty()) return true;
 
-    // 先禁用全部活动 Hook
-    // Disable all active hooks first
+    // 先禁用全部活动 Hook；逐个记录失败但继续处理其余 Hook
+    // Disable all active hooks first; record each failure but keep processing the rest
+    bool success = true;
     for (FunctionHook* hook : active) {
         const auto result = MH_DisableHook(hook->target);
         if (result != MH_OK && result != MH_ERROR_DISABLED) {
             LogFunctionHookFailure("disable", -1, nullptr, result);
-            return false;
+            success = false;
         }
     }
     for (FunctionHook* hook : active) {
-        const MH_STATUS removeResult = MH_RemoveHook(hook->target);
+        const MH_STATUS removeResult = MH_RemoveHookRetainingTrampoline(hook->target);
         if (removeResult != MH_OK) {
             const FunctionHookRequest request{
                 hook, hook->target, hook->replacement, hook->original};
             LogFunctionHookFailure("remove", -1, &request, removeResult);
-            return false;
+            success = false;
+            continue;
         }
-        // 原函数 trampoline 由 MinHook 在 RemoveHook 后回收；调用方的强类型原函数槽保留到活动 Hook 回调排空，避免卸载交界读取空指针。
-        // The original trampoline is reclaimed by MinHook after RemoveHook; the caller's typed original slot is kept until in-flight hook callbacks drain, avoiding null reads at the unload boundary.
+        // 跳板保留至进程退出（见函数头注释）；调用方的强类型原函数槽随描述一并清空。
+        // The trampoline is retained until process exit (see the function-header comment); the caller's typed original slot is cleared together with the descriptor.
         *hook = {};
     }
-    return true;
+    return success;
 }
 
 } // namespace cmm::hook
