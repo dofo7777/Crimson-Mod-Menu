@@ -1554,6 +1554,7 @@ void OverlayAssets::DrawGauge(
 ) {
     if (!dc) return;
     (void)fillBrush;
+    (void)backBrush;
     // 进度收敛到 [0,1]
     // Clamp progress into [0, 1]
     progress = std::clamp(progress, 0.0f, 1.0f);
@@ -1573,11 +1574,7 @@ void OverlayAssets::DrawGauge(
     const gfx::Rect outer = gfx::MakeRect(left, top, right, bottom);
     const gfx::Rect inner = gfx::MakeRect(left + 1.0f, top + 1.0f, right - 1.0f, bottom - 1.0f);
     if (borderBrush) dc->FillRectangle(outer, borderBrush);
-    // 背景画刷由调用方给出时使用它，只有为空时才回退到内置噪点底，否则传入的画刷不会产生任何效果。
-    // Use the caller's background brush when given and fall back to the built-in noise back only when it is
-    // null; otherwise the passed brush would have no effect at all.
-    if (backBrush) dc->FillRectangle(inner, backBrush);
-    else DrawTiled(dc, SpriteId::Tile_Noise_GaugeBack, inner, 1.0f);
+    DrawTiled(dc, SpriteId::Tile_Noise_GaugeBack, inner, 1.0f);
 
     // .common-gauge-bar-front：#f3f0e1 噪点填充
     // [GameCSS] gauge.css: .common-gauge-bar-front fill #f3f0e1 with noise overlay
