@@ -1395,6 +1395,8 @@ typedef enum CrimsonToastStyle {
 #define CRIMSON_TOAST_MAX_TEXT_BYTES 1024u
 #define CRIMSON_TOAST_MAX_TITLE_BYTES 256u
 #define CRIMSON_TOAST_MAX_SUBTITLE_BYTES 256u
+// 以下两个容量常量是旧版队列模式的遗留定义，覆盖模式下不强制执行，仅为源码兼容保留。
+// The two capacity constants below are legacy queue-mode definitions, not enforced in overwrite mode; they remain for source compatibility.
 #define CRIMSON_TOAST_MAX_PER_MOD 8u
 #define CRIMSON_TOAST_MAX_TOTAL 32u
 
@@ -1431,13 +1433,13 @@ static inline CrimsonToast CrimsonToastDefaults(void) {
     return value;
 }
 
-// 任意普通线程可调用，禁止在 DllMain 内调用。队列满或参数错误返回零，成功返回非零句柄。
-// Callable from ordinary threads, never from DllMain. Full queues or invalid arguments return zero; success returns a nonzero handle.
-// 全局按提交顺序逐个显示，首次绘制时开始计时；注销或重新注册模组会立即清理其全部 Toast。
-// Displayed one at a time in submission order, timed from first rendering; unregistering or re-registering a mod immediately clears its toasts.
+// 任意普通线程可调用，禁止在 DllMain 内调用。参数错误、通知被配置禁用、模组未注册或句柄耗尽时返回零，成功返回非零句柄。
+// Callable from ordinary threads, never from DllMain. Invalid arguments, notifications disabled in configuration, an unregistered mod or handle exhaustion return zero; success returns a nonzero handle.
+// 覆盖模式：新通知立即取消并替换当前显示或待显示的任意通知（全局仅保留最新一条），被替换通知的句柄随即失效；计时从首次绘制开始，注销或重新注册模组会立即清理其全部 Toast。
+// Overwrite mode: a new notification immediately cancels and replaces any active or pending notification (only the newest is kept globally), and the replaced handle becomes invalid; timing starts at first rendering, and unregistering or re-registering a mod immediately clears its toasts.
 typedef CrimsonToastHandle (*CrimsonModMenuShowToastFn)(const char* mod_id, const CrimsonToast* toast);
-// 只能取消指定模组自己的句柄，立即移除；不存在或不属于该模组时返回零。
-// Cancel only the named mod's own handle, removing it immediately; absent or foreign handles return zero.
+// 只能取消指定模组自己的句柄，立即移除；不存在、不属于该模组或已被新通知替换时返回零。
+// Cancel only the named mod's own handle, removing it immediately; absent, foreign or replaced-by-a-newer-notification handles return zero.
 typedef int (*CrimsonModMenuCancelToastFn)(const char* mod_id, CrimsonToastHandle handle);
 
 // 热键类型与操作统一纳入主 API 表。

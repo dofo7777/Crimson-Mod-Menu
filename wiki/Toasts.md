@@ -79,7 +79,7 @@ CrimsonToastHandle NotifyCompletionC(const CrimsonModMenuApiV1* api) {
 
 <!-- sdk-tabs:end -->
 
-## Operations & queue updates
+## Operations & updates
 
 | Member | Parameters | Result |
 | --- | --- | --- |
@@ -90,7 +90,7 @@ CrimsonToastHandle NotifyCompletionC(const CrimsonModMenuApiV1* api) {
 
 Register the mod before submitting notifications. Crimson Mod Menu uses overwrite mode: submitting a new Toast cancels and replaces any active notification immediately so rapid updates never back up in a queue. UpdateToast replaces the message and options of the active Toast and restarts its timing on the next rendered frame. DismissToast fades out an active Toast cleanly; CancelToast removes it immediately.
 
-In General, Mod Notifications, turning Show Mod Notifications off clears active and queued Toasts and rejects new submissions. See [Configuration](Configuration.md).
+In General, Mod Notifications, turning Show Mod Notifications off clears active Toasts and rejects new submissions. See [Configuration](Configuration.md).
 
 <!-- sdk-tabs:start -->
 

@@ -81,7 +81,7 @@ Rows follow the section order below; the # column is the slot position in the ta
 | Overlays and drawing | 135 | destroy_image | `ResidentImage::Release`, destructor | Release a resident image registered by create_image |
 | Charts | 36 | set_item_chart | `Mod::SetItemChart`, `ItemBuilder::Chart` | Attach a chart to a LONG_TEXT row |
 | Charts | 37 | push_chart_sample | `Mod::PushChartSample`, `App::PushChartSample` | Append one sample to a chart series |
-| Toasts | 38 | show_toast | `Mod::ShowToast`, `App::Toast` | Queue a notification that needs no input |
+| Toasts | 38 | show_toast | `Mod::ShowToast`, `App::Toast` | Show a notification that needs no input, replacing any active one |
 | Toasts | 39 | cancel_toast | `Mod::CancelToast`, `App::CancelToast` | Remove one of the mod's Toasts immediately |
 | Toasts | 46 | update_toast | `Mod::UpdateToast`, `App::UpdateToast` | Change text or timing of a live Toast |
 | Toasts | 47 | dismiss_toast | `Mod::DismissToast`, `App::DismissToast` | Request the exit animation of a live Toast |
@@ -2190,7 +2190,7 @@ See also: [Streaming samples](Charts.md#streaming-samples), [Appearance](Charts.
 
 ## 8. Toasts
 
-Toasts are host-drawn notifications that capture no input and stay visible while the menu is closed. They queue globally, show one at a time in submission order and start their timing at first render. Two style groups share one structure: CRIMSON_TOAST_SHORT shows a single line, CRIMSON_TOAST_PANEL and CRIMSON_TOAST_EVENT accept a title, subtitle and multiline body. See [Toasts](Toasts.md).
+Toasts are host-drawn notifications that capture no input and stay visible while the menu is closed. Crimson Mod Menu uses overwrite mode: each new Toast immediately cancels and replaces any active notification, so only the newest one is kept, and timing starts at first render. Two style groups share one structure: CRIMSON_TOAST_SHORT shows a single line, CRIMSON_TOAST_PANEL and CRIMSON_TOAST_EVENT accept a title, subtitle and multiline body. See [Toasts](Toasts.md).
 
 ### 38. show_toast
 
@@ -2201,13 +2201,13 @@ CrimsonModMenuShowToastFn show_toast;
 
 C++ wrapper: crimson::Mod::ShowToast(const CrimsonToast&), Mod::ShowToast(message, title, style, duration_ms, subtitle), App::Toast(...)
 
-Purpose: Queues one notification for display. A Toast carries no icon and keeps the game's native title colour.
+Purpose: Shows one notification immediately, cancelling and replacing any active or pending notification. A Toast carries no icon and keeps the game's native title colour.
 
-Parameters: CrimsonToast with struct_size set to exactly sizeof(CrimsonToast) (or the legacy CRIMSON_TOAST_BYTES_V1, 40, which omits subtitle), style, title, message, duration_ms (fully displayed phase, 1 to 60000), fade_in_ms and fade_out_ms (0 to 60000, 0 completes that phase immediately), and reserved set to 0. UTF-8 text caps are CRIMSON_TOAST_MAX_TEXT_BYTES (1024) for message, CRIMSON_TOAST_MAX_TITLE_BYTES (256) for title and CRIMSON_TOAST_MAX_SUBTITLE_BYTES (256) for subtitle. SHORT uses only message and requires an empty title and subtitle; subtitle applies to PANEL and EVENT only. Queues hold at most CRIMSON_TOAST_MAX_PER_MOD (8) Toasts per mod and CRIMSON_TOAST_MAX_TOTAL (32) in total. CrimsonToastDefaults() fills the common case: 3000 ms hold with 500 ms transitions.
+Parameters: CrimsonToast with struct_size set to exactly sizeof(CrimsonToast) (or the legacy CRIMSON_TOAST_BYTES_V1, 40, which omits subtitle), style, title, message, duration_ms (fully displayed phase, 1 to 60000), fade_in_ms and fade_out_ms (0 to 60000, 0 completes that phase immediately), and reserved set to 0. UTF-8 text caps are CRIMSON_TOAST_MAX_TEXT_BYTES (1024) for message, CRIMSON_TOAST_MAX_TITLE_BYTES (256) for title and CRIMSON_TOAST_MAX_SUBTITLE_BYTES (256) for subtitle. SHORT uses only message and requires an empty title and subtitle; subtitle applies to PANEL and EVENT only. Overwrite mode keeps only the newest notification globally, so a newer submission from any mod invalidates the previous handle; the legacy CRIMSON_TOAST_MAX_PER_MOD (8) and CRIMSON_TOAST_MAX_TOTAL (32) constants are retained for source compatibility but not enforced. CrimsonToastDefaults() fills the common case: 3000 ms hold with 500 ms transitions.
 
-Returns: a non-zero CrimsonToastHandle on success, 0 for invalid arguments, a full queue, or an older host without the slot. Call it from ordinary threads and never from DllMain.
+Returns: a non-zero CrimsonToastHandle on success, 0 for invalid arguments, notifications disabled in configuration, an unregistered mod, handle exhaustion, or an older host without the slot. Call it from ordinary threads and never from DllMain.
 
-Ownership: every string is copied before the call returns. The handle identifies the Toast for update_toast, dismiss_toast and cancel_toast; unregistering or re-registering the mod clears all of its Toasts, so drop stored handles at that point.
+Ownership: every string is copied before the call returns. The handle identifies the Toast for update_toast, dismiss_toast and cancel_toast; a newer show_toast from any mod invalidates the previous handle, and unregistering or re-registering the mod clears all of its Toasts, so drop stored handles at those points.
 
 Example (C):
 
@@ -2228,7 +2228,7 @@ const CrimsonToastHandle handle = mod.ShowToast("Settings saved");              
 const CrimsonToastHandle panel = mod.ShowToast("Demo triggered", "Demo", UINT32_MAX, 4000);
 ```
 
-See also: [Styles and timing](Toasts.md#styles--timing), [Operations and queue updates](Toasts.md#operations--queue-updates).
+See also: [Styles and timing](Toasts.md#styles--timing), [Operations and updates](Toasts.md#operations--updates).
 
 ### 39. cancel_toast
 
@@ -2262,7 +2262,7 @@ Example (C++):
 mod.CancelToast(handle);
 ```
 
-See also: [Operations and queue updates](Toasts.md#operations--queue-updates), [dismiss_toast](#47-dismiss_toast).
+See also: [Operations and updates](Toasts.md#operations--updates), [dismiss_toast](#47-dismiss_toast).
 
 ### 46. update_toast
 
@@ -2272,7 +2272,7 @@ int (*update_toast)(const char* mod_id, CrimsonToastHandle toast, const CrimsonT
 
 C++ wrapper: crimson::Mod::UpdateToast(handle, toast), App::UpdateToast(handle, toast)
 
-Purpose: Replaces the text or timing of a Toast that is still live, for example to show progress on a queued notification. Ownership of the handle is verified before anything changes.
+Purpose: Replaces the text or timing of a Toast that is still live, for example to show progress on the active notification. Ownership of the handle is verified before anything changes.
 
 Parameters: mod_id, the handle and a complete CrimsonToast that follows the same struct_size, text-cap and style rules as show_toast.
 
@@ -2302,7 +2302,7 @@ toast.message = "42%";
 mod.UpdateToast(handle, toast);
 ```
 
-See also: [Operations and queue updates](Toasts.md#operations--queue-updates).
+See also: [Operations and updates](Toasts.md#operations--updates).
 
 ### 47. dismiss_toast
 
@@ -2335,7 +2335,7 @@ Example (C++):
 mod.DismissToast(handle);
 ```
 
-See also: [Operations and queue updates](Toasts.md#operations--queue-updates), [Lifetime and thread responsibilities](Toasts.md#lifetime--thread-responsibilities).
+See also: [Operations and updates](Toasts.md#operations--updates), [Lifetime and thread responsibilities](Toasts.md#lifetime--thread-responsibilities).
 
 ## 9. Dialogs
 
