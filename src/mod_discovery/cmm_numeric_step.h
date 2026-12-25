@@ -24,4 +24,16 @@ inline float AdvanceNumericStep(float value,float minimum,float maximum,float st
     const double next=direction<0 ? std::ceil(stable)-1 : std::floor(stable)+1;
     return static_cast<float>(std::clamp(double(minimum)+next*step,double(minimum),double(maximum)));
 }
+// 整数控件的双精度步进路径：整值与约束全程以 double 计算，避免经 float 中转丢失大整数精度。
+// Double-precision step path for integer controls: values and constraints stay in double end to end, avoiding float round-trips that lose large-integer precision.
+inline double AdvanceNumericStepDouble(double value,double minimum,double maximum,double step,int direction) {
+    if (!std::isfinite(step) || step<=0) step=1;
+    if (!std::isfinite(value) || !std::isfinite(minimum) || !std::isfinite(maximum) || maximum<minimum) return minimum;
+    const double index=(value-minimum)/step;
+    const double nearest=std::round(index);
+    const double gridValue=minimum+nearest*step;
+    const double stable=gridValue==value || std::abs(index-nearest)<1e-5 ? nearest : index;
+    const double next=direction<0 ? std::ceil(stable)-1 : std::floor(stable)+1;
+    return std::clamp(minimum+next*step,minimum,maximum);
+}
 }
