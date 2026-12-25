@@ -29,6 +29,7 @@
 #include "bridge/cmm_i18n.h"
 #include <cstring>
 #include <algorithm>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include "audio/cmm_ui_audio.h"
@@ -550,6 +551,10 @@ struct ModDrawState {
     std::vector<Kind> kinds;
 };
 thread_local ModDrawState modDrawState;
+// 绘制作用域栈：进入内层作用域时保存外层完整状态，退出时恢复，嵌套作用域不再丢失外层的裁剪、变换与图层记录。
+// Drawing-scope stack: entering an inner scope saves the complete outer state and restores it on exit, so nested
+// scopes no longer lose the outer clip, transform and layer records.
+thread_local std::vector<ModDrawState> modDrawStateStack;
 
 // 每个原因独立的“只记录一次”。旧实现是整个函数共用一个函数内静态标志，任何一条消息发出后别的原因就再也
 // 发不出来，等于“每进程一行”而不是“每原因一行”。现在生产环境按原因各用一个函数内静态守卫（语义变为每原因
@@ -750,8 +755,8 @@ bool ValidStateSequence(const CrimsonDrawCommand* commands, uint32_t count,
 } // namespace
 
 void cmm::api::BeginDrawState(void* target) {
-    modDrawState.kinds.clear();
-    modDrawState.parents.clear();
+    modDrawStateStack.push_back(modDrawState);
+    modDrawState = ModDrawState{};
     modDrawState.target = static_cast<cmm::gfx::Surface*>(target);
     modDrawState.transform = modDrawState.target ? modDrawState.target->GetTransform() : cmm::gfx::Matrix{};
 }
@@ -759,6 +764,13 @@ void cmm::api::BeginDrawState(void* target) {
 void cmm::api::EndDrawState() {
     auto* target = modDrawState.target;
     while (target && !modDrawState.kinds.empty()) StatePop(target);
+    // 恢复进入本作用域前保存的外层状态；没有外层作用域时回退为清空。
+    // Restore the outer state saved on entry; fall back to clearing when there is no outer scope.
+    if (!modDrawStateStack.empty()) {
+        modDrawState = std::move(modDrawStateStack.back());
+        modDrawStateStack.pop_back();
+        return;
+    }
     modDrawState.kinds.clear();
     modDrawState.parents.clear();
     modDrawState.target = nullptr;
@@ -773,7 +785,12 @@ namespace {
 // The bitmap is created on the first draw and kept: its identity is process-wide unique and its revision stays
 // put, which is what keeps the atlas from re-uploading it.
 struct ResidentImageEntry {
-    std::vector<std::uint8_t> pixels;
+    // 像素由 shared_ptr 共享持有：查询把所有权保留到消费方同线程同步复制完成，另一线程的 DestroyImage
+    // 擦除登记表条目时释放不掉调用方尚未读完的像素。
+    // Pixels are held by shared_ptr: a lookup keeps ownership until the consumer's synchronous same-thread copy
+    // finishes, so a DestroyImage on another thread cannot free pixels the caller is still reading when it erases
+    // the registry entry.
+    std::shared_ptr<const std::vector<std::uint8_t>> pixels;
     unsigned width = 0;
     unsigned height = 0;
     Microsoft::WRL::ComPtr<cmm::gfx::Bitmap> bitmap;
@@ -786,6 +803,10 @@ constexpr std::size_t kMaxResidentImages = 4096;
 
 std::mutex residentImageMutex;
 std::unordered_map<std::uint64_t, ResidentImageEntry> residentImages;
+// 每线程保留最近一次查询的像素所有权：批次在提供者返回后同线程同步复制像素，下一次查询之前旧像素不会被释放。
+// Per-thread retention of the most recent lookup's pixel ownership: the batch copies pixels synchronously on the
+// same thread after the provider returns, so the previous lookup's pixels stay alive until the next lookup.
+thread_local std::shared_ptr<const std::vector<std::uint8_t>> retainedLookupPixels;
 // 标识从 2^40 起：图集缓存按标识登记常驻界面位图，而 gfx::Bitmap 的身份也从 1 起单调递增，
 // 两个序列若重叠，批次就会把宿主的位图当成模组的常驻图像（或反过来）而画错内容。
 // Identities start at 2^40 because the atlas caches resident UI bitmaps by identity and gfx::Bitmap identities
@@ -809,7 +830,7 @@ Microsoft::WRL::ComPtr<cmm::gfx::Bitmap> ResidentBitmap(std::uint64_t id, cmm::g
     if (found == residentImages.end()) return nullptr;
     auto& entry = found->second;
     if (!entry.bitmap &&
-        !target->CreateBitmapFromPixels(entry.pixels.data(), entry.width, entry.height, entry.width * 4u,
+        !target->CreateBitmapFromPixels(entry.pixels->data(), entry.width, entry.height, entry.width * 4u,
                                         &entry.bitmap)) return nullptr;
     return entry.bitmap;
 }
@@ -826,10 +847,11 @@ std::uint64_t CreateImage(const std::uint8_t* pixels, std::uint32_t width, std::
         ResidentImageEntry entry;
         entry.width = width;
         entry.height = height;
-        entry.pixels.resize(std::size_t(width) * height * 4u);
+        std::vector<std::uint8_t> copied(std::size_t(width) * height * 4u);
         for (unsigned y = 0; y < height; ++y)
-            std::memcpy(entry.pixels.data() + std::size_t(y) * width * 4u, pixels + std::size_t(y) * stride,
+            std::memcpy(copied.data() + std::size_t(y) * width * 4u, pixels + std::size_t(y) * stride,
                         std::size_t(width) * 4u);
+        entry.pixels = std::make_shared<std::vector<std::uint8_t>>(std::move(copied));
         std::lock_guard<std::mutex> lock(residentImageMutex);
         if (residentImages.size() >= kMaxResidentImages) {
             StateLogOnce(cmm::api::StateLogReason::ResidentImageLimit,
@@ -1142,19 +1164,22 @@ int SubmitDrawCommands(const CrimsonDrawCommand* commands, uint32_t count) {
         const bool fromPoints = c.kind == CRIMSON_DRAW_PATH_FILL || c.kind == CRIMSON_DRAW_PATH_STROKE;
         // 状态与图层先处理：它们不改颜色，也不需要画刷。
         // State and layer kinds come first: they change no colour and need no brush.
+        // 裁剪命令记录的状态标签必须与命令类型一致：跨批次深度校验按标签统计各种裁剪的深度。
+        // The state tag a clip command records must match its command kind: cross-batch depth validation counts
+        // each clip kind's depth by tag.
         if (c.kind == CRIMSON_DRAW_STATE_CLIP) {
             target->PushAxisAlignedClip(rect);
-            StatePush(ModDrawState::Kind::EllipseClip);
+            StatePush(ModDrawState::Kind::Clip);
             continue;
         }
         if (c.kind == CRIMSON_DRAW_STATE_CLIP_ELLIPSE) {
             if (!target->PushEllipseClip(rect)) return 0;
-            StatePush(ModDrawState::Kind::PathClip);
+            StatePush(ModDrawState::Kind::EllipseClip);
             continue;
         }
         if (c.kind == CRIMSON_DRAW_STATE_CLIP_PATH) {
             if (!target->PushPathClip(c.path_points, c.path_point_count, rect)) return 0;
-            StatePush(ModDrawState::Kind::Clip);
+            StatePush(ModDrawState::Kind::PathClip);
             continue;
         }
         if (c.kind == CRIMSON_DRAW_STATE_TRANSFORM) {
@@ -1644,8 +1669,15 @@ const CrimsonModMenuApiV1 kApiV1 = {
     [](const char* mod, CrimsonModLogVisitFn visitor, void* context) {
         return cmm::api::Guarded("VisitModLogs", 0, [&] { return cmm::ModLogStore::Instance().Visit(mod, visitor, context); });
     },
-    &cmm::OverlayInput::ReadKeyDown,
-    &cmm::OverlayInput::ReadGamepad,
+    // 与表内其他入口一致走异常屏障：底层实现今天不抛，但 C ABI 边界不允许异常越过。
+    // Through the same exception barrier as every other table entry: the implementations do not throw today, but
+    // no exception may cross the C ABI boundary.
+    [](uint32_t virtual_key) {
+        return cmm::api::Guarded("ReadKeyDown", 0, [&] { return cmm::OverlayInput::ReadKeyDown(virtual_key); });
+    },
+    [](uint32_t controller_index, CrimsonGamepadState* state) {
+        return cmm::api::Guarded("ReadGamepad", 0, [&] { return cmm::OverlayInput::ReadGamepad(controller_index, state); });
+    },
     [](const void* address, CrimsonMemoryRegion* region) { return cmm::scanner::QueryMemoryRegion(address, region) ? 1 : 0; },
     [](const void* source, void* destination, size_t bytes) { return cmm::scanner::ReadMemory(source, destination, bytes) ? 1 : 0; },
     [](const char* mod, int32_t hookId, void* callback, uint32_t threadId) -> void* {
@@ -1674,7 +1706,9 @@ const CrimsonModMenuApiV1 kApiV1 = {
     &cmm::ModRegistry::ReportSaveFailure,
     // 输入捕获沿用宿主热键隔离边界，覆盖主菜单、轮盘、独立弹窗与关闭过渡。
     // Input capture reuses the host hotkey isolation boundary, covering the main menu, the radial, standalone dialogs and close transitions.
-    [] { return cmm::Overlay::Instance().BlocksModHotkeys() ? 1 : 0; },
+    [] {
+        return cmm::api::Guarded("IsInputCaptured", 0, [] { return cmm::Overlay::Instance().BlocksModHotkeys() ? 1 : 0; });
+    },
     [](const CrimsonModRegistration* reg, uint64_t owner) {
         return cmm::api::Guarded("RegisterModOwned", uint64_t{}, [&]() -> uint64_t {
             if (!cmm::ModRegistry::Instance().RegisterMod(reg, &owner)) return 0;
@@ -1785,7 +1819,10 @@ bool LookupResidentImage(void* context, std::uint64_t image_id, const std::uint8
         return false;
     }
     const auto& entry = found->second;
-    *pixels = entry.pixels.data();
+    // 把本次查询的像素所有权留在当前线程，见 retainedLookupPixels 的说明。
+    // Keep this lookup's pixel ownership on the current thread, see the note on retainedLookupPixels.
+    retainedLookupPixels = entry.pixels;
+    *pixels = retainedLookupPixels->data();
     *width = entry.width;
     *height = entry.height;
     *stride = entry.width * 4u;
