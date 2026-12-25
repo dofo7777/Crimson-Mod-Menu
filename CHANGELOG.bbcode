@@ -7,7 +7,7 @@ Official Discord server: [url=https://discord.gg/ddgbFyhcxB]https://discord.gg/d
 
 [size=5][b]Changelog[/b][/size]
 
-[size=4][b]1.8.1 - 2026-12-24[/b][/size]
+[size=4][b]1.8.1 - 2026-12-25[/b][/size]
 
 [b]Rendering & Performance[/b]
 
@@ -15,6 +15,16 @@ Official Discord server: [url=https://discord.gg/ddgbFyhcxB]https://discord.gg/d
 [*]Fixed the menu, overlay drawing, mod drawing and the toggle hotkey stopping completely while frame generation is enabled. A frame-generation proxy can swap the swap-chain vtable after capture, which dropped the Present hook from the call chain, and nothing reinstalled it.
 [*]Added background verification of swap-chain hooks that additively reinstalls inline hooks on new vtable slot targets, without removing or fighting third-party hooks.
 [*]Added hook integrity diagnostics that log vtable swaps, slot target modules and the conflicter module occupying a function entry, so bypass mechanisms are visible in the log file.
+[*]Kept each Direct3D 12 overlay submission on its selected buffer and presentation queue, so overlay frames no longer land on a buffer the queue is not presenting.
+[*]Released watched swap chains before DXGI reuses their window, so held references no longer block window reuse; monitoring is restored from live Present calls after a failed creation.
+[/list]
+
+[b]Menu & Controls[/b]
+
+[list]
+[*]Added brightness-based auto opacity on the Present backend: while the menu is open, the game frame brightness is sampled and the backdrop opacity eases between separate dark-scene and bright-scene values with hysteresis. Off by default; configurable in Appearance.
+[*]Clicking a row outside its control area now only focuses the row instead of changing the option value, matching the native game behavior.
+[*]Widened the date and time segment controls with matching hit areas for easier clicking.
 [/list]
 
 [size=4][b]1.8.0 - 2026-12-23[/b][/size]
