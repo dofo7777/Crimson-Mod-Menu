@@ -73,14 +73,16 @@ Point Move(const Point& p, const Point& direction, float distance) {
 template<class Point>
 bool Add(TESStesselator* tess, const Point* points, int count) {
     static_assert(sizeof(Point) == 2 * sizeof(TESSreal));
-    // 提交前验证所有生成点有限：描边偏移、斜接与圆弧等派生计算可能产生 Inf/NaN，
-    // tessAddContour 不会替调用方检查，脏点会静默污染细分结果。
+    // 提交前验证所有生成点有限：描边偏移、斜接与圆弧等派生计算可能产生 Inf/NaN，脏点会静默污染细分结果。
+    // 本项目内置的 libtess2 中 tessAddContour 返回 void，没有可检查的返回值，故失败判定完全依赖上述校验。
     // Validate every generated point before submitting: derived computations such as stroke offsets, miters
-    // and arcs can produce Inf/NaN, and tessAddContour does not check for the caller — dirty points would
-    // silently poison the tessellation.
+    // and arcs can produce Inf/NaN, and dirty points would silently poison the tessellation.
+    // The vendored libtess2 declares tessAddContour as returning void, so there is no return value to
+    // check; failure detection relies entirely on the validation above.
     for (int i = 0; i < count; ++i)
         if (!std::isfinite(points[i].x) || !std::isfinite(points[i].y)) return false;
-    return tessAddContour(tess, 2, points, sizeof(Point), count) != 0;
+    tessAddContour(tess, 2, points, sizeof(Point), count);
+    return true;
 }
 
 template<class Point>
