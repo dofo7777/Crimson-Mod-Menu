@@ -35,6 +35,15 @@ std::atomic<std::uint64_t> g_imageProviderCalls{0};
 // Provider for the host's own bitmaps: resolves a CRIMSON_DRAW_IMAGE identity back to pixels, size, stride and
 // revision. The batch calls it only the first time an identity is used, so each image is registered once and later
 // frames cost one command instead of an upload.
+// 返回的像素指针指向本线程的暂存副本而不是位图自身：锁释放后到批次把像素复制进图集之间，另一线程完全可能
+// 释放位图，直接返回 Pixels().data() 会让批次的 memcpy 读取悬空内存。暂存副本覆盖整个复制过程，
+// 等价于一份拥有所有权的句柄。
+// The returned pixel pointer refers to a thread-local staging copy rather than the bitmap itself: between the lock
+// release and the batch copying the pixels into the atlas, another thread may release the bitmap, and returning
+// Pixels().data() directly would let the batch's memcpy read dangling memory. The staging copy spans the whole
+// copy operation, which is equivalent to an ownership handle.
+thread_local std::vector<std::uint8_t> g_providerPixelStaging;
+
 bool HostImageProvider(void*, std::uint64_t id, const std::uint8_t** pixels, unsigned* width, unsigned* height,
                        unsigned* stride, std::uint64_t* revision) {
     g_imageProviderCalls.fetch_add(1, std::memory_order_relaxed);
@@ -43,7 +52,12 @@ bool HostImageProvider(void*, std::uint64_t id, const std::uint8_t** pixels, uns
     const auto found = g_imageRegistry.find(id);
     if (found == g_imageRegistry.end() || !found->second) return false;
     const Bitmap* bitmap = found->second;
-    *pixels = bitmap->Pixels().data();
+    // 锁内完成暂存复制：析构在同一把锁下先从登记表移除、再销毁像素向量，因此这里读到的像素必然有效。
+    // Stage the copy while holding the lock: destruction erases from the registry under the same lock before the
+    // pixel vector is destroyed, so the pixels read here are necessarily alive.
+    const auto& source = bitmap->Pixels();
+    g_providerPixelStaging.assign(source.begin(), source.end());
+    *pixels = g_providerPixelStaging.empty() ? nullptr : g_providerPixelStaging.data();
     *width = bitmap->GetWidth();
     *height = bitmap->GetHeight();
     *stride = bitmap->Stride();
@@ -194,7 +208,11 @@ bool Surface::CreateLinearGradientBrush(const Color& start, const Color& end, co
 
 bool Surface::CreateBitmapFromPixels(const std::uint8_t* pixels, unsigned width, unsigned height, unsigned stride,
                                      Bitmap** out) const {
-    if (!out || !pixels || !width || !height) return false;
+    if (!out) return false;
+    // 入口先清空输出：任何失败路径都不会把野指针交给调用方。
+    // Clear the output at the entry so no failure path hands a wild pointer to the caller.
+    *out = nullptr;
+    if (!pixels || !width || !height) return false;
     // 乘法先提升到 64 位再比较：width * 4u 在 32 位无符号下会先溢出，让超大宽度绕过检查，
     // 随后的 resize 与 memcpy 却按真实尺寸计算，因而越界。
     // Widen before multiplying: width * 4u overflows in 32-bit unsigned and would let an huge width past
@@ -204,26 +222,44 @@ bool Surface::CreateBitmapFromPixels(const std::uint8_t* pixels, unsigned width,
     if (rowBytes > maxSize || std::uint64_t(height) > maxSize / rowBytes) return false;
     if (std::uint64_t(stride) > maxSize / std::uint64_t(height)) return false;
     if (std::uint64_t(stride) < rowBytes) return false;
+    // 单张位图的像素预算：更大的尺寸没有合法用途（界面图集单片就是 2048x2048），却会让下面的 resize 抛出
+    // bad_alloc 并穿过渲染与 C API 调用路径。
+    // Per-bitmap pixel budget: larger sizes have no legitimate use (one UI atlas slice is 2048x2048 already) and
+    // would make the resize below throw bad_alloc across the rendering and C API call path.
+    constexpr std::uint64_t kMaxBitmapBytes = 256ull * 1024 * 1024;
+    if (rowBytes * std::uint64_t(height) > kMaxBitmapBytes) return false;
     // 单调递增的身份，保证图集登记与地址复用无关。
     // A monotonic identity keeps atlas registration independent of address reuse.
     static std::atomic<std::uint64_t> s_nextBitmapId{1};
-    auto* bitmap = new (std::nothrow) Bitmap;
-    if (!bitmap) return false;
-    bitmap->id_ = s_nextBitmapId.fetch_add(1, std::memory_order_relaxed);
-    bitmap->width_ = width;
-    bitmap->height_ = height;
-    bitmap->pixels_.resize(size_t(width) * height * 4);
-    for (unsigned y = 0; y < height; ++y)
-        std::memcpy(bitmap->pixels_.data() + size_t(y) * width * 4, pixels + size_t(y) * stride, size_t(width) * 4);
-    bitmap->revision_ = 1;
-    // 登记进常驻图像表：打开位图公共路径时，CRIMSON_DRAW_IMAGE 按这个标识取回像素。
-    // Register in the resident image table: with the bitmap route open, CRIMSON_DRAW_IMAGE resolves pixels by this
-    // identity.
-    {
+    // 注册成功前由带删除器的 unique_ptr 持有：resize 或登记表插入抛出的异常不会让原始 Bitmap* 泄漏。
+    // Held by a unique_ptr with a deleter until registration succeeds: an exception from the resize or the
+    // registry insert cannot leak the raw Bitmap*.
+    BitmapHolder holder(new (std::nothrow) Bitmap);
+    if (!holder) return false;
+    Bitmap* const bitmap = holder.get();
+    try {
+        bitmap->id_ = s_nextBitmapId.fetch_add(1, std::memory_order_relaxed);
+        bitmap->width_ = width;
+        bitmap->height_ = height;
+        bitmap->pixels_.resize(size_t(width) * height * 4);
+        for (unsigned y = 0; y < height; ++y)
+            std::memcpy(bitmap->pixels_.data() + size_t(y) * width * 4, pixels + size_t(y) * stride, size_t(width) * 4);
+        bitmap->revision_ = 1;
+        // 登记进常驻图像表：打开位图公共路径时，CRIMSON_DRAW_IMAGE 按这个标识取回像素。
+        // Register in the resident image table: with the bitmap route open, CRIMSON_DRAW_IMAGE resolves pixels by this
+        // identity.
         std::lock_guard<std::mutex> lock(g_imageRegistryMutex);
         g_imageRegistry[bitmap->id_] = bitmap;
+    } catch (...) {
+        // 分配失败（bad_alloc/length_error）在这里吞掉并报告失败，异常不再穿过渲染或 C API 调用路径；
+        // 持有者析构时_release 位图，～Bitmap 会把登记表里可能已存在的项一并移除。
+        // Swallow allocation failures (bad_alloc/length_error) here and report failure; the exception no longer
+        // crosses the rendering or C API call path. The holder releases the bitmap on destruction and ~Bitmap
+        // removes any registry entry that may already exist.
+        return false;
     }
     *out = bitmap;
+    holder.release();
     return true;
 }
 
@@ -323,8 +359,15 @@ void Surface::FillRectangleBitmap(const Rect& rect, Brush* brush) {
     const float startY = rect.top + offsetY - (offsetY > 0.0f ? tileHeight : 0.0f);
     const float bmpWidth = float(bitmap->GetWidth());
     const float bmpHeight = float(bitmap->GetHeight());
-    for (float y = startY; y < rect.bottom; y += tileHeight) {
-        for (float x = startX; x < rect.right; x += tileWidth) {
+    // 循环改成「先主体、再检查是否真正前进」：浮点累加在坐标绝对值大而瓦片小时可能不改变 x 或 y，
+    // 原来的 for(;;x+=tileWidth) 会因此死循环；超大填充区还会打出天量瓦片，总瓦片数设上限，超出即停止。
+    // The loops became "body first, then verify real progress": float accumulation can leave x or y unchanged when
+    // the coordinate magnitude is large and the tile small, which made the original for(;;x+=tileWidth) spin
+    // forever; a huge fill area would also emit an unbounded tile count, so a total tile cap stops the tiling.
+    constexpr std::uint64_t kMaxTiles = 262144;
+    std::uint64_t tiles = 0;
+    for (float y = startY; y < rect.bottom;) {
+        for (float x = startX; x < rect.right;) {
             // 每个瓦片先与填充目标和活动裁剪求交，源矩形按相同比例裁剪以保持 1:1 采样；否则 3px 高的
             // 填充会整块画出 128px 瓦片，溢出到轨道之外并盖住空轨。
             // Intersect every tile with the fill destination and the active clip, clamping the source rect
@@ -342,14 +385,28 @@ void Surface::FillRectangleBitmap(const Rect& rect, Brush* brush) {
                 right = (std::min)(right, clip->right);
                 bottom = (std::min)(bottom, clip->bottom);
             }
-            if (right <= emitLeft || bottom <= emitTop) continue;
-            const Rect tileSource{
-                (emitLeft - x) / tileWidth * bmpWidth,
-                (emitTop - y) / tileHeight * bmpHeight,
-                (right - x) / tileWidth * bmpWidth,
-                (bottom - y) / tileHeight * bmpHeight};
-            FillBitmap(bitmap, {emitLeft, emitTop, right, bottom}, tileSource, Faded(*brush));
+            // 空交集跳过发射但仍要推进游标：continue 会跳过下面的进度检查而死循环。
+            // An empty intersection skips the emission but must still advance the cursor: a continue would skip
+            // the progress check below and spin forever.
+            if (right > emitLeft && bottom > emitTop) {
+                const Rect tileSource{
+                    (emitLeft - x) / tileWidth * bmpWidth,
+                    (emitTop - y) / tileHeight * bmpHeight,
+                    (right - x) / tileWidth * bmpWidth,
+                    (bottom - y) / tileHeight * bmpHeight};
+                FillBitmap(bitmap, {emitLeft, emitTop, right, bottom}, tileSource, Faded(*brush));
+                if (++tiles > kMaxTiles) return;
+            }
+            const float nextX = x + tileWidth;
+            // 累加不再让 x 增大（精度停滞或溢出）就退出内层循环，而不是永远转下去。
+            // If the accumulation no longer increases x (precision stall or overflow), leave the inner loop
+            // instead of spinning forever.
+            if (!(nextX > x)) break;
+            x = nextX;
         }
+        const float nextY = y + tileHeight;
+        if (!(nextY > y)) break;
+        y = nextY;
     }
 }
 
@@ -626,8 +683,11 @@ bool Surface::RouteBitmap(Bitmap* bitmap, const Rect& destination, const Rect& s
         push.top = 0.0f;
         push.right = float(width_);
         push.bottom = float(height_);
+        // 推入失败就不再发图像命令：批次已拒绝本帧，继续提交只会让裁剪状态更乱。
+        // If the push fails, do not send the image command either: the batch has already refused this frame, and
+        // submitting further would only desynchronize the clip state further.
+        if (!Submit(&push, 1)) return false;
         if (routeStats_) ++routeStats_->clips;
-        Submit(&push, 1);
     }
     const auto solid = Pack(tint, 1.0f);
     CrimsonDrawCommand command{};
@@ -643,11 +703,14 @@ bool Surface::RouteBitmap(Bitmap* bitmap, const Rect& destination, const Rect& s
     command.source_bottom = source.bottom;
     command.tint = CrimsonColorRGBA{solid.r, solid.g, solid.b, 255};
     command.image_opacity = std::clamp(tint.a * opacity_, 0.0f, 1.0f);
-    if (routeStats_) {
+    // 统计只在提交成功后累加；弹出仍然无条件执行，把前面成功的推入配平。
+    // Counters only accumulate after a successful submit; the pop still runs unconditionally to pair with the push
+    // that succeeded earlier.
+    const bool accepted = Submit(&command, 1);
+    if (accepted && routeStats_) {
         ++routeStats_->commands;
         ++routeStats_->images;
     }
-    const bool accepted = Submit(&command, 1);
     if (unclipped) {
         CrimsonDrawCommand pop{};
         pop.kind = CRIMSON_DRAW_STATE_POP;
@@ -796,11 +859,14 @@ bool Surface::RouteShape(const Rect& rect, const Color& color, float kind, float
     } else {
         command.kind = CRIMSON_DRAW_FILL_RECT;
     }
+    // 提交结果原样返回：失败时调用方执行私有回退，统计只在成功后累加，避免已拒绝的命令还占着计数。
+    // Return the submit result verbatim: on failure the caller takes the private fallback, and the counters only
+    // accumulate after success so a refused command does not keep its count.
+    if (!Submit(&command, 1)) return false;
     if (routeStats_) {
         ++routeStats_->commands;
         ++routeStats_->shapes;
     }
-    Submit(&command, 1);
     return true;
 }
 
@@ -823,11 +889,14 @@ bool Surface::RouteLine(const Point& a, const Point& b, const Color& color, floa
     command.bottom = b.y;
     command.stroke_width = stroke;
     command.color = Pack(color, opacity_);
+    // 提交结果原样返回：失败时调用方执行私有回退，统计只在成功后累加。
+    // Return the submit result verbatim: on failure the caller takes the private fallback, and the counters only
+    // accumulate after success.
+    if (!Submit(&command, 1)) return false;
     if (routeStats_) {
         ++routeStats_->commands;
         ++routeStats_->shapes;
     }
-    Submit(&command, 1);
     return true;
 }
 
@@ -846,11 +915,11 @@ bool Surface::RouteGradient(const Rect& rect, const Color& start, const Color& e
     command.color = Pack(start, opacity_);
     command.color_secondary = Pack(end, opacity_);
     command.gradient_vertical = vertical ? 1.0f : 0.0f;
+    if (!Submit(&command, 1)) return false;
     if (routeStats_) {
         ++routeStats_->commands;
         ++routeStats_->shapes;
     }
-    Submit(&command, 1);
     return true;
 }
 
@@ -898,11 +967,14 @@ bool Surface::RouteFillRectangle(const Rect& rect, Brush* brush) {
         command.color = Pack(Faded(stops[i].color, brush->GetOpacity()), opacity_);
         command.color_secondary = Pack(Faded(stops[i + 1].color, brush->GetOpacity()), opacity_);
         command.gradient_vertical = vertical ? 1.0f : 0.0f;
+        // 任一段提交失败就整段回退私有路径：批次已拒绝本帧，继续发剩余分段只会让记录更乱。
+        // If any span fails to submit, fall back to the private path for the whole rectangle: the batch has
+        // already refused this frame, and sending the remaining spans would only desynchronize the record further.
+        if (!Submit(&command, 1)) return false;
         if (routeStats_) {
             ++routeStats_->commands;
             ++routeStats_->shapes;
         }
-        Submit(&command, 1);
     }
     return true;
 }
@@ -965,11 +1037,11 @@ bool Surface::RoutePath(const Point* points, unsigned count, const Color& color,
     command.color = Pack(color, opacity_);
     command.path_points = device.data();
     command.path_point_count = count;
+    if (!Submit(&command, 1)) return false;
     if (routeStats_) {
         ++routeStats_->commands;
         ++routeStats_->shapes;
     }
-    Submit(&command, 1);
     return true;
 }
 
@@ -1190,7 +1262,13 @@ void Surface::DrawTextLayout(const Point& origin, TextLayoutView* layout, Brush*
     // 文字按逻辑坐标排版，绘制时按当前变换的缩放在设备像素栅格化。
     // Text lays out in logical coordinates and rasterizes in device pixels at the transform's scale.
     const float scale = std::isfinite(transform_.m11) && transform_.m11 > 0.0f ? transform_.m11 : 1.0f;
-    batch_->AddLayout(layout->Layout(), origin.x * scale + transform_.dx, origin.y * scale + transform_.dy,
+    // 原点按完整仿射变换落点：只用 m11、dx、dy 会让非等比缩放下的 Y 坐标出错，旋转与错切时文字也不会
+    // 随变换正确放置。字形本身仍按 m11 单一缩放栅格化（完整仿射字形变换是架构级改动，此处先修正落点）。
+    // The origin lands through the full affine transform: using only m11, dx and dy misplaces Y under non-uniform
+    // scale and misplaces text under rotation or shear. Glyphs still rasterize at the single m11 scale (a full
+    // affine glyph transform is an architectural change; the landing point is fixed here first).
+    const Point deviceOrigin = transform_.Apply(origin.x, origin.y);
+    batch_->AddLayout(layout->Layout(), deviceOrigin.x, deviceOrigin.y,
                       scale, color, clip, decoration, layout->stack_.get(), strokeAlpha, ex);
 }
 
@@ -1341,12 +1419,16 @@ void Surface::PushLayer(const Rect& bounds, float opacity, const CrimsonLayerFil
     command.paint = &paint;
     // 图层命令的收起由 PopLayer 负责；即使记录被拒，栈的配对也保持一致。
     // PopLayer closes the layer command; the stack stays paired even when the batch refuses the record.
-    if (routeStats_) ++routeStats_->clips;
-    Submit(&command, 1);
+    // 记录被拒时不推进图层深度、把作用域记成纯不透明度（0）：PopLayer 因此不发不配对的 LAYER END，
+    // Surface 自身的压弹栈仍然成对解开。
+    // When the record is refused, do not advance the layer depth and mark the scope as plain opacity (0), so
+    // PopLayer emits no unpaired LAYER END while the surface's own push/pop stacks still unwind in pairs.
+    const bool recorded = Submit(&command, 1);
+    if (recorded && routeStats_) ++routeStats_->clips;
     layers_.push_back(opacity_);
-    layerScopes_.push_back(1);
+    layerScopes_.push_back(recorded ? 1 : 0);
     opacity_ *= alpha;
-    ++layerDepth_;
+    if (recorded) ++layerDepth_;
 }
 
 void Surface::PopLayer() {
