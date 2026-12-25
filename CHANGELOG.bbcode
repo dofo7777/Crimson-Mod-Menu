@@ -1,4 +1,4 @@
-[size=5]Crimson Mod Menu 1.8.1[/size]
+[size=5]Crimson Mod Menu 1.9.0[/size]
 
 [b]Problem Reports[/b]
 
@@ -6,6 +6,76 @@ Report issues and feedback on GitHub Issues: [url=https://github.com/dofo7777/Cr
 Official Discord server: [url=https://discord.gg/ddgbFyhcxB]https://discord.gg/ddgbFyhcxB[/url]
 
 [size=5][b]Changelog[/b][/size]
+
+[size=4][b]1.9.0 - 2026-12-25[/b][/size]
+
+[b]Rendering & Performance[/b]
+
+[list]
+[*]Fixed long text scrolling (licenses, logs, mod descriptions) becoming extremely slow and making the bottom key guide labels disappear. Text outside the visible clip region was rasterized and allocated in the glyph atlas every frame before the clip test, which filled the atlas, forced a full glyph cache rebuild each frame, and left no atlas space for labels drawn later in the frame. Clip culling now runs before any glyph lookup, rasterization or atlas allocation, so only visible text consumes CPU and atlas space.
+[*]Fixed composition swap chains being hooked through the wrong vtable slot, which could install a hook on an unrelated function or leave DirectComposition capture inactive.
+[*]When Present and Present1 share one implementation address, the hook now forwards all four Present1 arguments instead of dropping the present parameters pointer.
+[*]Resize requests no longer call the original ResizeBuffers while the overlay renderer is busy; the game receives DXGI_ERROR_WAS_STILL_DRAWING instead of having in-flight back buffers released.
+[*]Brightness readback uses its own command allocator, command list and fence, and copies with GetCopyableFootprints-aligned pitches and format-aware byte counts.
+[*]DirectComposition now renders to the current back buffer each frame instead of always buffer zero, and skips the frame when the current buffer cannot be rendered.
+[*]Direct3D 11 submissions track the current back buffer index and verify device identity when reusing bindings across swap chains.
+[*]The glyph atlas enforces a total memory budget, grows only after successful allocation, and retires replaced offscreen surface textures only after every frame slot has switched away from them.
+[*]Shared font faces serialize FreeType and HarfBuzz access with an internal mutex, and text layout no longer misindexes characters after surrogate pairs, reports shaping failures as successful empty layouts, or overflows hit-test ranges.
+[*]Mod drawing is hardened against invalid input: stroke width caps, scope depth and per-frame push budgets, path point budgets, empty-clip and capacity checks before expensive validation, layer-end stack validation, submission snapshot with rollback for unbalanced scopes, and source rectangle clamping.
+[*]Route batch vertices are validated as finite, upload caches key on unique batch identity instead of raw addresses, and pixel clip conversions clamp in the floating point domain before converting to integers.
+[/list]
+
+[b]Input & Controls[/b]
+
+[list]
+[*]While the menu is open, entire input message classes are swallowed (all double-click messages, system, dead and unicode character messages, and non-client mouse messages) instead of an incomplete hand-written list, so no key or mouse input leaks to the game.
+[*]Input hook removal is atomic: IAT slots are restored with a compare-exchange and window procedure unsubclassing is serialized on the window thread, so hooks that third-party mods install in between are no longer overwritten.
+[*]XInput hook descriptions live in stable storage, failed slots retry with backoff, and the host's own calls are exempt from input filtering.
+[*]Explicit left and right modifier hotkeys such as LeftShift now match on both the message and polling paths, and held-key identity includes scan codes so left and right Shift are distinguished.
+[*]Overlapping gamepad combinations no longer trigger the radial menu and the menu toggle at the same time.
+[*]IME candidate positioning uses a monotonic generation counter, asynchronous lock requests are granted individually, and focus restoration failures are checked and retryable.
+[*]The cursor clip is restored when the game regains foreground after the menu was closed in the background, and intercepted Alt+F4 requests stay bound to the window that received them.
+[*]Gamepad sampling no longer changes the host's PlayStation or Xbox glyph state as a side effect.
+[/list]
+
+[b]Menu & Controls[/b]
+
+[list]
+[*]Fixed a crash when scrolling a text edit while font formats are unavailable.
+[*]Unsaved-changes checks, search result navigation and section collapsing now resolve mods by stable mod identity instead of snapshot indices, so unregistering a mod can no longer redirect these actions to the wrong mod or skip the save prompt.
+[*]Numeric text editing requires complete parse consumption, rejects NaN and out-of-range values, and keeps the editor open with an error banner when the setting commit is rejected.
+[*]The text layout cache releases its layouts when cleared, fixing a reference leak on language and font rebuilds, and font preview uploads retry with backoff after a failure.
+[*]Dropdown initial indices and numeric constraints are validated at registration, and integer steppers use a double precision path so single-step adjustments keep working for large values.
+[*]Opening the save prompt cancels key capture and text editing first, so Alt+F4 during capture can no longer swallow the prompt.
+[/list]
+
+[b]Stability & Lifetime[/b]
+
+[list]
+[*]Shutdown is serialized, handles are cleared before they are closed, the self-reference is acquired on the worker thread outside the loader lock, and the worker entry has an exception barrier that always publishes its exit state.
+[*]Cleanup progress is decoupled from unload safety through a quiesce mask, so a failed subsystem can be retried instead of permanently locking shutdown.
+[*]Mod saving is serialized per registration generation with a gate that unregistration waits on, and overlay layer callbacks use an entry-counted gate so a callback can no longer cross the unregister boundary.
+[*]Mod enable and disable side effects execute in submission order under one serial section, so opposite toggles can no longer leave the registry, hooks and notifications disagreeing.
+[*]Log writer handles are closed only after the writer thread has exited, flush completion is sequenced by line numbers, and module inventory shutdown reports failure instead of silently leaving a running thread.
+[*]Thread dump claims reset after completion, repeated dumps use unique timestamped file names, and suspended threads are always resumed through a guard.
+[*]Configuration writes hold a per-path named mutex across read-merge-replace, and a path change during saving re-marks the configuration dirty.
+[*]Memory scanning holds module references for the whole scan, reads memory through ReadProcessMemory with byte count validation, stamps caches with the image timestamp, and CDAL inspection uses a reference-holding session.
+[*]Crash capture clamps the exception parameter count, wraps the observer in a fault boundary, and validates module path truncation.
+[/list]
+
+[b]For Mod Authors[/b]
+
+[list]
+[*]Client ReadGamepad now sets struct_size, so the convenience method returns gamepad state instead of always failing the size check.
+[*]Clip state tags match their command kinds, fixing cross-batch clip depth validation, and nested draw scopes save and restore the full outer draw state.
+[*]Item(raw_item) deep-copies constraints, options, table cells and hidden flags into owned storage instead of borrowing the caller's template.
+[*]Calling App Stop from inside a callback now defers token reclamation until the global active callback count reaches zero, instead of destroying the callback that is still running.
+[*]Resident images hold their pixels through shared ownership, so a concurrent DestroyImage can no longer free pixels while a batch is still copying them.
+[*]GetVisibleItems retries with a larger buffer when the visible set grows between queries, and the game frame layer fallback color is now actually submitted when a batch fails.
+[*]Toast documentation now matches the implemented overwrite mode: a new Toast replaces any active notification, the replaced handle becomes invalid, and the legacy capacity constants are documented as retained for source compatibility but not enforced.
+[*]Mod submissions now roll back unbalanced clip, transform and layer state at the submission boundary; mods that relied on leaked draw state across submissions must balance their scopes.
+[*]DrawTextStyle gains a valid flag and inconsistent struct_size values are rejected; check the flag before using a style.
+[/list]
 
 [size=4][b]1.8.1 - 2026-12-25[/b][/size]
 
