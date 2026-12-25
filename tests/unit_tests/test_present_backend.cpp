@@ -439,6 +439,17 @@ int TestPresentBackendBackBufferLifetime() {
 
     // 4. 游戏释放旧交换链并在同一 HWND 上新建（DLSS/显示模式切换）；仍被引用的旧链会让创建失败。
     // 4. The game releases the old chain and creates a new one on the same HWND (DLSS / display-mode switch); a still-referenced old chain makes creation fail.
+    // 用另一条真实链模拟帧生成配对，确认替换前后台快照不再占用任何一条链。
+    // Model an FG pair with two real chains. Neither side may survive through a polling snapshot.
+    WindowScope innerWindow{CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 64, 48,
+                                            nullptr, nullptr, windowClass.hInstance, nullptr)};
+    BACKEND_EXPECT(innerWindow.h);
+    ComPtr<IDXGISwapChain> inner;
+    BACKEND_EXPECT(SUCCEEDED(CreateChain(factory.Get(), queue.Get(), innerWindow.h, &inner)));
+    BACKEND_EXPECT(cmm::hook::testing::CheckWindowReplacement(chain.Get(), inner.Get(), hwnd));
+    inner.Reset();
+    BACKEND_EXPECT(SUCCEEDED(CreateChain(factory.Get(), queue.Get(), innerWindow.h, &inner)));
+    inner.Reset();
     chain.Reset();
     ComPtr<IDXGISwapChain> recreated;
     const HRESULT recreateHr = CreateChain(factory.Get(), queue.Get(), hwnd, &recreated);

@@ -71,6 +71,7 @@ HWND GetSwapChainWindow(IDXGISwapChain* swapChain);
 // Canonical COM identity comparison (verifies that a queue and a swap chain belong to the same D3D12 device)
 std::uintptr_t CanonicalComIdentityToken(IUnknown* obj);
 bool SameCanonicalComIdentity(IUnknown* left, IUnknown* right);
+Microsoft::WRL::ComPtr<IDXGISwapChain> HoldCapturedChain(IDXGISwapChain* key);
 bool QueueMatchesSwapChainDevice(IDXGISwapChain* swapChain, ID3D12CommandQueue* queue);
 
 // 每次呈现只选择一次队列与缓冲。目标仅在当前呈现调用中有效。

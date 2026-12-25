@@ -78,11 +78,34 @@ struct ResizeQueues {
     std::array<Microsoft::WRL::ComPtr<ID3D12CommandQueue>, kMaxPresentQueues> buffers{};
 };
 
+// 在捕获时取得接口。轮询只复制槽位地址，不能让后台快照延长交换链的生命周期。
+// Resolve interfaces at capture. Polling copies slot addresses only, so a worker
+// snapshot can never keep the old flip chain alive across a factory call.
+struct SwapChainWatch {
+    Microsoft::WRL::ComPtr<IDXGISwapChain> chain;
+    Microsoft::WRL::ComPtr<IDXGISwapChain1> separate1;
+    Microsoft::WRL::ComPtr<IDXGISwapChain3> separate3;
+    bool has1 = false;
+    bool has3 = false;
+
+    void AttachViews(IDXGISwapChain* source) {
+        chain = source;
+        has1 = SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(&separate1))) && separate1;
+        has3 = SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(&separate3))) && separate3;
+        // 同址接口共用一个引用，独立的代理接口各自保留。
+        // Keep one reference for aliased views and own distinct proxy views separately.
+        if (separate1.Get() == source) separate1.Reset();
+        if (separate3.Get() == source) separate3.Reset();
+    }
+};
+
 // 单条交换链的捕获记录：app/native/hook 三个身份、输出窗口与 D3D12 命令队列（创建期队列或逐缓冲队列）
 // Capture record for one swap chain: app/native/hook identities, output window, and the D3D12 command queue(s)
 struct CapturedD3D12Queue {
     IDXGISwapChain* appSwapChain = nullptr;
-    IDXGISwapChain* nativeSwapChain = nullptr;
+    SwapChainWatch appWatch;
+    SwapChainWatch nativeWatch;
+    std::uint64_t replacing = 0;
     IDXGISwapChain* hookSwapChain = nullptr;
     std::uintptr_t appSwapChainIdentity = 0;
     std::uintptr_t nativeSwapChainIdentity = 0;
@@ -147,21 +170,29 @@ PresentTarget SelectPresentTarget(IDXGISwapChain* swapChain, std::uintptr_t iden
     return target;
 }
 
-// 释放一条捕获记录持有的队列引用并清空该槽位
-// Release the queue references held by one capture record and clear the slot
-void ClearCapturedD3D12Queue(CapturedD3D12Queue* captured) {
-    if (!captured) return;
-    g_captureRevision.fetch_add(1, std::memory_order_release);
-    SafeRelease(&captured->commandQueue);
-    SafeRelease(&captured->nativeCommandQueue);
-    *captured = {};
-}
+// 将淘汰的记录移出捕获表，在锁外释放 COM 引用，避免代理析构时重入。
+// Declare before the lock. A proxy may reenter DXGI during its final Release.
+// One claim can evict every slot and then select an empty destination.
+struct RetiredCaptures {
+    std::array<CapturedD3D12Queue, kMaxCapturedQueues + 1> entries{};
+    std::size_t count = 0;
+    void Take(CapturedD3D12Queue& capture) {
+        g_captureRevision.fetch_add(1, std::memory_order_release);
+        std::swap(entries[count++], capture);
+    }
+    ~RetiredCaptures() {
+        for (std::size_t i = 0; i < count; ++i) {
+            SafeRelease(&entries[i].commandQueue);
+            SafeRelease(&entries[i].nativeCommandQueue);
+        }
+    }
+};
 
 // 为新捕获的交换链选槽位（调用方持锁）：同一 HWND 同时只能有一条 flip 交换链，因此同窗口的旧记录与窗口已销毁的记录一律淘汰并释放队列引用
 // Pick the slot for a newly captured swap chain (caller holds the lock): an HWND carries only one flip swap chain at a time, so older records for the same window and records whose window is gone are evicted and their queue references released
 CapturedD3D12Queue* ClaimCapturedD3D12QueueSlotLocked(
     std::uintptr_t appSwapChainIdentity, std::uintptr_t nativeSwapChainIdentity,
-    std::uintptr_t hookSwapChainIdentity, HWND outputWindow) {
+    std::uintptr_t hookSwapChainIdentity, HWND outputWindow, RetiredCaptures& retired) {
 // 优先复用身份匹配的旧槽位，其次找空槽，最后环形覆盖
 // Prefer the identity-matching slot, then an empty slot, finally ring overwrite
     CapturedD3D12Queue* destination = nullptr;
@@ -180,12 +211,12 @@ CapturedD3D12Queue* ClaimCapturedD3D12QueueSlotLocked(
         if (&captured == destination || !captured.outputWindow) continue;
         if (captured.outputWindow == outputWindow ||
             !IsWindow(captured.outputWindow)) {
-            ClearCapturedD3D12Queue(&captured);
+            retired.Take(captured);
         }
     }
     if (!destination) {
         for (CapturedD3D12Queue& captured : g_capturedD3D12Queues) {
-            if (!captured.appSwapChain && !captured.nativeSwapChain &&
+            if (!captured.appSwapChain && !captured.nativeWatch.chain &&
                 !captured.hookSwapChain) {
                 destination = &captured;
                 break;
@@ -354,16 +385,6 @@ struct SwapChainHookCache {
 };
 SwapChainHookCache g_chainHooks; // g_gameSwapChainHookMutex
 
-// 后台校验观察表：持有交换链真实引用，保证工作线程跨线程读取虚表时对象存活；容量有界，满时宁可跳过也不驱逐仍在捕获表中的链
-// Watch registry for background verification: holds real swap-chain references so the worker thread can safely read vtables cross-thread; bounded capacity, skips instead of evicting chains still in the capture table when full
-constexpr std::size_t kMaxWatchedSwapChains = 8;
-struct WatchedSwapChain {
-    Microsoft::WRL::ComPtr<IDXGISwapChain> chain;
-    std::uintptr_t identity = 0;
-};
-std::array<WatchedSwapChain, kMaxWatchedSwapChains> g_watchedSwapChains{};
-std::mutex g_watchedSwapChainsMutex;
-
 // 后台校验节拍与诊断限频状态
 // Background verification cadence and diagnostic rate-limit state
 std::atomic<ULONGLONG> g_swapChainIntegrityPollTick{0};
@@ -372,44 +393,64 @@ std::atomic<ULONGLONG> g_swapChainRebindLogTick{0};
 std::atomic<ULONGLONG> g_swapChainEntryLogTick{0};
 std::atomic<ULONGLONG> g_swapChainSnapshotLogTick{0};
 
-// 登记一条需要后台校验的交换链（调用方保证指针有效且持有引用）；按规范 COM 身份去重
-// Register a swap chain for background verification (caller guarantees a valid, referenced pointer); deduplicated by canonical COM identity
-void WatchSwapChain(IDXGISwapChain* swapChain) {
-    if (!swapChain) return;
-    const std::uintptr_t identity = CanonicalComIdentityToken(swapChain);
-    if (!identity) return;
-    std::lock_guard lock(g_watchedSwapChainsMutex);
-    for (const auto& watched : g_watchedSwapChains)
-        if (watched.identity == identity) return;
-    for (auto& watched : g_watchedSwapChains) {
-        if (watched.chain) continue;
-        watched.chain = swapChain;
-        watched.identity = identity;
-        return;
+struct HookSnapshot {
+    IDXGISwapChain* key = nullptr; // Opaque cache key. Never dereferenced after capture.
+    std::uintptr_t identity = 0;
+    const void* table = nullptr;
+    SwapChainHookSlots slots{};
+    std::uint64_t revision = 0;
+};
+
+// 在工厂调用之前释放窗口对应的两条链，锁外执行最终 Release。
+// Drop both sides before DXGI checks the HWND. Keep the queue mapping until
+// the factory returns. If creation fails, a live Present can restore the watch.
+std::uint64_t BeginWindowReplacement(HWND window) {
+    if (!window) return 0;
+    SwapChainWatch app, native;
+    std::lock_guard lock(g_capturedD3D12QueueMutex);
+    for (auto& capture : g_capturedD3D12Queues) {
+        if (capture.outputWindow != window || capture.replacing) continue;
+        app = std::move(capture.appWatch);
+        native = std::move(capture.nativeWatch);
+        capture.replacing = g_captureRevision.fetch_add(1, std::memory_order_acq_rel) + 1;
+        return capture.replacing;
+    }
+    return 0;
+}
+
+void FinishWindowReplacement(std::uint64_t ticket, bool created) {
+    if (!ticket) return;
+    RetiredCaptures retired;
+    {
+        std::lock_guard lock(g_capturedD3D12QueueMutex);
+        for (auto& capture : g_capturedD3D12Queues) {
+            if (capture.replacing != ticket) continue;
+            capture.replacing = 0;
+            if (created) retired.Take(capture);
+            else g_captureRevision.fetch_add(1, std::memory_order_release);
+            break;
+        }
     }
 }
 
-// 捕获表更新后释放已不在任何捕获记录中的观察项，避免长时间持有旧链的后台缓冲（调用方持有捕获表锁，锁序：捕获表锁 -> 观察表锁）
-// Release watch entries no longer referenced by any capture record after a capture-table update, so old back buffers are not held (caller holds the capture-table lock, lock order: capture-table lock then watch-list lock)
-void ReconcileWatchedSwapChainsLocked() {
-    std::lock_guard lock(g_watchedSwapChainsMutex);
-    for (auto& watched : g_watchedSwapChains) {
-        if (!watched.chain) continue;
-        bool referenced = false;
-        for (const auto& captured : g_capturedD3D12Queues) {
-            if (captured.appSwapChainIdentity == watched.identity ||
-                captured.nativeSwapChainIdentity == watched.identity ||
-                captured.hookSwapChainIdentity == watched.identity) {
-                referenced = true;
-                break;
-            }
-        }
-        if (!referenced) {
-            watched.chain.Reset();
-            watched.identity = 0;
+// 工厂调用失败后，只能通过新回调传入的有效接口恢复观察，不能解引用缓存的地址。
+// After a failed creation only a live callback can supply the interface again.
+void RestoreWatch(IDXGISwapChain* chain, std::uintptr_t identity, std::uint64_t revision) {
+    SwapChainWatch live;
+    live.AttachViews(chain);
+    std::unique_lock lock(g_capturedD3D12QueueMutex, std::try_to_lock);
+    if (!lock || revision != g_captureRevision.load(std::memory_order_acquire)) return;
+    for (auto& capture : g_capturedD3D12Queues) {
+        if (capture.replacing) continue;
+        auto* watch = identity == capture.appSwapChainIdentity ? &capture.appWatch :
+                      identity == capture.nativeSwapChainIdentity ? &capture.nativeWatch : nullptr;
+        if (watch && !watch->chain) {
+            *watch = std::move(live);
+            return;
         }
     }
 }
+
 std::atomic<int> g_resizeInProgress{0};
 std::atomic<PresentRendererResizeState> g_presentRendererResizeState{
     PresentRendererResizeState::Idle};
@@ -655,7 +696,8 @@ void ApplyPendingColor(std::uintptr_t identity, std::uintptr_t pairedIdentity) {
     const auto swapChainIdentity = CanonicalComIdentityToken(swapChain);
     std::uintptr_t pairedAppIdentity = 0;
     bool isNativePostFgSwapChain = false;
-    IDXGISwapChain* pairedNativeSwapChain = nullptr;
+    std::uint64_t restoreRevision = 0;
+    Microsoft::WRL::ComPtr<IDXGISwapChain> pairedNativeSwapChain;
     std::uintptr_t pairedNativeIdentity = 0;
     ID3D12CommandQueue* pairedNativeQueue = nullptr;
     {
@@ -664,6 +706,13 @@ void ApplyPendingColor(std::uintptr_t identity, std::uintptr_t pairedIdentity) {
         bool hasWindowCapture = false;
         bool matchedAppChain = false;
         for (const auto& capture : g_capturedD3D12Queues) {
+            if (swapChainIdentity && (swapChainIdentity == capture.appSwapChainIdentity ||
+                                      swapChainIdentity == capture.nativeSwapChainIdentity)) {
+                if (capture.replacing) return;
+                const auto& view = swapChainIdentity == capture.appSwapChainIdentity
+                    ? capture.appWatch : capture.nativeWatch;
+                if (!view.chain) restoreRevision = g_captureRevision.load(std::memory_order_acquire);
+            }
             if (capture.nativeSwapChainIdentity != 0 &&
                 capture.nativeSwapChainIdentity == swapChainIdentity &&
                 capture.appSwapChainIdentity != swapChainIdentity) {
@@ -676,12 +725,12 @@ void ApplyPendingColor(std::uintptr_t identity, std::uintptr_t pairedIdentity) {
                 hasWindowCapture = true;
                 if (capture.appSwapChainIdentity == swapChainIdentity) {
                     matchedAppChain = true;
-                    if (capture.nativeSwapChain &&
+                    if (capture.nativeWatch.chain &&
                         capture.nativeSwapChainIdentity != 0 &&
                         capture.nativeSwapChainIdentity != capture.appSwapChainIdentity &&
                         (capture.nativeResize.observed ? capture.nativeResize.count != 0
                                                        : capture.nativeCommandQueue != nullptr)) {
-                        pairedNativeSwapChain = capture.nativeSwapChain;
+                        pairedNativeSwapChain = capture.nativeWatch.chain;
                         pairedNativeIdentity = capture.nativeSwapChainIdentity;
                         // 此处仅用于绑定设备，实际提交按当前缓冲选择队列。
                         // Only used to bind the device. The native Present selects its own buffer.
@@ -698,6 +747,7 @@ void ApplyPendingColor(std::uintptr_t identity, std::uintptr_t pairedIdentity) {
         ID3D12CommandQueue*& q;
         ~ReleasePairedQueue() { SafeRelease(&q); }
     } releasePairedQueue{pairedNativeQueue};
+    if (restoreRevision) RestoreWatch(swapChain, swapChainIdentity, restoreRevision);
 
     // 帧生成底层真实交换链呈现路径：只做轻量 D3D12 纹理合成，不运行 g_prepareCb、模组回调或帧率统计
     // Frame-generation underlying real swap-chain present path: lightweight D3D12 texture composite only, never running g_prepareCb, mod callbacks or frame stats
@@ -901,7 +951,7 @@ void ApplyPendingColor(std::uintptr_t identity, std::uintptr_t pairedIdentity) {
                     static_cast<unsigned long long>(swapChainIdentity),
                     static_cast<unsigned long long>(pairedNativeIdentity));
         }
-        if (!g_backend.CanSubmitOn(pairedNativeSwapChain)) {
+        if (!g_backend.CanSubmitOn(pairedNativeSwapChain.Get())) {
             const bool hintValid =
                 g_presentColorSpaceHintValid.load(std::memory_order_acquire) != 0 &&
                 (g_presentColorSpaceHintIdentity == swapChainIdentity ||
@@ -909,7 +959,7 @@ void ApplyPendingColor(std::uintptr_t identity, std::uintptr_t pairedIdentity) {
             const auto hintCs = static_cast<DXGI_COLOR_SPACE_TYPE>(
                 g_presentColorSpaceHint.load(std::memory_order_acquire));
             pairedNativeQueue->AddRef();
-            if (!g_backend.BindD3D12(pairedNativeSwapChain, pairedNativeQueue, hintCs, hintValid)) {
+            if (!g_backend.BindD3D12(pairedNativeSwapChain.Get(), pairedNativeQueue, hintCs, hintValid)) {
                 g_postFgOverlayReady.store(false, std::memory_order_release);
                 g_rendererRetryAfterTick.store(now + 1000, std::memory_order_relaxed);
                 return;
@@ -1264,20 +1314,45 @@ bool PublishSwapChainHook(IDXGISwapChain* swapChain,
     return true;
 }
 
-// 读取交换链五个钩子槽位的当前目标（调用方持有 g_gameSwapChainHookMutex，且持有有效引用）
-// Read the current targets of the five swap-chain hook slots (caller holds g_gameSwapChainHookMutex and a valid reference)
-SwapChainHookSlots ReadSwapChainHookSlots(IDXGISwapChain* swapChain) {
-    SwapChainHookSlots slots;
-    Microsoft::WRL::ComPtr<IDXGISwapChain1> chain1;
-    Microsoft::WRL::ComPtr<IDXGISwapChain3> chain3;
-    swapChain->QueryInterface(IID_PPV_ARGS(&chain1));
-    swapChain->QueryInterface(IID_PPV_ARGS(&chain3));
-    slots.present = ReadVtableSlot(swapChain, 8);
-    slots.resize = ReadVtableSlot(swapChain, 13);
-    slots.present1 = chain1 ? ReadVtableSlot(chain1.Get(), 22) : nullptr;
-    slots.resize1 = chain3 ? ReadVtableSlot(chain3.Get(), 39) : nullptr;
-    slots.color = chain3 ? ReadVtableSlot(chain3.Get(), 38) : nullptr;
-    return slots;
+// 只读已持有的接口，不在捕获锁内调用代理或安装钩子。
+// Sample the referenced views without calling the proxy or installing hooks under the capture lock.
+SwapChainHookSlots ReadSwapChainHookSlots(const SwapChainWatch& watch) {
+    auto* v1 = watch.separate1 ? watch.separate1.Get() : watch.chain.Get();
+    auto* v3 = watch.separate3 ? watch.separate3.Get() : watch.chain.Get();
+    return {ReadVtableSlot(watch.chain.Get(), 8),
+            ReadVtableSlot(watch.chain.Get(), 13),
+            watch.has1 ? ReadVtableSlot(v1, 22) : nullptr,
+            watch.has3 ? ReadVtableSlot(v3, 39) : nullptr,
+            watch.has3 ? ReadVtableSlot(v3, 38) : nullptr};
+}
+
+using HookSnapshots = std::array<HookSnapshot, kMaxCapturedQueues * 2>;
+
+HookSnapshots SnapshotSwapChainHooks() {
+    HookSnapshots result{};
+    RetiredCaptures expired;
+    std::unique_lock lock(g_capturedD3D12QueueMutex, std::try_to_lock);
+    if (!lock) return result;
+    for (auto& capture : g_capturedD3D12Queues) {
+        if (capture.outputWindow && !IsWindow(capture.outputWindow))
+            expired.Take(capture);
+    }
+    const auto revision = g_captureRevision.load(std::memory_order_acquire);
+    std::size_t count = 0;
+    const auto sample = [&](const SwapChainWatch& watch, std::uintptr_t identity) {
+        if (!watch.chain) return;
+        auto& item = result[count++];
+        item.key = watch.chain.Get();
+        item.identity = identity;
+        item.revision = revision;
+        std::memcpy(&item.table, item.key, sizeof(item.table));
+        item.slots = ReadSwapChainHookSlots(watch);
+    };
+    for (const auto& capture : g_capturedD3D12Queues) {
+        sample(capture.appWatch, capture.appSwapChainIdentity);
+        sample(capture.nativeWatch, capture.nativeSwapChainIdentity);
+    }
+    return result;
 }
 
 // 槽位目标已读取时的安装核心：给每个目标补装内联钩子并发布状态（调用方持有 g_gameSwapChainHookMutex）
@@ -1334,8 +1409,9 @@ bool InstallRealSwapChainHooks(IDXGISwapChain* swapChain, bool forceRetry) {
             if (known->drawable || GetTickCount64() < known->retryAfter) return known->drawable;
         }
     }
-    return InstallRealSwapChainHooksLocked(swapChain, table,
-                                           ReadSwapChainHookSlots(swapChain));
+    SwapChainWatch watch;
+    watch.AttachViews(swapChain);
+    return InstallRealSwapChainHooksLocked(swapChain, table, ReadSwapChainHookSlots(watch));
 }
 
 // 入口诊断：Present 入口计数停滞且槽位未变时，检查我们的补丁是否仍在函数入口；只记录日志，绝不重新改写第三方占据的入口（避免 Hook 抢夺导致游戏崩溃）
@@ -1374,13 +1450,12 @@ void DiagnoseSwapChainHookEntry(const SwapChainHookSlots& slots) {
 
 // 后台校验单条交换链：槽位目标变化时给新目标增量补装内联钩子（不移除任何第三方钩子）；槽位未变但 Present 入口计数不增长时只做入口诊断
 // Background verification of one swap chain: additively reinstalls inline hooks on new slot targets (never removing third-party hooks); runs entry diagnostics only when slots are unchanged but the Present entry counter stalls
-bool VerifyWatchedSwapChainHook(IDXGISwapChain* swapChain, bool presentProgressing) {
+bool VerifyWatchedSwapChainHook(const HookSnapshot& sample, bool presentProgressing) {
+    const auto& [swapChain, identity, table, slots, revision] = sample;
     if (!swapChain || !IsRuntimeHooksActive()) return false;
     std::unique_lock lock(g_gameSwapChainHookMutex, std::try_to_lock);
-    if (!lock.owns_lock() || !IsRuntimeHooksActive()) return false;
-    const void* table = nullptr;
-    std::memcpy(&table, swapChain, sizeof(table));
-    const SwapChainHookSlots slots = ReadSwapChainHookSlots(swapChain);
+    if (!lock.owns_lock() || !IsRuntimeHooksActive() ||
+        revision != g_captureRevision.load(std::memory_order_acquire)) return false;
     const ULONGLONG now = GetTickCount64();
     // 精确命中：虚表与槽位都与记录一致
     // Exact hit: both the vtable and the slots match the record
@@ -1417,13 +1492,10 @@ bool VerifyWatchedSwapChainHook(IDXGISwapChain* swapChain, bool presentProgressi
 
 // 输出单条交换链的钩子完整性快照：虚表是否换过、槽位目标模块、我们的钩子是否仍挂在目标上、函数入口是否仍跳到我们的跳板，以及冲突者模块名；函数地址打码，只记模块名
 // Log a hook-integrity snapshot for one swap chain: whether the vtable was swapped, slot target modules, whether our hooks still sit on the targets, whether entries still jump to our detours, and the conflicter module name; function addresses are redacted, only module names are recorded
-void LogSwapChainIntegritySnapshotLine(IDXGISwapChain* swapChain,
-                                        std::uintptr_t identity) {
+void LogSwapChainIntegritySnapshotLine(const HookSnapshot& sample) {
+    const auto& [swapChain, identity, table, slots, revision] = sample;
     std::unique_lock lock(g_gameSwapChainHookMutex, std::try_to_lock);
-    if (!lock.owns_lock()) return;
-    const void* table = nullptr;
-    std::memcpy(&table, swapChain, sizeof(table));
-    const SwapChainHookSlots slots = ReadSwapChainHookSlots(swapChain);
+    if (!lock.owns_lock() || revision != g_captureRevision.load(std::memory_order_acquire)) return;
     const auto* known = g_chainHooks.Find(swapChain, table);
     const bool tableIsNew = known == nullptr;
     const bool slotsChanged = known && !(known->slots == slots);
@@ -1493,18 +1565,8 @@ void LogSwapChainIntegritySnapshotLine(IDXGISwapChain* swapChain,
 //输出全部观察链的完整性快照（供停滞诊断与 prepare_callback_absent 告警使用）
 // Log integrity snapshots for all watched chains (used by stall diagnostics and the prepare_callback_absent warning)
 void LogWatchedSwapChainIntegritySnapshot() {
-    std::array<std::pair<Microsoft::WRL::ComPtr<IDXGISwapChain>, std::uintptr_t>,
-               kMaxWatchedSwapChains> snapshot;
-    std::size_t snapshotCount = 0;
-    {
-        std::lock_guard lock(g_watchedSwapChainsMutex);
-        for (const auto& watched : g_watchedSwapChains) {
-            if (!watched.chain) continue;
-            snapshot[snapshotCount++] = {watched.chain, watched.identity};
-        }
-    }
-    for (std::size_t i = 0; i < snapshotCount; ++i) {
-        LogSwapChainIntegritySnapshotLine(snapshot[i].first.Get(), snapshot[i].second);
+    for (const auto& sample : SnapshotSwapChainHooks()) {
+        if (sample.key) LogSwapChainIntegritySnapshotLine(sample);
     }
 }
 
@@ -1584,16 +1646,22 @@ bool CapturePresentSwapChain(IUnknown* device, IDXGISwapChain* swapChain,
 
     const HWND captureWindow =
         outputWindow ? outputWindow : GetSwapChainWindow(hookSwapChain);
+    SwapChainWatch appWatch, nativeWatch;
+    appWatch.AttachViews(hookSwapChain);
+    if (effectiveNativeSwapChain && nativeSwapChainIdentity != appSwapChainIdentity)
+        nativeWatch.AttachViews(effectiveNativeSwapChain);
+    RetiredCaptures retired;
     HWND relatchedFrom = nullptr;
     bool relatched = false;
     {
         std::lock_guard<std::mutex> lock(g_capturedD3D12QueueMutex);
         CapturedD3D12Queue* destination = ClaimCapturedD3D12QueueSlotLocked(
             appSwapChainIdentity, nativeSwapChainIdentity,
-            hookSwapChainIdentity, captureWindow);
-        ClearCapturedD3D12Queue(destination);
+            hookSwapChainIdentity, captureWindow, retired);
+        retired.Take(*destination);
         destination->appSwapChain = swapChain;
-        destination->nativeSwapChain = effectiveNativeSwapChain;
+        destination->appWatch = std::move(appWatch);
+        destination->nativeWatch = std::move(nativeWatch);
         destination->hookSwapChain = hookSwapChain;
         destination->appSwapChainIdentity = appSwapChainIdentity;
         destination->nativeSwapChainIdentity = nativeSwapChainIdentity;
@@ -1602,14 +1670,6 @@ bool CapturePresentSwapChain(IUnknown* device, IDXGISwapChain* swapChain,
         destination->commandQueue = queue;
         destination->nativeCommandQueue = effectiveNativeQueue;
         g_postFgOverlayReady.store(false, std::memory_order_release);
-        // 登记后台校验观察项（此处引用仍有效），随后按捕获表释放失效旧项
-        // Register watch entries for background verification (references are still valid here), then release stale entries against the capture table
-        WatchSwapChain(hookSwapChain);
-        if (effectiveNativeSwapChain &&
-            nativeSwapChainIdentity != appSwapChainIdentity) {
-            WatchSwapChain(effectiveNativeSwapChain);
-        }
-        ReconcileWatchedSwapChainsLocked();
         // 首次锁定，或旧窗口已销毁/隐藏时改锁到新捕获的游戏窗口
         // Latch the first time, or re-latch to the newly captured game window when the old one was destroyed or hidden
         relatchedFrom = g_overlayGameWindow.load(std::memory_order_acquire);
@@ -1617,8 +1677,8 @@ bool CapturePresentSwapChain(IUnknown* device, IDXGISwapChain* swapChain,
             ShouldReplaceOverlayGameWindow(relatchedFrom, captureWindow, true) &&
             g_overlayGameWindow.compare_exchange_strong(
                 relatchedFrom, captureWindow, std::memory_order_acq_rel);
-        SafeRelease(&nativeSwapChain);
     }
+    SafeRelease(&nativeSwapChain);
     if (relatched && relatchedFrom) {
         LogInfo("overlay_game_window_relatched=1; old=%p; new=%p; "
                 "source=capture",
@@ -1709,9 +1769,12 @@ HRESULT STDMETHODCALLTYPE CreateSwapChainHook(CreateSwapChainFn original,
     IDXGISwapChain** swapChain) {
     ScopedRuntimeHookCall hookCall;
     ScopedCreateSwapChainDepth depth;
+    const auto ticket = original && description && swapChain && IsRuntimeHooksActive()
+        ? BeginWindowReplacement(description->OutputWindow) : 0;
     const HRESULT result = original
         ? original(factory, device, description, swapChain)
         : E_FAIL;
+    FinishWindowReplacement(ticket, SUCCEEDED(result) && swapChain && *swapChain);
     if (SUCCEEDED(result) && swapChain && *swapChain) {
         HandleCreatedSwapChain(
             depth, device, *swapChain,
@@ -1729,10 +1792,13 @@ HRESULT STDMETHODCALLTYPE CreateSwapChainForHwndHook(CreateSwapChainForHwndFn or
     IDXGISwapChain1** swapChain) {
     ScopedRuntimeHookCall hookCall;
     ScopedCreateSwapChainDepth depth;
+    const auto ticket = original && description && swapChain && IsRuntimeHooksActive()
+        ? BeginWindowReplacement(window) : 0;
     const HRESULT result = original
         ? original(factory, device, window, description,
                                            fullscreen, output, swapChain)
         : E_FAIL;
+    FinishWindowReplacement(ticket, SUCCEEDED(result) && swapChain && *swapChain);
     if (SUCCEEDED(result) && swapChain && *swapChain) {
         HandleCreatedSwapChain(depth, device, *swapChain, window);
     }
@@ -1981,6 +2047,18 @@ bool InstallDxgiFactoryExportHooks(bool allowDelayedNativeProbe = false) {
 
 } // namespace
 
+// 重建后后端仍可能缓存旧地址。只向回调传递捕获表中仍有效的接口。
+// The backend can outlive its old swap chain. Only forward a live view to a resize callback.
+Microsoft::WRL::ComPtr<IDXGISwapChain> HoldCapturedChain(IDXGISwapChain* key) {
+    std::unique_lock lock(g_capturedD3D12QueueMutex, std::try_to_lock);
+    if (!lock || !key) return {};
+    for (const auto& capture : g_capturedD3D12Queues) {
+        if (capture.appWatch.chain.Get() == key) return capture.appWatch.chain;
+        if (capture.nativeWatch.chain.Get() == key) return capture.nativeWatch.chain;
+    }
+    return {};
+}
+
 bool PresentTarget::Current(const char* stage) const {
     if (!queue || !chain3) return false;
     const UINT current = chain3->GetCurrentBackBufferIndex();
@@ -2117,41 +2195,8 @@ void DxgiPresentHookEngine::PollSwapChainHookIntegrity() {
         g_swapChainSnapshotLogTick.store(now + 30000, std::memory_order_relaxed);
         LogWatchedSwapChainIntegritySnapshot();
     }
-    // 快照观察表：副本持有引用，锁外使用
-    // Snapshot the watch list: copies hold references and are used outside the lock
-    std::array<std::pair<Microsoft::WRL::ComPtr<IDXGISwapChain>, std::uintptr_t>,
-               kMaxWatchedSwapChains> snapshot;
-    std::size_t snapshotCount = 0;
-    {
-        std::lock_guard lock(g_watchedSwapChainsMutex);
-        for (const auto& watched : g_watchedSwapChains) {
-            if (!watched.chain) continue;
-            snapshot[snapshotCount++] = {watched.chain, watched.identity};
-        }
-    }
-    // 输出窗口已销毁的链从观察表移除，避免长时间持有后台缓冲
-    // Drop chains whose output window is gone from the watch list so back buffers are not held indefinitely
-    std::array<std::uintptr_t, kMaxWatchedSwapChains> deadIdentities{};
-    std::size_t deadCount = 0;
-    for (std::size_t i = 0; i < snapshotCount; ++i) {
-        const HWND window = GetSwapChainWindow(snapshot[i].first.Get());
-        if (window && !IsWindow(window)) {
-            deadIdentities[deadCount++] = snapshot[i].second;
-            continue;
-        }
-        VerifyWatchedSwapChainHook(snapshot[i].first.Get(), presentProgressing);
-    }
-    if (deadCount != 0) {
-        std::lock_guard lock(g_watchedSwapChainsMutex);
-        for (auto& watched : g_watchedSwapChains) {
-            for (std::size_t i = 0; i < deadCount; ++i) {
-                if (watched.identity == deadIdentities[i]) {
-                    watched.chain.Reset();
-                    watched.identity = 0;
-                    break;
-                }
-            }
-        }
+    for (const auto& sample : SnapshotSwapChainHooks()) {
+        if (sample.key) VerifyWatchedSwapChainHook(sample, presentProgressing);
     }
 }
 
@@ -2356,18 +2401,10 @@ bool DxgiPresentHookEngine::Stop() {
         g_backend.ReleaseAll();
     }
     {
+        RetiredCaptures retired;
         std::lock_guard<std::mutex> lock(g_capturedD3D12QueueMutex);
         for (CapturedD3D12Queue& captured : g_capturedD3D12Queues) {
-            ClearCapturedD3D12Queue(&captured);
-        }
-    }
-    {
-        // 释放后台校验观察表持有的交换链引用
-        // Release the swap-chain references held by the background verification watch list
-        std::lock_guard<std::mutex> lock(g_watchedSwapChainsMutex);
-        for (WatchedSwapChain& watched : g_watchedSwapChains) {
-            watched.chain.Reset();
-            watched.identity = 0;
+            retired.Take(captured);
         }
     }
 
@@ -2406,6 +2443,35 @@ bool DxgiPresentHookEngine::Stop() {
 
 #ifdef CMM_UNIT_TESTS
 namespace testing {
+
+bool CheckWindowReplacement(IDXGISwapChain* chain, IDXGISwapChain* inner, HWND window) {
+    const auto id = CanonicalComIdentityToken(chain);
+    ResetCapturedSwapChains();
+    const auto native = CanonicalComIdentityToken(inner);
+    RegisterCapturedSwapChain(id, window);
+    {
+        std::lock_guard lock(g_capturedD3D12QueueMutex);
+        g_capturedD3D12Queues[0].nativeSwapChainIdentity = native;
+    }
+    RestoreWatch(chain, id, g_captureRevision.load());
+    RestoreWatch(inner, native, g_captureRevision.load());
+    const auto before = SnapshotSwapChainHooks();
+    if (before[0].key != chain || !before[0].slots.present) return false;
+    if (before[1].key != inner || !before[1].slots.present ||
+        !HoldCapturedChain(chain) || !HoldCapturedChain(inner)) return false;
+    const auto first = BeginWindowReplacement(window);
+    if (HoldCapturedChain(chain) || HoldCapturedChain(inner)) return false;
+    if (!first || BeginWindowReplacement(window) || SnapshotSwapChainHooks()[0].key) return false;
+    FinishWindowReplacement(first, false);
+    RestoreWatch(chain, id, g_captureRevision.load());
+    RestoreWatch(inner, native, g_captureRevision.load());
+    const auto restored = SnapshotSwapChainHooks();
+    if (restored[0].key != chain || restored[1].key != inner) return false;
+    const auto second = BeginWindowReplacement(window);
+    FinishWindowReplacement(second, true);
+    return second && first != second && !CountCapturedSwapChainsForWindow(window) &&
+           before[0].revision != g_captureRevision.load();
+}
 
 bool CheckSwapChainHookCache() {
     SwapChainHookCache cache;
@@ -2450,19 +2516,21 @@ bool ShouldReplaceOverlayGameWindow(HWND latched, HWND candidate,
 // 测试入口：清空捕获表
 // Test entry: clear the capture table
 void ResetCapturedSwapChains() {
+    RetiredCaptures retired;
     std::lock_guard<std::mutex> lock(g_capturedD3D12QueueMutex);
     for (CapturedD3D12Queue& captured : g_capturedD3D12Queues)
-        ClearCapturedD3D12Queue(&captured);
+        retired.Take(captured);
     g_nextCapturedD3D12QueueSlot = 0;
 }
 
 // 测试入口：按真实捕获路径的选槽规则登记一条交换链；指针只作占位标记，从不解引用
 // Test entry: register a swap chain through the real capture slot rule; the pointer is only an occupancy marker and is never dereferenced
 void RegisterCapturedSwapChain(std::uintptr_t identity, HWND outputWindow) {
+    RetiredCaptures retired;
     std::lock_guard<std::mutex> lock(g_capturedD3D12QueueMutex);
     CapturedD3D12Queue* destination =
-        ClaimCapturedD3D12QueueSlotLocked(identity, 0, 0, outputWindow);
-    ClearCapturedD3D12Queue(destination);
+        ClaimCapturedD3D12QueueSlotLocked(identity, 0, 0, outputWindow, retired);
+    retired.Take(*destination);
     destination->appSwapChain = reinterpret_cast<IDXGISwapChain*>(identity);
     destination->appSwapChainIdentity = identity;
     destination->outputWindow = outputWindow;

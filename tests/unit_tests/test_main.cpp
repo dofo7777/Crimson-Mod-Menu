@@ -2764,8 +2764,9 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(renderOnce());
     CMM_EXPECT(s_st.btnClicks == 1);
 
-    // 多选回归：确认键、鼠标整行点击与手柄均更新回调，重建后保持焦点和勾选状态。
-    // Multi-select regression: keyboard, full-row mouse clicks and gamepad update callbacks and preserve focus and values across rebuilds.
+    // 多选回归：确认键、鼠标点击控件区域与手柄均更新回调，标签点击只聚焦；重建后保持焦点和勾选状态。
+    // Multi-select regression: keyboard, mouse clicks on the control area and gamepad update callbacks,
+    // label clicks only focus; focus and values survive rebuilds.
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'S', 0);
     CMM_EXPECT(renderOnce() == true);
     const auto multiHeader = ctrl.GetModelForTests().selectedRowIndex;
@@ -2781,9 +2782,21 @@ int TestNewControlsAndFileBrowser() {
     CMM_EXPECT(ctrl.GetModelForTests().selectedRowIndex == multiHeader + 1);
     CMM_EXPECT(ctrl.GetModelForTests().rows[multiHeader + 1].item.current_value.int_val == 4);
     const auto optionBounds = ctrl.GetModelForTests().rows[multiHeader + 2].bounds;
+    const auto optionCtrlBounds = ctrl.GetModelForTests().rows[multiHeader + 2].controlBounds;
     const auto multiVp = cmm::ui::ComputeViewportMetrics(1920.0f, 1200.0f);
-    const auto optionPoint = MAKELPARAM(multiVp.VirtualToClientX(optionBounds.left + 80),
+    // 点击标签区域只聚焦、不改变选项值（与游戏原生行为一致）。
+    // Clicking the label area only focuses the row without changing the value (matching native game behavior).
+    const auto labelPoint = MAKELPARAM(multiVp.VirtualToClientX(optionBounds.left + 80),
         multiVp.VirtualToClientY((optionBounds.top + optionBounds.bottom) * 0.5f));
+    input.HandleWin32Message(nullptr, WM_MOUSEMOVE, 0, labelPoint);
+    input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, labelPoint);
+    input.HandleWin32Message(nullptr, WM_LBUTTONUP, 0, labelPoint);
+    CMM_EXPECT(renderOnce() && s_st.multiMask == 4);
+    CMM_EXPECT(ctrl.GetModelForTests().selectedRowIndex == multiHeader + 2);
+    // 点击控件区域（复选框）才切换选项。
+    // Clicking the control area (the checkbox) toggles the option.
+    const auto optionPoint = MAKELPARAM(multiVp.VirtualToClientX((optionCtrlBounds.left + optionCtrlBounds.right) * 0.5f),
+        multiVp.VirtualToClientY((optionCtrlBounds.top + optionCtrlBounds.bottom) * 0.5f));
     input.HandleWin32Message(nullptr, WM_MOUSEMOVE, 0, optionPoint);
     input.HandleWin32Message(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, optionPoint);
     input.HandleWin32Message(nullptr, WM_LBUTTONUP, 0, optionPoint);

@@ -143,6 +143,7 @@ private:
 // Unit tests only: drive the capture table and the game-window latch rule directly, without a GPU
 namespace testing {
 bool CheckSwapChainHookCache();
+bool CheckWindowReplacement(IDXGISwapChain* chain, IDXGISwapChain* inner, HWND window);
 bool ShouldReplaceOverlayGameWindow(HWND latched, HWND candidate, bool candidateCaptured);
 // 检查交换链钩子组合是否足以同时呈现和 resize
 // Check whether a swap-chain hook combination supports both presenting and resizing

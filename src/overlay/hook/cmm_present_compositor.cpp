@@ -290,8 +290,12 @@ void PresentBackend::WaitD3D12Idle() {
 bool PresentBackend::TryReleaseGpuResourcesWithoutWait() {
     if (!m_bound) return true;
     if (m_isD3D12 && !IsD3D12GpuIdle()) return false;
-    if ((m_role == Role::Primary || m_preFgPresentUsed) && m_swapChain && ModRegistry::Instance().HasPresentLayers())
-        ModRegistry::Instance().RenderPresentLayers({sizeof(CrimsonPresentFrame), 1, m_swapChain, nullptr});
+    if ((m_role == Role::Primary || m_preFgPresentUsed) && m_swapChain && ModRegistry::Instance().HasPresentLayers()) {
+        Microsoft::WRL::ComPtr<IDXGISwapChain> live;
+        if (m_isD3D12) live = HoldCapturedChain(m_swapChain);
+        if (!m_isD3D12 || live)
+            ModRegistry::Instance().RenderPresentLayers({sizeof(CrimsonPresentFrame), 1, m_swapChain, nullptr});
+    }
     ReleaseGpuResourcesInternal(false);
     return true;
 }
