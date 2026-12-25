@@ -5676,16 +5676,41 @@ private:
         if (CallbackDepth() == 0) {
             std::unique_lock<std::mutex> drain_lock(drain_mutex_);
             drain_cv_.wait(drain_lock, [this] { return active_callbacks_.load(std::memory_order_acquire) == 0; });
-        }
-        {
             std::lock_guard<std::mutex> lock(mutex_);
             started_ = false;
             callback_gate_.reset();
             dialog_tokens_.clear();
             input_dialog_tokens_.clear();
             legacy_tokens_.clear();
+            return true;
         }
+        // 回调内停止只标记状态：令牌换入 retired 容器，延迟到全局活跃回调计数归零（最后一个在途回调退出、
+        // 任意线程）后统一回收，避免销毁当前正在执行或其他线程仍在执行的 std::function 及其令牌。
+        // A stop from inside a callback only marks state: tokens are swapped into retired containers and reclaimed
+        // once the global active-callback count reaches zero (when the last in-flight callback exits, on any
+        // thread), so no std::function or token executing here or on another thread is destroyed.
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            started_ = false;
+            callback_gate_.reset();
+            retired_dialog_tokens_.swap(dialog_tokens_);
+            retired_input_dialog_tokens_.swap(input_dialog_tokens_);
+            retired_legacy_tokens_.swap(legacy_tokens_);
+        }
+        retire_pending_.store(true, std::memory_order_release);
         return true;
+    }
+
+    // 回收回调内停止时换出的令牌；只由最后一个在途回调的退出路径调用，此时没有任何回调还在执行。
+    // Reclaim the tokens swapped out by a stop from inside a callback; called only from the last in-flight
+    // callback's exit path, when no callback is executing anymore.
+    void ClearRetiredTokens() noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(mutex_);
+            retired_dialog_tokens_.clear();
+            retired_input_dialog_tokens_.clear();
+            retired_legacy_tokens_.clear();
+        } catch (...) {}
     }
 
     // 跟踪当前线程回调嵌套深度，避免 Stop() 在回调内被重入调用时死锁。
@@ -5723,9 +5748,16 @@ private:
             Release();
         }
         void Release() noexcept {
-            if (app->active_callbacks_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                std::lock_guard<std::mutex> lock(app->drain_mutex_);
-                app->drain_cv_.notify_all();
+            App* owner = app;
+            if (owner->active_callbacks_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                {
+                    std::lock_guard<std::mutex> lock(owner->drain_mutex_);
+                    owner->drain_cv_.notify_all();
+                }
+                // 最后一个在途回调退出：执行回调内停止时延迟的令牌回收，此时没有回调还在执行。
+                // The last in-flight callback is out: run the token reclamation deferred by a stop from inside a
+                // callback; no callback is executing anymore at this point.
+                if (owner->retire_pending_.exchange(false, std::memory_order_acq_rel)) owner->ClearRetiredTokens();
             }
             app = nullptr;
             active = false;
@@ -6891,6 +6923,13 @@ private:
     // 旧宿主只接受裸指针，令牌因此由模组保留到停止为止。
     // Hosts without callback lifetimes take a raw pointer, so the mod keeps the token until stop.
     std::vector<std::shared_ptr<RetainedToken>> legacy_tokens_;
+    // 回调内停止时换出的待回收令牌：其他线程仍在执行的回调可能还引用着它们，因此延迟到最后一个在途回调退出后回收。
+    // Tokens swapped out by a stop from inside a callback: callbacks still executing on other threads may keep
+    // referencing them, so reclamation is deferred until the last in-flight callback exits.
+    std::unordered_map<DialogToken*, std::unique_ptr<DialogToken>> retired_dialog_tokens_;
+    std::unordered_map<InputDialogToken*, std::unique_ptr<InputDialogToken>> retired_input_dialog_tokens_;
+    std::vector<std::shared_ptr<RetainedToken>> retired_legacy_tokens_;
+    std::atomic<bool> retire_pending_{false};
 };
 
 inline App::TabBuilder App::Tab(std::string key, std::string title) {
