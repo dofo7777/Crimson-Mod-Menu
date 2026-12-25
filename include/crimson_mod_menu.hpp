@@ -4067,8 +4067,18 @@ public:
         uint32_t total = 0;
         if (!mod_.GetVisibleItems(nullptr, 0, &total) || total == 0) return {};
         std::vector<CrimsonVisibleItemInfo> items(total);
-        if (!mod_.GetVisibleItems(items.data(), total, &total)) return {};
-        if (total < items.size()) items.resize(total);
+        // 两次查询之间可见条目可能增长：第二次报告更多条目时扩容并重试（有限次数），避免静默截断。
+        // Visible entries may grow between the two queries: grow and retry (bounded) when the second query
+        // reports more entries, instead of silently truncating.
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const uint32_t capacity = static_cast<uint32_t>(items.size());
+            if (!mod_.GetVisibleItems(items.data(), capacity, &total)) return {};
+            if (total <= capacity) {
+                if (total < capacity) items.resize(total);
+                return items;
+            }
+            items.resize(total);
+        }
         return items;
     }
 
