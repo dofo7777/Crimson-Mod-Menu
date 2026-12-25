@@ -1669,8 +1669,15 @@ const CrimsonModMenuApiV1 kApiV1 = {
     [](const char* mod, CrimsonModLogVisitFn visitor, void* context) {
         return cmm::api::Guarded("VisitModLogs", 0, [&] { return cmm::ModLogStore::Instance().Visit(mod, visitor, context); });
     },
-    &cmm::OverlayInput::ReadKeyDown,
-    &cmm::OverlayInput::ReadGamepad,
+    // 与表内其他入口一致走异常屏障：底层实现今天不抛，但 C ABI 边界不允许异常越过。
+    // Through the same exception barrier as every other table entry: the implementations do not throw today, but
+    // no exception may cross the C ABI boundary.
+    [](uint32_t virtual_key) {
+        return cmm::api::Guarded("ReadKeyDown", 0, [&] { return cmm::OverlayInput::ReadKeyDown(virtual_key); });
+    },
+    [](uint32_t controller_index, CrimsonGamepadState* state) {
+        return cmm::api::Guarded("ReadGamepad", 0, [&] { return cmm::OverlayInput::ReadGamepad(controller_index, state); });
+    },
     [](const void* address, CrimsonMemoryRegion* region) { return cmm::scanner::QueryMemoryRegion(address, region) ? 1 : 0; },
     [](const void* source, void* destination, size_t bytes) { return cmm::scanner::ReadMemory(source, destination, bytes) ? 1 : 0; },
     [](const char* mod, int32_t hookId, void* callback, uint32_t threadId) -> void* {
@@ -1699,7 +1706,9 @@ const CrimsonModMenuApiV1 kApiV1 = {
     &cmm::ModRegistry::ReportSaveFailure,
     // 输入捕获沿用宿主热键隔离边界，覆盖主菜单、轮盘、独立弹窗与关闭过渡。
     // Input capture reuses the host hotkey isolation boundary, covering the main menu, the radial, standalone dialogs and close transitions.
-    [] { return cmm::Overlay::Instance().BlocksModHotkeys() ? 1 : 0; },
+    [] {
+        return cmm::api::Guarded("IsInputCaptured", 0, [] { return cmm::Overlay::Instance().BlocksModHotkeys() ? 1 : 0; });
+    },
     [](const CrimsonModRegistration* reg, uint64_t owner) {
         return cmm::api::Guarded("RegisterModOwned", uint64_t{}, [&]() -> uint64_t {
             if (!cmm::ModRegistry::Instance().RegisterMod(reg, &owner)) return 0;
