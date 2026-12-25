@@ -4493,8 +4493,7 @@ public:
         std::string initial_directory;
         bool read_only = false;
         bool requires_restart = false;
-        bool use_raw_template = false;
-        CrimsonModSettingItem raw_template{};
+        bool hidden = false;
 
         std::string tooltip;
         std::unordered_map<std::string, std::string> localized_tooltips;
@@ -5433,11 +5432,10 @@ public:
         ItemBuilder Item(const CrimsonModSettingItem& raw_item) {
             auto& it = AddItem(raw_item.key ? raw_item.key : "", raw_item.title ? raw_item.title : "",
                                raw_item.control_type, raw_item.current_value.type);
-            it.use_raw_template = true;
-            it.raw_template = raw_item;
             it.description = raw_item.description ? raw_item.description : "";
             it.read_only = raw_item.read_only != 0;
             it.requires_restart = raw_item.requires_restart != 0;
+            it.hidden = raw_item.hidden != 0;
             it.bool_default = it.bool_val = it.bool_saved = raw_item.default_value.bool_val != 0;
             it.int_default = it.int_val = it.int_saved = raw_item.default_value.int_val;
             it.float_default = it.float_val = it.float_saved = raw_item.default_value.float_val;
@@ -5452,6 +5450,55 @@ public:
                 it.str_val = it.str_saved = raw_item.current_value.str_val;
             }
             if (raw_item.current_value.type == CRIMSON_VALUE_COLOR) it.color_val = it.color_saved = raw_item.current_value.color_val;
+            // raw 模板的所有指针字段深拷贝进自有存储：约束字符串、选项数组与表格单元一律复制，回调时从这些
+            // 自有字段重新生成 C 描述，调用方释放原模板后不再留下悬空指针。
+            // Every pointer field of the raw template is deep-copied into owned storage: constraint strings, option
+            // arrays and table cells are all copied, and the callback regenerates the C descriptor from these owned
+            // fields, so freeing the original template leaves no dangling pointer behind.
+            const auto& rc = raw_item.constraints;
+            it.min_value = rc.min_value;
+            it.max_value = rc.max_value;
+            it.step = rc.step;
+            it.is_integer = rc.is_integer != 0;
+            it.value_format = rc.value_format ? rc.value_format : "";
+            it.max_length = rc.max_length;
+            it.placeholder = rc.placeholder ? rc.placeholder : "";
+            it.button_text = rc.button_text ? rc.button_text : "";
+            it.custom_height = rc.custom_height;
+            it.order_index = rc.order_index;
+            it.order_total = rc.order_total;
+            it.confirm_title = rc.confirm_title ? rc.confirm_title : "";
+            it.confirm_message = rc.confirm_message ? rc.confirm_message : "";
+            it.confirm_yes_text = rc.confirm_yes_text ? rc.confirm_yes_text : "";
+            it.confirm_no_text = rc.confirm_no_text ? rc.confirm_no_text : "";
+            it.status_tone = rc.status_tone;
+            it.overlay_text = rc.overlay_text ? rc.overlay_text : "";
+            it.file_dialog_mode = rc.file_dialog_mode;
+            it.confirm_overwrite = rc.confirm_overwrite;
+            it.file_filter = rc.file_filter ? rc.file_filter : "";
+            it.initial_directory = rc.initial_directory ? rc.initial_directory : "";
+            if (rc.options && rc.option_count) {
+                it.options.reserve(rc.option_count);
+                for (uint32_t i = 0; i < rc.option_count; ++i)
+                    it.options.emplace_back(rc.options[i] ? rc.options[i] : "");
+            }
+            if (rc.table_headers && rc.table_column_count) {
+                const uint32_t cols = rc.table_column_count;
+                it.table_headers.reserve(cols);
+                for (uint32_t c = 0; c < cols; ++c)
+                    it.table_headers.emplace_back(rc.table_headers[c] ? rc.table_headers[c] : "");
+                if (rc.table_cells && rc.table_row_count) {
+                    it.table_rows.reserve(rc.table_row_count);
+                    for (uint32_t r = 0; r < rc.table_row_count; ++r) {
+                        auto& row = it.table_rows.emplace_back();
+                        row.reserve(cols);
+                        for (uint32_t c = 0; c < cols; ++c) {
+                            const char* cell = rc.table_cells[std::size_t(r) * cols + c];
+                            row.emplace_back(cell ? cell : "");
+                        }
+                    }
+                }
+            }
             return ItemBuilder(app_, tab_, it);
         }
 
@@ -6212,7 +6259,10 @@ private:
                 auto& built_items = s_section_items.emplace_back();
                 built_items.reserve(sec.items.size());
                 for (const auto& item : sec.items) {
-                    CrimsonModSettingItem desc = item.use_raw_template ? item.raw_template : CrimsonModSettingItem{};
+                    // 描述一律从自有存储重建：raw 模板已在记录时深拷贝进 ItemData，这里不再引用调用方内存。
+                    // The descriptor is always rebuilt from owned storage: a raw template was deep-copied into
+                    // ItemData when recorded, so this never references caller memory.
+                    CrimsonModSettingItem desc{};
                     desc.key = store_str(item.key);
                     if (!item.localized_tooltips.empty())
                         tooltips.emplace_back(item.key, PickLocalized(item.localized_tooltips, locale, item.tooltip));
@@ -6222,8 +6272,12 @@ private:
                     desc.control_type = item.control_type;
                     desc.read_only = item.read_only ? 1u : 0u;
                     desc.requires_restart = item.requires_restart ? 1u : 0u;
+                    desc.hidden = item.hidden ? 1u : 0u;
 
-                    if (!item.use_raw_template) {
+                    // 约束同样一律从自有字段重建，raw 模板记录时已深拷贝进这些字段。
+                    // Constraints are likewise always rebuilt from the owned fields, which a raw template was
+                    // deep-copied into when recorded.
+                    {
                         desc.constraints.min_value = item.min_value;
                         desc.constraints.max_value = item.max_value;
                         desc.constraints.step = item.step;
