@@ -179,12 +179,25 @@ bool TextLayout::Build(const FontStack& fonts, std::wstring_view text, const Tex
             newline = (text[end] == L'\r' && end + 1 < text.size() && text[end + 1] == L'\n') ? 2u : 1u;
 
         const auto codepoints = Decode(text, cursor, end);
-        // 以 UTF-16 偏移索引段落内字符，供断行判定与尾随空白统计使用。
-        // Index the paragraph's characters by UTF-16 offset for break decisions and trailing whitespace counts.
+        // 以 UTF-16 偏移索引段落内字符，供断行判定与尾随空白统计使用。代理对占两个码元却只占一个
+        // 向量元素，因此必须按 Codepoint::offset 二分查找，不能用位置差直接当下标。
+        // Index the paragraph's characters by UTF-16 offset for break decisions and trailing whitespace counts. A
+        // surrogate pair spans two code units but occupies one vector element, so the lookup must binary-search
+        // Codepoint::offset rather than using the position delta as an index.
+        const auto findCodepoint = [&](std::uint32_t position) {
+            return std::lower_bound(codepoints.begin(), codepoints.end(), position,
+                [](const Codepoint& cp, std::uint32_t value) { return cp.offset < value; });
+        };
         auto charAt = [&](std::uint32_t position) -> std::uint32_t {
             if (position < cursor || position >= end) return 0xFFFFFFFFu;
-            const auto index = position - static_cast<std::uint32_t>(cursor);
-            return index < codepoints.size() ? codepoints[index].value : 0xFFFFFFFFu;
+            const auto it = findCodepoint(position);
+            return it != codepoints.end() && it->offset == position ? it->value : 0xFFFFFFFFu;
+        };
+        // 码元数查询：行长度按 UTF-16 码元计算，代理对计 2 而不是 1。
+        // Unit-count query: line lengths count UTF-16 code units, so a surrogate pair counts 2 rather than 1.
+        auto unitsAt = [&](std::uint32_t position) -> std::uint32_t {
+            const auto it = findCodepoint(position);
+            return it != codepoints.end() && it->offset == position ? it->units : 1u;
         };
 
         std::vector<GlyphPlacement> glyphs;
@@ -206,8 +219,12 @@ bool TextLayout::Build(const FontStack& fonts, std::wstring_view text, const Tex
                 ++run;
             }
             if (!ShapeRun(fonts.Font(fontIndex), codepoints, i, run, fontIndex, style.size, glyphs, advance)) {
-                glyphs.clear();
-                break;
+                // 整形失败（字体/OOM/HarfBuzz 失败）不是「空白排版」：清空已排结果并返回失败，
+                // 否则调用方会把失败误判成一次成功的空排版。
+                // A shaping failure (font/OOM/HarfBuzz) is not a "blank layout": clear what was laid out and return
+                // failure, or callers would mistake the failure for a successful empty layout.
+                Clear();
+                return false;
             }
             i = run;
         }
@@ -268,7 +285,8 @@ bool TextLayout::Build(const FontStack& fonts, std::wstring_view text, const Tex
                 }
             } else {
                 std::uint32_t last = line.start;
-                for (const auto& cluster : line.clusters) last = (std::max)(last, cluster.position + 1u);
+                for (const auto& cluster : line.clusters)
+                    last = (std::max)(last, cluster.position + unitsAt(cluster.position));
                 line.length = last - line.start;
             }
             line.x = maxWidth_ > 0.0f
@@ -368,15 +386,23 @@ bool TextLayout::HitTestPoint(float x, float y, TextHit& out) const {
 bool TextLayout::HitTestRange(std::uint32_t start, std::uint32_t length, std::vector<Rect>& out) const {
     out.clear();
     if (lines_.empty()) return false;
-    const std::uint32_t end = start + length;
+    // 端点用 64 位计算：32 位无符号加法会回绕，让本应拒绝或覆盖多行的查询被错误跳过或匹配到错误行。
+    // Endpoints are computed in 64-bit: 32-bit unsigned addition wraps, which would make queries that should be
+    // refused or span multiple lines get skipped or matched against the wrong line.
+    const std::uint64_t end = std::uint64_t(start) + length;
+    std::uint64_t textEnd = 0;
+    for (const auto& line : lines_) textEnd = (std::max)(textEnd, std::uint64_t(line.start) + line.length);
+    // 查询起点已经超出源文本总长：没有可命中的行。
+    // A query starting past the total source text length cannot hit any line.
+    if (std::uint64_t(start) >= textEnd) return false;
     for (const auto& line : lines_) {
-        const std::uint32_t lineEnd = line.start + line.length;
-        if (lineEnd < start || line.start > end) continue;
+        const std::uint64_t lineEnd = std::uint64_t(line.start) + line.length;
+        if (lineEnd < start || std::uint64_t(line.start) > end) continue;
         bool any = false;
         float left = 0.0f, right = 0.0f;
         for (std::size_t i = 0; i < line.glyphs.size(); ++i) {
             const auto position = line.clusters[i].position;
-            if (position < start || position >= end) continue;
+            if (std::uint64_t(position) < start || std::uint64_t(position) >= end) continue;
             const float glyphLeft = line.x + line.clusters[i].x;
             const float glyphRight = glyphLeft + line.glyphs[i].advance;
             if (!any) {
