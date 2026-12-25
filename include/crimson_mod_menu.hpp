@@ -3182,7 +3182,10 @@ inline std::string ReplaceModName(const char* body, const char* mod_name) {
 inline std::string RequirementContent(const RequirementText& text, const char* mod_name) {
     static const char kBreak[] = { 10, 10, 0 };
     std::string content = ReplaceModName(text.body, mod_name);
-    if (text.code != kRequirementMissing[0].code) {
+    // 语言代码按内容比较而不是指针地址：同一语言的不同文案表条目指针不同，按地址比较会让英文正文被重复拼接。
+    // Compare the language code by content, not by pointer address: entries for the same language in different
+    // tables have different addresses, and a pointer comparison would append the English body twice.
+    if (std::string_view(text.code ? text.code : "") != kRequirementMissing[0].code) {
         content += kBreak;
         content += ReplaceModName(kRequirementMissing[0].body, mod_name);
     }
