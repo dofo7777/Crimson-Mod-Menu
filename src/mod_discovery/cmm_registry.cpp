@@ -2558,7 +2558,12 @@ bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& p
         }
         if (!mod_exists) return false;
         prev = m_custom_page;
-        const bool returnToGame = hostControls && (prev.UsesHostControls() ? prev.return_to_game : !Overlay::Instance().IsOpen());
+        // 页面打开那一刻菜单是否开着决定返回去向：开着说明用户从列表进入，返回时回到列表；
+        // 关着说明 mod 自行弹出页面，返回时直接回游戏。切换页面时继承前一页的去向。
+        // Whether the menu is open at page-open time decides the back destination: open means the user
+        // navigated from the list (back returns to the list); closed means the mod raised the page itself
+        // (back returns straight to the game). Switching pages inherits the previous page's destination.
+        const bool returnToGame = prev.active ? prev.return_to_game : !Overlay::Instance().IsOpen();
         if (prev.entered && m_custom_page_thread != GetCurrentThreadId()) {
             m_pending_page_exits.push_back(prev);
             prev = {};

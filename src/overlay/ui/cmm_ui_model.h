@@ -716,6 +716,10 @@ struct UiModel {
     // Animations and status banner
     ULONGLONG                       openAnimStartTick = 0;
     bool                            isClosing = false;
+    // mod 自行打开的页面按返回直接回游戏时，淡出期间保留页面、淡出结束再关闭，避免闪烁模组列表。
+    // Set when backing out of a mod-raised page straight to the game: the page stays up during the
+    // fade-out and is closed when the fade completes, so the mod list never renders in between.
+    bool                            returnToGameFade = false;
     ULONGLONG                       closeAnimStartTick = 0;
     // 淡入淡出进度按真实帧间隔推进，避免卡顿后动画持续追赶。
     // Fade progress follows actual elapsed time so animations do not lag behind after a frame stall.

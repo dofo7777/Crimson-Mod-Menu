@@ -324,6 +324,12 @@ private:
     bool SelectPageTab(const std::string& modId, const std::string& tabKey, const std::string& langCode);
     void SyncHostControlsPage(const ActiveCustomPage& page, const std::string& langCode);
     bool LeaveHostControlsPage(bool closeMenu);
+    // 自定义页面的返回处理：mod 自行打开的页面直接关闭菜单回游戏（淡出结束再关页面），
+    // 从列表进入的页面仅关闭页面回到列表。返回 false 表示请求关闭整个菜单。
+    // Back handling for custom pages: a mod-raised page closes the whole menu straight to the game
+    // (page closes when the fade completes); a list-navigated page just closes back to the list.
+    // Returns false when the whole menu should close.
+    bool CloseCustomPageForBack();
     float m_frameSeconds = 0;
     MenuToggleClock::time_point m_lastOpen = MenuToggleClock::time_point::min();
 

@@ -415,8 +415,24 @@ bool UiController::LeaveHostControlsPage(bool closeMenu) {
     auto& registry = ModRegistry::Instance();
     const auto page = registry.GetActiveCustomPage();
     if (!page.UsesHostControls()) return true;
+    if (!closeMenu && page.return_to_game) return CloseCustomPageForBack();
     registry.CloseCustomPage(page.mod_id);
     return !(closeMenu || page.return_to_game);
+}
+
+bool UiController::CloseCustomPageForBack() {
+    const auto page = ModRegistry::Instance().GetActiveCustomPage();
+    if (page.return_to_game) {
+        // mod 在菜单关闭时自行打开的页面：返回直接关闭整个菜单回游戏。
+        // 页面留到淡出结束再关闭，淡出期间继续渲染页面自身，避免闪烁模组列表。
+        // Page raised by the mod while the menu was closed: back closes the whole menu straight to the
+        // game. The page stays up until the fade-out completes and keeps rendering itself meanwhile,
+        // so the mod list never flashes in between.
+        m_model.returnToGameFade = true;
+        return false;
+    }
+    ModRegistry::Instance().CloseCustomPage();
+    return true;
 }
 
 // 强制直接从详情页返回模组列表（不触发弹窗，供保存/丢弃后调用）
@@ -4060,8 +4076,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
     if (ModRegistry::Instance().GetActiveCustomPage().UsesCustomCanvas()) {
         for (OverlayAction act : actions) {
             if (act == OverlayAction::BackOrClose) {
-                ModRegistry::Instance().CloseCustomPage();
-                return true;
+                return CloseCustomPageForBack();
             }
             if (act == OverlayAction::ToggleOpen) {
                 // 收到菜单开关动作时，关闭自绘页面并请求关闭主菜单
@@ -4093,8 +4108,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                 // Clicking the persistent bottom Back keyguide exits the third-level page
                 for (const auto& kg : m_model.keyguides) {
                     if (kg.action == OverlayAction::BackOrClose && Widgets::HitTestKeyguide(kg,mouse.x,mouse.y)) {
-                        ModRegistry::Instance().CloseCustomPage();
-                        return true;
+                        return CloseCustomPageForBack();
                     }
                 }
             }
@@ -4479,6 +4493,13 @@ bool UiController::RenderFrame(gfx::Surface* dc, float screenWidth, float screen
         if (m_model.fadeProgress <= 0.0f) {
             m_model.fadeProgress = 0.0f;
             m_model.isClosing = false;
+            if (m_model.returnToGameFade) {
+                // 直通回游戏的关闭：淡出结束后才关闭页面，淡出期间页面自身平滑淡出、不渲染列表。
+                // Straight-to-game close: close the page only now; it faded out itself during the
+                // fade and the mod list was never rendered in between.
+                m_model.returnToGameFade = false;
+                ModRegistry::Instance().CloseCustomPage();
+            }
             return false;
         }
     } else {

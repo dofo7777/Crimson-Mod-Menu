@@ -1,4 +1,5 @@
 #include "test_api_access.h"
+#include "overlay/cmm_overlay.h"
 #include "overlay/cmm_overlay_renderer.h"
 #include "overlay/cmm_overlay_input.h"
 #include "overlay/cmm_font_loader.h"
@@ -129,6 +130,11 @@ int TestExternalTextEditorRendering() {
     };
     callbacks.on_exit = [](const char*, void* data) { ++static_cast<Page*>(data)->exits; };
     EDIT_EXPECT(TestApi().open_custom_page(mod.mod_id, "editor", &callbacks, &page));
+    // 生产环境中 mod 打开页面会请求打开菜单（RequestOpen）；这里在页面打开后补上同一效果，
+    // 页面在菜单关闭时打开、随后菜单打开——与生产顺序一致。
+    // Production raises RequestOpen when a mod opens a page; replicate it after the page open so the
+    // page was raised while the menu was closed and the menu is open afterwards, matching production order.
+    cmm::Overlay::Instance().Open();
     EDIT_EXPECT(page.enters == 0);
     auto render = [&] {
         record.Begin(); surface.Clear({0,0,0,0});
@@ -338,8 +344,18 @@ int TestExternalTextEditorRendering() {
     EDIT_EXPECT(render()); EDIT_EXPECT(field->scroll.x == 0);
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_TAB, 0);
     EDIT_EXPECT(render()); EDIT_EXPECT(!input.IsTextEditing());
+    // 页面在菜单关闭时由 mod 打开：Esc 直接请求关闭整个菜单回游戏；页面延迟到淡出结束才关闭，
+    // 淡出期间继续渲染页面自身，不闪烁模组列表。
+    // Page raised by the mod while the menu was closed: Esc requests closing the whole menu straight to
+    // the game; the page closes only when the fade-out completes and renders itself meanwhile.
     input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_ESCAPE, 0);
-    EDIT_EXPECT(render()); EDIT_EXPECT(!registry.GetActiveCustomPage().active && page.exits == 1);
+    EDIT_EXPECT(!render());
+    EDIT_EXPECT(registry.GetActiveCustomPage().active && page.exits == 0);
+    cmm::Overlay::Instance().Close();
+    renderer.Controller().TestModel().fadeProgress = 0.0f;
+    EDIT_EXPECT(!render());
+    EDIT_EXPECT(!registry.GetActiveCustomPage().active && page.exits == 1);
+    cmm::Overlay::Instance().Open();
     TestApi().destroy_text_editor(page.handle);
     std::thread openPage([&] { TestApi().open_custom_page(mod.mod_id, "worker-page", &callbacks, &page); });
     openPage.join();
