@@ -33,6 +33,11 @@ struct FontPreviewState {
     Microsoft::WRL::ComPtr<gfx::Bitmap> bitmap;
     gfx::Surface* target = nullptr;
     bool uploadAttempted = false;
+    // 上传失败后的已重试次数与下次允许重试的节拍（线性退避），避免一次设备资源创建失败让预览永久空白
+    // Retry count and next allowed retry tick (linear backoff) after an upload failure, so a single
+    // device-resource creation failure does not leave the preview blank forever
+    unsigned uploadAttempts = 0;
+    ULONGLONG nextUploadTick = 0;
 };
 
 void DrawFontPreview(FontPreviewState& state, gfx::Surface* dc,
