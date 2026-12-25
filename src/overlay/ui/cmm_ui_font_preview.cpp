@@ -14,6 +14,12 @@ using PreviewRenderer = FontPreviewPixels (*)(const FontPreviewRequest&);
 std::atomic<PreviewRenderer> g_renderer{nullptr};
 #endif
 
+// 位图上传失败后的最大重试次数与线性退避基准（毫秒）：第 n 次失败后等待 n 倍基准再重试
+// Maximum bitmap-upload retry attempts and the linear backoff base (milliseconds): after the n-th
+// failure the next retry waits n times the base
+constexpr unsigned kMaxUploadAttempts = 5;
+constexpr ULONGLONG kUploadRetryBackoffMs = 250;
+
 std::string PreviewUtf8(const std::wstring& sample) {
     if (sample.empty()) return {};
     if (sample.size() > 4096) throw std::runtime_error("Font preview text exceeds bounds");
@@ -191,13 +197,28 @@ void DrawFontPreview(FontPreviewState& state, gfx::Surface* dc,
                 catch (...) { LogWarn("Font preview could not be prepared"); throw; }
             });
     }
-    if (state.target != dc) { state.target = dc; state.bitmap.Reset(); state.uploadAttempted = false; }
+    if (state.target != dc) {
+        state.target = dc;
+        state.bitmap.Reset();
+        state.uploadAttempted = false;
+        state.uploadAttempts = 0;
+        state.nextUploadTick = 0;
+    }
     const auto* pixels = state.task ? state.task->Get() : nullptr;
-    if (pixels && !state.uploadAttempted) {
-        state.uploadAttempted = true;
+    if (pixels && !state.uploadAttempted && state.uploadAttempts < kMaxUploadAttempts &&
+        GetTickCount64() >= state.nextUploadTick) {
+        // 仅在创建成功后标记已上传；失败时记录错误并按线性退避有限次重试，避免一次设备资源创建失败让预览永久空白
+        // Mark uploaded only after successful creation; on failure log the error and retry a bounded number
+        // of times with linear backoff so one device-resource failure does not leave the preview blank forever
         // 预览像素为预乘 BGRA，跨距固定为每像素四字节。
         // Preview pixels are premultiplied BGRA with a fixed four-byte pitch.
-        dc->CreateBitmap(pixels->width, pixels->height, pixels->pixels.data(), pixels->width * 4, &state.bitmap);
+        if (dc->CreateBitmap(pixels->width, pixels->height, pixels->pixels.data(), pixels->width * 4, &state.bitmap)) {
+            state.uploadAttempted = true;
+        } else {
+            ++state.uploadAttempts;
+            state.nextUploadTick = GetTickCount64() + kUploadRetryBackoffMs * state.uploadAttempts;
+            LogWarn("Font preview bitmap upload failed (attempt %u)", state.uploadAttempts);
+        }
     }
     if (state.bitmap && pixels) {
         // [GameCSS] settingsview.css:35 .setting-desc-wrap：在原详情区域绘制已完成预览，保留阴影留边及模态层透明度。

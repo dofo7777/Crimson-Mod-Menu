@@ -336,7 +336,10 @@ private:
     static void VerifyPrefixLayoutLock() noexcept {
         static_assert(offsetof(UiController, m_selfModule) == 560,
             "UiController prefix layout changed: keep CMM_UNIT_TESTS members at the class end and update this lock deliberately");
-        static_assert(offsetof(UiController, m_frameSeconds) == 13376,
+        // FontPreviewState 增加上传重试簿记字段后 UiModel 增大，m_frameSeconds 偏移随之改变；已用探针程序在两种配置下实测确认
+        // FontPreviewState gained upload-retry bookkeeping fields, growing UiModel; the m_frameSeconds offset
+        // shifted accordingly and was verified with a probe program under both configurations
+        static_assert(offsetof(UiController, m_frameSeconds) == 13392,
             "UiController prefix layout changed: keep CMM_UNIT_TESTS members at the class end and update this lock deliberately");
 #ifdef CMM_UNIT_TESTS
         static_assert(offsetof(UiController, m_openHomepageForTests) > offsetof(UiController, m_frameSeconds),
