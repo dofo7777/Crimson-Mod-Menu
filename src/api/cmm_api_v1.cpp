@@ -551,6 +551,10 @@ struct ModDrawState {
     std::vector<Kind> kinds;
 };
 thread_local ModDrawState modDrawState;
+// 绘制作用域栈：进入内层作用域时保存外层完整状态，退出时恢复，嵌套作用域不再丢失外层的裁剪、变换与图层记录。
+// Drawing-scope stack: entering an inner scope saves the complete outer state and restores it on exit, so nested
+// scopes no longer lose the outer clip, transform and layer records.
+thread_local std::vector<ModDrawState> modDrawStateStack;
 
 // 每个原因独立的“只记录一次”。旧实现是整个函数共用一个函数内静态标志，任何一条消息发出后别的原因就再也
 // 发不出来，等于“每进程一行”而不是“每原因一行”。现在生产环境按原因各用一个函数内静态守卫（语义变为每原因
@@ -751,8 +755,8 @@ bool ValidStateSequence(const CrimsonDrawCommand* commands, uint32_t count,
 } // namespace
 
 void cmm::api::BeginDrawState(void* target) {
-    modDrawState.kinds.clear();
-    modDrawState.parents.clear();
+    modDrawStateStack.push_back(modDrawState);
+    modDrawState = ModDrawState{};
     modDrawState.target = static_cast<cmm::gfx::Surface*>(target);
     modDrawState.transform = modDrawState.target ? modDrawState.target->GetTransform() : cmm::gfx::Matrix{};
 }
@@ -760,6 +764,13 @@ void cmm::api::BeginDrawState(void* target) {
 void cmm::api::EndDrawState() {
     auto* target = modDrawState.target;
     while (target && !modDrawState.kinds.empty()) StatePop(target);
+    // 恢复进入本作用域前保存的外层状态；没有外层作用域时回退为清空。
+    // Restore the outer state saved on entry; fall back to clearing when there is no outer scope.
+    if (!modDrawStateStack.empty()) {
+        modDrawState = std::move(modDrawStateStack.back());
+        modDrawStateStack.pop_back();
+        return;
+    }
     modDrawState.kinds.clear();
     modDrawState.parents.clear();
     modDrawState.target = nullptr;
