@@ -96,7 +96,7 @@ void UiController::RenderDialog(gfx::Surface* dc, float width, float height, con
     if (const auto window = input.GetAttachedWindow(); window && GetClientRect(window, &client) && client.right > 0 && client.bottom > 0) {
         clientW = static_cast<float>(client.right); clientH = static_cast<float>(client.bottom);
     }
-    const auto vp = ComputeViewportMetrics(width, height, clientW, clientH);
+    const auto vp = ComputeViewportMetrics(width, height, clientW, clientH, GetUiContentScale());
     mouse.x = vp.ScreenToVirtualX(mouse.x); mouse.y = vp.ScreenToVirtualY(mouse.y);
     const auto config = HostConfigStore::Instance().GetSnapshot();
     const auto device = config.force_gamepad_ui ? InputDevice::Gamepad : input.GetActiveDevice();
@@ -232,7 +232,7 @@ void UiController::RenderInputDialog(gfx::Surface* dc, float width, float height
     }
     // [GameHTML] modalmessageview.html:49 .ui-scale-center-mid：输入弹窗共享菜单缩放和窗口坐标转换。
     // [GameHTML] modalmessageview.html:49 .ui-scale-center-mid: input dialogs share menu scaling and client coordinate conversion.
-    auto vp = ComputeViewportMetrics(width, height, clientW, clientH);
+    auto vp = ComputeViewportMetrics(width, height, clientW, clientH, GetUiContentScale());
     const auto config = HostConfigStore::Instance().GetSnapshot();
     const auto device = config.force_gamepad_ui ? InputDevice::Gamepad : input.GetActiveDevice();
     auto actions = input.ConsumePendingActions();

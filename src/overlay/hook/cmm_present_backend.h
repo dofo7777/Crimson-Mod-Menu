@@ -181,6 +181,12 @@ public:
     // to this frame. The declaration arrives after the decision and only affects the next frame, and it is cleared
     // when read, so the copy stops by itself once nothing asks for it.
     void DeclareGameFrameDemand(bool wanted) noexcept { m_gameFrameDemand = wanted; }
+    // 自动透明度额外声明的游戏帧需求（由 Overlay 根据菜单开关与配置设置），与图层需求取或。
+    // Additional game-frame demand declared by auto-opacity (set by Overlay from menu state and config),
+    // OR'd with the layer demand.
+    void SetAutoOpacityGameFrameDemand(bool wanted) noexcept {
+        m_autoOpacityDemand.store(wanted, std::memory_order_release);
+    }
     // 本帧是否真的拷贝了游戏画面副本；解析器据此决定本帧能否采样背景，绝不能凭空假定可用。
     // Whether the game-frame copy was really taken this frame; the resolver decides from it whether sampling the
     // background is possible this frame and must never assume availability.
@@ -193,6 +199,16 @@ public:
     // Whether this backend can provide the copy right now (bound with a usable device); when it cannot, the
     // accessor keeps an empty handle.
     bool SupportsGameFrameCapture() const noexcept;
+
+    // 游戏帧平均亮度（0.0-1.0，Rec.709 加权）。仅在菜单打开且声明了游戏帧需求时定期采样更新；
+    // 无有效采样时返回 0.5（中性值）。渲染线程无锁读取。
+    // Average game-frame brightness (0.0-1.0, Rec.709 weighted). Updated periodically only while the menu is open
+    // and game-frame demand is declared; returns 0.5 (neutral) when no valid sample exists. Lock-free read.
+    float GetGameFrameBrightness() const noexcept { return m_cachedBrightness.load(std::memory_order_acquire); }
+    // 由渲染路径每帧调用；内部按帧数节流（约每 15 帧采样一次）。仅在游戏帧副本可用时执行 GPU 读回。
+    // Called every frame from the render path; internally throttled (roughly every 15 frames). Only performs
+    // a GPU readback when the game-frame copy is available.
+    void PollGameFrameBrightness() noexcept;
 
     // 提交审计：逐帧记录提交是否真的画了内容。回归测试据此断言没有绘制内容的帧既不清屏也不空提交。
     // Submit audit: records per frame whether the submission really drew content. The regression test asserts from it
@@ -256,6 +272,10 @@ private:
     // 释放副本纹理、视图与句柄
     // Release the copy texture, its view and the handles
     void ReleaseGameFrameTexture();
+    // 亮度采样的 D3D11/D3D12 具体实现。
+    // D3D11/D3D12 specific implementations of brightness sampling.
+    void PollBrightnessD3D11() noexcept;
+    void PollBrightnessD3D12() noexcept;
     // 释放 GPU 资源（waitForGpu=true 仅用于卸载阶段等待 GPU 空闲）
     // Release GPU resources (waitForGpu=true only during unload, when waiting for the GPU to go idle)
     void ReleaseGpuResourcesInternal(bool waitForGpu);
@@ -406,6 +426,15 @@ private:
     ID3D11RenderTargetView*   m_gameFrameRtv11 = nullptr;
     bool                      m_gameFrameDemand = false;
     bool                      m_copyGameFrame = false;
+    std::atomic<bool>         m_autoOpacityDemand{false};
+    // 亮度采样：缓存值 + 节流计数器 + D3D11 暂存纹理 + D3D12 读回缓冲。
+    // Brightness sampling: cached value + throttle counter + D3D11 staging texture + D3D12 readback buffer.
+    std::atomic<float>        m_cachedBrightness{0.5f};
+    std::uint32_t             m_brightnessPollCounter = 0;
+    ID3D11Texture2D*          m_brightnessStaging11 = nullptr;
+    ID3D12Resource*           m_brightnessReadback12 = nullptr;
+    bool                      m_brightnessCopyPending12 = false;
+    std::uint64_t             m_brightnessFenceValue12 = 0;
     // 提交审计（回归测试读取）；与仅测试使用的录制失败注入。
     // The submit audit (read by the regression test) and the test-only record-failure injection.
     bool m_discardedRecording = false;

@@ -21,6 +21,7 @@
 #include "../core/cmm_environment.h"
 #include "audio/cmm_ui_audio.h"
 #include "core/cmm_game_session.h"
+#include "core/cmm_config.h"
 
 // 本文件：cmm::Overlay 实现 —— 单例生命周期、菜单开关、Present 钩子启动/停止与后台线程
 // This file: implements cmm::Overlay — singleton lifecycle, menu open/close, Present hook start/stop, and the background worker thread.
@@ -156,6 +157,9 @@ void Overlay::WorkerLoop() {
     OverlayAssets::Instance().PrewarmWebpResources(m_selfModule);
     (void)GetEnvironmentSnapshot();
     InitializeGameSession();
+    // 启动时检测游戏字体大小设置（_uiMinFontSize），同步到配置快照。
+    // Detect the game's font size setting (_uiMinFontSize) at startup and sync it to the config snapshot.
+    HostConfigStore::Instance().UpdateGameUiMinFontSize(I18nManager::DetectGameUiMinFontSize());
     HANDLE dirWatch = INVALID_HANDLE_VALUE;
     const std::wstring optDir = I18nManager::ResolveGameOptionDirectory();
     if (!optDir.empty()) {
@@ -224,6 +228,9 @@ void Overlay::WorkerLoop() {
                 LogInfo("I18nManager: detected in-game language changed -> %s",
                         I18nManager::Instance().GetActiveLanguage().c_str());
             }
+            // 游戏内修改字体大小设置后热同步。
+            // Hot-sync when the in-game font size setting changes.
+            HostConfigStore::Instance().UpdateGameUiMinFontSize(I18nManager::DetectGameUiMinFontSize());
             if (!FindNextChangeNotification(dirWatch)) {
                 FindCloseChangeNotification(dirWatch);
                 dirWatch = INVALID_HANDLE_VALUE;
@@ -457,6 +464,16 @@ bool Overlay::Start(HMODULE selfModule) {
         ModRegistry::Instance().RenderOverlayLayers(oCtx, dc);
         if (measureHost) QueryPerformanceCounter(&modEnd);
 
+        // 自动透明度：菜单打开且配置启用、后端为 PRESENT 时，声明游戏帧副本需求以采样亮度。
+        // Auto-opacity: while the menu is open, config is enabled, and the backend is PRESENT, declare
+        // game-frame copy demand so brightness can be sampled.
+        {
+            const auto hostCfg = HostConfigStore::Instance().GetSnapshot();
+            const bool wantAutoOpacity = hostCfg.auto_opacity_enabled && !UsesComposition();
+            hook::DxgiPresentHookEngine::Instance().SetAutoOpacityGameFrameDemand(
+                wantAutoOpacity && (IsOpen() || IsClosing()));
+        }
+
         // 若菜单处于打开或关闭淡出状态，在最上层绘制模组菜单 UI
         // If the menu is open or fading out, render the Mod Menu UI on the topmost layer
         if (IsOpen() || IsClosing()) {
@@ -490,7 +507,7 @@ bool Overlay::Start(HMODULE selfModule) {
             auto& controller = OverlayRenderer::Instance().Controller();
             auto& theme = controller.GetTheme();
             theme.EnsureResources(dc, m_selfModule, lang);
-            const auto vp = ui::ComputeViewportMetrics(width, height);
+            const auto vp = ui::ComputeViewportMetrics(width, height, 0.0f, 0.0f, GetUiContentScale());
             const auto& input = OverlayInput::Instance();
             const bool pad = input.GetActiveDevice() == InputDevice::Gamepad;
             const std::uint32_t padMask = input.GetRadialPadMask();

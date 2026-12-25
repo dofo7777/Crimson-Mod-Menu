@@ -2242,6 +2242,16 @@ std::uint64_t DxgiPresentHookEngine::GetFrameCounter() const noexcept {
     return g_presentedFrameCounter.load(std::memory_order_relaxed);
 }
 
+// 游戏帧平均亮度：直接转发给 PRESENT 后端；后端未绑定时返回中性值 0.5。
+// Average game-frame brightness: forwarded to the PRESENT backend; returns the neutral 0.5 when unbound.
+float DxgiPresentHookEngine::GetGameFrameBrightness() const noexcept {
+    return g_backend.GetGameFrameBrightness();
+}
+
+void DxgiPresentHookEngine::SetAutoOpacityGameFrameDemand(bool wanted) noexcept {
+    g_backend.SetAutoOpacityGameFrameDemand(wanted);
+}
+
 // 读取 Present 入口累计调用次数：为 0 表示我们的钩子从未进入调用链，非 0 而准备回调未执行表示内部提前返回
 // Read the cumulative Present entry count: zero means our hook never entered the chain, while a non-zero count
 // with no prepare-callback run means the overlay path returned early inside

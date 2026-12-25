@@ -1057,11 +1057,194 @@ void PresentBackend::ReleaseGameFrameTexture() {
     SafeRelease(&m_gameFrameRtv11);
     SafeRelease(&m_gameFrameTexture11);
     SafeRelease(&m_gameFrameSource.d3d12);
+    SafeRelease(&m_brightnessStaging11);
+    SafeRelease(&m_brightnessReadback12);
+    m_brightnessCopyPending12 = false;
     m_gameFrameSource.d3d12State = D3D12_RESOURCE_STATE_GENERIC_READ;
     m_gameFrameSource.width = 0;
     m_gameFrameSource.height = 0;
     m_gameFrameSource.format = DXGI_FORMAT_UNKNOWN;
     m_copyGameFrame = false;
+}
+
+// 亮度采样节流：约每 15 帧且在游戏帧副本可用时才执行一次 GPU 读回。
+// Brightness sampling throttle: performs a GPU readback roughly every 15 frames, only when the game-frame
+// copy is available.
+void PresentBackend::PollGameFrameBrightness() noexcept {
+    if (!m_copyGameFrame || !m_gameFrameSource.Ready()) return;
+    if (++m_brightnessPollCounter < 15u) return;
+    m_brightnessPollCounter = 0;
+    if (m_isD3D12) PollBrightnessD3D12();
+    else           PollBrightnessD3D11();
+}
+
+// D3D11 亮度采样：整帧拷入暂存纹理，Map 后稀疏采样计算 Rec.709 平均亮度。
+// Uses DO_NOT_WAIT so a busy GPU never stalls the render thread; the sample is skipped on contention.
+void PresentBackend::PollBrightnessD3D11() noexcept {
+    if (!m_gameFrameTexture11 || !m_d3d11Ctx || !m_d3d11Device) return;
+
+    D3D11_TEXTURE2D_DESC desc{};
+    m_gameFrameTexture11->GetDesc(&desc);
+    if (desc.Width == 0 || desc.Height == 0) return;
+
+    if (!m_brightnessStaging11) {
+        D3D11_TEXTURE2D_DESC stagingDesc = desc;
+        stagingDesc.BindFlags = 0;
+        stagingDesc.MiscFlags = 0;
+        stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        stagingDesc.Usage = D3D11_USAGE_STAGING;
+        if (FAILED(m_d3d11Device->CreateTexture2D(&stagingDesc, nullptr, &m_brightnessStaging11)) ||
+            !m_brightnessStaging11) {
+            return;
+        }
+    }
+
+    m_d3d11Ctx->CopyResource(m_brightnessStaging11, m_gameFrameTexture11);
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(m_d3d11Ctx->Map(m_brightnessStaging11, 0, D3D11_MAP_READ,
+                               D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)) || !mapped.pData) {
+        return; // GPU 还在忙，本次跳过，下个采样周期重试。
+    }
+
+    // 稀疏采样：目标约 32x32 个采样点，按步长跳过其余像素。
+    const std::uint32_t stepX = std::max(1u, desc.Width / 32u);
+    const std::uint32_t stepY = std::max(1u, desc.Height / 32u);
+    const bool bgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+                       desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+    double totalLum = 0.0;
+    std::uint32_t samples = 0;
+    for (std::uint32_t y = 0; y < desc.Height; y += stepY) {
+        const auto* row = static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch;
+        for (std::uint32_t x = 0; x < desc.Width; x += stepX) {
+            const std::uint8_t* px = row + x * 4u;
+            float r, g, b;
+            if (bgra) { b = px[0] / 255.0f; g = px[1] / 255.0f; r = px[2] / 255.0f; }
+            else       { r = px[0] / 255.0f; g = px[1] / 255.0f; b = px[2] / 255.0f; }
+            totalLum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            ++samples;
+        }
+    }
+    m_d3d11Ctx->Unmap(m_brightnessStaging11, 0);
+
+    if (samples > 0) {
+        m_cachedBrightness.store(static_cast<float>(totalLum / samples), std::memory_order_release);
+    }
+}
+
+// D3D12 亮度采样：分两阶段避免阻塞渲染线程。
+// 阶段 A（上一个采样周期发出的拷贝已完成）：检查围栏，完成则 Map 读回并计算亮度。
+// 阶段 B：把当前游戏帧副本拷入读回缓冲并_signal_围栏，供下一个采样周期读取。
+void PresentBackend::PollBrightnessD3D12() noexcept {
+    if (!m_d3d12Device || !m_fence) return;
+
+    // 阶段 A：上一次拷贝是否已完成。
+    if (m_brightnessCopyPending12) {
+        if (m_fence->GetCompletedValue() >= m_brightnessFenceValue12 && m_brightnessReadback12) {
+            void* data = nullptr;
+            D3D12_RANGE readRange{ 0, SIZE_T(m_gameFrameSource.width * m_gameFrameSource.height * 4u) };
+            if (SUCCEEDED(m_brightnessReadback12->Map(0, &readRange, &data)) && data) {
+                const std::uint32_t w = m_gameFrameSource.width;
+                const std::uint32_t h = m_gameFrameSource.height;
+                const std::uint32_t stepX = std::max(1u, w / 32u);
+                const std::uint32_t stepY = std::max(1u, h / 32u);
+                const auto* bytes = static_cast<const std::uint8_t*>(data);
+                const bool bgra = (m_gameFrameSource.format == DXGI_FORMAT_B8G8R8A8_UNORM);
+                double totalLum = 0.0;
+                std::uint32_t samples = 0;
+                for (std::uint32_t y = 0; y < h; y += stepY) {
+                    const auto* row = bytes + y * w * 4u;
+                    for (std::uint32_t x = 0; x < w; x += stepX) {
+                        const std::uint8_t* px = row + x * 4u;
+                        float r, g, b;
+                        if (bgra) { b = px[0] / 255.0f; g = px[1] / 255.0f; r = px[2] / 255.0f; }
+                        else       { r = px[0] / 255.0f; g = px[1] / 255.0f; b = px[2] / 255.0f; }
+                        totalLum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                        ++samples;
+                    }
+                }
+                D3D12_RANGE writeRange{ 0, 0 };
+                m_brightnessReadback12->Unmap(0, &writeRange);
+                if (samples > 0) {
+                    m_cachedBrightness.store(static_cast<float>(totalLum / samples), std::memory_order_release);
+                }
+            }
+            m_brightnessCopyPending12 = false;
+        } else {
+            return; // 上一次拷贝还未完成，本周期不发起新拷贝。
+        }
+    }
+
+    // 阶段 B：发起新的拷贝（游戏帧副本 -> 读回缓冲）。
+    if (!m_gameFrameSource.d3d12 || m_gameFrameSource.width == 0 || m_gameFrameSource.height == 0) return;
+
+    const std::uint64_t byteSize = static_cast<std::uint64_t>(m_gameFrameSource.width) *
+                                   m_gameFrameSource.height * 4u;
+    if (!m_brightnessReadback12) {
+        D3D12_RESOURCE_DESC bufDesc{};
+        bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bufDesc.Width = byteSize;
+        bufDesc.Height = 1;
+        bufDesc.DepthOrArraySize = 1;
+        bufDesc.MipLevels = 1;
+        bufDesc.Format = DXGI_FORMAT_UNKNOWN;
+        bufDesc.SampleDesc.Count = 1;
+        bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        bufDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+        D3D12_HEAP_PROPERTIES heapProps{};
+        heapProps.Type = D3D12_HEAP_TYPE_READBACK;
+        if (FAILED(m_d3d12Device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &bufDesc,
+                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&m_brightnessReadback12))) ||
+            !m_brightnessReadback12) {
+            return;
+        }
+    }
+
+    // 借用当前帧槽的命令列表执行拷贝。
+    ID3D12CommandQueue* queue = m_lastSubmitQueue ? m_lastSubmitQueue : m_d3d12Queue;
+    if (!queue) return;
+    const std::size_t slot = m_nextSlot % kFrameSlots;
+    ID3D12CommandAllocator* allocator = m_allocators[slot];
+    ID3D12GraphicsCommandList* list = m_cmdLists[slot];
+    if (!allocator || !list) return;
+    if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator, nullptr))) return;
+
+    D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+    srcLoc.pResource = m_gameFrameSource.d3d12;
+    srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    srcLoc.SubresourceIndex = 0;
+    D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+    dstLoc.pResource = m_brightnessReadback12;
+    dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dstLoc.PlacedFootprint.Footprint.Format = m_gameFrameSource.format;
+    dstLoc.PlacedFootprint.Footprint.Width = m_gameFrameSource.width;
+    dstLoc.PlacedFootprint.Footprint.Height = m_gameFrameSource.height;
+    dstLoc.PlacedFootprint.Footprint.Depth = 1;
+    dstLoc.PlacedFootprint.Footprint.RowPitch = m_gameFrameSource.width * 4u;
+
+    // 副本常驻 GENERIC_READ，拷贝前转为 COPY_SOURCE，拷贝后恢复。
+    D3D12_RESOURCE_BARRIER toCopy{};
+    toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toCopy.Transition.pResource = m_gameFrameSource.d3d12;
+    toCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    toCopy.Transition.StateBefore = m_gameFrameSource.d3d12State;
+    toCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    list->ResourceBarrier(1, &toCopy);
+    list->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+    D3D12_RESOURCE_BARRIER toRead{};
+    toRead.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toRead.Transition.pResource = m_gameFrameSource.d3d12;
+    toRead.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    toRead.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    toRead.Transition.StateAfter = m_gameFrameSource.d3d12State;
+    list->ResourceBarrier(1, &toRead);
+    list->Close();
+    ID3D12CommandList* lists[] = { list };
+    queue->ExecuteCommandLists(1, lists);
+
+    m_brightnessFenceValue12 = ++m_nextFenceValue;
+    queue->Signal(m_fence, m_brightnessFenceValue12);
+    m_brightnessCopyPending12 = true;
 }
 
 // 色彩空间可在不重建交换链时切换。按需保留两种目标格式的管线和图层，直到绑定释放。
@@ -1407,6 +1590,7 @@ bool PresentBackend::SubmitD3D12(const PresentTarget& present,
                 present.native ? "inner" : "app", present.Source(),
                 static_cast<unsigned long long>(present.revision), bbIndex, isPreFg ? 1 : 0);
     }
+    PollGameFrameBrightness();
     return true;
 }
 
@@ -1566,6 +1750,7 @@ bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain, const rendering::Gpu
     }
     rtv->Release();
     bb->Release();
+    PollGameFrameBrightness();
     return SUCCEEDED(recorded);
 }
 
@@ -1718,7 +1903,8 @@ PresentBackend::FrameResult PresentBackend::RenderOverlayOnly(
     // when read at this frame's opening decision, so frames without demand stop copying and stop creating the
     // texture by themselves; the declaration arrives after the decision and only affects the next frame, and
     // the decision itself never walks the layer table.
-    DeclareGameFrameDemand(m_overlayBatch.GameFrameRequested());
+    DeclareGameFrameDemand(m_overlayBatch.GameFrameRequested() ||
+                           m_autoOpacityDemand.load(std::memory_order_acquire));
 
     // 批次交给呈现线程提交；置位后同一帧的每次底层呈现都会复用它，下一帧的录制一开头就把它作废
     // The batch is handed to the present thread; once set, every underlying present of this frame reuses it, and the

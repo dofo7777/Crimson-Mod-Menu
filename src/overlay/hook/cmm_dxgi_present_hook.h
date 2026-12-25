@@ -112,6 +112,14 @@ public:
     // Frame counter: accepted presented frames since process start, monotonically increasing and not reset with the stats snapshot
     std::uint64_t GetFrameCounter() const noexcept;
 
+    // 游戏帧平均亮度（0.0-1.0）；仅 PRESENT 后端且菜单打开时定期更新，其余情况返回 0.5。
+    // Average game-frame brightness (0.0-1.0); updated periodically only on the PRESENT backend while the menu
+    // is open; returns 0.5 otherwise.
+    float GetGameFrameBrightness() const noexcept;
+    // 声明/撤销自动透明度所需的游戏帧副本需求（由 Overlay 根据菜单开关与配置调用）。
+    // Declare/revoke the game-frame copy demand needed by auto-opacity (called by Overlay from menu state and config).
+    void SetAutoOpacityGameFrameDemand(bool wanted) noexcept;
+
     // 呈现后端当前绑定状态，供诊断页展示渲染路径与后台缓冲规格
     // Current present-backend binding, used by the diagnostics page for the render path and back-buffer size
     struct BackendSnapshot {

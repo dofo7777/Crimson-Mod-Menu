@@ -39,6 +39,27 @@ struct HostConfig {
     MenuBackgroundMode menu_background = MenuBackgroundMode::Automatic;
     unsigned menu_background_opacity = 100;
     unsigned radial_background_opacity = 100;
+    // 跟随游戏字体大小设置（读取 user_engine_option_save.xml 的 _uiMinFontSize）。
+    // Follow the game's font size setting (reads _uiMinFontSize from user_engine_option_save.xml).
+    bool        follow_game_font_size = true;
+    // 手动字体缩放百分比（50-200），仅在 follow_game_font_size=false 时生效；100 为原始大小。
+    // Manual font scale percent (50-200), only used when follow_game_font_size is false; 100 is the original size.
+    unsigned    ui_font_scale_percent = 100;
+    // 从游戏 XML 检测到的 _uiMinFontSize 值（只读，仅用于显示）；默认 15。
+    // The _uiMinFontSize value detected from the game XML (read-only, for display only); defaults to 15.
+    int         game_ui_min_font_size = 15;
+    // 自动透明度（仅非 DComp 的 PRESENT 后端生效，默认关闭）。
+    // Auto opacity (only effective on the non-DComp PRESENT backend, off by default).
+    bool        auto_opacity_enabled = false;
+    // 画面较暗时使用的菜单背景不透明度（0-100%）。
+    // Menu backdrop opacity used when the game frame is dark (0-100%).
+    unsigned    auto_opacity_dark = 85;
+    // 画面较亮时使用的菜单背景不透明度（0-100%）。
+    // Menu backdrop opacity used when the game frame is bright (0-100%).
+    unsigned    auto_opacity_bright = 45;
+    // 亮度阈值（0-255，默认 128）；配合迟滞区间防止阈值附近抖动。
+    // Brightness threshold (0-255, default 128); a hysteresis band prevents oscillation near the threshold.
+    unsigned    auto_opacity_threshold = 128;
     // 内嵌音效使用独立音量，百分比 0 至 100；0 为静音。
     // Embedded audio has independent volume, from 0 through 100 percent; zero mutes it.
     unsigned ui_sound_volume = 100;
@@ -183,6 +204,19 @@ public:
     void UpdateMenuBackground(MenuBackgroundMode mode);
     void UpdateMenuBackgroundOpacity(unsigned percent);
     void UpdateRadialBackgroundOpacity(unsigned percent);
+    // 字体缩放设置：跟随游戏或手动百分比。
+    // Font scale settings: follow the game or a manual percent.
+    void UpdateFollowGameFontSize(bool follow);
+    void UpdateUiFontScalePercent(unsigned percent);
+    // 更新从游戏 XML 检测到的字体大小（由后台线程调用，仅更新内存快照）。
+    // Update the detected game font size (called by the background thread; updates the in-memory snapshot only).
+    void UpdateGameUiMinFontSize(int value);
+    // 自动透明度设置。
+    // Auto opacity settings.
+    void UpdateAutoOpacityEnabled(bool enabled);
+    void UpdateAutoOpacityDark(unsigned percent);
+    void UpdateAutoOpacityBright(unsigned percent);
+    void UpdateAutoOpacityThreshold(unsigned threshold);
     void UpdateForceGamepadUi(bool enabled);
     void UpdateForceVirtualKeyboard(bool enabled);
     void UpdateVirtualGamepadOverlay(bool enabled);
@@ -223,5 +257,11 @@ private:
     // Atomically write config to the given file (temp file + rename)
     bool WriteConfigFile(const std::wstring& path, const HostConfig& cfg);
 };
+
+// 获取当前生效的 UI 内容缩放系数（1.0 = 原始大小）。
+// 跟随游戏时 = game_ui_min_font_size / 15.0；手动时 = ui_font_scale_percent / 100.0。
+// Get the effective UI content scale factor (1.0 = original size).
+// When following the game: game_ui_min_font_size / 15.0; manual: ui_font_scale_percent / 100.0.
+float GetUiContentScale() noexcept;
 
 } // namespace cmm

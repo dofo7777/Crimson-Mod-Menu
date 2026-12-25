@@ -4359,13 +4359,15 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
             }
             // 点击日期/时间文字区域切换激活的 年月日 / 时分秒 段（无左右箭头，精确分段测距）
             // Clicking date/time text area switches active Y/M/D or H/M/S segment (no arrows, exact segment hit-test)
+            // 分段宽度已含水平内边距（渲染侧 kSegPadX=6、kSepPadX=4），热区与渲染同步。
+            // Segment widths include horizontal padding (render side kSegPadX=6, kSepPadX=4); hit area matches rendering.
             if ((row.kind == RowKind::Date || row.kind == RowKind::Time) &&
                 PointInRect(mouse.x, mouse.y, row.controlBounds)) {
                 const bool isDate = (row.kind == RowKind::Date);
-                const float totalW = isDate ? 116.0f : 88.0f;
+                const float totalW = isDate ? 168.0f : 140.0f;
                 const float startX = row.controlBounds.left + (row.controlBounds.right - row.controlBounds.left - totalW) * 0.5f;
-                const float sep0 = startX + (isDate ? 46.0f : 30.0f);
-                const float sep1 = sep0 + (isDate ? 32.0f : 30.0f);
+                const float sep0 = startX + (isDate ? 58.0f : 42.0f);
+                const float sep1 = sep0 + (isDate ? 52.0f : 50.0f);
                 std::uint8_t seg = 0;
                 if (mouse.x < sep0) {
                     seg = 0;
@@ -4400,6 +4402,18 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                     SetSliderFromMouseX(row, mouse.x);
                     return true;
                 }
+            }
+            // 点击行标签区域只聚焦不改变选项值（与游戏原生行为一致）；
+            // 只有点击控件区域（controlBounds）才激活控件。
+            // ModHeader/Section 整行可点击（展开/进入），不受控件区域限制。
+            // Clicking the row label only focuses without changing the option value (matching native game behavior);
+            // only clicking the control area (controlBounds) activates the control.
+            // ModHeader/Section are clickable across the entire row (expand/enter), not restricted to the control area.
+            if (row.kind != RowKind::ModHeader && row.kind != RowKind::Section &&
+                !PointInRect(mouse.x, mouse.y, row.controlBounds)) {
+                // 点击标签区域：仅聚焦（selectedRowIndex 已在上方设置），不激活控件。
+                // Clicked the label area: only focus (selectedRowIndex already set above), do not activate.
+                return true;
             }
             ActivateRow(row);
             return true;
@@ -4490,7 +4504,7 @@ bool UiController::RenderFrame(gfx::Surface* dc, float screenWidth, float screen
             clientH = static_cast<float>(crc.bottom - crc.top);
         }
     }
-    ViewportMetrics vp = ComputeViewportMetrics(screenWidth, screenHeight, clientW, clientH);
+    ViewportMetrics vp = ComputeViewportMetrics(screenWidth, screenHeight, clientW, clientH, GetUiContentScale());
 
     const auto hostCfg = HostConfigStore::Instance().GetSnapshot();
     InputDevice dev = hostCfg.force_gamepad_ui ? InputDevice::Gamepad : OverlayInput::Instance().GetActiveDevice();

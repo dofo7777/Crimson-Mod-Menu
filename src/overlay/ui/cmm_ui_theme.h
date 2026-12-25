@@ -96,8 +96,12 @@ struct ViewportMetrics {
 // [GameCSS] gamecommon.css:74 .ui-view-max-size-21-9 (max-width:2520px, max-height:1080px, top:50%, left:50%, translate(-50%,-50%))
 // [GameHTML] settingsview.html:145 与 itemquickslotview2.html:54 均使用 #UIViewMaxSize.ui-view-max-size-21-9
 // [GameHTML] settingsview.html:145 and itemquickslotview2.html:54 both use #UIViewMaxSize.ui-view-max-size-21-9
+// contentScale 叠加在分辨率缩放之上：>1 时所有设计空间内容等比放大、可见设计空间等比缩小（与游戏 CSS transform: scale 一致）。
+// contentScale is multiplied on top of the resolution scale: >1 enlarges all design-space content uniformly and
+// shrinks the visible design space proportionally (matching the game's CSS transform: scale behavior).
 inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
-                                              float clientW = 0.0f, float clientH = 0.0f) noexcept {
+                                              float clientW = 0.0f, float clientH = 0.0f,
+                                              float contentScale = 1.0f) noexcept {
     ViewportMetrics m{};
     m.screenW = std::max(1.0f, renderW);
     m.screenH = std::max(1.0f, renderH);
@@ -117,7 +121,8 @@ inline ViewportMetrics ComputeViewportMetrics(float renderW, float renderH,
     const double rawScale = (aspect > kMinHeightScaleAspect && aspect < kMaxHeightScaleAspect)
         ? scaleH
         : std::min(scaleW, scaleH);
-    const double safeScale = std::max(1e-3, rawScale);
+    const double safeContentScale = std::max(0.1, static_cast<double>(contentScale));
+    const double safeScale = std::max(1e-3, rawScale * safeContentScale);
     m.scale = static_cast<float>(safeScale);
 
     const float logicalW = static_cast<float>(static_cast<double>(m.screenW) / safeScale);

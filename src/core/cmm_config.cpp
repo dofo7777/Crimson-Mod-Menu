@@ -47,6 +47,9 @@ std::atomic<bool>     g_compact_overlay_enabled{false};
 std::atomic<unsigned> g_compact_overlay_opacity{62};
 std::atomic<unsigned> g_compact_overlay_rgb{0x000000u};
 std::atomic<unsigned> g_compact_overlay_corner{0};
+// UI 内容缩放系数的原子快照：渲染线程逐帧读取，不触碰配置锁。1.0 = 原始大小。
+// Atomic snapshot of the UI content scale: read every frame by the render thread without touching the config lock. 1.0 = original size.
+std::atomic<float>    g_ui_content_scale{1.0f};
 std::atomic<bool> g_cfg_dirty{false};
 std::atomic<bool> g_toasts_enabled{true};
 HANDLE            g_wake_event = nullptr;
@@ -309,6 +312,10 @@ bool CopyIniDocumentText(CrimsonIniHandle doc, std::string* out) {
 
 } // namespace
 
+// 重新计算并发布 UI 内容缩放系数的原子快照（调用时须持有 g_cfg_mutex 或在其保护的写路径中）。
+// Recompute and publish the atomic UI content scale snapshot (call with g_cfg_mutex held or on a guarded write path).
+void PublishUiContentScaleLocked();
+
 // 单例访问
 // Singleton accessor
 HostConfigStore& HostConfigStore::Instance() {
@@ -503,6 +510,36 @@ HostConfig HostConfigStore::Load() {
                     if (parsed.ec == std::errc{} && parsed.ptr == val.data() + val.size() && percent <= 100) *entry.second = percent;
                 }
             }
+            if (TryGetConfigValue(doc.value, "Appearance", "FollowGameFontSize", &val)) {
+                const auto mode = TrimUtf8(val);
+                loaded.follow_game_font_size = !AsciiCaseInsensitiveEquals(mode, "false") && mode != "0";
+            }
+            if (TryGetConfigValue(doc.value, "Appearance", "UiFontScalePercent", &val)) {
+                unsigned percent = 100;
+                const auto parsed = std::from_chars(val.data(), val.data() + val.size(), percent);
+                if (parsed.ec == std::errc{} && parsed.ptr == val.data() + val.size() &&
+                    percent >= 50 && percent <= 200) {
+                    loaded.ui_font_scale_percent = percent;
+                }
+            }
+            if (TryGetConfigValue(doc.value, "Appearance", "AutoOpacityEnabled", &val)) {
+                const auto mode = TrimUtf8(val);
+                loaded.auto_opacity_enabled = AsciiCaseInsensitiveEquals(mode, "true") || mode == "1";
+            }
+            for (const auto& entry : {std::pair{"AutoOpacityDark", &loaded.auto_opacity_dark},
+                                     std::pair{"AutoOpacityBright", &loaded.auto_opacity_bright}}) {
+                if (TryGetConfigValue(doc.value, "Appearance", entry.first, &val)) {
+                    unsigned percent = 0;
+                    const auto parsed = std::from_chars(val.data(), val.data() + val.size(), percent);
+                    if (parsed.ec == std::errc{} && parsed.ptr == val.data() + val.size() && percent <= 100) *entry.second = percent;
+                }
+            }
+            if (TryGetConfigValue(doc.value, "Appearance", "AutoOpacityThreshold", &val)) {
+                unsigned threshold = 128;
+                const auto parsed = std::from_chars(val.data(), val.data() + val.size(), threshold);
+                if (parsed.ec == std::errc{} && parsed.ptr == val.data() + val.size() && threshold <= 255)
+                    loaded.auto_opacity_threshold = threshold;
+            }
             loaded.mod_enabled = ReadModChoices(doc.value);
             if (TryGetConfigValue(doc.value, "Safety", "CallbackTimeoutMs", &val)) {
                 std::uint32_t timeout = 0;
@@ -544,6 +581,7 @@ HostConfig HostConfigStore::Load() {
         g_compact_overlay_opacity.store(loaded.compact_overlay_opacity, std::memory_order_relaxed);
         g_compact_overlay_rgb.store(loaded.compact_overlay_rgb, std::memory_order_relaxed);
         g_compact_overlay_corner.store(loaded.compact_overlay_corner, std::memory_order_relaxed);
+        PublishUiContentScaleLocked();
         g_cfg_dirty.store(false, std::memory_order_release);
     }
     return loaded;
@@ -805,6 +843,64 @@ void HostConfigStore::UpdateRadialBackgroundOpacity(unsigned percent) {
     g_cfg.radial_background_opacity = percent;
 }
 
+// 重新计算并发布 UI 内容缩放系数的原子快照（调用时须持有 g_cfg_mutex 或在其保护的写路径中）。
+// Recompute and publish the atomic UI content scale snapshot (call with g_cfg_mutex held or on a guarded write path).
+void PublishUiContentScaleLocked() {
+    float scale = 1.0f;
+    if (g_cfg.follow_game_font_size) {
+        // 游戏默认值 15 对应 1.0x；24 对应 1.6x。
+        // Game default 15 maps to 1.0x; 24 maps to 1.6x.
+        scale = static_cast<float>(g_cfg.game_ui_min_font_size) / 15.0f;
+    } else {
+        scale = static_cast<float>(g_cfg.ui_font_scale_percent) / 100.0f;
+    }
+    g_ui_content_scale.store(std::max(0.1f, scale), std::memory_order_release);
+}
+
+void HostConfigStore::UpdateFollowGameFontSize(bool follow) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.follow_game_font_size = follow;
+    PublishUiContentScaleLocked();
+}
+
+void HostConfigStore::UpdateUiFontScalePercent(unsigned percent) {
+    if (percent < 50 || percent > 200) return;
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.ui_font_scale_percent = percent;
+    PublishUiContentScaleLocked();
+}
+
+void HostConfigStore::UpdateGameUiMinFontSize(int value) {
+    if (value < 15 || value > 24) return;
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    if (g_cfg.game_ui_min_font_size == value) return;
+    g_cfg.game_ui_min_font_size = value;
+    PublishUiContentScaleLocked();
+}
+
+void HostConfigStore::UpdateAutoOpacityEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.auto_opacity_enabled = enabled;
+}
+
+void HostConfigStore::UpdateAutoOpacityDark(unsigned percent) {
+    if (percent > 100) return;
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.auto_opacity_dark = percent;
+}
+
+void HostConfigStore::UpdateAutoOpacityBright(unsigned percent) {
+    if (percent > 100) return;
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.auto_opacity_bright = percent;
+}
+
+void HostConfigStore::UpdateAutoOpacityThreshold(unsigned threshold) {
+    if (threshold > 255) return;
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg.auto_opacity_threshold = threshold;
+}
+
 // 更新虚拟手柄测试面板开关
 // Update the virtual gamepad overlay flag
 void HostConfigStore::UpdateVirtualGamepadOverlay(bool enabled) {
@@ -990,6 +1086,12 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
         cfg.menu_background == MenuBackgroundMode::Menu ? "Menu" : "Automatic");
     SetConfigValue(doc.value, "Appearance", "MenuBackgroundOpacity", std::to_string(cfg.menu_background_opacity));
     SetConfigValue(doc.value, "Appearance", "RadialBackgroundOpacity", std::to_string(cfg.radial_background_opacity));
+    SetConfigValue(doc.value, "Appearance", "FollowGameFontSize", cfg.follow_game_font_size ? "true" : "false");
+    SetConfigValue(doc.value, "Appearance", "UiFontScalePercent", std::to_string(cfg.ui_font_scale_percent));
+    SetConfigValue(doc.value, "Appearance", "AutoOpacityEnabled", cfg.auto_opacity_enabled ? "true" : "false");
+    SetConfigValue(doc.value, "Appearance", "AutoOpacityDark", std::to_string(cfg.auto_opacity_dark));
+    SetConfigValue(doc.value, "Appearance", "AutoOpacityBright", std::to_string(cfg.auto_opacity_bright));
+    SetConfigValue(doc.value, "Appearance", "AutoOpacityThreshold", std::to_string(cfg.auto_opacity_threshold));
     SetConfigValue(doc.value, "Input", "ToggleKey", cfg.toggle_key);
     SetConfigValue(doc.value, "Input", "GamepadToggle", cfg.gamepad_toggle);
     SetConfigValue(doc.value, "Input", "ForceGamepadUI", cfg.force_gamepad_ui ? "true" : "false");
@@ -1036,6 +1138,12 @@ bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig
             cfg.language_override.c_str(), cfg.toggle_key.c_str(),
             cfg.gamepad_toggle.c_str(), cfg.auto_save ? "true" : "false");
     return true;
+}
+
+// 获取当前生效的 UI 内容缩放系数（无锁，渲染线程逐帧调用）。
+// Get the effective UI content scale factor (lock-free, called every frame by the render thread).
+float GetUiContentScale() noexcept {
+    return g_ui_content_scale.load(std::memory_order_acquire);
 }
 
 } // namespace cmm

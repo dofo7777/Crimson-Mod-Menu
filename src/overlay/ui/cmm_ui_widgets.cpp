@@ -11,6 +11,8 @@
 #include "cmm_ui_native_opacity.h"
 #include "../cmm_key_icons.h"
 #include "../cmm_overlay_assets.h"
+#include "../cmm_overlay.h"
+#include "../hook/cmm_dxgi_present_hook.h"
 #include "../../bridge/cmm_i18n.h"
 #include "crimson_mod_menu.hpp"
 #include "crimson_mod_menu_version.h"
@@ -1057,10 +1059,14 @@ void RenderSettingRow(const RenderContext& ctx, std::size_t index, const Display
             }
 
             gfx::TextFormat* fmt = ctx.theme->FormatValue();
-            const float w0 = ctx.theme->MeasureTextWidth(s0, fmt, 200.0f);
-            const float wSep = ctx.theme->MeasureTextWidth(sep, fmt, 50.0f);
-            const float w1 = ctx.theme->MeasureTextWidth(s1, fmt, 100.0f);
-            const float w2 = ctx.theme->MeasureTextWidth(s2, fmt, 100.0f);
+            // 分段水平内边距：让日期/时间控件更宽、更易点击。
+            // Segment horizontal padding: makes the date/time control wider and easier to click.
+            constexpr float kSegPadX = 6.0f;
+            constexpr float kSepPadX = 4.0f;
+            const float w0 = ctx.theme->MeasureTextWidth(s0, fmt, 200.0f) + kSegPadX * 2.0f;
+            const float wSep = ctx.theme->MeasureTextWidth(sep, fmt, 50.0f) + kSepPadX * 2.0f;
+            const float w1 = ctx.theme->MeasureTextWidth(s1, fmt, 100.0f) + kSegPadX * 2.0f;
+            const float w2 = ctx.theme->MeasureTextWidth(s2, fmt, 100.0f) + kSegPadX * 2.0f;
             const float totalW = w0 + wSep + w1 + wSep + w2;
 
             const float startX = std::floor(boxLeft + (boxRight - boxLeft - totalW) * 0.5f);
@@ -1469,11 +1475,56 @@ void RenderBackdrop(const RenderContext& ctx, float screenW, float screenH) {
     const gfx::Rect full = gfx::MakeRect(0.0f, 0.0f, screenW, screenH);
     auto& assets = OverlayAssets::Instance();
     const auto config = HostConfigStore::Instance().GetSnapshot();
+
+    // 自动透明度：仅 PRESENT 后端且配置启用时生效。亮度采样 + 迟滞防抖 + 指数 lerp 平滑过渡。
+    // Auto-opacity: only effective on the PRESENT backend when enabled in config.
+    // Brightness sampling + hysteresis + exponential lerp for smooth transitions.
+    float effectiveOpacity = static_cast<float>(config.menu_background_opacity);
+    if (config.auto_opacity_enabled &&
+        Overlay::Instance().GetOverlayBackend() == CRIMSON_OVERLAY_BACKEND_PRESENT) {
+        // 静态状态：平滑后的当前不透明度、上次目标、上次更新时间。
+        // Static state: smoothed current opacity, last target, last update tick.
+        static float s_smoothedOpacity = -1.0f;  // -1 表示尚未初始化
+        static float s_lastTarget = -1.0f;
+        static ULONGLONG s_lastTick = 0;
+
+        constexpr float kHysteresis = 16.0f / 255.0f;  // 迟滞区间（亮度 0-1 尺度下约 6%）
+        constexpr float kSmoothSpeed = 5.0f;            // 指数平滑速度（约 200ms 完成 63% 过渡）
+
+        const float brightness = hook::DxgiPresentHookEngine::Instance().GetGameFrameBrightness();
+        const float threshold = static_cast<float>(config.auto_opacity_threshold) / 255.0f;
+        const float darkOpacity = static_cast<float>(config.auto_opacity_dark);
+        const float brightOpacity = static_cast<float>(config.auto_opacity_bright);
+
+        // 迟滞判断：低于阈值-迟滞用暗值，高于阈值+迟滞用亮值，区间内保持上次目标。
+        float target;
+        if (brightness < threshold - kHysteresis) {
+            target = darkOpacity;
+        } else if (brightness > threshold + kHysteresis) {
+            target = brightOpacity;
+        } else {
+            target = (s_lastTarget >= 0.0f) ? s_lastTarget : darkOpacity;
+        }
+        s_lastTarget = target;
+
+        // 指数 lerp 平滑：frame-rate independent。
+        const ULONGLONG now = GetTickCount64();
+        if (s_smoothedOpacity < 0.0f) {
+            s_smoothedOpacity = target;  // 首次直接初始化
+        } else if (now > s_lastTick) {
+            const float dt = static_cast<float>(now - s_lastTick) / 1000.0f;
+            const float factor = 1.0f - std::exp(-dt * kSmoothSpeed);
+            s_smoothedOpacity += (target - s_smoothedOpacity) * factor;
+        }
+        s_lastTick = now;
+        effectiveOpacity = s_smoothedOpacity;
+    }
+
     // [GameHTML] settingsview.html:49 #MainMenuDimmed.setting-mask-image：mask-image:none，background-color:#171717，opacity:0.8。
     // 直接在 UNORM 目标以 0.8 线性混合，避免对 0.8 再做 sRGB 编码导致 0.906 过暗；自动模式下仅根据原生 UIManager 菜单视图是否打开切换深浅背景。
     // [GameHTML] settingsview.html:49 #MainMenuDimmed.setting-mask-image: mask-image:none, #171717, opacity:0.8.
     // Blend at 0.8 directly on the UNORM target instead of sRGB-encoding 0.8 to 0.906 (which made gameplay too dark); Automatic mode switches purely based on whether a native UIManager menu view is open.
-    const float alpha = ctx.openAlpha * config.menu_background_opacity * .01f;
+    const float alpha = ctx.openAlpha * effectiveOpacity * .01f;
     const bool useGameplayBackdrop =
         config.menu_background == MenuBackgroundMode::Gameplay ||
         (config.menu_background == MenuBackgroundMode::Automatic &&
