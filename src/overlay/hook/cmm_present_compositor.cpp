@@ -260,7 +260,12 @@ bool QueueMatchesSwapChainDevice(IDXGISwapChain* swapChain, ID3D12CommandQueue* 
 // 查询 D3D12 GPU 是否已执行完所有已提交工作（用于无等待释放判定）
 // Check whether the D3D12 GPU has completed all submitted work (used for wait-free release decisions)
 bool PresentBackend::IsD3D12GpuIdle() noexcept {
-    if (!m_isD3D12 || !m_fence || m_nextFenceValue == 0) return true;
+    if (!m_isD3D12) return true;
+    // 亮度复制使用独立围栏：它未完成时同样不能释放资源
+    // Brightness copies use a dedicated fence: resources cannot be released while it is incomplete
+    if (m_brightnessCopyPending12 && m_brightnessFence12 &&
+        m_brightnessFence12->GetCompletedValue() < m_brightnessFenceValue12) return false;
+    if (!m_fence || m_nextFenceValue == 0) return true;
     const UINT64 completed = m_fence->GetCompletedValue();
     // 设备被移除时 GetCompletedValue 返回 UINT64_MAX，视为可立即释放
     // When the device is removed, GetCompletedValue returns UINT64_MAX, which is treated as immediately idle
@@ -275,6 +280,14 @@ bool PresentBackend::IsD3D12GpuIdle() noexcept {
 // 阻塞等待 D3D12 GPU 追平最新 fence 值（最长 500ms，避免游戏线程长时间卡死）
 // Block until the D3D12 GPU catches up to the latest fence value (capped at 500 ms so the game thread never stalls long)
 void PresentBackend::WaitD3D12Idle() {
+    // 同时等待亮度复制的独立围栏（与帧槽共用同一个等待事件）
+    // Also wait on the dedicated brightness-copy fence (shares the same wait event as the frame slots)
+    if (m_brightnessCopyPending12 && m_brightnessFence12 && m_fenceEvent &&
+        m_brightnessFence12->GetCompletedValue() < m_brightnessFenceValue12) {
+        if (SUCCEEDED(m_brightnessFence12->SetEventOnCompletion(m_brightnessFenceValue12, m_fenceEvent))) {
+            WaitForSingleObject(m_fenceEvent, 500);
+        }
+    }
     if (!m_fence || !m_fenceEvent || m_nextFenceValue == 0) return;
     if (m_fence->GetCompletedValue() < m_nextFenceValue) {
         if (SUCCEEDED(m_fence->SetEventOnCompletion(m_nextFenceValue, m_fenceEvent))) {
@@ -825,7 +838,7 @@ bool PresentBackend::BindD3D11(IDXGISwapChain* swapChain,
     m_hwnd = GetSwapChainWindow(swapChain);
     m_width = desc.BufferDesc.Width;
     m_height = desc.BufferDesc.Height;
-    m_bufferCount = 1;
+    m_bufferCount = desc.BufferCount;
     ConfigureColorSpace(desc.BufferDesc.Format, m_hwnd, hintedColorSpace, colorSpaceHintValid);
 
     ID3D11Texture2D* bb = nullptr;
@@ -1063,7 +1076,17 @@ void PresentBackend::ReleaseGameFrameTexture() {
     SafeRelease(&m_gameFrameSource.d3d12);
     SafeRelease(&m_brightnessStaging11);
     SafeRelease(&m_brightnessReadback12);
+    // 亮度复制的独立命令对象与布局状态随副本一起释放；调用路径已保证 GPU 空闲（含独立围栏）
+    // The dedicated brightness command objects and layout state are released together with the copy; call paths have already
+    // guaranteed the GPU is idle (including the dedicated fence)
+    SafeRelease(&m_brightnessCmdList12);
+    SafeRelease(&m_brightnessAllocator12);
+    SafeRelease(&m_brightnessFence12);
     m_brightnessCopyPending12 = false;
+    m_brightnessFenceValue12 = 0;
+    m_brightnessRowPitch12 = 0;
+    m_brightnessReadbackBytes12 = 0;
+    m_brightnessFormat12 = DXGI_FORMAT_UNKNOWN;
     m_gameFrameSource.d3d12State = D3D12_RESOURCE_STATE_GENERIC_READ;
     m_gameFrameSource.width = 0;
     m_gameFrameSource.height = 0;
@@ -1082,6 +1105,42 @@ void PresentBackend::PollGameFrameBrightness() noexcept {
     else           PollBrightnessD3D11();
 }
 
+// 亮度采样支持的像素格式→每像素字节数；不支持的格式返回 0（本次采样跳过，保留上一有效亮度）。
+// Bytes per pixel for formats supported by brightness sampling; unsupported formats return 0 (the sample is skipped, keeping the
+// last valid brightness).
+static UINT BrightnessBytesPerPixel(DXGI_FORMAT format) noexcept {
+    switch (format) {
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R10G10B10A2_UNORM:
+            return 4;
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:
+            return 8;
+        default:
+            return 0;
+    }
+}
+
+// half 浮点转 float（解析 FP16/scRGB 缓冲用）；无穷与 NaN 返回 0，避免污染亮度累加。
+// Convert a half-precision float to float (used to parse FP16/scRGB buffers); infinity and NaN return 0 so they cannot pollute
+// the luminance accumulation.
+static float HalfToFloat(std::uint16_t half) noexcept {
+    const std::uint32_t sign = (static_cast<std::uint32_t>(half) & 0x8000u) << 16;
+    const std::int32_t exponent = (half >> 10) & 0x1f;
+    const std::uint32_t mantissa = half & 0x3ffu;
+    float value = 0.0f;
+    if (exponent == 0) {
+        value = std::ldexp(static_cast<float>(mantissa), -24);
+    } else if (exponent == 31) {
+        return 0.0f;
+    } else {
+        value = std::ldexp(static_cast<float>(mantissa | 0x400u), exponent - 25);
+    }
+    return sign ? -value : value;
+}
+
 // D3D11 亮度采样：整帧拷入暂存纹理，Map 后稀疏采样计算 Rec.709 平均亮度。
 // Uses DO_NOT_WAIT so a busy GPU never stalls the render thread; the sample is skipped on contention.
 void PresentBackend::PollBrightnessD3D11() noexcept {
@@ -1090,6 +1149,10 @@ void PresentBackend::PollBrightnessD3D11() noexcept {
     D3D11_TEXTURE2D_DESC desc{};
     m_gameFrameTexture11->GetDesc(&desc);
     if (desc.Width == 0 || desc.Height == 0) return;
+    // 按格式取每像素字节数：FP16/scRGB 是 8 字节每像素，按 4 字节解析会读错亮度
+    // Bytes per pixel follow the format: FP16/scRGB is 8 bytes per pixel, and parsing it as 4 would read wrong luminance
+    const UINT bytesPerPixel = BrightnessBytesPerPixel(desc.Format);
+    if (bytesPerPixel == 0) return;
 
     if (!m_brightnessStaging11) {
         D3D11_TEXTURE2D_DESC stagingDesc = desc;
@@ -1116,14 +1179,19 @@ void PresentBackend::PollBrightnessD3D11() noexcept {
     const std::uint32_t stepY = std::max(1u, desc.Height / 32u);
     const bool bgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
                        desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+    const bool fp16 = (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
     double totalLum = 0.0;
     std::uint32_t samples = 0;
     for (std::uint32_t y = 0; y < desc.Height; y += stepY) {
         const auto* row = static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch;
         for (std::uint32_t x = 0; x < desc.Width; x += stepX) {
-            const std::uint8_t* px = row + x * 4u;
+            const std::uint8_t* px = row + x * bytesPerPixel;
             float r, g, b;
-            if (bgra) { b = px[0] / 255.0f; g = px[1] / 255.0f; r = px[2] / 255.0f; }
+            if (fp16) {
+                r = HalfToFloat(static_cast<std::uint16_t>(px[0] | (px[1] << 8)));
+                g = HalfToFloat(static_cast<std::uint16_t>(px[2] | (px[3] << 8)));
+                b = HalfToFloat(static_cast<std::uint16_t>(px[4] | (px[5] << 8)));
+            } else if (bgra) { b = px[0] / 255.0f; g = px[1] / 255.0f; r = px[2] / 255.0f; }
             else       { r = px[0] / 255.0f; g = px[1] / 255.0f; b = px[2] / 255.0f; }
             totalLum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
             ++samples;
@@ -1140,31 +1208,47 @@ void PresentBackend::PollBrightnessD3D11() noexcept {
 // 阶段 A（上一个采样周期发出的拷贝已完成）：检查围栏，完成则 Map 读回并计算亮度。
 // 阶段 B：把当前游戏帧副本拷入读回缓冲并_signal_围栏，供下一个采样周期读取。
 void PresentBackend::PollBrightnessD3D12() noexcept {
-    if (!m_d3d12Device || !m_fence) return;
+    if (!m_d3d12Device) return;
 
-    // 阶段 A：上一次拷贝是否已完成。
+    // 阶段 A：上一次拷贝是否已完成（独立围栏，不占用帧槽的共享围栏）。
+    // Stage A: whether the previous copy completed (dedicated fence, not the frame-slot shared fence).
     if (m_brightnessCopyPending12) {
-        if (m_fence->GetCompletedValue() >= m_brightnessFenceValue12 && m_brightnessReadback12) {
+        if (m_brightnessFence12 && m_brightnessFence12->GetCompletedValue() >= m_brightnessFenceValue12 &&
+            m_brightnessReadback12) {
             void* data = nullptr;
-            D3D12_RANGE readRange{ 0, SIZE_T(m_gameFrameSource.width * m_gameFrameSource.height * 4u) };
+            // 读回范围使用 GetCopyableFootprints 得到的总字节数，不再按 width*height*4 手工计算
+            // The read range uses the total bytes from GetCopyableFootprints instead of a hand-computed width*height*4
+            D3D12_RANGE readRange{ 0, SIZE_T(m_brightnessReadbackBytes12) };
             if (SUCCEEDED(m_brightnessReadback12->Map(0, &readRange, &data)) && data) {
                 const std::uint32_t w = m_gameFrameSource.width;
                 const std::uint32_t h = m_gameFrameSource.height;
                 const std::uint32_t stepX = std::max(1u, w / 32u);
                 const std::uint32_t stepY = std::max(1u, h / 32u);
                 const auto* bytes = static_cast<const std::uint8_t*>(data);
-                const bool bgra = (m_gameFrameSource.format == DXGI_FORMAT_B8G8R8A8_UNORM);
+                // 行距用对齐后的值，每像素字节数按格式取：FP16 是 8 字节，按 4 字节解析会越界读错
+                // The row pitch is the aligned value and the bytes per pixel follow the format: FP16 is 8 bytes, and parsing it
+                // as 4 would read out of bounds
+                const UINT bytesPerPixel = BrightnessBytesPerPixel(m_brightnessFormat12);
+                const bool bgra = (m_brightnessFormat12 == DXGI_FORMAT_B8G8R8A8_UNORM ||
+                                   m_brightnessFormat12 == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+                const bool fp16 = (m_brightnessFormat12 == DXGI_FORMAT_R16G16B16A16_FLOAT);
                 double totalLum = 0.0;
                 std::uint32_t samples = 0;
-                for (std::uint32_t y = 0; y < h; y += stepY) {
-                    const auto* row = bytes + y * w * 4u;
-                    for (std::uint32_t x = 0; x < w; x += stepX) {
-                        const std::uint8_t* px = row + x * 4u;
-                        float r, g, b;
-                        if (bgra) { b = px[0] / 255.0f; g = px[1] / 255.0f; r = px[2] / 255.0f; }
-                        else       { r = px[0] / 255.0f; g = px[1] / 255.0f; b = px[2] / 255.0f; }
-                        totalLum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                        ++samples;
+                if (bytesPerPixel != 0) {
+                    for (std::uint32_t y = 0; y < h; y += stepY) {
+                        const auto* row = bytes + static_cast<std::uint64_t>(y) * m_brightnessRowPitch12;
+                        for (std::uint32_t x = 0; x < w; x += stepX) {
+                            const std::uint8_t* px = row + static_cast<std::uint64_t>(x) * bytesPerPixel;
+                            float r, g, b;
+                            if (fp16) {
+                                r = HalfToFloat(static_cast<std::uint16_t>(px[0] | (px[1] << 8)));
+                                g = HalfToFloat(static_cast<std::uint16_t>(px[2] | (px[3] << 8)));
+                                b = HalfToFloat(static_cast<std::uint16_t>(px[4] | (px[5] << 8)));
+                            } else if (bgra) { b = px[0] / 255.0f; g = px[1] / 255.0f; r = px[2] / 255.0f; }
+                            else       { r = px[0] / 255.0f; g = px[1] / 255.0f; b = px[2] / 255.0f; }
+                            totalLum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                            ++samples;
+                        }
                     }
                 }
                 D3D12_RANGE writeRange{ 0, 0 };
@@ -1181,13 +1265,29 @@ void PresentBackend::PollBrightnessD3D12() noexcept {
 
     // 阶段 B：发起新的拷贝（游戏帧副本 -> 读回缓冲）。
     if (!m_gameFrameSource.d3d12 || m_gameFrameSource.width == 0 || m_gameFrameSource.height == 0) return;
+    if (BrightnessBytesPerPixel(m_gameFrameSource.format) == 0) return;
 
-    const std::uint64_t byteSize = static_cast<std::uint64_t>(m_gameFrameSource.width) *
-                                   m_gameFrameSource.height * 4u;
-    if (!m_brightnessReadback12) {
+    // 行距与总字节数必须取 GetCopyableFootprints 的对齐值：D3D12 要求行距 256 字节对齐，
+    // 手工按 width*4 计算会让复制失败或越界写（FP16 还会低估总字节数）。
+    // Row pitch and total bytes must come from GetCopyableFootprints: D3D12 requires 256-byte pitch alignment, and a
+    // hand-computed width*4 pitch makes the copy fail or overrun (FP16 also underestimates the total bytes).
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT rowCount = 0;
+    UINT64 rowSize = 0;
+    UINT64 totalBytes = 0;
+    const D3D12_RESOURCE_DESC sourceDesc = m_gameFrameSource.d3d12->GetDesc();
+    m_d3d12Device->GetCopyableFootprints(&sourceDesc, 0, 1, 0, &footprint, &rowCount, &rowSize, &totalBytes);
+    if (totalBytes == 0) return;
+    if (!m_brightnessReadback12 || m_brightnessReadbackBytes12 != totalBytes ||
+        m_brightnessFormat12 != m_gameFrameSource.format) {
+        // 布局变化时重建读回缓冲；走到这里的前提是上一次复制已完成（阶段 A 门控），释放旧缓冲是安全的。
+        // Rebuild the readback buffer when the layout changed; reaching here implies the previous copy completed (stage A
+        // gate), so releasing the old buffer is safe.
+        SafeRelease(&m_brightnessReadback12);
+        m_brightnessReadbackBytes12 = 0;
         D3D12_RESOURCE_DESC bufDesc{};
         bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bufDesc.Width = byteSize;
+        bufDesc.Width = totalBytes;
         bufDesc.Height = 1;
         bufDesc.DepthOrArraySize = 1;
         bufDesc.MipLevels = 1;
@@ -1202,15 +1302,39 @@ void PresentBackend::PollBrightnessD3D12() noexcept {
             !m_brightnessReadback12) {
             return;
         }
+        m_brightnessReadbackBytes12 = totalBytes;
+        m_brightnessRowPitch12 = footprint.Footprint.RowPitch;
+        m_brightnessFormat12 = m_gameFrameSource.format;
     }
 
-    // 借用当前帧槽的命令列表执行拷贝。
+    // 亮度复制使用独立的命令分配器/命令列表/围栏：不借用帧槽（帧槽受 m_slotFenceValues 保护，借用会重置仍在 GPU 执行的命令列表），
+    // 也不推进 m_nextSlot 或共享 m_nextFenceValue。
+    // Brightness copies use a dedicated command allocator/list/fence: they never borrow a frame slot (frame slots are guarded by
+    // m_slotFenceValues, and borrowing one could reset a command list still executing on the GPU), and they never advance
+    // m_nextSlot or the shared m_nextFenceValue.
+    if (!m_brightnessAllocator12 || !m_brightnessCmdList12 || !m_brightnessFence12) {
+        SafeRelease(&m_brightnessCmdList12);
+        SafeRelease(&m_brightnessAllocator12);
+        SafeRelease(&m_brightnessFence12);
+        if (FAILED(m_d3d12Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    __uuidof(ID3D12CommandAllocator), reinterpret_cast<void**>(&m_brightnessAllocator12))) ||
+            FAILED(m_d3d12Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, m_brightnessAllocator12, nullptr,
+                    __uuidof(ID3D12GraphicsCommandList), reinterpret_cast<void**>(&m_brightnessCmdList12))) ||
+            FAILED(m_brightnessCmdList12->Close()) ||
+            FAILED(m_d3d12Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence),
+                    reinterpret_cast<void**>(&m_brightnessFence12)))) {
+            SafeRelease(&m_brightnessCmdList12);
+            SafeRelease(&m_brightnessAllocator12);
+            SafeRelease(&m_brightnessFence12);
+            return;
+        }
+    }
     ID3D12CommandQueue* queue = m_lastSubmitQueue ? m_lastSubmitQueue : m_d3d12Queue;
     if (!queue) return;
-    const std::size_t slot = m_nextSlot % kFrameSlots;
-    ID3D12CommandAllocator* allocator = m_allocators[slot];
-    ID3D12GraphicsCommandList* list = m_cmdLists[slot];
-    if (!allocator || !list) return;
+    ID3D12CommandAllocator* allocator = m_brightnessAllocator12;
+    ID3D12GraphicsCommandList* list = m_brightnessCmdList12;
+    // 走到这里的前提是上一次复制已由独立围栏证明完成（阶段 A 门控），此时重置是安全的。
+    // Reaching here implies the previous copy was proven complete by the dedicated fence (stage A gate), so resetting is safe.
     if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator, nullptr))) return;
 
     D3D12_TEXTURE_COPY_LOCATION srcLoc{};
@@ -1220,11 +1344,9 @@ void PresentBackend::PollBrightnessD3D12() noexcept {
     D3D12_TEXTURE_COPY_LOCATION dstLoc{};
     dstLoc.pResource = m_brightnessReadback12;
     dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    dstLoc.PlacedFootprint.Footprint.Format = m_gameFrameSource.format;
-    dstLoc.PlacedFootprint.Footprint.Width = m_gameFrameSource.width;
-    dstLoc.PlacedFootprint.Footprint.Height = m_gameFrameSource.height;
-    dstLoc.PlacedFootprint.Footprint.Depth = 1;
-    dstLoc.PlacedFootprint.Footprint.RowPitch = m_gameFrameSource.width * 4u;
+    // 直接使用 GetCopyableFootprints 返回的对齐布局（含 Format 与 256 对齐的 RowPitch）
+    // Use the aligned layout returned by GetCopyableFootprints directly (includes Format and the 256-aligned RowPitch)
+    dstLoc.PlacedFootprint = footprint;
 
     // 副本常驻 GENERIC_READ，拷贝前转为 COPY_SOURCE，拷贝后恢复。
     D3D12_RESOURCE_BARRIER toCopy{};
@@ -1246,8 +1368,12 @@ void PresentBackend::PollBrightnessD3D12() noexcept {
     ID3D12CommandList* lists[] = { list };
     queue->ExecuteCommandLists(1, lists);
 
-    m_brightnessFenceValue12 = ++m_nextFenceValue;
-    queue->Signal(m_fence, m_brightnessFenceValue12);
+    // 信号独立围栏；即使 Signal 失败也标记为在途——围栏值永远不会到达，后续采样自动停止，
+    // 而不是冒险重置仍在执行的分配器。
+    // Signal the dedicated fence; even when Signal fails the copy is marked in flight — the fence value never arrives, so later
+    // sampling stops by itself instead of risking a reset of a still-executing allocator.
+    m_brightnessFenceValue12 += 1;
+    (void)queue->Signal(m_brightnessFence12, m_brightnessFenceValue12);
     m_brightnessCopyPending12 = true;
 }
 
@@ -1604,10 +1730,21 @@ bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain, const rendering::Gpu
     if (!swapChain || !m_d3d11Device || !m_d3d11Ctx || !m_d3d11DrawCtx || !m_d3d11OverlayTex) return false;
     if (m_gpuSubmitFailed.load(std::memory_order_acquire)) return false;
 
-    // 每帧获取后台缓冲与 RTV，绘制后解绑并释放，不跨帧持有交换链缓冲引用
-    // Acquire the back buffer and RTV per frame, unbind and release them after drawing; no swap-chain buffer reference is held across frames
+    // 每帧获取当前后台缓冲与 RTV，绘制后解绑并释放，不跨帧持有交换链缓冲引用。
+    // 多缓冲翻转链必须绘制当前索引的缓冲，不能无条件取 0 号缓冲（取不到 IDXGISwapChain3 时回退 0 号，保持旧行为）。
+    // Acquire the current back buffer and RTV per frame, unbind and release them after drawing; no swap-chain buffer reference
+    // is held across frames. A multi-buffer flip chain must draw the buffer at the current index, not unconditionally buffer 0
+    // (falls back to buffer 0 when IDXGISwapChain3 is unavailable, keeping the old behavior).
+    UINT bufferIndex = 0;
+    {
+        IDXGISwapChain3* chain3 = nullptr;
+        if (SUCCEEDED(swapChain->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&chain3))) && chain3) {
+            bufferIndex = chain3->GetCurrentBackBufferIndex();
+            chain3->Release();
+        }
+    }
     ID3D11Texture2D* bb = nullptr;
-    if (FAILED(swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) || !bb) return false;
+    if (FAILED(swapChain->GetBuffer(bufferIndex, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) || !bb) return false;
     ID3D11RenderTargetView* rtv = nullptr;
     if (FAILED(m_d3d11Device->CreateRenderTargetView(bb, nullptr, &rtv)) || !rtv) {
         bb->Release();
@@ -1772,14 +1909,22 @@ bool PresentBackend::SwapChainMatchesBinding(IDXGISwapChain* swapChain) const {
 bool PresentBackend::CanSubmitOn(IDXGISwapChain* swapChain) const {
     if (!m_bound || !swapChain) return false;
     if (!SwapChainMatchesBinding(swapChain)) return false;
-    if (!m_isD3D12) return true;
-    // 同一条链直接复用；换成另一条链（帧生成原生链）时再核对 D3D12 设备身份
-    // Reuse straight away for the same chain; when another chain (the frame-generation native one) is used, verify the D3D12 device identity first
+    // 同一条链直接复用；换成另一条链（帧生成原生链）时按当前后端核对设备身份，避免持有链 A 的设备却为链 B 创建 RTV。
+    // Reuse straight away for the same chain; when another chain (the frame-generation native one) is used, verify the device
+    // identity for the active backend, so a device bound to chain A never creates RTVs for chain B.
     if (CanonicalComIdentityToken(swapChain) == m_boundChainIdentity) return true;
-    ID3D12Device* device = nullptr;
-    if (FAILED(swapChain->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&device))) || !device)
+    if (m_isD3D12) {
+        ID3D12Device* device = nullptr;
+        if (FAILED(swapChain->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&device))) || !device)
+            return false;
+        const bool sameDevice = m_d3d12Device && SameCanonicalComIdentity(device, m_d3d12Device);
+        device->Release();
+        return sameDevice;
+    }
+    ID3D11Device* device = nullptr;
+    if (FAILED(swapChain->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&device))) || !device)
         return false;
-    const bool sameDevice = m_d3d12Device && SameCanonicalComIdentity(device, m_d3d12Device);
+    const bool sameDevice = m_d3d11Device && SameCanonicalComIdentity(device, m_d3d11Device);
     device->Release();
     return sameDevice;
 }
@@ -1806,16 +1951,21 @@ bool PresentBackend::EnsureOverlayPipeline(HMODULE selfModule) {
     // 渲染器门面每次绑定只初始化一次；绘制目标改为逐帧传入，不再持有 Direct2D 目标与 DirectWrite 工厂。
     // The renderer facade is initialized once per binding; the drawing target now arrives per frame instead of
     // being a Direct2D target plus DirectWrite factory owned by the backend.
-    if (!m_overlayPipelineAttempted) {
-        m_overlayPipelineAttempted = true;
-        (void)OverlayRenderer::Instance().Initialize(selfModule);
+    // 初始化返回值纳入就绪判定：失败不置尝试标志，下一帧重试，避免一次瞬时失败让叠加层在本次绑定内永久消失。
+    // The init result feeds the ready check: a failure leaves the attempted flag clear so the next frame retries, instead of
+    // one transient failure keeping the overlay off for the whole binding.
+    bool facadeReady = m_overlayPipelineAttempted;
+    if (!facadeReady) {
+        facadeReady = OverlayRenderer::Instance().Initialize(selfModule);
+        m_overlayPipelineAttempted = facadeReady;
     }
     // 初始化失败不锁定：下一帧继续重试。
     // 否则一次瞬时失败（刚重定、刚恢复窗口那一帧最容易发生）会让叠加层一直消失到下一次重绑。
     // A failed initialization is not latched: the next frame retries. Otherwise one transient failure (most likely
     // on the frame right after a rebind or a window restore) would keep the overlay off screen until the next rebind.
-    const bool ready = m_isD3D12 ? EnsureDraw12(GetColorMode() == 2) != nullptr
-                                 : m_nativeDraw11.Initialize(m_d3d11Device);
+    const bool ready = facadeReady &&
+        (m_isD3D12 ? EnsureDraw12(GetColorMode() == 2) != nullptr
+                   : m_nativeDraw11.Initialize(m_d3d11Device));
     if (!ready) {
         if (!m_overlayPipelineWarned) {
             m_overlayPipelineWarned = true;
