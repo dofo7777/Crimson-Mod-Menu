@@ -1532,9 +1532,9 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             PickByLang(lang_code,radialOpacityTitle,std::size(radialOpacityTitle),radialOpacityTitle[0].text),100,0,100,1,"%d%%",
             PickByLang(lang_code,opacityDescription,std::size(opacityDescription),opacityDescription[0].text));
         s_appearance_items[2].current_value = crimson::Value(static_cast<int>(cfg.radial_background_opacity));
-        // 自动透明度：根据游戏画面亮度自动调整菜单背景不透明度（仅非 DComp 后端生效）。
+        // 自动透明度：根据游戏画面亮度自动调整菜单背景不透明度（仅非 DirectComposition 后端生效）。
         // Auto-opacity: automatically adjusts menu backdrop opacity based on game-frame brightness
-        // (only effective on the non-DComp backend).
+        // (only effective on the non-DirectComposition backend).
         static const LangText autoOpacityTitle[] = {
             {"eng", "Auto Opacity (Brightness)"}, {"zho-cn", "自动透明度（亮度感应）"}, {"zho-tw", "自動透明度（亮度感應）"},
             {"kor", "자동 투명도 (밝기 감지)"}, {"jpn", "自動不透明度（明るさ連動）"}, {"ger", "Autom. Transparenz (Helligkeit)"},
@@ -1542,9 +1542,9 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             {"por-br", "Opacidade auto (brilho)"}, {"rus", "Автопрозрачность (яркость)"}, {"ita", "Opacità auto (luminosità)"},
             {"pol", "Auto-przezroczystość (jasność)"}, {"tur", "Otomatik opaklık (parlaklık)"}, {"ara", "تعتيم تلقائي (السطوع)"}};
         static const LangText autoOpacityDesc[] = {
-            {"eng", "When the menu opens, samples the game frame brightness and adjusts backdrop opacity. Only works on the Present backend (non-DComp). Off by default."},
-            {"zho-cn", "打开菜单时采样游戏画面亮度并自动调整背景不透明度。仅 Present 后端（非 DComp）生效。默认关闭。"},
-            {"zho-tw", "開啟選單時采樣遊戲畫面亮度並自動調整背景不透明度。僅 Present 後端（非 DComp）生效。預設關閉。"}};
+            {"eng", "When the menu opens, samples the game frame brightness and adjusts backdrop opacity. Only works on the Present backend (non-DirectComposition). Off by default."},
+            {"zho-cn", "打开菜单时采样游戏画面亮度并自动调整背景不透明度。仅 Present 后端（非 DirectComposition）生效。默认关闭。"},
+            {"zho-tw", "開啟選單時采樣遊戲畫面亮度並自動調整背景不透明度。僅 Present 後端（非 DirectComposition）生效。預設關閉。"}};
         s_appearance_items[3] = crimson::Toggle("Appearance.AutoOpacityEnabled",
             PickByLang(lang_code, autoOpacityTitle, std::size(autoOpacityTitle), autoOpacityTitle[0].text),
             false,
