@@ -98,9 +98,17 @@ public:
     // 纹理数组的硬上限：D3D11/D3D12 纹理数组最多 2048 片。
     // Hard cap of the texture array: D3D11/D3D12 allow at most 2048 array slices.
     static constexpr unsigned UiAtlasMaxSlices = 2048;
+    // 界面图集总字节预算：格式上限允许 2048 片 × 16MiB ≈ 32GiB，对目标机器而言完全不现实；
+    // 切片数同时受这道总预算约束（CPU 向量与 GPU 纹理数组各占一份）。
+    // Total byte budget for the UI atlas: the format cap alone would allow 2048 slices x 16 MiB ≈ 32 GiB,
+    // which is unrealistic for the target machines; the slice count is also bounded by this budget (the CPU
+    // vector and the GPU texture array each hold one copy).
+    static constexpr std::uint64_t UiAtlasByteBudget = 512ull * 1024 * 1024;
+    static constexpr unsigned UiAtlasBudgetSlices =
+        static_cast<unsigned>(UiAtlasByteBudget / (std::uint64_t(UiAtlasWidth) * UiAtlasHeight * 4));
     GpuDrawBatch() = default;
     explicit GpuDrawBatch(unsigned uiAtlasSliceLimit)
-        : uiAtlasSliceLimit_(std::clamp(uiAtlasSliceLimit, 1u, UiAtlasMaxSlices)) {}
+        : uiAtlasSliceLimit_(std::clamp(uiAtlasSliceLimit, 1u, UiAtlasBudgetSlices)) {}
     // kind 6 实例 sliceIndex 的哨兵值：表示本实例不采样图集数组，走 t2 的二维表面采样路径
     // （命名离屏表面、图层合成与游戏帧副本）。作为成员默认值，新建实例默认走表面路径，位图发射点再改写。
     // Sentinel sliceIndex for kind 6 instances: the instance samples no atlas array slice and takes the t2 2D
@@ -415,6 +423,12 @@ private:
         std::uint32_t size64 = 0;
         std::uint32_t index = 0;
         std::uint32_t variant = 0;
+        // 阴影变体的留边与滤波都按 scale 换算，键必须携带 scale 的位模式：否则「逻辑字号 100、scale 2」
+        // 与「逻辑字号 200、scale 1」得到相同的栅格化尺寸却共用缓存条目，阴影核就用错了。
+        // Shadow-variant margins and filtering both scale with scale, so the key must carry scale's bit
+        // pattern: "logical size 100 at scale 2" and "logical size 200 at scale 1" rasterize at the same
+        // size yet would share one cache entry and get the wrong shadow kernel.
+        std::uint32_t scaleBits = 0;
         bool operator==(const GlyphKey&) const = default;
     };
     struct GlyphKeyHash {
@@ -426,6 +440,7 @@ private:
             mix(key.size64);
             mix(key.index);
             mix(key.variant);
+            mix(key.scaleBits);
             return hash;
         }
     };
@@ -515,12 +530,15 @@ private:
                          const CrimsonDrawCommand& clipCommand);
     // 状态栈条目：POP 弹出最近压入的裁剪、变换或不透明度，因此三类状态共用一个栈。
     // 变换与不透明度条目带上压栈前的取值，弹出时原样恢复；裁剪条目不保存额外数据，它对应的
-    // clipStates_ 条目同时存在。
+    // clipStates_ 条目同时存在。Layer 标记图层作用域压入的条目：LAYER END 必须要求栈顶正是它，
+    // 否则 LAYER_BEGIN -> STATE_CLIP -> LAYER_END 会弹出内层裁剪而留下图层裁剪。
     // A state-stack entry: POP pops the innermost clip, transform or opacity, so all three kinds share one stack.
     // Transform and opacity entries carry the value from before the push and restore it verbatim; a clip entry
-    // needs nothing else, because its clipStates_ counterpart sits on the clip stack.
+    // needs nothing else, because its clipStates_ counterpart sits on the clip stack. Layer marks the entry a
+    // layer scope pushed: LAYER END must require the stack top to be exactly it, otherwise
+    // LAYER_BEGIN -> STATE_CLIP -> LAYER_END would pop the inner clip and leave the layer clip behind.
     struct StateEntry {
-        enum class Kind { Clip, Transform, Opacity } kind = Kind::Clip;
+        enum class Kind { Clip, Transform, Opacity, Layer } kind = Kind::Clip;
         Matrix transform{};
         float opacity = 1.0f;
     };
@@ -560,6 +578,21 @@ private:
     Matrix transform_{};
     float opacity_ = 1.0f;
     std::vector<StateEntry> stateStack_;
+    // 状态栈深度上限与每帧压栈总预算：变换与不透明度命令不产生实例，没有上限时模组可以靠反复提交
+    // 这类命令在单帧内无限增长堆内存；超限整批拒绝。
+    // State-stack depth cap and per-frame push budget: transform and opacity commands emit no instances, so
+    // without a cap a mod could grow the heap without bound within one frame by resubmitting them; exceeding
+    // either rejects the whole batch.
+    static constexpr std::size_t kMaxStateDepth = 64;
+    static constexpr std::uint64_t kMaxFrameStatePushes = 65536;
+    std::uint64_t frameStatePushes_ = 0;
+    // 每帧路径点总预算：单条路径有点数上限，但没有总量预算时模组可以让每批执行数十亿次点校验；
+    // 超限整批拒绝。单次 Append 的累计预算见 cmm_gpu_draw.cpp 的 kMaxSubmissionPathPoints。
+    // Per-frame total path-point budget: a single path has a point cap, but without a total budget a mod could
+    // make each batch run billions of point validations; exceeding it rejects the whole batch. The per-Append
+    // cumulative budget lives in cmm_gpu_draw.cpp as kMaxSubmissionPathPoints.
+    static constexpr std::uint64_t kMaxFramePathPoints = 8ull * 1024 * 1024;
+    std::uint64_t framePathPoints_ = 0;
     std::vector<std::uint8_t> atlas_;
     unsigned glyphX_ = 0, glyphY_ = 0, glyphRowHeight_ = 0;
     unsigned imageX_ = 0, imageY_ = AtlasHeight, imageRowHeight_ = 0;
@@ -571,7 +604,9 @@ private:
     std::uint64_t glyphGeneration_ = 0;
     std::unordered_map<std::uint64_t, CachedImage> images_;
     std::vector<std::uint8_t> uiAtlas_;
-    unsigned uiAtlasSliceLimit_ = UiAtlasMaxSlices;
+    // 切片数上限同时受格式硬上限与总字节预算约束（见 UiAtlasByteBudget）。
+    // The slice limit is bounded by both the format hard cap and the total byte budget (see UiAtlasByteBudget).
+    unsigned uiAtlasSliceLimit_ = UiAtlasBudgetSlices;
     // 已分配切片数与货架装包当前所写的切片；uiX_/uiY_/uiRowHeight_ 装包状态始终属于 uiCurrentSlice_，
     // 换片时整组重置。切片像素在 uiAtlas_ 中按片首尾相接，每片 UiAtlasWidth*UiAtlasHeight*4 字节。
     // Allocated slice count and the slice the shelf packer is currently writing; the uiX_/uiY_/uiRowHeight_
@@ -622,6 +657,17 @@ private:
     std::vector<StateEntry> stateSnapshotScratch_;
     std::vector<std::uint32_t> layerStackSnapshotScratch_;
     unsigned appendDepth_ = 0;
+    // AppendSubmission 回卷/恢复快照暂存：模组提交成功但作用域未配平时，裁剪、变换与不透明度栈要恢复成
+    // 提交前的样子；图层与离屏作用域未配平则整批回卷。容量跨调用保留，重入时回退局部拷贝，与 Append
+    // 的快照暂存同款。
+    // AppendSubmission rollback/restore snapshot scratch: when a mod submission succeeds with unbalanced scopes,
+    // the clip, transform and opacity stacks are restored to their pre-submission shape; unbalanced layer or
+    // offscreen scopes roll the whole submission back. Capacity is retained across calls and nesting falls back
+    // to local copies, the same scheme as Append's snapshot scratch.
+    std::vector<ClipState> submissionClipScratch_;
+    std::vector<StateEntry> submissionStateScratch_;
+    std::vector<std::uint32_t> submissionLayerScratch_;
+    unsigned submissionDepth_ = 0;
     // 整行阴影未命中路径的合成暂存：原实现每行三次堆分配（accum/coverage/filtered），另加每调用一次的
     // placed 向量与滤波器内部 horizontal/columns/rows 三个向量。全部改为成员暂存，容量跨帧保留。
     // 与 Record 暂存同款理由无需重入保护：批次在渲染锁内串行使用，而 AddLayoutShadow 全程不调用会回入
@@ -872,10 +918,12 @@ private:
         // means old rows may have been rewritten, forcing a re-upload from row 0.
         std::uint64_t uploadedGlyphGeneration = 0;
         std::vector<LayerTarget> layerTargets;
-        // 本槽游戏帧 SRV 描述符当前所对的副本资源指针：副本重建（指针变化）时重写自己的那份描述符。
-        // The copy resource pointer this slot's game-frame SRV descriptor currently points at: the
-        // descriptor is rewritten when the copy is rebuilt (pointer change).
-        const ID3D12Resource* gameFrameSrvResource = nullptr;
+        // 本槽游戏帧 SRV 描述符当前所对的副本资源：副本重建时重写自己的那份描述符。持有 COM 引用，
+        // 旧副本即使被后端释放，地址也不会被新副本复用，裸指针比较因此不会误判（ABA）。
+        // The copy resource this slot's game-frame SRV descriptor currently points at: the descriptor is
+        // rewritten when the copy is rebuilt. A COM reference is held, so a released copy's address cannot be
+        // reused by a new copy and the pointer comparison cannot misfire (ABA).
+        Microsoft::WRL::ComPtr<ID3D12Resource> gameFrameSrvResource;
     };
     bool EnsureFrame(Frame& frame, unsigned slot, bool useAtlas, unsigned instanceCount);
     bool EnsureLayerTarget(Frame& frame, unsigned slot, unsigned depth, unsigned width, unsigned height);
@@ -899,6 +947,16 @@ private:
         // Bitmask of frame slots whose descriptors are written: cleared when the texture is rebuilt,
         // and each slot writes its own descriptors on first use.
         std::uint32_t descriptorSlots = 0;
+        // 退役的旧表面纹理与尚未切换的帧槽掩码：尺寸变化重建时旧纹理可能仍被其他槽的在飞帧采样或
+        // 其描述符引用，不能立即释放；每个槽在自己围栏等待后的 Record 里重写描述符时清除对应位，
+        // 掩码清零才释放（与退役界面图集同款机制）。
+        // Retired old surface textures and the mask of slots that have not switched yet: a rebuild may leave the
+        // old texture sampled by other slots' in-flight frames or referenced by their descriptors, so it cannot
+        // be released immediately; each slot clears its bit when rewriting its descriptor inside its post-fence
+        // Record, and the retired textures are released only once the mask clears (the same scheme as the
+        // retired UI atlas).
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> retiredTextures;
+        std::uint32_t retireMask = 0;
     };
     bool EnsureSurfaceTarget(const std::string& name, unsigned slot, unsigned width, unsigned height);
     // 表面名称到描述符下标的映射；未知名称返回 kMaxSurfaces。

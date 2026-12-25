@@ -38,8 +38,11 @@ struct FaceMetrics {
     float lineHeight = 0.0f;
 };
 
-// 字体拥有原始字节。每个实例应在单个线程使用。
-// The font owns its input bytes. Use each instance from one thread.
+// 字体拥有原始字节。所有会修改 FT_Face/hb_font_t 的操作内部持同一把互斥量，
+// 因此字体栈缓存共享的同一个实例在多线程排版、度量与栅格化下也是安全的。
+// The font owns its input bytes. Every operation that mutates the FT_Face/hb_font_t holds one internal mutex,
+// so the single instance shared by the font stack cache stays safe under concurrent shaping, metrics and
+// rasterization.
 class NativeFont {
 public:
     static std::vector<NativeFaceInfo> Describe(const std::vector<std::uint8_t>& bytes);

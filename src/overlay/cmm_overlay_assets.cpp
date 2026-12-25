@@ -361,9 +361,14 @@ bool OverlayAssets::LoadResources(gfx::Surface* dc, HMODULE module) {
     // 只解码并缓存图集像素：位图改为按绘制到的子区域裁剪登记，整图不再占用界面图集。
     // Decode and cache atlas pixels only: bitmaps are cropped and registered per drawn sub-rect,
     // so whole atlases no longer occupy the UI atlas.
+    // 解码失败计数：任一图集失败都使本次加载不完整（见函数尾部），不能再无条件标记为已初始化。
+    // Decode failure count: any atlas failure makes this load incomplete (see the function tail), so it can no
+    // longer be unconditionally marked initialized.
+    std::size_t atlasFailures = 0;
     for (std::size_t i = 0; i < m_atlasLoaded.size(); ++i) {
         m_atlasLoaded[i] = DecodeAndCacheAtlas(mod, resIds[i]) != nullptr;
         if (!m_atlasLoaded[i]) {
+            ++atlasFailures;
             LogWarn("Failed to load atlas index %zu (res %d)", i, resIds[i]);
         }
     }
@@ -676,6 +681,17 @@ bool OverlayAssets::LoadResources(gfx::Surface* dc, HMODULE module) {
     // [GameHTML] keyguide.thtml:54 fillmode=clockwise：扇区改为按度数懒缓存的 CPU 覆盖率位图，帧内不再分配任何资源。
     // [GameHTML] keyguide.thtml:54 fillmode=clockwise: sectors become lazily cached CPU coverage bitmaps, so frames allocate nothing.
 
+    // 任一图集解码失败都不标记为已初始化并返回 false：开头的快路径（m_initialized && m_loadedDc == dc）
+    // 会直接返回 true，暂时性资源失败因此永远不会重试。已成功的部分资源保留供绘制使用，
+    // 下一次 LoadResources 调用会先 ReleaseResources 再完整重试。
+    // Any atlas decode failure leaves the load uninitialized and returns false: the fast path at the top
+    // (m_initialized && m_loadedDc == dc) would return true immediately, so a transient resource failure would
+    // never be retried. Successfully loaded parts stay available for drawing, and the next LoadResources call
+    // releases them and retries in full.
+    if (atlasFailures != 0) {
+        m_loadedDc = dc;
+        return false;
+    }
     // 标记初始化完成并记录当前渲染目标
     // Mark initialization as complete and record current render target
     m_loadedDc = dc;
@@ -840,13 +856,24 @@ gfx::Bitmap* OverlayAssets::AtlasCropBitmap(gfx::Surface* dc, std::size_t atlasI
     const int resId = kAtlasResourceIds[atlasIdx];
     const auto* atlas = DecodeAndCacheAtlas(m_resourceModule, resId);
     if (!atlas || !atlas->width || !atlas->height) return nullptr;
-    const int x = static_cast<int>(std::floor(src.left));
-    const int y = static_cast<int>(std::floor(src.top));
-    const int r = static_cast<int>(std::ceil(src.right));
-    const int b = static_cast<int>(std::ceil(src.bottom));
+    // 先在浮点域验证有限性并钳制到图集范围，再转换整数：NaN/Inf 或超出整型范围的有限值直接
+    // static_cast<int> 是未定义行为，r == INT_MAX 时 r + 1 还会发生有符号溢出。
+    // Validate finiteness and clamp to the atlas range in the floating domain before converting to int: a direct
+    // static_cast<int> of NaN/Inf or an out-of-int-range finite value is undefined behavior, and r + 1 would
+    // overflow signed when r == INT_MAX.
+    if (!std::isfinite(src.left) || !std::isfinite(src.top) ||
+        !std::isfinite(src.right) || !std::isfinite(src.bottom)) return nullptr;
+    const float maxX = static_cast<float>(atlas->width);
+    const float maxY = static_cast<float>(atlas->height);
+    const int x = static_cast<int>(std::floor(std::clamp(src.left, 0.0f, maxX)));
+    const int y = static_cast<int>(std::floor(std::clamp(src.top, 0.0f, maxY)));
+    const int r = static_cast<int>(std::ceil(std::clamp(src.right, 0.0f, maxX)));
+    const int b = static_cast<int>(std::ceil(std::clamp(src.bottom, 0.0f, maxY)));
     if (r <= x || b <= y) return nullptr;
     const int cx = (std::max)(0, x - 1);
     const int cy = (std::max)(0, y - 1);
+    // r/b 已钳制在 [0, 图集尺寸] 内，r + 1 不会溢出。
+    // r/b are clamped into [0, atlas size], so r + 1 cannot overflow.
     const int cw = (std::min)(static_cast<int>(atlas->width), r + 1) - cx;
     const int ch = (std::min)(static_cast<int>(atlas->height), b + 1) - cy;
     if (cw <= 0 || ch <= 0) return nullptr;
@@ -1018,29 +1045,48 @@ gfx::Bitmap* OverlayAssets::ProgressWedge(gfx::Surface* dc, bool pad, unsigned d
 
 void OverlayAssets::DrawNativeGlow(gfx::Surface* dc, NativeGlow kind, const gfx::Rect& bounds, float opacity, float maskOffsetX, const gfx::Rect* composeBounds) {
     if (!dc || opacity <= 0 || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
+    // 边框必须有限：NaN 在比较中恒为 false 会溜过上面的守卫，后面的 ceil→UINT 转换就是未定义行为。
+    // The bounds must be finite: NaN compares false in every guard above and would slip through, making the
+    // later ceil-to-UINT conversions undefined behavior.
+    if (!std::isfinite(bounds.left) || !std::isfinite(bounds.top) ||
+        !std::isfinite(bounds.right) || !std::isfinite(bounds.bottom)) return;
     // composeBounds 非空时按该矩形尺寸合成并缓存（调用方保证它在动画中稳定），绘制只取 bounds 对应窗口；
     // 合成尺寸构成缓存键，因此稳定的 composeBounds 得到稳定标识，动画不再逐帧铸造新位图。
     // When composeBounds is non-null the composition is baked at that rect's size and cached (callers guarantee
     // it stays stable across the animation) and only the bounds window is drawn; the composition size forms the
     // cache key, so a stable composeBounds yields a stable identity and the animation mints no fresh bitmaps.
     gfx::Rect compose = composeBounds ? *composeBounds : bounds;
+    // 合成矩形同样必须有限；不有限时按超出上限的同一条规则回退到窗口尺寸。
+    // The composition rect must be finite too; a non-finite one falls back to the window size under the same
+    // rule as an oversized rect.
+    if (composeBounds && (!std::isfinite(compose.left) || !std::isfinite(compose.top) ||
+                          !std::isfinite(compose.right) || !std::isfinite(compose.bottom))) {
+        compose = bounds;
+        composeBounds = nullptr;
+    }
     // 全屏暗色底纹走平铺画刷：像素与一次性合成相同，尺寸不再受界面图集上限约束。
     // The full-screen dark backdrop goes through the tiled brush: same pixels as a one-shot composition, no atlas cap.
     if (kind == NativeGlow::SettingsBackdrop && DrawTiledNoiseBackdrop(dc, bounds, opacity)) return;
     // 界面图集是这套后端的硬上限：更宽的合成材质无法驻留，按图集尺寸收边。
     // The UI atlas is this backend's hard limit: wider composed materials cannot stay resident, so they clamp to it.
     const UINT maxSize = rendering::GpuDrawBatch::UiAtlasWidth - 2;
-    if (composeBounds && (UINT(std::ceil(compose.right - compose.left)) > maxSize ||
-                          UINT(std::ceil(compose.bottom - compose.top)) > rendering::GpuDrawBatch::UiAtlasHeight - 2)) {
+    const UINT maxHeight = rendering::GpuDrawBatch::UiAtlasHeight - 2;
+    // 尺寸比较与钳制都在浮点域完成，之后的整数转换看到的必定是有限且在范围内的值。
+    // Size comparisons and clamps happen in the floating domain, so the integer conversions below only ever see
+    // finite, in-range values.
+    if (composeBounds && (!(compose.right > compose.left) || !(compose.bottom > compose.top) ||
+                          compose.right - compose.left > static_cast<float>(maxSize) ||
+                          compose.bottom - compose.top > static_cast<float>(maxHeight))) {
         // 合成矩形超出图集上限时回退到按窗口尺寸合成，窗口映射不再成立。
         // Fall back to composing at the window size when the composition rect exceeds the atlas cap; the window
         // mapping no longer holds.
         compose = bounds;
         composeBounds = nullptr;
     }
-    const UINT width = std::clamp(UINT(std::ceil(compose.right-compose.left)), 1u, maxSize);
-    const UINT height = std::clamp(UINT(std::ceil(compose.bottom-compose.top)), 1u,
-                                   rendering::GpuDrawBatch::UiAtlasHeight - 2);
+    const UINT width = static_cast<UINT>(std::clamp(std::ceil(compose.right - compose.left),
+                                                    1.0f, static_cast<float>(maxSize)));
+    const UINT height = static_cast<UINT>(std::clamp(std::ceil(compose.bottom - compose.top),
+                                                     1.0f, static_cast<float>(maxHeight)));
     const UINT uploadWidth = width+2, uploadHeight = height+2;
     GlowCache* cache = nullptr;
     for (auto& c : m_nativeGlowCache) if (c.width == width && c.height == height && c.kind == kind && c.maskOffsetX == maskOffsetX) { cache = &c; break; }

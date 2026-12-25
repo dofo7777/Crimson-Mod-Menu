@@ -35,6 +35,18 @@ constexpr unsigned kUiAtlasPitch = GpuDrawBatch::UiAtlasWidth * 4;
 // 界面图集每一切片的字节数：2048x2048 BGRA8 = 16MB；切片像素在批次向量中按片首尾相接。
 // Byte size of one UI atlas slice: 2048x2048 BGRA8 = 16MB; slice pixels sit back to back in the batch vector.
 constexpr size_t kUiSliceBytes = size_t(GpuDrawBatch::UiAtlasWidth) * GpuDrawBatch::UiAtlasHeight * 4;
+// 描边宽度上限（设备像素）：校验只要求有限且非负时，FLT_MAX 级的描边会让 radius = stroke * 0.5f 参与
+// 偏移/斜接/圆弧计算后产生 Inf/NaN 顶点。4096 覆盖任何合理视口，超出一律拒绝。
+// Stroke width cap in device pixels: while validation only required finite and non-negative, a FLT_MAX-scale
+// stroke would let radius = stroke * 0.5f produce Inf/NaN vertices through the offset/miter/arc math. 4096
+// covers any sane viewport; anything beyond is refused.
+constexpr float kMaxStrokeWidth = 4096.0f;
+// 单次 Append 累计路径点预算：单条路径有点数上限，但 32768 条命令 × 65536 点仍能让每批执行约 21 亿次
+// 点校验；超出整批拒绝。每帧总量预算见头文件的 kMaxFramePathPoints。
+// Per-Append cumulative path-point budget: a single path has a point cap, yet 32768 commands x 65536 points
+// would still make one batch run roughly 2.1 billion point validations; exceeding it rejects the whole batch.
+// The per-frame total budget is kMaxFramePathPoints in the header.
+constexpr std::uint64_t kMaxSubmissionPathPoints = 2ull * 1024 * 1024;
 
 std::uint64_t NextAtlasRevision() {
     static std::atomic<std::uint64_t> revision{0};
@@ -170,6 +182,7 @@ bool Valid(const CrimsonDrawCommand& command) {
         !std::isfinite(command.left) || !std::isfinite(command.top) ||
         !std::isfinite(command.right) || !std::isfinite(command.bottom) ||
         !std::isfinite(command.stroke_width) || command.stroke_width < 0 ||
+        command.stroke_width > kMaxStrokeWidth ||
         !std::isfinite(command.radius) || command.radius < 0) return false;
     if (command.kind == CRIMSON_DRAW_STATE_CLIP_ELLIPSE &&
         (command.right <= command.left || command.bottom <= command.top)) return false;
@@ -259,6 +272,14 @@ bool Valid(const CrimsonDrawCommand& command) {
         // 0..1 as documented rather than rejecting the batch over it.
         if (!command.image_id || !std::isfinite(command.image_opacity) ||
             !std::isfinite(command.source_left) || !std::isfinite(command.source_top) ||
+            !std::isfinite(command.source_right) || !std::isfinite(command.source_bottom)) return false;
+    }
+    if (command.kind == CRIMSON_DRAW_BGRA) {
+        // 源矩形必须有限：AddImage 会把它钳制到像素范围，否则越界源矩形会采样到图集相邻内容，
+        // NaN 则会产生非法 UV。
+        // The source box must be finite: AddImage clamps it into the pixel range, otherwise an out-of-range
+        // source would sample neighbouring atlas content and NaN would produce illegal UVs.
+        if (!std::isfinite(command.source_left) || !std::isfinite(command.source_top) ||
             !std::isfinite(command.source_right) || !std::isfinite(command.source_bottom)) return false;
     }
     if (command.kind != CRIMSON_DRAW_LINE && !(command.left < command.right && command.top < command.bottom))
@@ -886,6 +907,10 @@ void GpuDrawBatch::Begin(NativeFont* font) {
     transform_ = Matrix{};
     opacity_ = 1.0f;
     stateStack_.clear();
+    // 每帧的状态压栈与路径点预算计数随帧清零。
+    // The per-frame state-push and path-point budget counters reset with the frame.
+    frameStatePushes_ = 0;
+    framePathPoints_ = 0;
 }
 
 bool GpuDrawBatch::Allocate(unsigned width, unsigned height, Region& region) {
@@ -974,10 +999,17 @@ bool GpuDrawBatch::AddImage(const CrimsonDrawCommand& command) {
     Quad(command.left, command.top, command.right, command.bottom, tint, 3, 0, 0, &region);
     if (command.source_right > command.source_left && command.source_bottom > command.source_top) {
         auto& uv = instances_.back().texture;
-        uv[0] = (region.x + command.source_left) / AtlasWidth;
-        uv[1] = (region.y + command.source_top) / AtlasHeight;
-        uv[2] = (region.x + command.source_right) / AtlasWidth;
-        uv[3] = (region.y + command.source_bottom) / AtlasHeight;
+        // 源坐标先钳制到像素范围再换算 UV：越界源矩形不能采样到图集相邻区域的内容。
+        // Clamp the source coordinates into the pixel range before converting to UVs, so an out-of-range source
+        // cannot sample neighbouring atlas regions.
+        const float srcLeft = std::clamp(command.source_left, 0.0f, float(width));
+        const float srcTop = std::clamp(command.source_top, 0.0f, float(height));
+        const float srcRight = std::clamp(command.source_right, 0.0f, float(width));
+        const float srcBottom = std::clamp(command.source_bottom, 0.0f, float(height));
+        uv[0] = (region.x + srcLeft) / AtlasWidth;
+        uv[1] = (region.y + srcTop) / AtlasHeight;
+        uv[2] = (region.x + srcRight) / AtlasWidth;
+        uv[3] = (region.y + srcBottom) / AtlasHeight;
     }
     return true;
 }
@@ -1172,6 +1204,10 @@ bool GpuDrawBatch::TessellatePath(const Point* points, unsigned count, CrimsonCo
                                  float stroke, bool closed, const Rect* clip) {
     if (!points || count < (stroke > 0.f ? 2u : 3u) ||
         count > (stroke > 0.f ? CRIMSON_DRAW_MAX_STROKE_POINTS : MaxPathPoints)) return acceptedAll_ = false;
+    // 描边宽度同样有上限（见 kMaxStrokeWidth）：直通 StrokePath 调用不经过 Valid，这里再把一道。
+    // The stroke width is capped here too (see kMaxStrokeWidth): direct StrokePath calls bypass Valid, so this
+    // site guards them as well.
+    if (stroke > kMaxStrokeWidth) return acceptedAll_ = false;
     tessPoints_.clear();
     tessPoints_.reserve(count);
     for (unsigned i = 0; i < count; ++i) {
@@ -1232,9 +1268,12 @@ bool GpuDrawBatch::TessellatePath(const Point* points, unsigned count, CrimsonCo
         if (!tess) return false;
         if (stroke > 0.f) {
             path_tessellation::SimplifyStroke(tessPoints_, (std::min)(0.125f, radius * 0.25f));
-            path_tessellation::Stroke(tess.get(), std::span<const Point>(tessPoints_), radius, closed);
+            // 细分辅助函数现在返回 bool：任何一处加轮廓失败都让整次细分失败，由外层回滚。
+            // The tessellation helpers now return bool: any contour-add failure fails the whole tessellation and
+            // the outer layer rolls back.
+            if (!path_tessellation::Stroke(tess.get(), std::span<const Point>(tessPoints_), radius, closed)) return false;
         } else {
-            path_tessellation::Add(tess.get(), tessPoints_.data(), static_cast<int>(tessPoints_.size()));
+            if (!path_tessellation::Add(tess.get(), tessPoints_.data(), static_cast<int>(tessPoints_.size()))) return false;
         }
         return path_tessellation::Finish<Point>(tess.get(), fringe, peak, output);
     };
@@ -1335,7 +1374,10 @@ bool GpuDrawBatch::GlyphFor(NativeFont* face, std::uint32_t index, float size, f
     out = nullptr;
     hardFallback = false;
     const std::uint32_t size64 = static_cast<std::uint32_t>(std::lround(size * 64.f));
-    const GlyphKey key{face->CacheId(), size64, index, variant};
+    // 键携带 scale 的位模式：阴影留边与滤波按 scale 换算，相同栅格化尺寸、不同 scale 不能共用缓存条目。
+    // The key carries scale's bit pattern: shadow margins and filtering scale with it, so the same rasterized
+    // size at different scales must not share a cache entry.
+    const GlyphKey key{face->CacheId(), size64, index, variant, std::bit_cast<std::uint32_t>(scale)};
     if (const auto found = glyphs_.find(key); found != glyphs_.end()) {
         out = &found->second;
         hardFallback = found->second.hardFallback;
@@ -1588,6 +1630,10 @@ bool GpuDrawBatch::AddLayoutShadow(const TextLayout& layout, const FontStack* fa
 
 bool GpuDrawBatch::AddText(const CrimsonDrawCommand& command, bool deviceText) {
     const auto style = ReadDrawTextStyle(command.text_style);
+    // 调用方声称的布局与任何已知布局都不一致：拒绝，而不是按旧布局读取其声明边界之外的字段。
+    // The caller's declared layout matches no known layout: refuse instead of reading past its declared bound as
+    // the legacy layout.
+    if (!style.valid) return false;
     std::wstring converted;
     std::wstring_view text;
     if (command.kind == CRIMSON_DRAW_TEXT_UTF8) {
@@ -1619,15 +1665,32 @@ bool GpuDrawBatch::AddText(const CrimsonDrawCommand& command, bool deviceText) {
         : style.paragraphAlignment == 2 ? ParagraphAlign::Far : ParagraphAlign::Near;
     layoutStyle.wrap = style.noWrap ? TextWrap::None : TextWrap::Wrap;
 
-    if (!fonts_ && !commandFonts_)
+    // 字体栈只在系统字体目录已经就绪时才同步构建：目录扫描与字体文件读取必须留在后台任务里，
+    // 渲染线程在目录未就绪时走下面的 font_ 回退，而不是阻塞等待后台扫描。
+    // The font stack is built synchronously only once the system font catalog is ready: the directory scan and
+    // font file reads belong to the background job, and the render thread falls back to font_ below while the
+    // catalog is not ready instead of blocking on the background scan.
+    if (!fonts_ && !commandFonts_ && SystemFontCatalogReady())
         commandFonts_ = FontStackCache::Instance().Get(I18nManager::Instance().GetActiveLanguage());
     FontStack local;
     const FontStack* fonts = fonts_ ? fonts_ : commandFonts_.get();
     if (style.customFontFamily && *style.customFontFamily) {
-        const std::wstring_view family(style.customFontFamily);
-        if (commandFontFamily_ != family) {
+        // 族名有长度上限：直接用指针构造 wstring_view 会无界扫描到 NUL，超长或未终止的缓冲会越界读取。
+        // The family name has a length cap: constructing a wstring_view straight from the pointer scans
+        // unboundedly to NUL, and an over-long or unterminated buffer would read out of bounds.
+        const std::size_t familyLength = wcsnlen(style.customFontFamily, 513);
+        if (familyLength > 512) return false;
+        const std::wstring_view family(style.customFontFamily, familyLength);
+        // 打开失败（目录未就绪或字体不存在）时每帧重试：TryOpenInstalledFont 在未就绪时只是一次
+        // try_lock 与标志检查，就绪后同名族一旦可打开即可生效。
+        // Retry every frame while the open fails (catalog not ready or font missing): TryOpenInstalledFont costs
+        // only a try_lock and a flag check while not ready, and the family takes effect as soon as it can open.
+        if (commandFontFamily_ != family || !commandCustomFont_) {
             commandFontFamily_ = family;
-            commandCustomFont_ = OpenInstalledFont(family);
+            // 渲染线程不做阻塞的字体文件读取：目录未就绪时返回空，走栈内回退字体。
+            // No blocking font-file reads on the render thread: while the catalog is not ready this returns null
+            // and the draw falls back to the stack fonts.
+            commandCustomFont_ = TryOpenInstalledFont(family);
         }
         if (commandCustomFont_) {
             local.Add(commandCustomFont_);
@@ -1841,7 +1904,80 @@ void GpuDrawBatch::ApplyClipState(std::size_t first) {
 bool GpuDrawBatch::AppendSubmission(const CrimsonDrawCommand* commands, std::uint32_t count) {
     const bool priorAcceptance = acceptedAll_;
     const bool priorGameFrameRequest = gameFrameRequested_;
-    if (Append(commands, count)) return true;
+    // 提交前快照全部录制状态。成功但未配平的提交不能把泄漏的作用域留给后续的宿主与其他模组：
+    // 图层/离屏作用域栈尺寸变化说明存在未闭合（或越权弹出）的操作，录出的操作序列不是良构嵌套，
+    // 整批回卷并拒绝；裁剪/变换/不透明度栈则恢复成提交前的样子（已发射实例的烘焙状态不受影响），
+    // 与旧口径「漏弹的变换随恢复一并回卷」一致。
+    // Snapshot all recording state before the submission. A successful but unbalanced submission must not leave
+    // leaked scopes for later host or mod draws: a changed layer/offscreen scope-stack size means an unclosed (or
+    // over-popped) operation, so the recorded operation sequence would not be a well-formed nesting — the whole
+    // submission rolls back and is refused; the clip/transform/opacity stacks are instead restored to their
+    // pre-submission shape (the baked state of already-emitted instances is unaffected), matching the old rule
+    // that an unpopped transform unwinds with the restore.
+    struct SnapshotGuard {
+        GpuDrawBatch* batch;
+        bool nested;
+        std::vector<ClipState> localClip;
+        std::vector<StateEntry> localState;
+        std::vector<std::uint32_t> localLayer;
+        std::size_t instances = 0, operations = 0, descriptors = 0, pathVertices = 0;
+        Matrix transform;
+        float opacity = 1.0f;
+        explicit SnapshotGuard(GpuDrawBatch* b) : batch(b), nested(b->submissionDepth_ != 0) {
+            if (nested) {
+                localClip = b->clipStates_;
+                localState = b->stateStack_;
+                localLayer = b->layerOperationStack_;
+            } else {
+                b->submissionClipScratch_.assign(b->clipStates_.begin(), b->clipStates_.end());
+                b->submissionStateScratch_.assign(b->stateStack_.begin(), b->stateStack_.end());
+                b->submissionLayerScratch_.assign(b->layerOperationStack_.begin(), b->layerOperationStack_.end());
+            }
+            instances = b->instances_.size();
+            operations = b->layerOperations_.size();
+            descriptors = b->clipDescriptors_.size();
+            pathVertices = b->clipPathVertices_.size();
+            transform = b->transform_;
+            opacity = b->opacity_;
+            ++b->submissionDepth_;
+        }
+        ~SnapshotGuard() { --batch->submissionDepth_; }
+        const std::vector<ClipState>& Clip() const { return nested ? localClip : batch->submissionClipScratch_; }
+        const std::vector<StateEntry>& State() const { return nested ? localState : batch->submissionStateScratch_; }
+        const std::vector<std::uint32_t>& Layer() const { return nested ? localLayer : batch->submissionLayerScratch_; }
+    } snapshot(this);
+    const std::size_t layerStackSize = snapshot.Layer().size();
+    if (Append(commands, count)) {
+        if (layerOperationStack_.size() != layerStackSize) {
+            // 图层/离屏作用域未配平：整批回卷到提交前的快照并拒绝，恢复接受标志与游戏帧需求，
+            // 不让这次提交影响其他模组与菜单。
+            // Unbalanced layer/offscreen scopes: roll the whole submission back to the pre-submission snapshot and
+            // refuse it, restoring the acceptance flag and game-frame demand so other mods and the menu are
+            // unaffected.
+            instances_.resize(snapshot.instances);
+            layerOperations_.resize(snapshot.operations);
+            clipDescriptors_.resize(snapshot.descriptors);
+            clipPathVertices_.resize(snapshot.pathVertices);
+            clipStates_ = snapshot.Clip();
+            stateStack_ = snapshot.State();
+            layerOperationStack_ = snapshot.Layer();
+            transform_ = snapshot.transform;
+            opacity_ = snapshot.opacity;
+            acceptedAll_ = priorAcceptance;
+            gameFrameRequested_ = priorGameFrameRequest;
+            return false;
+        }
+        // 作用域栈恢复成提交前的样子：模组漏弹的裁剪/变换/不透明度被解开，越权弹出的宿主状态被恢复；
+        // 已发射的实例与已完成的图层操作保留。
+        // Restore the scope stacks to their pre-submission shape: clips/transforms/opacity a mod forgot to pop are
+        // unwound and host state it over-popped is reinstated; emitted instances and completed layer operations
+        // are kept.
+        clipStates_ = snapshot.Clip();
+        stateStack_ = snapshot.State();
+        transform_ = snapshot.transform;
+        opacity_ = snapshot.opacity;
+        return true;
+    }
     // 被拒绝的模组提交已回滚，不让它使其他模组和菜单失去这一帧。
     // A rejected mod submission has rolled back. Keep earlier layers and menu content renderable.
     acceptedAll_ = priorAcceptance;
@@ -1935,16 +2071,58 @@ bool GpuDrawBatch::Append(const CrimsonDrawCommand* commands, std::uint32_t coun
                     (std::max)((std::max)(a.x, b.x), (std::max)(c2.x, d.x)),
                     (std::max)((std::max)(a.y, b.y), (std::max)(c2.y, d.y))};
     };
+    // 整批拒绝的回卷动作在循环内多处出现，收成一个 lambda；行为与原来逐处内联的块完全一致。
+    // The whole-batch reject rollback appears in several places inside the loop; collect it into one lambda that
+    // behaves exactly like the previously inlined blocks.
+    const auto reject = [&]() {
+        instances_.resize(begin);
+        layerOperations_.resize(operationBegin);
+        layerOperationStack_ = layerStackSnapshot;
+        clipDescriptors_.resize(descriptorCount);
+        clipPathVertices_.resize(pathVertexBegin);
+        clipStates_ = clipSnapshot;
+        return acceptedAll_ = false;
+    };
+    // 状态栈压入统一走这里：深度与每帧总预算超限即整批拒绝，堵住「不产生实例的状态命令撑爆堆内存」的口子。
+    // All state-stack pushes go through here: exceeding the depth cap or the per-frame push budget rejects the
+    // whole batch, closing the hole where state commands that emit no instances balloon the heap.
+    const auto pushState = [&](const StateEntry& entry) {
+        if (stateStack_.size() >= kMaxStateDepth || frameStatePushes_ >= kMaxFrameStatePushes) return false;
+        stateStack_.push_back(entry);
+        ++frameStatePushes_;
+        return true;
+    };
+    // 不产生实例的作用域命令（裁剪/变换/不透明度/弹出/图层/离屏），空裁剪下也必须照常执行。
+    // Scope commands that emit no instances (clip/transform/opacity/pop/layer/offscreen) must still run under an
+    // empty clip.
+    const auto isScopeCommand = [](std::uint32_t kind) {
+        return kind == CRIMSON_DRAW_STATE_CLIP || kind == CRIMSON_DRAW_STATE_CLIP_ELLIPSE ||
+               kind == CRIMSON_DRAW_STATE_CLIP_PATH || kind == CRIMSON_DRAW_STATE_TRANSFORM ||
+               kind == CRIMSON_DRAW_STATE_OPACITY || kind == CRIMSON_DRAW_STATE_POP ||
+               kind == CRIMSON_DRAW_LAYER_BEGIN || kind == CRIMSON_DRAW_LAYER_END ||
+               kind == CRIMSON_DRAW_OFFSCREEN_BEGIN || kind == CRIMSON_DRAW_OFFSCREEN_END;
+    };
+    std::uint64_t submissionPathPoints = 0;
     for (std::uint32_t i = 0; i < count; ++i) {
         const auto& c = commands[i];
-        if (!Valid(c) || instances_.size() >= MaxInstances) {
-            instances_.resize(begin);
-            layerOperations_.resize(operationBegin);
-            layerOperationStack_ = layerStackSnapshot;
-            clipDescriptors_.resize(descriptorCount);
-            clipPathVertices_.resize(pathVertexBegin);
-            clipStates_ = clipSnapshot;
-            return acceptedAll_ = false;
+        // 空裁剪与容量拒绝先于昂贵的几何扫描：空裁剪下本不产生实例的命令直接跳过，不必先扫完全部点；
+        // 实例数到顶时也先于 Valid 拒绝，避免在已经必败的批次上做昂贵校验。
+        // Empty-clip and capacity rejections come before the expensive geometry scan: a command that would emit
+        // no instance under an empty clip is skipped without scanning all its points first, and a batch already
+        // at the instance cap is refused before Valid rather than after it.
+        if (!isScopeCommand(c.kind) && !clipStates_.empty() && clipStates_.back().bounds.Empty()) continue;
+        if (c.kind == CRIMSON_DRAW_STATE_CLIP_PATH || c.kind == CRIMSON_DRAW_PATH_FILL ||
+            c.kind == CRIMSON_DRAW_PATH_STROKE) {
+            // 路径点在扫描之前计费：单次提交与每帧各有总量上限，超限整批拒绝。
+            // Path points are charged before any point is scanned: one submission and one frame each carry a
+            // total budget, and exceeding either rejects the whole batch.
+            submissionPathPoints += c.path_point_count;
+            framePathPoints_ += c.path_point_count;
+            if (submissionPathPoints > kMaxSubmissionPathPoints || framePathPoints_ > kMaxFramePathPoints)
+                return reject();
+        }
+        if (instances_.size() >= MaxInstances || !Valid(c)) {
+            return reject();
         }
         // 裁剪状态不产生实例，只改变其后的绘制；空栈上的弹出被忽略，与头文件说明一致。
         // The clip state produces no instance and only affects the drawing that follows; a pop on an empty stack is
@@ -1996,7 +2174,7 @@ bool GpuDrawBatch::Append(const CrimsonDrawCommand* commands, std::uint32_t coun
                 const auto descriptorIndex = static_cast<std::uint32_t>(clipDescriptors_.size());
                 clipDescriptors_.push_back(descriptor);
                 clipStates_.push_back(ClipState{box, descriptorIndex, c.path_point_count});
-                stateStack_.push_back(StateEntry{});
+                if (!pushState(StateEntry{})) return reject();
             } else if (c.kind == CRIMSON_DRAW_STATE_CLIP_ELLIPSE) {
                 if (clipDescriptors_.size() >= CRIMSON_DRAW_MAX_COMMANDS) {
                     instances_.resize(begin);
@@ -2011,10 +2189,10 @@ bool GpuDrawBatch::Append(const CrimsonDrawCommand* commands, std::uint32_t coun
                 const auto descriptorIndex = static_cast<std::uint32_t>(clipDescriptors_.size());
                 clipDescriptors_.push_back(descriptor);
                 clipStates_.push_back(ClipState{box, descriptorIndex, 0u});
-                stateStack_.push_back(StateEntry{});
+                if (!pushState(StateEntry{})) return reject();
             } else {
                 clipStates_.push_back(ClipState{box});
-                stateStack_.push_back(StateEntry{});
+                if (!pushState(StateEntry{})) return reject();
             }
             continue;
         }
@@ -2035,10 +2213,15 @@ bool GpuDrawBatch::Append(const CrimsonDrawCommand* commands, std::uint32_t coun
                 entry.opacity = opacity_;
                 opacity_ *= std::clamp(c.state[0], 0.0f, 1.0f);
             }
-            stateStack_.push_back(entry);
+            if (!pushState(entry)) return reject();
             continue;
         }
         if (c.kind == CRIMSON_DRAW_STATE_POP) {
+            // 栈顶是图层作用域条目时弹出是错配的嵌套（图层必须由 LAYER END 收尾），整批拒绝而不是
+            // 悄悄弹出图层的裁剪/状态条目。
+            // Popping while the stack top is a layer scope entry is a mismatched nesting (a layer must be closed
+            // by LAYER END); reject the whole batch instead of silently popping the layer's clip/state entry.
+            if (!stateStack_.empty() && stateStack_.back().kind == StateEntry::Kind::Layer) return reject();
             if (!stateStack_.empty()) {
                 const StateEntry entry = stateStack_.back();
                 stateStack_.pop_back();
@@ -2220,7 +2403,12 @@ bool GpuDrawBatch::Append(const CrimsonDrawCommand* commands, std::uint32_t coun
                 layerBounds.bottom = (std::min)(layerBounds.bottom, clipStates_.back().bounds.bottom);
             }
             clipStates_.push_back(ClipState{layerBounds});
-            stateStack_.push_back(StateEntry{});
+            // 图层作用域在状态栈里留一种独立的 Layer 条目：LAYER END 据此验证最内层正是待关闭的图层。
+            // A layer scope leaves a distinct Layer entry on the state stack, which LAYER END uses to verify the
+            // innermost scope is exactly the layer being closed.
+            StateEntry layerEntry;
+            layerEntry.kind = StateEntry::Kind::Layer;
+            if (!pushState(layerEntry)) return reject();
             // 图层声明游戏帧底图：缓存进批次，Present 后端每帧读取一次作为下一帧的拷贝需求声明。
             // A layer declaring the game-frame backdrop: cached into the batch, read once per frame by the
             // Present backend as the next frame's copy-demand declaration.
@@ -2234,14 +2422,14 @@ bool GpuDrawBatch::Append(const CrimsonDrawCommand* commands, std::uint32_t coun
             // scope's kind and a mismatch returns 0 for the whole batch, so the recorded operation sequence
             // is always a well-formed nesting for the renderer's recursive segmentation.
             if (layerOperationStack_.empty() ||
-                layerOperations_[layerOperationStack_.back()].kind != CRIMSON_DRAW_LAYER_BEGIN) {
-                instances_.resize(begin);
-                layerOperations_.resize(operationBegin);
-                layerOperationStack_ = layerStackSnapshot;
-                clipDescriptors_.resize(descriptorCount);
-                clipPathVertices_.resize(pathVertexBegin);
-                clipStates_ = clipSnapshot;
-                return acceptedAll_ = false;
+                layerOperations_[layerOperationStack_.back()].kind != CRIMSON_DRAW_LAYER_BEGIN ||
+                stateStack_.empty() || stateStack_.back().kind != StateEntry::Kind::Layer) {
+                // 除作用域栈类型匹配外，统一状态栈的栈顶也必须是本图层压入的 Layer 条目：否则
+                // LAYER_BEGIN -> STATE_CLIP -> LAYER_END 会弹出内层裁剪而留下图层裁剪，整批拒绝。
+                // Besides the scope-stack kind match, the unified state stack's top must be the Layer entry this
+                // layer pushed: otherwise LAYER_BEGIN -> STATE_CLIP -> LAYER_END would pop the inner clip and
+                // leave the layer clip behind, so the whole batch is rejected.
+                return reject();
             }
             LayerOperation operation{};
             operation.kind = CRIMSON_DRAW_LAYER_END;
@@ -2252,9 +2440,9 @@ bool GpuDrawBatch::Append(const CrimsonDrawCommand* commands, std::uint32_t coun
             layerOperations_.push_back(std::move(operation));
             layerOperationStack_.pop_back();
             if (!clipStates_.empty()) clipStates_.pop_back();
-            // 图层压入的裁剪条目与状态栈条目成对出现，图层结束时一起弹出。
-            // The clip entry a layer pushed and its state-stack entry come in pairs, so a layer end pops both.
-            if (!stateStack_.empty() && stateStack_.back().kind == StateEntry::Kind::Clip) stateStack_.pop_back();
+            // 图层压入的裁剪条目与 Layer 状态栈条目成对出现，图层结束时一起弹出。
+            // The clip entry a layer pushed and its Layer state-stack entry come in pairs, so a layer end pops both.
+            stateStack_.pop_back();
             continue;
         }
         if (c.kind == CRIMSON_DRAW_OFFSCREEN_BEGIN) {
@@ -2492,13 +2680,23 @@ bool GpuDrawBatch::Gradient(float left, float top, float right, float bottom,
 // cap (UiAtlasMaxSlices), where the caller takes the pended-repack path.
 bool GpuDrawBatch::AdvanceUiSlice() {
     if (uiCurrentSlice_ + 1 >= uiAtlasSliceLimit_) return false;
-    ++uiCurrentSlice_;
-    if (uiCurrentSlice_ >= uiSliceCount_) {
-        uiAtlas_.resize(size_t(uiCurrentSlice_ + 1) * kUiSliceBytes);
-        uiSliceCount_ = uiCurrentSlice_ + 1;
+    const unsigned next = uiCurrentSlice_ + 1;
+    if (next >= uiSliceCount_) {
+        // 先分配成功再提交游标与切片数：resize 抛出的异常不能让 uiCurrentSlice_ 先行递增，否则游标与
+        // 已分配切片数就不一致了；失败按「放不下」处理，调用方走挂起重排的旧口径。
+        // Commit the cursor and slice count only after the allocation succeeds: an exception from resize must not
+        // leave uiCurrentSlice_ incremented ahead of the allocated slice count; a failure is treated as "does not
+        // fit" and the caller takes the pended-repack path.
+        try {
+            uiAtlas_.resize(size_t(next + 1) * kUiSliceBytes);
+        } catch (...) {
+            return false;
+        }
+        uiSliceCount_ = next + 1;
         ++uiRevision_;
         uiUploadRevision_ = NextAtlasRevision();
     }
+    uiCurrentSlice_ = next;
     uiX_ = uiY_ = uiRowHeight_ = 0;
     return true;
 }
@@ -2517,7 +2715,14 @@ bool GpuDrawBatch::AddUiBitmap(std::uint64_t id, const std::uint8_t* pixels, uns
     // The first registration creates slice 0; later growth is appended on demand by the allocate lambda below
     // when the current slice no longer fits the image.
     if (uiAtlas_.empty()) {
-        uiAtlas_.resize(kUiSliceBytes);
+        // 分配失败按登记失败处理：异常不能穿过 Append 传播到 C API 调用方。
+        // An allocation failure is handled as a failed registration: the exception must not propagate through
+        // Append to the C API caller.
+        try {
+            uiAtlas_.resize(kUiSliceBytes);
+        } catch (...) {
+            return false;
+        }
         uiSliceCount_ = 1;
         uiCurrentSlice_ = 0;
     }
@@ -4361,10 +4566,13 @@ bool GpuDraw12::EnsureSurfaceTarget(const std::string& name, unsigned slot, unsi
     if (surface >= kMaxSurfaces) return false;
     auto& target = surfaceTargets_[name];
     if (!target.texture || target.width != width || target.height != height) {
-        // 尺寸变化重建表面：旧内容随之失效，描述符位掩码清零让每个槽重新写自己的那份。
-        // A size change rebuilds the surface: the old content is invalidated with it, and the descriptor
-        // bitmask clears so every slot rewrites its own descriptors.
-        target = {};
+        // 先创建新纹理、成功后才退役旧纹理：旧纹理可能仍被其他槽的在飞帧采样或其描述符引用，
+        // target = {} 式的立即释放会让那些帧读到已释放的资源。创建失败时旧纹理同样先退役、
+        // 表面按缺失处理（Record 对空纹理走降级路径）。
+        // Create the new texture first and retire the old one only afterwards: the old texture may still be
+        // sampled by other slots' in-flight frames or referenced by their descriptors, and an immediate
+        // target = {} release would let those frames read freed resources. On creation failure the old texture
+        // is retired the same way and the surface is treated as missing (Record degrades a null texture).
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         heap.CreationNodeMask = heap.VisibleNodeMask = 1;
@@ -4379,14 +4587,29 @@ bool GpuDraw12::EnsureSurfaceTarget(const std::string& name, unsigned slot, unsi
         desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
         desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         const D3D12_CLEAR_VALUE clear{targetFormat_, {0, 0, 0, 0}};
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-            D3D12_RESOURCE_STATE_RENDER_TARGET, &clear, IID_PPV_ARGS(&target.texture)))) {
-            surfaceTargets_.erase(name);
+        Microsoft::WRL::ComPtr<ID3D12Resource> fresh;
+        const HRESULT created = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, &clear, IID_PPV_ARGS(&fresh));
+        if (target.texture) {
+            // 旧纹理进入退役列表：等所有槽都在自己围栏等待后的 Record 里重写描述符（掩码清零）才释放。
+            // The old texture joins the retire list and is released only once every slot has rewritten its
+            // descriptor inside its post-fence Record (the mask clears).
+            target.retiredTextures.push_back(std::move(target.texture));
+            target.retireMask = frames_.size() >= 32 ? 0xffffffffu
+                : ((1u << static_cast<unsigned>(frames_.size())) - 1u);
+        }
+        if (FAILED(created)) {
+            target.width = target.height = 0;
+            target.descriptorSlots = 0;
             return false;
         }
+        target.texture = std::move(fresh);
         target.width = width;
         target.height = height;
         target.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        // 描述符位掩码清零，让每个槽重新写自己的那份。
+        // The descriptor bitmask clears so every slot rewrites its own descriptors.
+        target.descriptorSlots = 0;
     }
     // 描述符按帧槽写入：表面纹理由所有槽共享，但每个槽有自己的描述符范围，首次使用时补写。
     // Descriptors are written per frame slot: the surface texture is shared by all slots, but each slot owns
@@ -4406,6 +4629,11 @@ bool GpuDraw12::EnsureSurfaceTarget(const std::string& name, unsigned slot, unsi
             size_t(device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV));
         device_->CreateRenderTargetView(target.texture.Get(), nullptr, rtv);
         target.descriptorSlots |= slotBit;
+        // 本槽已切换到当前纹理：清除退役掩码里的对应位，全部槽切换完成后释放退役纹理。
+        // This slot has switched to the current texture: clear its bit in the retire mask and release the retired
+        // textures once every slot has switched.
+        if (slot < 32) target.retireMask &= ~slotBit;
+        if (!target.retireMask) target.retiredTextures.clear();
     }
     return true;
 }
@@ -4597,9 +4825,12 @@ bool GpuDraw12::Record(ID3D12GraphicsCommandList* list, unsigned slot, D3D12_CPU
                 continue;
             }
             // 副本资源由所有帧槽共享，但每个槽有自己的描述符，指针变化（副本重建）时重写本槽那一份。
+            // 槽持有旧副本的 COM 引用，旧副本释放后地址不会被新副本复用，指针比较因此不会误判。
             // The copy resource is shared by all frame slots, but each slot owns its descriptor; it is
-            // rewritten for this slot when the pointer changes (the copy was rebuilt).
-            if (frame.gameFrameSrvResource != gameFrame.d3d12) {
+            // rewritten for this slot when the pointer changes (the copy was rebuilt). The slot holds a COM
+            // reference to the old copy, so a released copy's address cannot be reused by a new copy and the
+            // pointer comparison cannot misfire.
+            if (frame.gameFrameSrvResource.Get() != gameFrame.d3d12) {
                 D3D12_SHADER_RESOURCE_VIEW_DESC view{};
                 view.Format = gameFrame.format;
                 view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -4618,7 +4849,11 @@ bool GpuDraw12::Record(ID3D12GraphicsCommandList* list, unsigned slot, D3D12_CPU
         }
         if (operation.kind != CRIMSON_DRAW_SURFACE_REGION) continue;
         const auto found = surfaceTargets_.find(operation.surfaceName);
-        if (found == surfaceTargets_.end() || operation.instanceIndex >= geometry.size() ||
+        // 表面创建失败时条目保留但纹理为空：按表面缺失处理，不能把空纹理交给下面的折算与渲染。
+        // When surface creation failed the entry stays but the texture is null: treat it as a missing surface
+        // and never hand the null texture to the fixup and rendering below.
+        if (found == surfaceTargets_.end() || !found->second.texture ||
+            operation.instanceIndex >= geometry.size() ||
             !FixupSurfaceRegionInstance(geometryScratch_[operation.instanceIndex], operation.surfaceSource,
                                         found->second.width, found->second.height)) {
             regionSkipped[index] = true;
@@ -4808,7 +5043,10 @@ bool GpuDraw12::Record(ID3D12GraphicsCommandList* list, unsigned slot, D3D12_CPU
                     }
                 } else {
                     const auto found = surfaceTargets_.find(operation.surfaceName);
-                    if (!regionSkipped[op] && found != surfaceTargets_.end() &&
+                    // 创建失败留下的空纹理条目按表面缺失处理，不能 Transition 或采样空纹理。
+                    // An entry with a null texture left by a failed creation is treated as a missing surface; a
+                    // null texture must never be transitioned or sampled.
+                    if (!regionSkipped[op] && found != surfaceTargets_.end() && found->second.texture &&
                         operation.surfaceName != activeSurface) {
                         auto& surface = found->second;
                         if (surface.state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
@@ -4830,7 +5068,10 @@ bool GpuDraw12::Record(ID3D12GraphicsCommandList* list, unsigned slot, D3D12_CPU
                 if (operation.endOperationIndex >= opLast || operation.endOperationIndex <= op) return false;
                 drawRange(cursor, operation.instanceIndex, destination, srv, false);
                 const auto found = surfaceTargets_.find(operation.surfaceName);
-                if (found == surfaceTargets_.end()) {
+                // 创建失败留下的空纹理条目同样按表面缺失走降级路径。
+                // An entry with a null texture left by a failed creation takes the same degrade path as a
+                // missing surface.
+                if (found == surfaceTargets_.end() || !found->second.texture) {
                     // 与 D3D11 同一套退化规则：取不到表面时内容直接画进父目标，只报一次原因；前缀已经
                     // 冲刷过，从作用域起点接着画。
                     // The same degrade rule as D3D11: without a surface the content goes straight into the

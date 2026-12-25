@@ -53,30 +53,39 @@ void AddDirectory(FontIndex& index, const std::filesystem::path& directory) {
     }
 }
 
-const FontIndex& InstalledFonts() {
-    // 目录访问与字体元数据解析只在后台发生。字体列表与预览共用一次扫描。
-    // Directory access and font metadata parsing stay in the background. The picker and previews share a single scan.
-    static const FontIndex files = [] {
-        FontIndex index;
-        wchar_t windows[MAX_PATH]{};
-        const auto size = GetWindowsDirectoryW(windows, MAX_PATH);
-        if (size && size < MAX_PATH) AddDirectory(index, std::filesystem::path(windows) / L"Fonts");
-        PWSTR local = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &local))) {
-            std::filesystem::path path(local);
-            CoTaskMemFree(local);
-            AddDirectory(index, path / L"Microsoft" / L"Windows" / L"Fonts");
-        }
-        return index;
-    }();
-    return files;
+// 字体目录状态：替代原来的函数静态。显式互斥量让渲染路径可以用 try_lock 而不阻塞在后台扫描上；
+// 函数静态初始化会让第一个调用的渲染线程一直等到后台扫描结束。
+// Catalog state: replaces the former function-local static. An explicit mutex lets the render path try_lock
+// instead of blocking on a background scan; a function-local static would make the first render-thread caller
+// wait until the background scan finishes.
+std::mutex g_fontIndexMutex;
+FontIndex g_fontIndex;
+bool g_fontIndexReady = false;
+
+// 执行目录扫描并发布不可变结果；调用方必须持有 g_fontIndexMutex。
+// Runs the directory scan and publishes the immutable result; the caller must hold g_fontIndexMutex.
+void ScanInstalledFonts() {
+    if (g_fontIndexReady) return;
+    FontIndex index;
+    wchar_t windows[MAX_PATH]{};
+    const auto size = GetWindowsDirectoryW(windows, MAX_PATH);
+    if (size && size < MAX_PATH) AddDirectory(index, std::filesystem::path(windows) / L"Fonts");
+    PWSTR local = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &local))) {
+        std::filesystem::path path(local);
+        CoTaskMemFree(local);
+        AddDirectory(index, path / L"Microsoft" / L"Windows" / L"Fonts");
+    }
+    g_fontIndex = std::move(index);
+    g_fontIndexReady = true;
 }
 
 SystemFontCatalog EnumerateFonts() {
+    std::lock_guard<std::mutex> lock(g_fontIndexMutex);
+    ScanInstalledFonts();
     SystemFontCatalog families;
-    const auto& index = InstalledFonts();
-    families.reserve(index.size());
-    for (const auto& entry : index) families.push_back(entry.first);
+    families.reserve(g_fontIndex.size());
+    for (const auto& entry : g_fontIndex) families.push_back(entry.first);
     return families;
 }
 }
@@ -93,9 +102,29 @@ BackgroundTask<SystemFontCatalog> GetSystemFontCatalog() {
 }
 
 std::unique_ptr<rendering::NativeFont> OpenInstalledFont(std::wstring_view family) {
-    const auto& index = InstalledFonts();
-    const auto found = family.empty() ? index.begin() : index.find(family);
-    if (found == index.end()) return {};
+    // 保持阻塞式惰性扫描语义：后台任务与测试调用方照旧可以在首次使用时同步完成扫描。
+    // Keeps the blocking lazy-scan semantics: background jobs and tests can still complete the scan
+    // synchronously on first use.
+    std::lock_guard<std::mutex> lock(g_fontIndexMutex);
+    ScanInstalledFonts();
+    const auto found = family.empty() ? g_fontIndex.begin() : g_fontIndex.find(family);
+    if (found == g_fontIndex.end()) return {};
+    return rendering::NativeFont::Open(ReadFont(found->second.path), found->second.faceIndex);
+}
+
+bool SystemFontCatalogReady() {
+    std::lock_guard<std::mutex> lock(g_fontIndexMutex);
+    return g_fontIndexReady;
+}
+
+std::unique_ptr<rendering::NativeFont> TryOpenInstalledFont(std::wstring_view family) {
+    // 渲染线程调用：扫描进行中或目录尚未就绪时立即返回空，绝不阻塞等待后台任务。
+    // Called from the render thread: returns null immediately while a scan is in progress or the catalog is not
+    // ready yet, and never blocks waiting on the background job.
+    std::unique_lock<std::mutex> lock(g_fontIndexMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !g_fontIndexReady) return {};
+    const auto found = family.empty() ? g_fontIndex.begin() : g_fontIndex.find(family);
+    if (found == g_fontIndex.end()) return {};
     return rendering::NativeFont::Open(ReadFont(found->second.path), found->second.faceIndex);
 }
 }
