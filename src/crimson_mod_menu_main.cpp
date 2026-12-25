@@ -35,15 +35,20 @@
 #include <cstring>
 #include <format>
 #include <iterator>
+#include <mutex>
 #include <string>
+
+// DllMain 前置声明：工作线程需要用其地址在加载器锁外获取本模块的自保持引用
+// Forward declaration of DllMain: the worker thread uses its address to take this module's self-pin outside the loader lock
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved);
 
 namespace {
 
 // 本 DLL 的模块句柄，用于解析自身路径和固定引用计数
 // Handle of this DLL module, used to resolve its own path and pin the reference count
 HMODULE g_self_module = nullptr;
-// 初始化线程持有的自保持模块引用，与 CrimsonRoute 的 g_selfPinModule 对齐
-// Self-pin module reference held for the initialization thread, aligned with CrimsonRoute g_selfPinModule
+// 初始化线程持有的自保持模块引用，与 CrimsonRoute 的 g_selfPinModule 对齐；由工作线程在加载器锁外获取
+// Self-pin module reference held for the initialization thread, aligned with CrimsonRoute g_selfPinModule; taken by the worker outside the loader lock
 HMODULE g_self_pin_module = nullptr;
 // 停止事件：通知后台工作线程退出
 // Stop event: tells the background worker thread to exit
@@ -54,13 +59,23 @@ HANDLE  g_save_event = nullptr;
 // 后台初始化线程句柄，对应 CrimsonRoute 的 g_initializeThread
 // Background initialization thread handle, corresponding to CrimsonRoute g_initializeThread
 HANDLE  g_worker = nullptr;
-// 初始化线程退出状态与退出码，关闭请求必须核对这两项才能释放模块
-// Initialization-thread completion and exit code; a close request verifies both before releasing the module
+// 初始化线程完成标志与退出码：完成标志门控句柄回收，退出码只记录工作线程的淬火结论
+// Initialization-thread completion flag and exit code: the flag gates handle reclamation; the exit code only records the worker's quiesce verdict
 std::atomic<bool> g_worker_finished{false};
 std::atomic<DWORD> g_worker_exit_code{1};
-// 自身界面语言在支持语言列表中的索引
-// Index of the self UI language within the supported-language list
-int     g_self_lang_index = 0;
+// 淬火挂起位掩码：overlay / 管理钩子 / 崩溃处理，全部清零才允许卸载并释放自保持引用
+// Pending-quiesce bitmask: overlay / managed hooks / crash handler; unload and the self-pin release are allowed only when every bit is clear
+constexpr unsigned kQuiesceOverlay = 1u << 0;
+constexpr unsigned kQuiesceHooks = 1u << 1;
+constexpr unsigned kQuiesceCrashHandler = 1u << 2;
+constexpr unsigned kQuiesceAll = kQuiesceOverlay | kQuiesceHooks | kQuiesceCrashHandler;
+std::atomic<unsigned> g_quiesce_pending{0};
+// 关闭入口互斥体：序列化整个关闭流程；DllMain 内绝不能获取它——持有加载器锁时等待工作线程退出会死锁
+// Close-entry mutex: serializes the whole close path; DllMain must never acquire it — waiting for the worker while holding the loader lock deadlocks
+std::mutex g_shutdown_mutex;
+// 自身界面语言在支持语言列表中的索引；原子类型——设置回调写入与内容查询读取可能跨线程发生
+// Index of the self UI language within the supported-language list; atomic because the setting callback writes it while content queries read it across threads
+std::atomic<int> g_self_lang_index{0};
 
 // 语言文本行：语言代码 + 对应的本地化字符串
 // A language text row: language code plus its localized string
@@ -1116,8 +1131,9 @@ void ApplySelfLanguageIndex(int idx) {
     const auto& langs = cmm::I18nManager::GetSupportedLanguages();
     // 夹取到 [0, 语言数量-1]，防止索引越界
     // Clamp to [0, lang_count - 1] to prevent out-of-bounds access
-    g_self_lang_index = std::clamp(idx, 0, static_cast<int>(langs.size()) - 1);
-    const char* code = langs[static_cast<std::size_t>(g_self_lang_index)].code;
+    const int clamped = std::clamp(idx, 0, static_cast<int>(langs.size()) - 1);
+    g_self_lang_index.store(clamped, std::memory_order_relaxed);
+    const char* code = langs[static_cast<std::size_t>(clamped)].code;
     cmm::I18nManager::Instance().SetManualLanguageOverride(code);
     cmm::HostConfigStore::Instance().UpdateLanguageOverride(code);
 }
@@ -1214,7 +1230,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         s_loc_items[0].description = PickByLang(lang_code, kSelfLangDesc, std::size(kSelfLangDesc), kSelfLangDesc[0].text);
         s_loc_items[0].constraints.options = s_lang_names.data();
         s_loc_items[0].constraints.option_count = static_cast<uint32_t>(s_lang_names.size());
-        s_loc_items[0].current_value = crimson::Value(g_self_lang_index);
+        s_loc_items[0].current_value = crimson::Value(g_self_lang_index.load(std::memory_order_relaxed));
 
         // 键盘开关热键使用可读名称，默认为 F5。
         // The keyboard toggle binding uses a readable name and defaults to F5.
@@ -1496,7 +1512,9 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             {"fre", "En jeu"}, {"spa-es", "En partida"}, {"spa-mx", "En partida"},
             {"por-br", "Em jogo"}, {"rus", "В игре"}, {"ita", "In gioco"},
             {"pol", "W grze"}, {"tur", "Oyun İçi"}, {"ara", "أثناء اللعب"}};
-        static const char* modes[3]{};
+        // thread_local 选项数组：内容回调可能被注册表从多个线程并发调用，共享静态数组会数据竞争
+        // thread_local option array: the registry can invoke the content callback from several threads concurrently, so a shared static array would race
+        static thread_local const char* modes[3]{};
         modes[0] = PickByLang(lang_code, modeAutoLabel, std::size(modeAutoLabel), modeAutoLabel[0].text);
         modes[1] = PickByLang(lang_code, modeMainMenuLabel, std::size(modeMainMenuLabel), modeMainMenuLabel[0].text);
         modes[2] = PickByLang(lang_code, modeGameplayLabel, std::size(modeGameplayLabel), modeGameplayLabel[0].text);
@@ -1598,7 +1616,9 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             false,
             PickByLang(lang_code, kSelfHudEnableDesc, std::size(kSelfHudEnableDesc), kSelfHudEnableDesc[0].text));
         s_diag_items[3].current_value = crimson::Value(cfg.compact_overlay);
-        static const char* hudCorners[4]{};
+        // thread_local 选项数组：与 modes 相同，避免并发内容查询彼此覆盖选项文本
+        // thread_local option array: same as modes, so concurrent content queries cannot overwrite each other's option text
+        static thread_local const char* hudCorners[4]{};
         hudCorners[0] = PickByLang(lang_code, kSelfHudCornerTopLeft, std::size(kSelfHudCornerTopLeft), kSelfHudCornerTopLeft[0].text);
         hudCorners[1] = PickByLang(lang_code, kSelfHudCornerTopRight, std::size(kSelfHudCornerTopRight), kSelfHudCornerTopRight[0].text);
         hudCorners[2] = PickByLang(lang_code, kSelfHudCornerBottomLeft, std::size(kSelfHudCornerBottomLeft), kSelfHudCornerBottomLeft[0].text);
@@ -2450,14 +2470,21 @@ bool InsideGameProcess() {
     return _wcsicmp(name, kGameExeName) == 0;
 }
 
-// 后台工作线程：安装崩溃处理与日志系统，注册菜单后进入事件循环
-// Background worker thread: install the crash handler and logging, register the menu, then run the event loop
-DWORD WINAPI RunMenu(void*) {
+// 后台工作线程主体：获取自保持引用，安装崩溃处理与日志系统，注册菜单后进入事件循环
+// Worker thread body: take the self-pin, install the crash handler and logging, register the menu, then run the event loop
+DWORD RunMenuBody() {
+    // 自保持引用移到工作线程获取：DllMain 不再持有需要手工平衡的引用，任何加载失败路径都不会遗留引用
+    // Take the self-pin on the worker thread: DllMain no longer holds a reference needing manual balancing, so no load-failure path leaks one
+    HMODULE pinned = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR>(&DllMain), &pinned) || !pinned) {
+        cmm::LogError("self_pin_acquire_failed=1; unload_safe=0");
+        return 1;
+    }
+    g_self_pin_module = pinned;
     // 不是游戏进程：立即结束初始化线程，日志、崩溃处理、钩子与扫描一概不碰
     // Not the game process: end the initialization thread at once, touching no log, crash handler, hook or scan
     if (!InsideGameProcess()) {
-        g_worker_exit_code.store(0, std::memory_order_release);
-        g_worker_finished.store(true, std::memory_order_release);
         return 0;
     }
     cmm::InitLog(g_self_module);
@@ -2466,6 +2493,9 @@ DWORD WINAPI RunMenu(void*) {
         cmm::LogWarn("Callback watchdog unavailable; elapsed time will only be checked when callbacks return");
     }
     cmm::InitializeSystemFonts();
+    // 淬火挂起掩码：记录仍阻塞卸载的子系统，供关闭入口重试并决定是否释放自保持引用
+    // Pending-quiesce mask: records the subsystems still blocking unload, so the close entry can retry them and decide on the self-pin release
+    unsigned quiesce_pending = 0;
     // 先等待 150ms 让宿主完成初始化再注册；超时则跳过，避免卡死宿主加载
     // Wait 150 ms for the host to finish initializing before registering; skip on timeout so the host load is never blocked
     if (WaitForSingleObject(g_stop_event, 150) == WAIT_TIMEOUT) {
@@ -2503,71 +2533,110 @@ DWORD WINAPI RunMenu(void*) {
         // Before leaving the loop: unhook the save-wake event, flush pending saves once more and stop the overlay
         cmm::HostConfigStore::Instance().SetSaveWakeEvent(nullptr);
         cmm::bsx_lua::Stop();
-        cmm::HostConfigStore::Instance().FlushPendingSave();
+        // 最后一次落盘单独检查返回值：失败只记录错误，配置丢失不与"是否允许卸载"耦合
+        // Check the final flush return value on its own: failure is only logged; a config loss is never coupled to unload safety
+        if (!cmm::HostConfigStore::Instance().FlushPendingSave()) {
+            cmm::LogError("final_config_flush_failed=1; pending config changes may be lost");
+        }
+        // 子系统停止失败不再跳过后续独立清理，只把阻塞项累积进淬火挂起掩码
+        // A failing subsystem no longer skips the remaining independent cleanups; it only accumulates into the pending-quiesce mask
         if (!cmm::Overlay::Instance().Stop()) {
             cmm::LogError("shutdown_not_quiescent=1; self_pin_retained=1; unload_safe=0");
-            g_worker_exit_code.store(1, std::memory_order_release);
-            g_worker_finished.store(true, std::memory_order_release);
-            ExitThread(1);
+            quiesce_pending |= kQuiesceOverlay;
         }
     }
     cmm::StopCallbackWatchdog();
     if (!cmm::hook::ManagedHookManager::Instance().Shutdown()) {
         cmm::LogError("managed_hooks_shutdown_failed=1; self_pin_retained=1");
-        g_worker_exit_code.store(1, std::memory_order_release);
-        g_worker_finished.store(true, std::memory_order_release);
-        ExitThread(1);
+        quiesce_pending |= kQuiesceHooks;
     }
     cmm::scanner::ResetScannerCaches();
     cmm::ModLogStore::Instance().Shutdown();
     cmm::ShutdownModuleInventory();
     if (!cmm::UninstallCrashHandler()) {
         cmm::LogError("crash_dump_worker_pending=1; self_pin_retained=1");
-        g_worker_exit_code.store(1, std::memory_order_release);
-        g_worker_finished.store(true, std::memory_order_release);
-        ExitThread(1);
+        quiesce_pending |= kQuiesceCrashHandler;
     }
     cmm::ShutdownLog();
-    // 与 CrimsonRoute 对齐：在线程内发布完成状态，自保持引用由显式关闭入口释放
-    // Align with CrimsonRoute: publish completion on the worker and release the self-pin from the explicit close path
-    g_worker_exit_code.store(0, std::memory_order_release);
+    // 与 CrimsonRoute 对齐：退出码只反映是否淬火，清理进度由显式关闭入口独立推进并可重试
+    // Align with CrimsonRoute: the exit code only reports quiescence; cleanup progress is driven and retried by the explicit close entry
+    g_quiesce_pending.store(quiesce_pending, std::memory_order_release);
+    return quiesce_pending == 0 ? 0 : 1;
+}
+
+// 线程入口异常围栏：任何 C++ 异常都不能越过线程边界，退出码与完成状态由这里统一发布
+// Thread-entry exception fence: no C++ exception may cross the thread boundary; the exit code and completion flag are published uniformly here
+DWORD WINAPI RunMenu(void*) {
+    DWORD code = 1;
+    try {
+        code = RunMenuBody();
+    } catch (...) {
+        // 异常兜底：全部淬火位置挂起并保留自保持引用，由关闭入口尽力重试，避免卸载半初始化状态
+        // Exception backstop: keep every quiesce bit pending and retain the self-pin, so the close entry retries best-effort instead of unloading a half-initialized state
+        try {
+            cmm::LogError("worker_exception=1; unload_safe=0");
+        } catch (...) {
+            // 日志本身失败也不能影响完成状态的发布
+            // A failing log must not prevent the completion state from being published
+        }
+        g_quiesce_pending.store(kQuiesceAll, std::memory_order_release);
+    }
+    g_worker_exit_code.store(code, std::memory_order_release);
     g_worker_finished.store(true, std::memory_order_release);
-    return 0;
+    return code;
 }
 
 } // 匿名命名空间在此结束
 // English: end of anonymous namespace
 
-// 导出的关闭接口：按 CrimsonRoute 限时热关闭协议等待初始化线程，成功后才释放自保持引用
-// Exported close interface: wait for the initialization thread under the CrimsonRoute bounded shutdown protocol, then release the self-pin
+// 导出的关闭接口：按 CrimsonRoute 限时热关闭协议等待初始化线程；清理进度与"是否允许卸载"解耦，失败项可重试
+// Exported close interface: wait for the init thread under the CrimsonRoute bounded shutdown protocol; cleanup progress is decoupled from unload safety and failed items can be retried
 extern "C" CRIMSON_HOST_API void CrimsonModMenu_Shutdown() {
+    // 整个关闭流程串行化：并发调用排队执行，每个句柄最多关闭一次，杜绝双重 CloseHandle 与双重 FreeLibrary
+    // Serialize the whole close path: concurrent callers queue up and each handle is closed at most once, preventing double CloseHandle and double FreeLibrary
+    std::lock_guard<std::mutex> lock(g_shutdown_mutex);
     if (g_stop_event) SetEvent(g_stop_event);
     const HANDLE worker = g_worker;
-    if (worker && WaitForSingleObject(worker, 30000) == WAIT_OBJECT_0) {
-        const bool safe =
-            g_worker_finished.load(std::memory_order_acquire) &&
-            g_worker_exit_code.load(std::memory_order_acquire) == 0;
-        if (safe) {
-            CloseHandle(g_worker);
-            g_worker = nullptr;
-            if (g_stop_event) {
-                CloseHandle(g_stop_event);
-                g_stop_event = nullptr;
-            }
-            if (g_save_event) {
-                CloseHandle(g_save_event);
-                g_save_event = nullptr;
-            }
-            if (g_self_pin_module) {
-                FreeLibrary(g_self_pin_module);
-                g_self_pin_module = nullptr;
-            }
+    if (worker) {
+        // 工作线程仍在运行：本次只发停止信号，句柄留待下次调用处理
+        // Worker still running: only signal stop this round and leave the handles for a later call
+        if (WaitForSingleObject(worker, 30000) != WAIT_OBJECT_0) return;
+        if (!g_worker_finished.load(std::memory_order_acquire)) return;
+        // 线程已退出：先把保存唤醒事件从配置存储摘除，再统一回收句柄；清理不再受退出码阻碍
+        // Thread exited: detach the save-wake event from the config store, then reclaim the handles; cleanup is no longer blocked by the exit code
+        cmm::HostConfigStore::Instance().SetSaveWakeEvent(nullptr);
+        g_worker = nullptr;
+        CloseHandle(worker);
+        if (g_stop_event) {
+            const HANDLE handle = g_stop_event;
+            g_stop_event = nullptr;
+            CloseHandle(handle);
         }
+        if (g_save_event) {
+            const HANDLE handle = g_save_event;
+            g_save_event = nullptr;
+            CloseHandle(handle);
+        }
+    }
+    // 淬火未完成：重试可独立重试的子系统；叠加层 Stop 是一次性语义，对它重试需要叠加层模块改动（跨模块依赖）
+    // Quiesce incomplete: retry the independently retryable subsystems; overlay Stop is one-shot, so retrying it needs an overlay-module change (cross-module dependency)
+    unsigned pending = g_quiesce_pending.load(std::memory_order_acquire);
+    if ((pending & kQuiesceHooks) && cmm::hook::ManagedHookManager::Instance().Shutdown())
+        pending &= ~kQuiesceHooks;
+    if ((pending & kQuiesceCrashHandler) && cmm::UninstallCrashHandler())
+        pending &= ~kQuiesceCrashHandler;
+    g_quiesce_pending.store(pending, std::memory_order_release);
+    // 只有确认淬火才释放自保持引用；先存本地并置空全局，释放后不再访问任何全局量
+    // Release the self-pin only once quiescent; snapshot it locally and null the global first so no global is touched after the release
+    if (pending == 0) {
+        const HMODULE pin = g_self_pin_module;
+        g_self_pin_module = nullptr;
+        if (pin) FreeLibrary(pin);
     }
 }
 
-// DLL 入口：只在线程外安装钩子和释放资源，对齐 CrimsonRoute 的加载器锁安全生命周期
-// DLL entry point: perform hooking and resource release outside the loader lock, following CrimsonRoute's loader-safe lifecycle
+// DLL 入口：只保存模块句柄、创建事件与初始化线程；MinHook、绘制和卸载均不在加载器锁内执行
+// DLL entry point: only stores the module handle and creates the events plus the init thread; MinHook, drawing and unloading never run under the loader lock
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
     // 进程附加：保存模块句柄、禁用线程库调用，并创建停止/保存事件
     // Process attach: store the module handle, disable thread-library calls, and create the stop/save events
@@ -2578,32 +2647,26 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         g_worker_exit_code.store(1, std::memory_order_release);
         g_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         g_save_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        // 事件创建失败：清理已创建的句柄并返回 FALSE，拒绝加载本 DLL
-        // Event creation failed: close any handles already created and return FALSE to refuse loading this DLL
+        // 事件创建失败：关闭并置空已创建的句柄再返回 FALSE，避免后续 DETACH 操作陈旧句柄
+        // Event creation failed: close and null the handles already created before returning FALSE, so a later DETACH never touches stale handles
         if (!g_stop_event || !g_save_event) {
-            if (g_stop_event) CloseHandle(g_stop_event);
-            if (g_save_event) CloseHandle(g_save_event);
+            if (g_stop_event) {
+                CloseHandle(g_stop_event);
+                g_stop_event = nullptr;
+            }
+            if (g_save_event) {
+                CloseHandle(g_save_event);
+                g_save_event = nullptr;
+            }
             return FALSE;
         }
-        // 与 CrimsonRoute 相同，通过 DllMain 地址取得能够明确释放的自保持引用
-        // Match CrimsonRoute by taking an explicitly releasable self-pin through the DllMain address
-        g_self_pin_module = nullptr;
-        HMODULE pinned = nullptr;
-        if (!GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                reinterpret_cast<LPCWSTR>(&DllMain), &pinned) || !pinned) {
-            CloseHandle(g_stop_event);
-            CloseHandle(g_save_event);
-            g_stop_event = nullptr;
-            g_save_event = nullptr;
-            return FALSE;
-        }
-        g_self_pin_module = pinned;
-        // DllMain 只创建初始化线程；MinHook、绘制和卸载均不在加载器锁内执行
-        // DllMain creates only the initialization thread; MinHook, drawing and unloading never run under the loader lock
+        // 线程创建仍留在 DllMain 内：ASI 加载模型没有加载器锁外的显式初始化入口，移出需要加载器配合，属架构级改动（延后项）。
+        // Thread creation stays in DllMain: the ASI loading model offers no explicit init entry outside the loader lock, so moving it out requires loader cooperation (architecture-level, deferred).
+        // 微软文档允许入口在不同步等待新线程时调用 CreateThread；本入口从不等待 g_worker，经典 loader-lock 死锁环因此不成立。
+        // Microsoft docs allow CreateThread when the entry point never synchronizes with the new thread; this entry never waits on g_worker, so the classic loader-lock deadlock cycle cannot form.
         g_worker = CreateThread(nullptr, 0, RunMenu, nullptr, 0, nullptr);
-        // 线程创建失败时保留已取得的引用，避免在加载器锁内递归卸载当前代码
-        // If thread creation fails, retain the acquired pin instead of recursively unloading current code under the loader lock
+        // 线程创建失败：自保持引用尚未获取（已移到工作线程），关闭并置空事件后直接拒绝加载，不遗留任何引用
+        // Thread creation failed: the self-pin has not been taken yet (it moved to the worker), so closing and nulling the events and refusing the load leaves no reference behind
         if (!g_worker) {
             CloseHandle(g_stop_event);
             CloseHandle(g_save_event);
@@ -2619,8 +2682,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         if (g_stop_event) SetEvent(g_stop_event);
         if (reserved == nullptr && g_worker &&
             g_worker_finished.load(std::memory_order_acquire)) {
-            CloseHandle(g_worker);
+            const HANDLE worker = g_worker;
             g_worker = nullptr;
+            CloseHandle(worker);
         }
     }
     return TRUE;

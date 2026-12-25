@@ -70,6 +70,9 @@ std::atomic<bool> g_logging_enabled{false};
 // Flush request and completion sequence numbers so FlushLog can wait for the writer thread
 std::atomic<std::uint64_t> g_log_flush_requested{0};
 std::atomic<std::uint64_t> g_log_flush_completed{0};
+// 已成功入队的日志行总数；FlushLog 以调用时刻的该值为目标序号等待落盘。
+// Total number of successfully queued log lines; FlushLog waits for durability up to the value captured at call time.
+std::atomic<std::uint64_t> g_log_line_seq{0};
 
 // 保护 GPU 适配器指针的互斥锁
 // Mutex protecting the GPU adapter pointer
@@ -84,9 +87,6 @@ bool g_filter_installed = false;
 // 之前的未处理异常过滤器，卸载时需要恢复
 // Previous unhandled-exception filter, restored when uninstalling
 LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter = nullptr;
-// 向量化异常处理（VEH）的注册句柄
-// Registration handle of the vectored exception handler (VEH)
-PVOID g_veh_handle = nullptr;
 
 template <typename Fn>
 // 从模块中解析导出函数指针；用 memcpy 拷贝以避免函数指针转换告警
@@ -213,16 +213,24 @@ void WriteLogLinesOnWriter(const std::vector<std::string>& lines) {
 // 日志写线程主循环：等待唤醒事件，批量取出队列并落盘
 // Writer-thread main loop: wait for the wake event, drain the queue in batches and flush to disk
 DWORD WINAPI LogWriterThread(void*) {
+    // 启动时捕获唤醒事件句柄：事件只会在本线程确认退出后才被关闭，因此句柄在整个生命周期内有效。
+    // Capture the wake event handle at startup: the event is closed only after this thread is confirmed exited, so the handle stays valid for its whole lifetime.
+    HANDLE wake = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        wake = g_log_wake_event;
+    }
     try {
         std::vector<std::string> local;
         local.reserve(kMaxQueuedLogLines);
         while (!g_log_thread_stop.load(std::memory_order_acquire)) {
             // 最长 250ms 轮询一次，保证停止信号最多延迟 250ms 被响应
             // Poll at most every 250 ms so the stop flag is noticed within 250 ms
-            if (g_log_wake_event) WaitForSingleObject(g_log_wake_event, 250);
+            if (wake) WaitForSingleObject(wake, 250);
             else Sleep(250);
             local.clear();
             bool closeWhileDisabled = false;
+            std::uint64_t batchSeq = 0;
             {
                 std::lock_guard<std::mutex> lock(g_log_mutex);
                 // 未启用且队列为空时跳过本轮，避免空转；未启用时同时关闭已打开句柄
@@ -233,18 +241,29 @@ DWORD WINAPI LogWriterThread(void*) {
                     closeWhileDisabled = true;
                 } else {
                     local.swap(g_log_queue);
+                    // 本批次覆盖的行序号：交换时刻已入队的所有行都在本批或更早的批次中。
+                    // Line sequence covered by this batch: every line queued at swap time is in this batch or an earlier one.
+                    batchSeq = g_log_line_seq.load(std::memory_order_relaxed);
                 }
             }
             if (closeWhileDisabled) {
                 CloseLogFileOnWriter();
                 continue;
             }
-            AppendDroppedLine(&local);
-            WriteLogLinesOnWriter(local);
-            const std::uint64_t req = g_log_flush_requested.load(std::memory_order_acquire);
-            if (req > g_log_flush_completed.load(std::memory_order_relaxed)) {
+            // 交换后再次检查启用状态：已经换到本地的批次不得在禁用返回后继续写文件。
+            // Re-check the enabled flag after the swap: a batch already moved to the local list must not be written to disk after disable returns.
+            if (g_logging_enabled.load(std::memory_order_acquire)) {
+                AppendDroppedLine(&local);
+                WriteLogLinesOnWriter(local);
+            } else {
+                local.clear();
+            }
+            // 只有覆盖请求序号的批次真正写完并 flush 后才发布完成序号，避免 Flush 请求在 swap 之后到达时完成序号提前追平。
+            // Publish the completion sequence only after a batch covering the requested sequence has been fully written and flushed, so a flush request arriving after this swap cannot be marked complete early.
+            const std::uint64_t requested = g_log_flush_requested.load(std::memory_order_acquire);
+            if (requested > g_log_flush_completed.load(std::memory_order_relaxed) && batchSeq >= requested) {
                 if (g_log_file != INVALID_HANDLE_VALUE) FlushFileBuffers(g_log_file);
-                g_log_flush_completed.store(req, std::memory_order_release);
+                g_log_flush_completed.store(batchSeq, std::memory_order_release);
             }
         }
         local.clear();
@@ -252,10 +271,15 @@ DWORD WINAPI LogWriterThread(void*) {
             std::lock_guard<std::mutex> lock(g_log_mutex);
             local.swap(g_log_queue);
         }
-        // 退出前再冲刷一次残留队列，然后关闭文件
-        // Flush any remaining queued lines once more before closing the file
+        // 退出前再冲刷一次残留队列，发布最终完成序号，然后关闭文件。
+        // Flush any remaining queued lines once more before exiting, publish the final completion sequence, then close the file.
         AppendDroppedLine(&local);
         WriteLogLinesOnWriter(local);
+        const std::uint64_t finalSeq = g_log_line_seq.load(std::memory_order_acquire);
+        if (finalSeq > g_log_flush_completed.load(std::memory_order_relaxed)) {
+            if (g_log_file != INVALID_HANDLE_VALUE) FlushFileBuffers(g_log_file);
+            g_log_flush_completed.store(finalSeq, std::memory_order_release);
+        }
         CloseLogFileOnWriter();
         return 0;
     } catch (...) {
@@ -281,24 +305,41 @@ bool EnsureLogWriterLocked() {
 // Stop the writer thread: set the stop flag, wake it and wait for it to exit
 void StopLogWriter() {
     g_log_thread_stop.store(true, std::memory_order_release);
-    if (g_log_wake_event) SetEvent(g_log_wake_event);
-    if (g_log_thread) {
-        DWORD wait = WaitForSingleObject(g_log_thread, 5000);
+    HANDLE thread = nullptr;
+    {
+        // 唤醒与句柄读取都在生命周期锁内进行，避免对已关闭的句柄调用 SetEvent。
+        // Wake and handle reads happen under the lifecycle lock so SetEvent never targets a closed handle.
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        if (g_log_wake_event) SetEvent(g_log_wake_event);
+        thread = g_log_thread;
+    }
+    bool exited = (thread == nullptr);
+    if (thread) {
+        DWORD wait = WaitForSingleObject(thread, 5000);
         if (wait == WAIT_TIMEOUT) {
             // 等待超时后取消该线程上的同步 IO，强制它脱离等待状态
             // On wait timeout, cancel synchronous IO on the thread to force it out of the wait
-            CancelSynchronousIo(g_log_thread);
-            if (g_log_wake_event) SetEvent(g_log_wake_event);
-            wait = WaitForSingleObject(g_log_thread, 5000);
+            CancelSynchronousIo(thread);
+            {
+                std::lock_guard<std::mutex> lock(g_log_mutex);
+                if (g_log_wake_event) SetEvent(g_log_wake_event);
+            }
+            wait = WaitForSingleObject(thread, 5000);
         }
-        // 只有成功等到线程退出才关闭其句柄，避免泄漏
-        // Close the thread handle only after a successful wait, to avoid leaking it
-        if (wait == WAIT_OBJECT_0) {
-            CloseHandle(g_log_thread);
-            g_log_thread = nullptr;
-        }
+        exited = (wait == WAIT_OBJECT_0);
     }
     std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (!exited) {
+        // 写线程仍在运行：保留唤醒事件与线程句柄，避免关闭仍在使用的句柄；允许稍后重试。
+        // The writer is still running: keep the wake event and thread handle so handles in use are never closed; a later call may retry.
+        return;
+    }
+    // 只有确认写线程已经退出才关闭其句柄与唤醒事件。
+    // Close the thread handle and the wake event only after the writer thread is confirmed exited.
+    if (thread && g_log_thread == thread) {
+        CloseHandle(thread);
+        g_log_thread = nullptr;
+    }
     if (g_log_wake_event) {
         CloseHandle(g_log_wake_event);
         g_log_wake_event = nullptr;
@@ -393,6 +434,9 @@ void EmitLogV(const char* category, const char* fmt, va_list args) {
         return;
     }
     g_log_queue.push_back(std::move(line));
+    // 每成功入队一行就推进行序号，供 FlushLog 按序号等待落盘。
+    // Advance the line sequence for every successfully queued line so FlushLog can wait by sequence.
+    g_log_line_seq.fetch_add(1, std::memory_order_relaxed);
     if (g_log_wake_event) SetEvent(g_log_wake_event);
 }
 
@@ -567,9 +611,13 @@ void LogStartupEnvironment() {
 void FormatModuleAddr(std::uintptr_t addr, char* out, std::size_t out_sz) {
     HMODULE mod = nullptr;
     wchar_t mod_path[MAX_PATH]{};
+    DWORD pathLength = 0;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(addr), &mod) &&
-        mod && GetModuleFileNameW(mod, mod_path, MAX_PATH) > 0) {
+        mod && (pathLength = GetModuleFileNameW(mod, mod_path, MAX_PATH)) > 0 && pathLength < MAX_PATH) {
+        // 要求长度小于容量并显式写入终止符，避免截断且无终止符的路径让后续 *p 循环越界读取。
+        // Require the length to be below the capacity and write the terminator explicitly so a truncated, unterminated path cannot make the later *p loop read out of bounds.
+        mod_path[pathLength] = L'\0';
         // 异常处理器内不能抛异常：手工取文件名并用 WideCharToMultiByte 转 UTF-8（不用 filesystem::string()）
         // Nothing may throw inside the exception handler: take the file name by hand and convert it with WideCharToMultiByte (no filesystem::string())
         const wchar_t* base = mod_path;
@@ -672,25 +720,6 @@ void WriteCrashReport(const char* tag, const char* kind, const EXCEPTION_POINTER
     AppendCrashFile(report, static_cast<DWORD>(std::strlen(report)));
 }
 
-// VEH：对严重异常（访问违例/非法指令/特权指令/栈溢出）写记录。VEH 在任何 __except 之前运行，
-// 游戏与 DRM 自己处理掉的异常也会到这里，所以标为 FirstChance 而不是 Crash
-// VEH: record severe exceptions (access violation / illegal or privileged instruction / stack overflow). A VEH runs before
-// any __except, so exceptions the game or DRM handles themselves arrive here too; they are tagged FirstChance, not Crash
-LONG WINAPI VectoredCrashHandler(EXCEPTION_POINTERS* ep) {
-    if (!ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
-    const DWORD code = ep->ExceptionRecord->ExceptionCode;
-    if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION ||
-        code == EXCEPTION_PRIV_INSTRUCTION || code == EXCEPTION_STACK_OVERFLOW) {
-        static volatile LONG s_count = 0;
-        // 最多记录 10 次，防止异常风暴刷爆日志文件
-        // Record at most 10 times so an exception storm cannot flood the log file
-        if (InterlockedIncrement(&s_count) <= 10) {
-            WriteCrashReport("FirstChance", "VEH", ep);
-        }
-    }
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-
 // 未处理异常过滤器：写完报告后链式调用先前的过滤器
 // Unhandled-exception filter: write the report, then chain to the previous filter
 LONG WINAPI UnhandledCrashFilter(EXCEPTION_POINTERS* ep) {
@@ -761,6 +790,10 @@ UnregisterModuleNotificationFn g_module_unregister = nullptr;
 // The path index distinguishes first loads from reloads after unloading
 std::unordered_set<std::wstring> g_module_known_paths;
 std::deque<ModuleImageEvent> g_module_events;
+// 入队与已写事件序号，供 FlushModuleInventory 等待队列排空。
+// Queued and written event sequences so FlushModuleInventory can wait for the queue to drain.
+std::atomic<std::uint64_t> g_module_events_queued{0};
+std::atomic<std::uint64_t> g_module_events_written{0};
 HANDLE g_module_thread = nullptr;
 
 std::wstring ModuleWideLower(std::wstring_view text) {
@@ -863,7 +896,12 @@ bool ClaimModulePath(std::wstring_view path) {
 void ForgetModulePath(std::wstring_view path) {
     const std::wstring key = ModuleWideLower(path);
     std::unique_lock<std::mutex> lock(g_module_known_mutex, std::try_to_lock);
-    if (!lock.owns_lock()) return;
+    if (!lock.owns_lock()) {
+        // 锁竞争导致已知路径未删除：显式记录丢弃；后续重新加载可能被错误去重，彻底修复需要可重试的退出队列（架构级改动）。
+        // Lock contention leaves the known path undeleted: record the drop explicitly; a later reload may be mis-deduplicated, and a full fix needs a retryable exit queue (architectural change).
+        g_module_dropped.store(true, std::memory_order_release);
+        return;
+    }
     g_module_known_paths.erase(key);
 }
 
@@ -875,7 +913,12 @@ void QueueModuleEvent(const ModuleNotificationData& data) noexcept {
     if (!g_module_active.load(std::memory_order_acquire)) return;
     std::unique_lock<std::mutex> notification_lock(
         g_module_notification_mutex, std::try_to_lock);
-    if (!notification_lock.owns_lock()) return;
+    if (!notification_lock.owns_lock()) {
+        // 锁竞争导致加载事件丢失：显式记录丢弃原因，而不是静默返回。
+        // Lock contention loses the load event: record the drop reason explicitly instead of returning silently.
+        g_module_dropped.store(true, std::memory_order_release);
+        return;
+    }
     if (!g_module_active.load(std::memory_order_acquire)) return;
     try {
         ModuleImageEvent event{};
@@ -907,6 +950,7 @@ void QueueModuleEvent(const ModuleNotificationData& data) noexcept {
             }
             try {
                 g_module_events.push_back(event);
+                g_module_events_queued.fetch_add(1, std::memory_order_release);
             } catch (...) {
                 // 记录失败时撤销占位，稍后重新加载仍可被记录
                 // Undo the claim on failure so a later reload can still be recorded
@@ -927,7 +971,12 @@ void ForgetModuleFromNotification(
     const ModuleNotificationData& data) noexcept {
     std::unique_lock<std::mutex> notification_lock(
         g_module_notification_mutex, std::try_to_lock);
-    if (!notification_lock.owns_lock()) return;
+    if (!notification_lock.owns_lock()) {
+        // 锁竞争导致卸载通知丢失：显式记录丢弃，已知路径保留可能造成后续重新加载被错误去重。
+        // Lock contention loses the unload notification: record the drop explicitly; the retained known path may cause a later reload to be mis-deduplicated.
+        g_module_dropped.store(true, std::memory_order_release);
+        return;
+    }
     try {
         std::wstring path;
         if (ReadModulePath(data.full_name, &path)) {
@@ -970,9 +1019,12 @@ DWORD WINAPI ModuleInventoryWriter(void*) noexcept {
                 "; loader_flags=" + ModuleHex(event.loader_flags);
             LogInfo("%s", line.c_str());
         }
+        // 本批记录已全部提交到宿主日志队列，推进已写序号供导出等待排空。
+        // Every record in this batch has been submitted to the host log queue; advance the written sequence so exports can wait for a drain.
+        g_module_events_written.fetch_add(static_cast<std::uint64_t>(batch.size()), std::memory_order_release);
         if (g_module_dropped.exchange(false, std::memory_order_acq_rel)) {
             LogWarn("ModuleInventory: dropped=1; "
-                    "reason=queue_full_or_allocation_failure");
+                    "reason=queue_full_or_lock_contention_or_allocation_failure");
         }
         batch.clear();
     }
@@ -1238,17 +1290,24 @@ void ShutdownLog() {
     ReplaceGpuAdapter(nullptr);
 }
 
-// 唤醒日志写线程并等待当前队列刷盘（最多等待 500ms）
-// Wake the log writer thread and wait for the current queue to flush (up to 500 ms)
+// 唤醒日志写线程并等待当前已入队日志刷盘（最多等待 500ms）
+// Wake the log writer thread and wait for the currently queued log lines to flush (up to 500 ms)
 void FlushLog() {
-    HANDLE wake = nullptr;
+    std::uint64_t target = 0;
     {
         std::lock_guard<std::mutex> lock(g_log_mutex);
         if (!g_log_thread || !g_log_wake_event) return;
-        wake = g_log_wake_event;
+        // 目标序号取调用时刻已入队的行数；请求序号只增不减，并发 Flush 取最大目标。
+        // The target sequence is the number of lines queued at call time; the requested sequence only grows, so concurrent flushes take the maximum target.
+        target = g_log_line_seq.load(std::memory_order_relaxed);
+        std::uint64_t requested = g_log_flush_requested.load(std::memory_order_relaxed);
+        while (requested < target &&
+               !g_log_flush_requested.compare_exchange_weak(requested, target, std::memory_order_acq_rel)) {
+        }
+        // 在生命周期锁内唤醒写线程，避免对已关闭或已被复用的句柄调用 SetEvent。
+        // Wake the writer while holding the lifecycle lock so SetEvent never targets a closed or reused handle.
+        SetEvent(g_log_wake_event);
     }
-    const std::uint64_t target = g_log_flush_requested.fetch_add(1, std::memory_order_acq_rel) + 1;
-    SetEvent(wake);
     const ULONGLONG deadline = GetTickCount64() + 500;
     while (g_log_flush_completed.load(std::memory_order_acquire) < target && GetTickCount64() < deadline) {
         Sleep(1);
@@ -1282,11 +1341,24 @@ void ModuleInventoryTick() {
     g_module_wake_condition.notify_all();
 }
 
-// 注销加载通知并等待写线程退出
-// Unregister load notifications and wait for the writer to exit
-void ShutdownModuleInventory() {
-    g_module_accepting.store(false, std::memory_order_release);
+// 唤醒模块库存写线程并等待队列排空（最多 500ms），供日志导出在最终刷盘前调用。
+// Wake the module inventory writer and wait for the queue to drain (up to 500 ms); called before the final flush in a log export.
+void FlushModuleInventory() {
     if (!g_module_initialized.load(std::memory_order_acquire)) return;
+    const std::uint64_t target = g_module_events_queued.load(std::memory_order_acquire);
+    g_module_wake_condition.notify_all();
+    const ULONGLONG deadline = GetTickCount64() + 500;
+    while (g_module_events_written.load(std::memory_order_acquire) < target &&
+           GetTickCount64() < deadline) {
+        Sleep(1);
+    }
+}
+
+// 注销加载通知并等待写线程退出；超时时保留全部状态并返回 false，允许稍后重试。
+// Unregister load notifications and wait for the writer to exit; on timeout keep all state and return false so a later call can retry.
+bool ShutdownModuleInventory() {
+    g_module_accepting.store(false, std::memory_order_release);
+    if (!g_module_initialized.load(std::memory_order_acquire)) return true;
     StopModuleNotifications();
     g_module_wake_condition.notify_all();
     HANDLE thread = nullptr;
@@ -1294,7 +1366,11 @@ void ShutdownModuleInventory() {
         std::lock_guard<std::mutex> lock(g_module_state_mutex);
         thread = g_module_thread;
     }
-    if (thread && WaitForSingleObject(thread, 5000) != WAIT_OBJECT_0) return;
+    if (thread && WaitForSingleObject(thread, 5000) != WAIT_OBJECT_0) {
+        // 等待超时：不关闭线程句柄也不清理状态，保留模块引用并向调用方报告失败，调用方应阻止继续卸载并允许稍后重试。
+        // Wait timed out: keep the thread handle and all state, retain the module reference and report failure so the caller stops unloading and may retry later.
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(g_module_state_mutex);
         if (thread && g_module_thread == thread) {
@@ -1315,15 +1391,18 @@ void ShutdownModuleInventory() {
     g_module_active.store(false, std::memory_order_release);
     g_module_initialized.store(false, std::memory_order_release);
     g_module_dropped.store(false, std::memory_order_release);
+    return true;
 }
 
 void SetLoggingEnabled(bool enabled) {
     g_logging_enabled.store(enabled, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_log_mutex);
     if (!enabled) {
-        std::lock_guard<std::mutex> lock(g_log_mutex);
         g_log_queue.clear();
         g_dropped_log_lines.store(0, std::memory_order_relaxed);
     }
+    // 在生命周期锁内唤醒写线程，避免无锁读取句柄后对已关闭的句柄调用 SetEvent。
+    // Wake the writer under the lifecycle lock so an unlocked handle read cannot lead to SetEvent on a closed handle.
     if (g_log_wake_event) SetEvent(g_log_wake_event);
 }
 

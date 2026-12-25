@@ -146,7 +146,9 @@ public:
         const std::function<void(const std::wstring&, LONG, const std::wstring&, bool)>& update, std::uint32_t session);
     bool ChangeCandidatePageOnWindowThread(int direction);
     bool SelectCandidateOnWindowThread(std::uint32_t absoluteIndex, std::uint32_t session = 0);
-    void EndVirtualInputOnWindowThread();
+    // 结束虚拟输入并恢复此前的文档关联与焦点；恢复未完成时保留状态供重试并返回 false。
+    // End virtual input and restore the previous association and focus; incomplete restores keep state and return false.
+    bool EndVirtualInputOnWindowThread();
     void SetVirtualCaretOnWindowThread(RECT caret);
     // 原生候选元素在本会话继续由系统绘制，后续更新不得再次发布叠加候选。
     // A native candidate element remains system drawn for this session, so later updates must not republish overlay candidates.

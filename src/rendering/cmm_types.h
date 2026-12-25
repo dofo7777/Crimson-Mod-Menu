@@ -207,8 +207,17 @@ public:
             // Chord-height error solves the step as Δ = 2 acos(1 - tol / r); a tolerance above the radius needs one segment.
             const float ratio = std::clamp(1.0f - tolerance / radius, -1.0f, 1.0f);
             const float step = 2.0f * std::acos(ratio);
-            if (std::isfinite(step) && step > 1.0e-4f)
-                steps = static_cast<unsigned>(std::ceil(std::fabs(sweepRadians) / step));
+            if (std::isfinite(step) && step > 1.0e-4f) {
+                // 商用 double 计算并先在浮点域钳制到 [1,1024]：超大但有限的 sweepRadians 或极小的 step
+                // 会让商超过 unsigned 范围，先 static_cast 再 clamp 本身就是未定义行为。
+                // The quotient is computed in double and clamped to [1,1024] in the floating domain first: a huge
+                // but finite sweepRadians or a tiny step would push the quotient past the unsigned range, and
+                // casting before clamping is itself undefined behavior.
+                const double quotient = std::ceil(std::fabs(static_cast<double>(sweepRadians)) /
+                                                  static_cast<double>(step));
+                steps = quotient >= 1024.0 ? 1024u
+                    : (quotient <= 1.0 ? 1u : static_cast<unsigned>(quotient));
+            }
         }
         steps = std::clamp(steps, 1u, 1024u);
         for (unsigned i = 1; i <= steps; ++i) {

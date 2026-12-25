@@ -46,7 +46,7 @@ Both renderer selections remain available. If Present cannot open a hardware dra
 
 Use true or false for Boolean options. Use the exact section and key names shown above. Language choices and canonical values appear in [Localization](Localization.md).
 
-The Show Mod Notifications toggle under General, Mod Notifications controls Notifications, Enabled. Turning it off clears active and queued Toasts. Turning it on permits future notifications without restoring the cleared queue.
+The Show Mod Notifications toggle under General, Mod Notifications controls Notifications, Enabled. Turning it off clears active Toasts. Turning it on permits future notifications; cleared Toasts are not restored.
 
 ## Common configurations
 

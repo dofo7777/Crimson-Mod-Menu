@@ -28,9 +28,12 @@ void OnModuleLoadNotification(std::uint32_t reason, const void* notification_dat
 // 补发模块记录写线程的唤醒信号
 // Resend the wake signal of the module record writer
 void ModuleInventoryTick();
-// 注销加载通知并等待模块记录写线程退出
-// Unregister load notifications and wait for the module record writer to exit
-void ShutdownModuleInventory();
+// 唤醒模块记录写线程并等待队列排空（最多 500ms），供日志导出在最终刷盘前调用
+// Wake the module record writer and wait for the queue to drain (up to 500 ms); called before the final flush in a log export
+void FlushModuleInventory();
+// 注销加载通知并等待模块记录写线程退出；超时返回 false 并保留全部状态，允许稍后重试。
+// Unregister load notifications and wait for the module record writer to exit; returns false on timeout and keeps all state so a later call can retry.
+bool ShutdownModuleInventory();
 // 写入一条示例日志（用于验证日志管线是否正常）
 // Write a sample log entry (to verify the log pipeline works)
 void SampleLog();

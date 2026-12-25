@@ -77,8 +77,45 @@ inline void SetCdalInspectOverrideForTests(const CdalInspectApi* api) noexcept {
     detail::TestOverrideSlot().store(api, std::memory_order_release);
 }
 
-// 动态探测当前进程是否已加载 cdal.dll 并解析其只读检测与原始字节读取导出
-// Dynamically probe whether cdal.dll is loaded in this process and resolve its read-only inspection and original-byte exports
+// 持有 cdal.dll 模块引用的只读探测会话：会话存活期间模块不会被卸载，析构时释放引用，避免函数指针在调用期间失效。
+// Read-only probe session holding a cdal.dll module reference: the module cannot be unloaded while the session is alive, so the function pointers cannot dangle mid-call.
+class CdalInspectSession {
+public:
+    CdalInspectSession() noexcept {
+        // 单元测试覆写优先：直接使用注入的模拟函数表，不触碰真实模块。
+        // Test override wins: use the injected mock table directly without touching the real module.
+        if (const CdalInspectApi* overrideApi = detail::TestOverrideSlot().load(std::memory_order_acquire)) {
+            api_ = *overrideApi;
+            return;
+        }
+        HMODULE module = nullptr;
+        // GetModuleHandleExW 成功时增加引用计数，与析构中的 FreeLibrary 配对。
+        // GetModuleHandleExW increments the reference count on success, paired with FreeLibrary in the destructor.
+        if (!GetModuleHandleExW(0, L"cdal.dll", &module)) return;
+        module_ = module;
+        api_.hook_count = reinterpret_cast<CdalHookCountFn>(GetProcAddress(module, "cdal_hook_count"));
+        api_.hook_at = reinterpret_cast<CdalHookAtFn>(GetProcAddress(module, "cdal_hook_at"));
+        api_.read_original = reinterpret_cast<CdalReadOriginalFn>(GetProcAddress(module, "cdal_read_original"));
+    }
+    ~CdalInspectSession() noexcept {
+        if (module_) FreeLibrary(module_);
+    }
+    CdalInspectSession(const CdalInspectSession&) = delete;
+    CdalInspectSession& operator=(const CdalInspectSession&) = delete;
+
+    const CdalInspectApi& API() const noexcept { return api_; }
+    bool HasHookInspection() const noexcept { return api_.HasHookInspection(); }
+    bool HasReadOriginal() const noexcept { return api_.HasReadOriginal(); }
+
+private:
+    HMODULE module_ = nullptr;
+    CdalInspectApi api_{};
+};
+
+// 动态探测当前进程是否已加载 cdal.dll 并解析其只读检测与原始字节读取导出。
+// Dynamically probe whether cdal.dll is loaded in this process and resolve its read-only inspection and original-byte exports.
+// 注意：返回的函数表不持有模块引用；core 模块内的新代码应改用 CdalInspectSession。
+// Note: the returned table holds no module reference; new code inside the core module should use CdalInspectSession instead.
 inline CdalInspectApi ProbeCdalInspect() noexcept {
     if (const CdalInspectApi* overrideApi = detail::TestOverrideSlot().load(std::memory_order_acquire)) {
         return *overrideApi;

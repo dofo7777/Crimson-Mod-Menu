@@ -57,6 +57,9 @@ struct State {
     std::array<Request, 64> queue{};
     unsigned head = 0, count = 0;
     std::atomic<bool> ready{false}, stop{false};
+    // worker 是否已经结束（如 CoInitializeEx 失败）；初始化时据此回收旧线程并允许重试。
+    // Whether the worker has exited (e.g. CoInitializeEx failure); Initialize reclaims the old thread and allows a retry based on this.
+    std::atomic<bool> workerExited{false};
     std::atomic<float> volume{1};
     HANDLE wake = nullptr;
     std::thread worker;
@@ -170,6 +173,12 @@ void RunDevice(HMODULE module, State& state) noexcept {
     cleanup();
 }
 void Worker(HMODULE module, State& state) noexcept {
+    // 无论以何种原因退出都记录状态，使初始化可以回收已结束的线程并重试。
+    // Record the exited state on every exit path so initialization can reclaim a finished thread and retry.
+    struct ExitFlag {
+        std::atomic<bool>& flag;
+        ~ExitFlag() { flag.store(true, std::memory_order_release); }
+    } exitFlag{state.workerExited};
     const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(com)) return;
     while (!state.stop.load(std::memory_order_acquire)) {
@@ -225,7 +234,13 @@ void SetVolume(float value) noexcept { if (std::isfinite(value) && value >= 0 &&
 bool Initialize(HMODULE module) {
     auto& state = Data();
     std::lock_guard lifecycle(state.lifecycle);
-    if (state.worker.joinable()) return true;
+    if (state.worker.joinable()) {
+        // worker 仍在运行则直接复用；已经结束（如 COM 初始化失败）则回收旧线程并允许重试。
+        // Reuse a still-running worker; reclaim a finished one (e.g. COM initialization failure) and allow a retry.
+        if (!state.workerExited.load(std::memory_order_acquire)) return true;
+        state.worker.join();
+    }
+    state.workerExited.store(false, std::memory_order_release);
     state.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!state.wake) return false;
     state.stop.store(false, std::memory_order_release);

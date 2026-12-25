@@ -5,6 +5,7 @@
 #include "cmm_types.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -50,9 +51,15 @@ class RefCounted {
 public:
     // 与 COM 一致的引用计数签名，使既有的 ComPtr 用法可以继续持有这些对象。
     // COM-compatible reference counting so existing ComPtr usage can hold these objects.
-    unsigned long AddRef() const noexcept { return ++refs_; }
+    // 计数是原子的：提供者线程可以在登记表锁内 AddRef，释放线程在另一线程 Release，
+    // 普通自增自减会丢失更新并可能提前 delete this。
+    // The count is atomic: a provider thread can AddRef inside the registry lock while another thread
+    // Releases; a plain increment/decrement would lose updates and could run delete this early.
+    unsigned long AddRef() const noexcept {
+        return refs_.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
     unsigned long Release() const noexcept {
-        const auto refs = --refs_;
+        const auto refs = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
         if (refs == 0) delete this;
         return refs;
     }
@@ -62,7 +69,7 @@ protected:
     virtual ~RefCounted() = default;
 
 private:
-    mutable unsigned long refs_ = 1;
+    mutable std::atomic<unsigned long> refs_{1};
 };
 
 class Brush;

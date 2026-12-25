@@ -100,6 +100,8 @@ void Diagnostics::ResetWindowLocked() {
     m_frame_total_ms = 0.0;
     m_frame_fastest_ms = 0.0;
     m_frame_worst_ms = 0.0;
+    m_frame_overlong_count = 0;
+    m_frame_overlong_worst_ms = 0.0;
     m_layer_count = 0;
     for (auto& layer : m_layers) layer = LayerEntry{};
 }
@@ -110,13 +112,20 @@ void Diagnostics::Tick(std::uint64_t presented_frame_index, float frame_seconds)
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_enabled.load(std::memory_order_relaxed)) return;
         m_presented_frames.store(presented_frame_index, std::memory_order_relaxed);
-        if (std::isfinite(frame_seconds) && frame_seconds > 0.0f && frame_seconds <= 1.0f) {
+        if (std::isfinite(frame_seconds) && frame_seconds > 0.0f) {
             const double milliseconds = static_cast<double>(frame_seconds) * 1000.0;
-            if (m_frame_sample_count == 0) m_frame_fastest_ms = milliseconds;
-            ++m_frame_sample_count;
-            m_frame_total_ms += milliseconds;
-            m_frame_fastest_ms = std::min(m_frame_fastest_ms, milliseconds);
-            m_frame_worst_ms = std::max(m_frame_worst_ms, milliseconds);
+            if (frame_seconds <= 1.0f) {
+                if (m_frame_sample_count == 0) m_frame_fastest_ms = milliseconds;
+                ++m_frame_sample_count;
+                m_frame_total_ms += milliseconds;
+                m_frame_fastest_ms = std::min(m_frame_fastest_ms, milliseconds);
+                m_frame_worst_ms = std::max(m_frame_worst_ms, milliseconds);
+            } else {
+                // 超过一秒的卡顿不进入平均窗口，但单独计数并记录最长值，避免最严重卡顿完全消失。
+                // Stalls over one second stay out of the average window but are counted separately with their worst value so the worst stall never disappears.
+                ++m_frame_overlong_count;
+                m_frame_overlong_worst_ms = std::max(m_frame_overlong_worst_ms, milliseconds);
+            }
         }
     }
 
@@ -215,6 +224,8 @@ FrameTimingSummary Diagnostics::FrameSummaryLocked() const {
     summary.presented_frames = m_presented_frames.load(std::memory_order_relaxed);
     summary.frames = m_frame_sample_count;
     summary.maximum_ms = m_frame_worst_ms;
+    summary.overlong_frames = m_frame_overlong_count;
+    summary.overlong_worst_ms = m_frame_overlong_worst_ms;
     if (m_frame_sample_count == 0) return summary;
     summary.average_ms = m_frame_total_ms / static_cast<double>(m_frame_sample_count);
     summary.average_fps = summary.average_ms > 0.0 ? 1000.0 / summary.average_ms : 0.0;
@@ -270,12 +281,14 @@ void Diagnostics::FlushAggregate(const char* reason) {
         layers = OverlaySummaryLocked();
         ResetWindowLocked();
     }
-    LogInfo("diag_window reason=%s period_s=%u presented=%llu frames=%llu avg_fps=%.1f min_fps=%.1f max_fps=%.1f avg_ms=%.2f max_ms=%.2f overlays=%zu",
+    LogInfo("diag_window reason=%s period_s=%u presented=%llu frames=%llu avg_fps=%.1f min_fps=%.1f max_fps=%.1f avg_ms=%.2f max_ms=%.2f overlong=%llu overlong_worst_ms=%.2f overlays=%zu",
             reason ? reason : "manual", PeriodSeconds(),
             static_cast<unsigned long long>(frame.presented_frames),
             static_cast<unsigned long long>(frame.frames),
             frame.average_fps, frame.minimum_fps, frame.maximum_fps,
-            frame.average_ms, frame.maximum_ms, layers.size());
+            frame.average_ms, frame.maximum_ms,
+            static_cast<unsigned long long>(frame.overlong_frames), frame.overlong_worst_ms,
+            layers.size());
 
     // 动态占用以采样点形式记录：渲染线程只读后台缓存快照并触发异步采样，避免 PDH 查询阻塞游戏帧
     // Dynamic utilisation is logged as a sample point: the render thread reads the cached background snapshot and triggers an async sample so PDH queries never stall game frames

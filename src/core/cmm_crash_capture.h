@@ -44,7 +44,14 @@ inline void location(const char* label, ULONG64 address) {
     char name[1024]{};
     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCSTR>(address), &owner_module)) {
-        GetModuleFileNameA(owner_module, name, sizeof(name));
+        // 预留一个字节给终止符并检查截断，避免路径被截断且无终止符时后续 %s 越界读取。
+        // Reserve one byte for the terminator and check for truncation so a truncated, unterminated path cannot make the later %s read out of bounds.
+        const DWORD nameLength = GetModuleFileNameA(owner_module, name, static_cast<DWORD>(sizeof(name)) - 1);
+        if (nameLength == 0 || nameLength >= sizeof(name) - 1) {
+            name[0] = '\0';
+        } else {
+            name[nameLength] = '\0';
+        }
     }
     line("%s address=0x%llx module=%s offset=0x%llx\r\n", label, address, name,
          owner_module ? address - reinterpret_cast<ULONG64>(owner_module) : 0);
@@ -86,6 +93,9 @@ inline LONG CALLBACK observe(EXCEPTION_POINTERS* pointers) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     if (InterlockedCompareExchange(&writing, 1, 0)) return EXCEPTION_CONTINUE_SEARCH;
+    // 最外层故障边界：观察器内部发生二次异常时也必须释放 writing 标志并继续传递原始异常，避免 writing 永久保持为 1 后续异常被静默跳过。
+    // Outermost fault boundary: a secondary exception inside the observer must still release the writing flag and keep passing the original exception along, so writing never stays 1 and silently skips later exceptions.
+    __try {
     const auto count = InterlockedIncrement(&exceptions);
     if (count == 1) thread_dump::OnException(pointers, false);
     if (count <= 8) {
@@ -95,7 +105,11 @@ inline LONG CALLBACK observe(EXCEPTION_POINTERS* pointers) {
              count, time.wHour, time.wMinute, time.wSecond, time.wMilliseconds,
              GetCurrentProcessId(), GetCurrentThreadId(), code, pointers->ExceptionRecord->ExceptionFlags);
         location("exception", reinterpret_cast<ULONG64>(pointers->ExceptionRecord->ExceptionAddress));
-        for (DWORD i = 0; i < pointers->ExceptionRecord->NumberParameters; ++i) {
+        // 参数个数限制在 EXCEPTION_MAXIMUM_PARAMETERS 以内，避免畸形记录让崩溃处理器自身越界读取。
+        // Clamp the parameter count to EXCEPTION_MAXIMUM_PARAMETERS so a malformed record cannot make the crash handler read out of bounds itself.
+        DWORD parameterCount = pointers->ExceptionRecord->NumberParameters;
+        if (parameterCount > EXCEPTION_MAXIMUM_PARAMETERS) parameterCount = EXCEPTION_MAXIMUM_PARAMETERS;
+        for (DWORD i = 0; i < parameterCount; ++i) {
             line("parameter[%lu]=0x%llx\r\n", i, pointers->ExceptionRecord->ExceptionInformation[i]);
         }
         const auto& c = *pointers->ContextRecord;
@@ -119,6 +133,10 @@ inline LONG CALLBACK observe(EXCEPTION_POINTERS* pointers) {
             location(label, words[i]);
         }
         FlushFileBuffers(output);
+    }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // 二次异常只可能发生在观察器内部：吞掉它，原始异常仍按 EXCEPTION_CONTINUE_SEARCH 继续传递。
+        // A secondary exception can only occur inside the observer itself: swallow it; the original exception still propagates via EXCEPTION_CONTINUE_SEARCH.
     }
     InterlockedExchange(&writing, 0);
     return EXCEPTION_CONTINUE_SEARCH;

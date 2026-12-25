@@ -100,8 +100,9 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests);
 // 批量禁用但不释放 trampoline（卸载前先禁用，再排空在途调用）
 // Batched disable that keeps the trampolines allocated (disable first, then drain in-flight calls before removal)
 bool DisableFunctionHooks(const std::vector<FunctionHook*>& hooks);
-// 批量卸载（MH_DisableHook + 移除），按消费者到提供者的逆序安全执行
-// Batched removal (MH_DisableHook + remove), executed safely in reverse consumer-to-provider order
+// 批量卸载（先禁用再移除），跳板保留至进程退出以保护在途 detour；单个失败不中断遍历，失败项保留描述供重试
+// Batched removal (disable then remove); trampolines are retained until process exit to protect in-flight detours, and a single
+// failure does not stop the traversal — failed entries keep their descriptor for a retry
 bool RemoveFunctionHooks(const std::vector<FunctionHook*>& hooks);
 
 } // namespace cmm::hook

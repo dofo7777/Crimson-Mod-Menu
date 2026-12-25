@@ -37,6 +37,10 @@ struct FrameTimingSummary {
     double maximum_fps = 0.0;
     double average_ms = 0.0;
     double maximum_ms = 0.0;
+    // 超过一秒的超长帧不进入平均窗口，但单独计数并记录最长值，避免最严重卡顿完全消失。
+    // Frames longer than one second stay out of the average window but are counted separately with their worst value so the worst stall never disappears.
+    std::uint64_t overlong_frames = 0;
+    double overlong_worst_ms = 0.0;
 };
 
 // 性能诊断单例：关闭时不取时钟、不做统计，热路径只读一个原子量
@@ -121,6 +125,10 @@ private:
     double m_frame_total_ms = 0.0;
     double m_frame_fastest_ms = 0.0;
     double m_frame_worst_ms = 0.0;
+    // 超长帧（超过一秒）单独计数与最长值，不进入平均窗口。
+    // Overlong frames (over one second) are counted separately with their worst value and stay out of the average window.
+    std::uint64_t m_frame_overlong_count = 0;
+    double m_frame_overlong_worst_ms = 0.0;
     std::array<LayerEntry, kLayerCapacity> m_layers{};
     std::size_t m_layer_count = 0;
 

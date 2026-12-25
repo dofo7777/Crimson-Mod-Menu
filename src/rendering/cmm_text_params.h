@@ -33,6 +33,10 @@ struct DrawTextStyle {
     bool hasBold = false;
     bool hasStroke = false;
     bool hasNoWrap = false;
+    // 调用方声称的布局与任何已知布局都不一致时为 false（见 ReadDrawTextStyle），调用方应拒绝而不是按旧布局读取。
+    // False when the caller's declared layout matches no known layout (see ReadDrawTextStyle); callers should
+    // refuse instead of reading it as the legacy layout.
+    bool valid = true;
 };
 
 // API 扩展文字装饰：加粗与矢量描边，由 CrimsonDrawTextParams 的新增尾字段派生，
@@ -73,6 +77,17 @@ inline DrawTextStyle ReadDrawTextStyle(const CrimsonDrawTextParams* params) {
     // the font_size float bit pattern, which no sane size (<=0 gives 0 or a negative pattern, >=1 gives
     // >=0x3F800000) lands inside the window.
     const bool versioned = head >= CRIMSON_DRAW_TEXT_PARAMS_LEGACY_BYTES && head <= kTextParamsSizeWindowMax;
+    // 首字非零却小于旧版字节数：这样的 struct_size 连旧版字段都覆盖不了，与任何已知布局都不一致。
+    // 旧版调用方的首字是 font_size 浮点位模式，落进 [1,39] 只可能是无意义的正 denormal（~1e-44），
+    // 属于已损输入；与其按旧布局越界读取调用方声明边界之外的字段，不如明确标记无效。
+    // A non-zero first word below the legacy byte count is a struct_size that cannot cover even the legacy
+    // fields and matches no known layout. A legacy caller's first word is the font_size bit pattern, which lands
+    // in [1,39] only for a meaningless positive denormal (~1e-44) — already-corrupt input; rather than reading
+    // past the caller's declared bound as the legacy layout, mark it invalid explicitly.
+    if (head != 0 && head < CRIMSON_DRAW_TEXT_PARAMS_LEGACY_BYTES) {
+        style.valid = false;
+        return style;
+    }
     const std::uint32_t size = versioned ? head : CRIMSON_DRAW_TEXT_PARAMS_LEGACY_BYTES;
     const std::size_t fontSizeOffset = versioned ? offsetof(CrimsonDrawTextParams, font_size) : 0u;
     if (size >= fontSizeOffset + sizeof(style.fontSize))

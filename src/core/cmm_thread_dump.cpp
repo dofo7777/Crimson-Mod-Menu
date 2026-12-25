@@ -30,9 +30,16 @@ struct Request {
     DWORD tid = 0;
     EXCEPTION_RECORD record{};
     CONTEXT context{};
+    // 不含唯一后缀的基础路径；每种类型首个转储使用固定文件名，重复请求改用带时间戳与序号的唯一名。
+    // Base path without the unique suffix; the first dump of each kind uses the fixed file name and repeat requests switch to a unique name with a timestamp and sequence.
+    std::wstring base;
+    bool used = false;
     std::wstring path, temp;
 };
 Request requests[Count];
+// 转储文件名唯一序号，保证同毫秒内的同类请求也不会互相覆盖。
+// Unique sequence for dump file names so same-kind requests within one millisecond cannot overwrite each other.
+std::atomic<unsigned long> g_dumpSequence{0};
 SRWLOCK lifetime = SRWLOCK_INIT;
 HANDLE stopEvent = nullptr, worker = nullptr;
 DWORD workerId = 0;
@@ -55,6 +62,18 @@ bool ValidHangStamp(std::wstring_view stamp) {
     return true;
 }
 
+// 校验转储文件名中的“时间戳-序号”唯一后缀（序号可选），供保留清理识别新式唯一文件名。
+// Validate the "timestamp-sequence" unique suffix in dump file names (sequence optional) so retention pruning recognizes the new unique file names.
+bool ValidDumpStamp(std::wstring_view text) {
+    if (text.size() < 20 || !ValidHangStamp(text.substr(0, 20))) return false;
+    if (text.size() == 20) return true;
+    if (text[20] != L'-' || text.size() == 21) return false;
+    for (size_t i = 21; i < text.size(); ++i) {
+        if (text[i] < L'0' || text[i] > L'9') return false;
+    }
+    return true;
+}
+
 enum { WindowHang = Count, SessionCrashLog, ReportTypeCount };
 
 int ReportType(std::wstring_view stem, std::wstring_view extension) {
@@ -64,8 +83,16 @@ int ReportType(std::wstring_view stem, std::wstring_view extension) {
     if (stem[endPid] != L'-') return -1;
     stem.remove_prefix(endPid + 1);
     if (extension == L".dmp") {
-        for (int i = 0; i < Count; ++i)
-            if (stem == suffix[i]) return i;
+        for (int i = 0; i < Count; ++i) {
+            const std::wstring_view kind(suffix[i]);
+            if (stem == kind) return i;
+            // 新式唯一文件名形如 <类型>-<时间戳>-<序号>，同样归入该类型保留组。
+            // New unique file names take the form <kind>-<timestamp>-<sequence> and join the same retention group.
+            if (stem.size() > kind.size() + 1 && stem.substr(0, kind.size()) == kind &&
+                stem[kind.size()] == L'-' && ValidDumpStamp(stem.substr(kind.size() + 1))) {
+                return i;
+            }
+        }
     }
     constexpr std::wstring_view hang = L"window-hang-";
     if ((extension == L".log" || extension == L".dmp") && stem.starts_with(hang) &&
@@ -261,6 +288,16 @@ bool IsReturnAddress(std::uintptr_t address) {
     return bytes[2] == 0xFF && (bytes[3] == 0x15 || bytes[3] == 0x55);
 }
 
+// 挂起守卫：确保目标线程在任何退出路径上都被恢复，避免恢复失败后线程永久保持挂起。
+// Suspend guard: guarantees the target thread is resumed on every exit path so a failed resume cannot leave the thread suspended forever.
+struct ThreadResumeGuard {
+    HANDLE thread = nullptr;
+    bool suspended = false;
+    ~ThreadResumeGuard() {
+        if (suspended && thread) ResumeThread(thread);
+    }
+};
+
 // 从栈顶往下扫描：启动链固定经过 RtlUserThreadStart、BaseThreadInitThunk 与 CRT，第一个不属于启动链的模块即线程归属。
 // Scan downward from the stack top: the start chain always runs through RtlUserThreadStart, BaseThreadInitThunk and the CRT, and the first module outside that chain owns the thread.
 void WriteThreadLine(FILE* log, DWORD tid, const std::vector<ModuleRange>& modules, QueryThreadInformation query) {
@@ -275,7 +312,10 @@ void WriteThreadLine(FILE* log, DWORD tid, const std::vector<ModuleRange>& modul
     // The stack window lives on this frame and exists before the suspend: a suspended thread may hold the process heap lock, so any heap allocation inside the suspend window deadlocks.
     constexpr std::size_t kWindow = 2048;
     std::array<unsigned char, kWindow> bytes{};
+    ThreadResumeGuard resumeGuard;
     if (SuspendThread(thread) != static_cast<DWORD>(-1)) {
+        resumeGuard.thread = thread;
+        resumeGuard.suspended = true;
         CONTEXT context{};
         context.ContextFlags = CONTEXT_CONTROL;
         const std::uintptr_t stackBase = ThreadStackBase(query, thread);
@@ -302,7 +342,13 @@ void WriteThreadLine(FILE* log, DWORD tid, const std::vector<ModuleRange>& modul
                 }
             }
         }
-        ResumeThread(thread);
+        // 检查恢复返回值：恢复失败时守卫析构会再尝试一次，并把失败记录到诊断日志。
+        // Check the resume return value: on failure the guard destructor retries once and the failure is logged.
+        if (ResumeThread(thread) == static_cast<DWORD>(-1)) {
+            std::fprintf(log, "thread tid=%lu resume_failed win32_error=%lu\n", tid, GetLastError());
+        } else {
+            resumeGuard.suspended = false;
+        }
     }
     const auto instructionLabel = ModuleLabel(modules, instruction);
     const auto ownerLabel = ModuleLabel(modules, owner);
@@ -585,6 +631,9 @@ DWORD WINAPI WriteRequests(void*) {
         sprintf_s(note, "trigger=%ls thread_id=%lu", suffix[kind], req.tid);
         SaveDump(req.path, req.temp, note, kind == CallbackTimeout ? nullptr : &info, MOVEFILE_REPLACE_EXISTING);
         SetEvent(req.done);
+        // 转储完成后释放 claim，允许同类后续请求进入；done 由下一次提交方在 claim 成功后复位。
+        // Release the claim once the dump completes so later same-kind requests can proceed; the next submitter resets done after a successful claim.
+        InterlockedExchange(&req.claimed, 0);
         PruneReports();
     }
 }
@@ -616,6 +665,28 @@ void Submit(Kind kind, DWORD tid, EXCEPTION_POINTERS* ep) {
     if (!TryAcquireSRWLockShared(&lifetime)) return;
     auto& req = requests[kind];
     if (worker && writeDump && GetCurrentThreadId() != workerId && !InterlockedCompareExchange(&req.claimed, 1, 0)) {
+        // claim 成功后独占该请求槽：先复位上一轮的完成事件，再准备本轮数据。
+        // After a successful claim the slot is exclusively owned: reset the previous round's completion event first, then prepare this round's data.
+        ResetEvent(req.done);
+        if (req.used) {
+            // 同类重复请求改用带时间戳与序号的唯一文件名，避免互相覆盖。
+            // Repeat same-kind requests switch to a unique file name carrying a timestamp and sequence number so they cannot overwrite each other.
+            try {
+                SYSTEMTIME utc{};
+                GetSystemTime(&utc);
+                wchar_t stamp[64];
+                const unsigned long sequence = ++g_dumpSequence;
+                swprintf_s(stamp, L"-%04u%02u%02u-%02u%02u%02u-%03uZ-%lu",
+                           utc.wYear, utc.wMonth, utc.wDay, utc.wHour, utc.wMinute, utc.wSecond,
+                           utc.wMilliseconds, sequence);
+                req.path = req.base + stamp + L".dmp";
+                req.temp = req.path + L".tmp";
+            } catch (...) {
+                // 分配失败时保留原路径，至少保证转储仍能写出。
+                // Keep the original path when allocation fails so the dump can still be written.
+            }
+        }
+        req.used = true;
         req.tid = tid;
         if (ep) {
             req.record = *ep->ExceptionRecord;
@@ -684,7 +755,8 @@ bool Start(const wchar_t* logBase, WindowProvider window) {
             gameWindow = window;
             for (int i = 0; i < Count && ready; ++i) {
                 auto& req = requests[i];
-                req.path = prefix + suffix[i] + L".dmp";
+                req.base = prefix + suffix[i];
+                req.path = req.base + L".dmp";
                 req.temp = req.path + L".tmp";
                 req.ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
                 req.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);

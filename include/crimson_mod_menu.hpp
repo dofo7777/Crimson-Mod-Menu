@@ -547,9 +547,19 @@ class DrawList {
     // Rebind path commands to this batch's buffers after a copy or move so none points at the source batch.
     void RebindPaths() {
         size_t next=0;
+        size_t nextClip=0;
         for (auto& c : commands_) {
-            if (c.kind!=CRIMSON_DRAW_PATH_FILL && c.kind!=CRIMSON_DRAW_PATH_STROKE &&
-                c.kind!=CRIMSON_DRAW_STATE_CLIP_PATH) continue;
+            // 裁剪路径命令从 clipPaths_ 重绑，填充与描边路径从 paths_ 重绑，两套存储分别按记录顺序对应。
+            // Clip path commands rebind from clipPaths_ while fill and stroke paths rebind from paths_; the two
+            // stores correspond in recording order separately.
+            if (c.kind==CRIMSON_DRAW_STATE_CLIP_PATH) {
+                if (nextClip>=clipPaths_.size()) { c.path_points=nullptr; c.path_point_count=0; continue; }
+                const auto& stored=clipPaths_[nextClip++];
+                c.path_points=stored.data();
+                c.path_point_count=static_cast<uint32_t>(stored.size());
+                continue;
+            }
+            if (c.kind!=CRIMSON_DRAW_PATH_FILL && c.kind!=CRIMSON_DRAW_PATH_STROKE) continue;
             if (next>=paths_.size()) { c.path_points=nullptr; c.path_point_count=0; continue; }
             const auto& stored=paths_[next++];
             c.path_points=stored.data();
@@ -598,14 +608,15 @@ class DrawList {
 public:
     DrawList() = default;
     DrawList(const DrawList& other) : commands_(other.commands_), paths_(other.paths_),
-        meshVertices_(other.meshVertices_), meshIndices_(other.meshIndices_), paints_(other.paints_),
+        meshVertices_(other.meshVertices_), meshIndices_(other.meshIndices_), clipPaths_(other.clipPaths_),
+        paints_(other.paints_),
         layers_(other.layers_), filterChains_(other.filterChains_) {
         RebindPaths(); RebindPaints(); RebindMeshes();
     }
     DrawList& operator=(const DrawList& other) {
         if (this!=&other) {
             commands_=other.commands_; paths_=other.paths_; meshVertices_=other.meshVertices_;
-            meshIndices_=other.meshIndices_; paints_=other.paints_; layers_=other.layers_;
+            meshIndices_=other.meshIndices_; clipPaths_=other.clipPaths_; paints_=other.paints_; layers_=other.layers_;
             filterChains_=other.filterChains_;
             RebindPaths(); RebindPaints(); RebindMeshes();
         }
@@ -613,9 +624,11 @@ public:
     }
     DrawList(DrawList&& other) noexcept : commands_(std::move(other.commands_)), paths_(std::move(other.paths_)),
         meshVertices_(std::move(other.meshVertices_)), meshIndices_(std::move(other.meshIndices_)),
+        clipPaths_(std::move(other.clipPaths_)),
         paints_(std::move(other.paints_)), layers_(std::move(other.layers_)),
         filterChains_(std::move(other.filterChains_)) {
         other.commands_.clear(); other.paths_.clear(); other.meshVertices_.clear(); other.meshIndices_.clear();
+        other.clipPaths_.clear();
         other.paints_.clear(); other.layers_.clear(); other.filterChains_.clear();
         RebindPaths(); RebindPaints(); RebindMeshes();
     }
@@ -623,9 +636,11 @@ public:
         if (this!=&other) {
             commands_=std::move(other.commands_); paths_=std::move(other.paths_);
             meshVertices_=std::move(other.meshVertices_); meshIndices_=std::move(other.meshIndices_);
+            clipPaths_=std::move(other.clipPaths_);
             paints_=std::move(other.paints_); layers_=std::move(other.layers_);
             filterChains_=std::move(other.filterChains_);
             other.commands_.clear(); other.paths_.clear(); other.meshVertices_.clear(); other.meshIndices_.clear();
+            other.clipPaths_.clear();
             other.paints_.clear(); other.layers_.clear(); other.filterChains_.clear();
             RebindPaths(); RebindPaints(); RebindMeshes();
         }
@@ -636,12 +651,11 @@ public:
         paths_.clear();
         meshVertices_.clear();
         meshIndices_.clear();
+        clipPaths_.clear();
         paints_.clear();
         layers_.clear();
         filterChains_.clear();
         hasLayerFallback_ = false;
-        layerFallback_used_ = false;
-        layerFallback_used_flag_ = false;
     }
     size_t Size() const { return commands_.size(); }
     // 只读访问已记录的命令：调用方可在提交前检查或按宿主能力回退，引用在下次追加或清空后失效。
@@ -1111,8 +1125,11 @@ public:
         if (!BeginLayer(a, b, opacity, filters, nullptr, 0)) return StateScope();
         return StateScope(this, true, CRIMSON_DRAW_LAYER_END);
     }
-    // 游戏画面图层请求当前会被所有宿主拒绝；调用方仍须检查 Flush 结果并自行绘制兜底。
-    // Every current host rejects a game-frame layer request; the caller must check Flush and draw its own fallback.
+    // 游戏画面图层请求当前会被所有宿主拒绝：整批提交失败时 SDK 用调用方给定的兜底色填充图层范围重试一次，
+    // Flush 仍返回 false，调用方仍须检查返回值并决定是否再绘制自己的兜底内容。
+    // Every current host rejects a game-frame layer request: when the whole batch fails the SDK retries once by
+    // filling the layer bounds with the caller-supplied fallback colour, Flush still returns false, and the caller
+    // must still check the return value and decide whether to draw its own fallback content.
     StateScope GameFrameLayer(Point a, Point b, float opacity, std::initializer_list<LayerFilter> filters,
                               LayerFallback fallback) {
         if (!BeginLayer(a, b, opacity, filters, &fallback.color, 1)) return StateScope();
@@ -1166,18 +1183,25 @@ private:
         command.paint = &paints_.back();
         command.state[0] = opacity;
         if (fallback) {
-            // 兜底色随本层记下，Flush 整批失败时用它重试。
-            // The fallback colour is remembered with the layer so a failed Flush can retry with it.
+            // 兜底色与图层范围随本层记下，Flush 整批失败时用兜底色填充该范围重试一次。
+            // The fallback colour and the layer bounds are remembered with the layer so a failed Flush retries
+            // once by filling those bounds with the fallback colour.
             layerFallback_ = *fallback;
+            layerFallbackLeft_ = a.x;
+            layerFallbackTop_ = a.y;
+            layerFallbackRight_ = b.x;
+            layerFallbackBottom_ = b.y;
             hasLayerFallback_ = true;
         }
         return true;
     }
 
-    bool layerFallback_used_ = false;
     CrimsonColorRGBA layerFallback_{};
+    float layerFallbackLeft_ = 0.0f;
+    float layerFallbackTop_ = 0.0f;
+    float layerFallbackRight_ = 0.0f;
+    float layerFallbackBottom_ = 0.0f;
     bool hasLayerFallback_ = false;
-    bool layerFallback_used_flag_ = false;
 
 public:
     // 仅含几何、文字、图片和椭圆裁剪的列表允许分批提交，裁剪作用域在批次边界恢复。
@@ -1245,6 +1269,21 @@ public:
         // The host copies the batch and nested pointers synchronously; release borrowed storage after the call,
         // whether it succeeds or fails.
         const bool submitted = api.submit_draw_commands(commands_.data(), static_cast<uint32_t>(commands_.size())) != 0;
+        // 整批被拒且本层登记了兜底色：用兜底色填充图层范围提交一次，让失败可见而不是静默丢帧；返回值仍报告
+        // 内容未提交，调用方照旧检查 Flush 结果。
+        // The batch was refused and this layer registered a fallback colour: submit one fill of the layer bounds
+        // with that colour so the failure stays visible instead of silently dropping the frame; the return value
+        // still reports the content as not submitted, so the caller keeps checking the Flush result.
+        if (!submitted && hasLayerFallback_) {
+            CrimsonDrawCommand fallbackCommand{};
+            fallbackCommand.kind = CRIMSON_DRAW_FILL_RECT;
+            fallbackCommand.left = layerFallbackLeft_;
+            fallbackCommand.top = layerFallbackTop_;
+            fallbackCommand.right = layerFallbackRight_;
+            fallbackCommand.bottom = layerFallbackBottom_;
+            fallbackCommand.color = layerFallback_;
+            api.submit_draw_commands(&fallbackCommand, 1);
+        }
         Clear();
         return submitted;
     }
@@ -2354,6 +2393,10 @@ public:
     }
     bool ReadGamepad(uint32_t controller_index, CrimsonGamepadState& out_state) const {
         out_state = {};
+        // 宿主实现要求 struct_size 严格等于 sizeof(*state)，清零后必须重新填写，否则本方法始终返回 0。
+        // The host implementation requires struct_size to equal sizeof(*state) exactly, so it must be refilled
+        // after zeroing, or this method always returns 0.
+        out_state.struct_size = sizeof(out_state);
         return CRIMSON_API_HAS(api_, read_gamepad) && api_.read_gamepad(controller_index, &out_state) != 0;
     }
     bool PrepareHookMemory(const char* module_name = nullptr) const {
@@ -2832,9 +2875,16 @@ public:
         }
         CrimsonFileHandle h = Api().file_open(id_.c_str(), relative, CRIMSON_FILE_READ);
         if (!h) return false;
+        // 打开后立即用 RAII 接管句柄：out_data.resize 抛 bad_alloc 等异常时句柄也会被关闭，不会泄漏。
+        // Take the handle over with RAII immediately after opening: if out_data.resize throws bad_alloc the handle
+        // is still closed and never leaks.
+        struct CloseGuard {
+            const CrimsonModMenuApiV1& api;
+            CrimsonFileHandle handle;
+            ~CloseGuard() { if (handle) api.file_close(handle); }
+        } close_guard{Api(), h};
         const int64_t size = Api().file_size(h);
         if (size < 0 || size > 64LL * 1024 * 1024) {
-            Api().file_close(h);
             return false;
         }
         out_data.resize(static_cast<size_t>(size));
@@ -2847,7 +2897,6 @@ public:
             if (got <= 0) { ok = false; break; }
             offset += static_cast<size_t>(got);
         }
-        Api().file_close(h);
         if (!ok) out_data.clear();
         return ok;
     }
@@ -2877,7 +2926,12 @@ public:
             if (CRIMSON_API_HAS(Api(), file_delete)) Api().file_delete(id_.c_str(), tmp.c_str());
             return false;
         }
-        return Api().file_replace(id_.c_str(), tmp.c_str(), relative) != 0;
+        // 替换失败同样删除 .pending 临时文件：除成功替换外的所有退出路径都清理临时文件。
+        // A failed replace deletes the .pending temporary file too: every exit path except a successful replace
+        // cleans the temporary file up.
+        if (Api().file_replace(id_.c_str(), tmp.c_str(), relative) != 0) return true;
+        if (CRIMSON_API_HAS(Api(), file_delete)) Api().file_delete(id_.c_str(), tmp.c_str());
+        return false;
     }
     bool RemoveModFile(const char* relative) const {
         return CRIMSON_API_HAS(Api(), file_delete) && relative && Api().file_delete(id_.c_str(), relative) != 0;
@@ -3128,7 +3182,10 @@ inline std::string ReplaceModName(const char* body, const char* mod_name) {
 inline std::string RequirementContent(const RequirementText& text, const char* mod_name) {
     static const char kBreak[] = { 10, 10, 0 };
     std::string content = ReplaceModName(text.body, mod_name);
-    if (text.code != kRequirementMissing[0].code) {
+    // 语言代码按内容比较而不是指针地址：同一语言的不同文案表条目指针不同，按地址比较会让英文正文被重复拼接。
+    // Compare the language code by content, not by pointer address: entries for the same language in different
+    // tables have different addresses, and a pointer comparison would append the English body twice.
+    if (std::string_view(text.code ? text.code : "") != kRequirementMissing[0].code) {
         content += kBreak;
         content += ReplaceModName(kRequirementMissing[0].body, mod_name);
     }
@@ -3779,14 +3836,19 @@ public:
     }
     App& OnEnabledChanged(std::function<void(bool)> callback, uint32_t flags = CRIMSON_MOD_ENABLE_DEFAULT) {
         bool apply_now = false;
+        bool has_callback = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             on_enabled_changed_ = std::move(callback);
             enabled_listener_flags_ = flags;
             apply_now = started_;
+            // 在锁内算出是否有回调，锁外只使用这个布尔，避免在锁外读取 on_enabled_changed_ 造成数据竞争。
+            // Compute whether a callback exists while holding the lock and use only that bool outside it,
+            // avoiding a data race from reading on_enabled_changed_ unlocked.
+            has_callback = static_cast<bool>(on_enabled_changed_);
         }
         if (apply_now) {
-            mod_.SetEnabledListener(on_enabled_changed_ ? &App::CallbackEnabledChanged : nullptr, this, flags);
+            mod_.SetEnabledListener(has_callback ? &App::CallbackEnabledChanged : nullptr, this, flags);
         }
         return *this;
     }
@@ -3866,7 +3928,14 @@ public:
         stopping_.store(owned, std::memory_order_release);
         if (owned) {
             owner_ = mod_.RegisterOwned(reg);
-            if (!owner_) return false;
+            if (!owner_) {
+                // 注册失败必须恢复 stopping_：否则重试成功前 CallbackScope 拒绝所有回调，且 StopInternal 因
+                // !started_ 提前返回也清理不掉这个标志。
+                // A failed registration must restore stopping_: until a retry succeeds CallbackScope would reject
+                // every callback, and StopInternal returns early on !started_ without clearing the flag.
+                stopping_.store(false, std::memory_order_release);
+                return false;
+            }
             if (do_log) mod_.ConfigureLog(log_files, log_level, log_flags);
             if (do_persist && mod_.EnableHostPersistence(persist_flags)) RestoreAllPersistedValues();
             else SnapshotSavedValues();
@@ -3998,8 +4067,18 @@ public:
         uint32_t total = 0;
         if (!mod_.GetVisibleItems(nullptr, 0, &total) || total == 0) return {};
         std::vector<CrimsonVisibleItemInfo> items(total);
-        if (!mod_.GetVisibleItems(items.data(), total, &total)) return {};
-        if (total < items.size()) items.resize(total);
+        // 两次查询之间可见条目可能增长：第二次报告更多条目时扩容并重试（有限次数），避免静默截断。
+        // Visible entries may grow between the two queries: grow and retry (bounded) when the second query
+        // reports more entries, instead of silently truncating.
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const uint32_t capacity = static_cast<uint32_t>(items.size());
+            if (!mod_.GetVisibleItems(items.data(), capacity, &total)) return {};
+            if (total <= capacity) {
+                if (total < capacity) items.resize(total);
+                return items;
+            }
+            items.resize(total);
+        }
         return items;
     }
 
@@ -4414,8 +4493,7 @@ public:
         std::string initial_directory;
         bool read_only = false;
         bool requires_restart = false;
-        bool use_raw_template = false;
-        CrimsonModSettingItem raw_template{};
+        bool hidden = false;
 
         std::string tooltip;
         std::unordered_map<std::string, std::string> localized_tooltips;
@@ -5354,11 +5432,10 @@ public:
         ItemBuilder Item(const CrimsonModSettingItem& raw_item) {
             auto& it = AddItem(raw_item.key ? raw_item.key : "", raw_item.title ? raw_item.title : "",
                                raw_item.control_type, raw_item.current_value.type);
-            it.use_raw_template = true;
-            it.raw_template = raw_item;
             it.description = raw_item.description ? raw_item.description : "";
             it.read_only = raw_item.read_only != 0;
             it.requires_restart = raw_item.requires_restart != 0;
+            it.hidden = raw_item.hidden != 0;
             it.bool_default = it.bool_val = it.bool_saved = raw_item.default_value.bool_val != 0;
             it.int_default = it.int_val = it.int_saved = raw_item.default_value.int_val;
             it.float_default = it.float_val = it.float_saved = raw_item.default_value.float_val;
@@ -5373,6 +5450,55 @@ public:
                 it.str_val = it.str_saved = raw_item.current_value.str_val;
             }
             if (raw_item.current_value.type == CRIMSON_VALUE_COLOR) it.color_val = it.color_saved = raw_item.current_value.color_val;
+            // raw 模板的所有指针字段深拷贝进自有存储：约束字符串、选项数组与表格单元一律复制，回调时从这些
+            // 自有字段重新生成 C 描述，调用方释放原模板后不再留下悬空指针。
+            // Every pointer field of the raw template is deep-copied into owned storage: constraint strings, option
+            // arrays and table cells are all copied, and the callback regenerates the C descriptor from these owned
+            // fields, so freeing the original template leaves no dangling pointer behind.
+            const auto& rc = raw_item.constraints;
+            it.min_value = rc.min_value;
+            it.max_value = rc.max_value;
+            it.step = rc.step;
+            it.is_integer = rc.is_integer != 0;
+            it.value_format = rc.value_format ? rc.value_format : "";
+            it.max_length = rc.max_length;
+            it.placeholder = rc.placeholder ? rc.placeholder : "";
+            it.button_text = rc.button_text ? rc.button_text : "";
+            it.custom_height = rc.custom_height;
+            it.order_index = rc.order_index;
+            it.order_total = rc.order_total;
+            it.confirm_title = rc.confirm_title ? rc.confirm_title : "";
+            it.confirm_message = rc.confirm_message ? rc.confirm_message : "";
+            it.confirm_yes_text = rc.confirm_yes_text ? rc.confirm_yes_text : "";
+            it.confirm_no_text = rc.confirm_no_text ? rc.confirm_no_text : "";
+            it.status_tone = rc.status_tone;
+            it.overlay_text = rc.overlay_text ? rc.overlay_text : "";
+            it.file_dialog_mode = rc.file_dialog_mode;
+            it.confirm_overwrite = rc.confirm_overwrite;
+            it.file_filter = rc.file_filter ? rc.file_filter : "";
+            it.initial_directory = rc.initial_directory ? rc.initial_directory : "";
+            if (rc.options && rc.option_count) {
+                it.options.reserve(rc.option_count);
+                for (uint32_t i = 0; i < rc.option_count; ++i)
+                    it.options.emplace_back(rc.options[i] ? rc.options[i] : "");
+            }
+            if (rc.table_headers && rc.table_column_count) {
+                const uint32_t cols = rc.table_column_count;
+                it.table_headers.reserve(cols);
+                for (uint32_t c = 0; c < cols; ++c)
+                    it.table_headers.emplace_back(rc.table_headers[c] ? rc.table_headers[c] : "");
+                if (rc.table_cells && rc.table_row_count) {
+                    it.table_rows.reserve(rc.table_row_count);
+                    for (uint32_t r = 0; r < rc.table_row_count; ++r) {
+                        auto& row = it.table_rows.emplace_back();
+                        row.reserve(cols);
+                        for (uint32_t c = 0; c < cols; ++c) {
+                            const char* cell = rc.table_cells[std::size_t(r) * cols + c];
+                            row.emplace_back(cell ? cell : "");
+                        }
+                    }
+                }
+            }
             return ItemBuilder(app_, tab_, it);
         }
 
@@ -5550,16 +5676,41 @@ private:
         if (CallbackDepth() == 0) {
             std::unique_lock<std::mutex> drain_lock(drain_mutex_);
             drain_cv_.wait(drain_lock, [this] { return active_callbacks_.load(std::memory_order_acquire) == 0; });
-        }
-        {
             std::lock_guard<std::mutex> lock(mutex_);
             started_ = false;
             callback_gate_.reset();
             dialog_tokens_.clear();
             input_dialog_tokens_.clear();
             legacy_tokens_.clear();
+            return true;
         }
+        // 回调内停止只标记状态：令牌换入 retired 容器，延迟到全局活跃回调计数归零（最后一个在途回调退出、
+        // 任意线程）后统一回收，避免销毁当前正在执行或其他线程仍在执行的 std::function 及其令牌。
+        // A stop from inside a callback only marks state: tokens are swapped into retired containers and reclaimed
+        // once the global active-callback count reaches zero (when the last in-flight callback exits, on any
+        // thread), so no std::function or token executing here or on another thread is destroyed.
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            started_ = false;
+            callback_gate_.reset();
+            retired_dialog_tokens_.swap(dialog_tokens_);
+            retired_input_dialog_tokens_.swap(input_dialog_tokens_);
+            retired_legacy_tokens_.swap(legacy_tokens_);
+        }
+        retire_pending_.store(true, std::memory_order_release);
         return true;
+    }
+
+    // 回收回调内停止时换出的令牌；只由最后一个在途回调的退出路径调用，此时没有任何回调还在执行。
+    // Reclaim the tokens swapped out by a stop from inside a callback; called only from the last in-flight
+    // callback's exit path, when no callback is executing anymore.
+    void ClearRetiredTokens() noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(mutex_);
+            retired_dialog_tokens_.clear();
+            retired_input_dialog_tokens_.clear();
+            retired_legacy_tokens_.clear();
+        } catch (...) {}
     }
 
     // 跟踪当前线程回调嵌套深度，避免 Stop() 在回调内被重入调用时死锁。
@@ -5597,9 +5748,16 @@ private:
             Release();
         }
         void Release() noexcept {
-            if (app->active_callbacks_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                std::lock_guard<std::mutex> lock(app->drain_mutex_);
-                app->drain_cv_.notify_all();
+            App* owner = app;
+            if (owner->active_callbacks_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                {
+                    std::lock_guard<std::mutex> lock(owner->drain_mutex_);
+                    owner->drain_cv_.notify_all();
+                }
+                // 最后一个在途回调退出：执行回调内停止时延迟的令牌回收，此时没有回调还在执行。
+                // The last in-flight callback is out: run the token reclamation deferred by a stop from inside a
+                // callback; no callback is executing anymore at this point.
+                if (owner->retire_pending_.exchange(false, std::memory_order_acq_rel)) owner->ClearRetiredTokens();
             }
             app = nullptr;
             active = false;
@@ -6133,7 +6291,10 @@ private:
                 auto& built_items = s_section_items.emplace_back();
                 built_items.reserve(sec.items.size());
                 for (const auto& item : sec.items) {
-                    CrimsonModSettingItem desc = item.use_raw_template ? item.raw_template : CrimsonModSettingItem{};
+                    // 描述一律从自有存储重建：raw 模板已在记录时深拷贝进 ItemData，这里不再引用调用方内存。
+                    // The descriptor is always rebuilt from owned storage: a raw template was deep-copied into
+                    // ItemData when recorded, so this never references caller memory.
+                    CrimsonModSettingItem desc{};
                     desc.key = store_str(item.key);
                     if (!item.localized_tooltips.empty())
                         tooltips.emplace_back(item.key, PickLocalized(item.localized_tooltips, locale, item.tooltip));
@@ -6143,8 +6304,12 @@ private:
                     desc.control_type = item.control_type;
                     desc.read_only = item.read_only ? 1u : 0u;
                     desc.requires_restart = item.requires_restart ? 1u : 0u;
+                    desc.hidden = item.hidden ? 1u : 0u;
 
-                    if (!item.use_raw_template) {
+                    // 约束同样一律从自有字段重建，raw 模板记录时已深拷贝进这些字段。
+                    // Constraints are likewise always rebuilt from the owned fields, which a raw template was
+                    // deep-copied into when recorded.
+                    {
                         desc.constraints.min_value = item.min_value;
                         desc.constraints.max_value = item.max_value;
                         desc.constraints.step = item.step;
@@ -6758,6 +6923,13 @@ private:
     // 旧宿主只接受裸指针，令牌因此由模组保留到停止为止。
     // Hosts without callback lifetimes take a raw pointer, so the mod keeps the token until stop.
     std::vector<std::shared_ptr<RetainedToken>> legacy_tokens_;
+    // 回调内停止时换出的待回收令牌：其他线程仍在执行的回调可能还引用着它们，因此延迟到最后一个在途回调退出后回收。
+    // Tokens swapped out by a stop from inside a callback: callbacks still executing on other threads may keep
+    // referencing them, so reclamation is deferred until the last in-flight callback exits.
+    std::unordered_map<DialogToken*, std::unique_ptr<DialogToken>> retired_dialog_tokens_;
+    std::unordered_map<InputDialogToken*, std::unique_ptr<InputDialogToken>> retired_input_dialog_tokens_;
+    std::vector<std::shared_ptr<RetainedToken>> retired_legacy_tokens_;
+    std::atomic<bool> retire_pending_{false};
 };
 
 inline App::TabBuilder App::Tab(std::string key, std::string title) {

@@ -15,8 +15,10 @@ struct TabScroll {
     float requestedOffset = 0;
 
     void Request(CrimsonTabScrollMode mode, float offset) {
-        if (mode == CRIMSON_SCROLL_FOLLOW_BOTTOM) follow = true;
-        else if (mode == CRIMSON_SCROLL_STOP_FOLLOWING) follow = false;
+        // 跟随模式变更同时清除待处理的定位请求，避免同一次 Resolve 前的旧请求覆盖最新状态。
+        // A follow-mode change also clears any pending positioning request so an older request cannot override the latest state before one Resolve.
+        if (mode == CRIMSON_SCROLL_FOLLOW_BOTTOM) { follow = true; pending = -1; }
+        else if (mode == CRIMSON_SCROLL_STOP_FOLLOWING) { follow = false; pending = -1; }
         else { pending = mode; requestedOffset = offset; }
     }
 

@@ -242,93 +242,107 @@ bool ReadU8(std::uintptr_t addr, std::uint8_t& val, GameMemoryReadBytes read) {
     return addr && read(addr, &val, sizeof(val));
 }
 
-bool ReadViewName(std::uintptr_t view, char* out, std::size_t outSize, GameMemoryReadBytes read) {
-    if (!view || !out || outSize < 2) return false;
+// 视图名读取结果：成功、空名（合法跳过）与读取失败（枚举不完整）。
+// View name read result: success, empty name (legitimately skipped), and read failure (incomplete enumeration).
+enum class ViewNameRead { Ok, Empty, Failed };
+
+ViewNameRead ReadViewName(std::uintptr_t view, char* out, std::size_t outSize, GameMemoryReadBytes read) {
+    if (!view || !out || outSize < 2) return ViewNameRead::Failed;
     std::uintptr_t cur = view;
     for (unsigned hop = 0; hop < 16; ++hop) {
         std::uintptr_t meta = 0;
-        if (!ReadPtr(cur + 0xa0u, meta, read)) return false;
+        if (!ReadPtr(cur + 0xa0u, meta, read)) return ViewNameRead::Failed;
         if (meta) {
             std::uintptr_t metaFlag = 0;
-            if (!ReadPtr(meta + 0x08u, metaFlag, read)) return false;
+            if (!ReadPtr(meta + 0x08u, metaFlag, read)) return ViewNameRead::Failed;
             if (metaFlag) {
-                if (!ReadPtr(cur + 0x38u, cur, read) || !cur) return false;
+                if (!ReadPtr(cur + 0x38u, cur, read) || !cur) return ViewNameRead::Failed;
                 continue;
             }
         }
         break;
     }
     std::uintptr_t namePtr = 0;
-    if (!ReadPtr(cur + 0x108u, namePtr, read) || !namePtr) return false;
+    if (!ReadPtr(cur + 0x108u, namePtr, read) || !namePtr) return ViewNameRead::Failed;
     // 分块或逐字节只读视图名，避免跨页边界整块读取失败。
     // Read the view name safely up to NUL so a trailing page boundary does not reject valid strings.
     for (std::size_t i = 0; i + 1 < outSize; ++i) {
         char ch = 0;
-        if (!read(namePtr + i, &ch, 1)) return false;
+        if (!read(namePtr + i, &ch, 1)) return ViewNameRead::Failed;
         out[i] = ch;
-        if (ch == '\0') return i > 0;
+        if (ch == '\0') return i > 0 ? ViewNameRead::Ok : ViewNameRead::Empty;
     }
     out[outSize - 1] = '\0';
-    return true;
+    return ViewNameRead::Ok;
 }
 
-bool IsUiNodePresented(std::uintptr_t rootNode, GameMemoryReadBytes read) {
-    if (!rootNode) return false;
+// UI 节点呈现判定结果：确认未呈现、确认已呈现与读取失败。
+// UI node presence result: confirmed not presented, confirmed presented, and read failure.
+enum class UiPresence { NotPresented, Presented, ReadFailed };
+
+UiPresence IsUiNodePresented(std::uintptr_t rootNode, GameMemoryReadBytes read) {
+    if (!rootNode) return UiPresence::NotPresented;
     std::uintptr_t visited[32]{};
     std::uintptr_t cur = rootNode;
     for (std::size_t hop = 0; hop < 32 && cur; ++hop) {
         for (std::size_t i = 0; i < hop; ++i) {
-            if (visited[i] == cur) return false;
+            if (visited[i] == cur) return UiPresence::NotPresented;
         }
         visited[hop] = cur;
         std::uint8_t flags = 0;
-        if (!ReadU8(cur + 0xb8u, flags, read)) return false;
-        if ((flags & 0x20u) != 0 || (flags & 0x40u) == 0) return false;
+        if (!ReadU8(cur + 0xb8u, flags, read)) return UiPresence::ReadFailed;
+        if ((flags & 0x20u) != 0 || (flags & 0x40u) == 0) return UiPresence::NotPresented;
         if (hop == 0) {
             std::uintptr_t visState = 0;
-            if (!ReadPtr(cur + 0xa0u, visState, read)) return false;
+            if (!ReadPtr(cur + 0xa0u, visState, read)) return UiPresence::ReadFailed;
             if (visState) {
                 std::uintptr_t status = 0;
-                if (!ReadPtr(visState + 0x08u, status, read)) return false;
-                if (status != 0) return false;
+                if (!ReadPtr(visState + 0x08u, status, read)) return UiPresence::ReadFailed;
+                if (status != 0) return UiPresence::NotPresented;
             }
         }
-        if (!ReadPtr(cur + 0x38u, cur, read)) return false;
+        if (!ReadPtr(cur + 0x38u, cur, read)) return UiPresence::ReadFailed;
     }
-    return true;
+    // 循环结束后父链必须已经走到空节点：跳数耗尽仍非空说明链过长或存在环，不能判定为已呈现。
+    // After the loop the parent chain must have reached null: exhausting the hop budget while still non-null means the chain is too long or cyclic and cannot count as presented.
+    return cur == 0 ? UiPresence::Presented : UiPresence::NotPresented;
 }
 
-bool IsUiViewPresented(std::uintptr_t view, GameMemoryReadBytes read) {
+UiPresence IsUiViewPresented(std::uintptr_t view, GameMemoryReadBytes read) {
     std::uintptr_t holder = 0;
-    if (!ReadPtr(view + 0xa0u, holder, read)) return false;
-    if (holder && !ReadPtr(holder + 0x28u, holder, read)) return false;
-    if (!holder) return false;
+    if (!ReadPtr(view + 0xa0u, holder, read)) return UiPresence::ReadFailed;
+    if (holder && !ReadPtr(holder + 0x28u, holder, read)) return UiPresence::ReadFailed;
+    if (!holder) return UiPresence::NotPresented;
     std::uintptr_t container = 0;
-    if (!ReadPtr(holder + 0x120u, container, read) || !container) return false;
+    if (!ReadPtr(holder + 0x120u, container, read)) return UiPresence::ReadFailed;
+    if (!container) return UiPresence::NotPresented;
     std::uintptr_t state = 0;
-    if (!ReadPtr(container + 0xa0u, state, read)) return false;
+    if (!ReadPtr(container + 0xa0u, state, read)) return UiPresence::ReadFailed;
     if (state) {
         std::uintptr_t busy = 0;
-        if (!ReadPtr(state + 0x08u, busy, read) || busy != 0) return false;
+        if (!ReadPtr(state + 0x08u, busy, read)) return UiPresence::ReadFailed;
+        if (busy != 0) return UiPresence::NotPresented;
     }
     std::uint32_t count = 0;
-    if (!ReadU32(container + 0x48u, count, read) || count == 0) return false;
+    if (!ReadU32(container + 0x48u, count, read)) return UiPresence::ReadFailed;
+    if (count == 0) return UiPresence::NotPresented;
     std::uintptr_t arr = 0;
-    if (!ReadPtr(container + 0x40u, arr, read) || !arr) return false;
+    if (!ReadPtr(container + 0x40u, arr, read)) return UiPresence::ReadFailed;
+    if (!arr) return UiPresence::NotPresented;
     std::uintptr_t rootNode = 0;
     if (state) {
         std::uintptr_t alt = 0;
-        if (!ReadPtr(state + 0x70u, alt, read)) return false;
+        if (!ReadPtr(state + 0x70u, alt, read)) return UiPresence::ReadFailed;
         if (alt) {
-            if (count == 1) return false;
+            if (count == 1) return UiPresence::NotPresented;
             std::uint32_t idx = 0;
-            if (!ReadU32(state + 0xa0u, idx, read)) return false;
-            if (!ReadPtr(arr + (idx > 0 ? 0u : 8u), rootNode, read)) return false;
+            if (!ReadU32(state + 0xa0u, idx, read)) return UiPresence::ReadFailed;
+            if (!ReadPtr(arr + (idx > 0 ? 0u : 8u), rootNode, read)) return UiPresence::ReadFailed;
         } else {
-            if (!ReadPtr(arr, rootNode, read)) return false;
+            if (!ReadPtr(arr, rootNode, read)) return UiPresence::ReadFailed;
         }
     } else {
-        if (!ReadPtr(arr, rootNode, read)) return false;
+        if (!ReadPtr(arr, rootNode, read)) return UiPresence::ReadFailed;
     }
     return IsUiNodePresented(rootNode, read);
 }
@@ -414,19 +428,37 @@ GameMenuState ReadGameMenuState(const GameMenuContract& contract, std::uintptr_t
         return GameMenuState::Unknown;
     }
     const std::uint32_t limit = std::min<std::uint32_t>(count, 512u);
+    // 枚举不完整（读取失败或视图数超过扫描上限）时不能发布为明确的关闭状态，应返回 Unknown。
+    // An incomplete enumeration (read failures or more views than the scan cap) must not be published as a definite closed state; Unknown is returned instead.
+    bool incomplete = count > limit;
     for (std::uint32_t i = 0; i < limit; ++i) {
         std::uintptr_t view = 0;
-        if (!ReadPtr(views + static_cast<std::uintptr_t>(i) * sizeof(void*), view, read) || !view) continue;
+        if (!ReadPtr(views + static_cast<std::uintptr_t>(i) * sizeof(void*), view, read)) {
+            incomplete = true;
+            continue;
+        }
+        if (!view) continue;
         char name[64]{};
-        if (!ReadViewName(view, name, sizeof(name), read)) continue;
-        if (IsGameMenuViewName(name) && IsUiViewPresented(view, read)) {
+        const ViewNameRead nameRead = ReadViewName(view, name, sizeof(name), read);
+        if (nameRead == ViewNameRead::Failed) {
+            incomplete = true;
+            continue;
+        }
+        if (nameRead == ViewNameRead::Empty) continue;
+        if (!IsGameMenuViewName(name)) continue;
+        const UiPresence presence = IsUiViewPresented(view, read);
+        if (presence == UiPresence::ReadFailed) {
+            incomplete = true;
+            continue;
+        }
+        if (presence == UiPresence::Presented) {
             if (matchedViewOut && matchedViewOutSize > 0) {
                 std::snprintf(matchedViewOut, matchedViewOutSize, "%s", name);
             }
             return GameMenuState::Open;
         }
     }
-    return GameMenuState::Closed;
+    return incomplete ? GameMenuState::Unknown : GameMenuState::Closed;
 }
 
 GameMenuState ReadGameMenuState(const GameMenuContract& contract, std::uintptr_t baseAddress, GameMemoryReadBytes read) {

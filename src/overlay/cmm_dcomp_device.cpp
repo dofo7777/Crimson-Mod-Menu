@@ -71,6 +71,10 @@ CompositionColorSpace PickCompositionColorSpace(DXGI_FORMAT format) noexcept {
 }
 
 constexpr wchar_t kOverlayHostClassName[] = L"CrimsonModMenu.IndependentOverlayHost";
+// 跨线程销毁请求消息：由窗口所属线程在其消息循环中执行 DestroyWindow，调用方保留句柄等待后续确认。
+// Cross-thread destroy request message: the window's owning thread performs DestroyWindow in its message loop; the caller keeps
+// the handle until a later pass confirms the result.
+constexpr UINT kOverlayHostDestroyMessage = WM_APP + 0x2D;
 
 template <typename Interface>
 void ReleaseOverlayCom(Interface** value) {
@@ -83,6 +87,12 @@ void ReleaseOverlayCom(Interface** value) {
 // The independent transparent host never participates in hit testing; existing hooks continue to own CMM input.
 LRESULT CALLBACK TransparentOverlayWindowProcedure(HWND window, UINT message,
                                                    WPARAM wParam, LPARAM lParam) {
+    if (message == kOverlayHostDestroyMessage) {
+        // 只在窗口所属线程执行销毁；调用方保留句柄，由后续 ReleaseWindow 检查 IsWindow 确认结果。
+        // Destroy only on the owning thread; the caller keeps the handle and a later ReleaseWindow confirms via IsWindow.
+        DestroyWindow(window);
+        return 0;
+    }
     if (message == WM_NCHITTEST) return HTTRANSPARENT;
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (message == WM_ACTIVATE) return 0;
@@ -185,10 +195,16 @@ struct DcompBackend::Impl {
     gfx::Surface drawingTarget;
     rendering::GpuDrawBatch batch;
     rendering::GpuDraw11 gpuDraw;
-    // 缓存合成交换链后台缓冲的 RTV，避免每帧 GetBuffer 与 CreateRenderTargetView 开销。
-    // Cache the composition swap chain's back-buffer RTV to avoid per-frame GetBuffer and CreateRenderTargetView overhead.
-    ComPtr<ID3D11Texture2D> cachedBackBuffer;
-    ComPtr<ID3D11RenderTargetView> cachedRenderTarget;
+    // 合成交换链每个后台缓冲各自缓存 RTV：翻转链的当前缓冲随 Present 轮转。
+    // Cache one RTV per composition swap-chain back buffer: a flip chain's current buffer rotates with each Present.
+    // 必须画到当前索引的缓冲，不能所有帧都写创建时取到的 0 号缓冲。
+    // Drawing must target the buffer at the current index instead of always writing buffer 0 fetched at creation time.
+    std::array<ComPtr<ID3D11RenderTargetView>, DXGI_MAX_SWAP_CHAIN_BUFFERS> cachedRenderTargets;
+    UINT cachedBufferCount = 0;
+    // 每个缓冲是否已被整帧写过：首次呈现某缓冲前必须整帧重绘，避免局部提交把从未绘制的内容带上屏。
+    // Whether each buffer has been fully written once: before a buffer's first present a full redraw is mandatory, so a partial
+    // submit cannot put never-drawn content on screen.
+    std::array<bool, DXGI_MAX_SWAP_CHAIN_BUFFERS> bufferNeedsFullRedraw{};
     bool surfaceHasContent = false;
     bool clearAfterResize = false;
 
@@ -205,13 +221,14 @@ struct DcompBackend::Impl {
     void ReleaseDeviceOnly() {
         published.gameWindow.store(nullptr, std::memory_order_release);
         cr_output::ClearDcompTarget();
-        // 先释放缓存的后台缓冲与渲染目标视图，再销毁批次与交换链。
-        // Release the cached back buffer and render target view before tearing down the batch and swap chain.
+        // 先释放各缓冲缓存的渲染目标视图，再销毁批次与交换链。
+        // Release the per-buffer cached render target views before tearing down the batch and swap chain.
         if (d3d11Context) {
             d3d11Context->OMSetRenderTargets(0, nullptr, nullptr);
         }
-        cachedRenderTarget.Reset();
-        cachedBackBuffer.Reset();
+        for (auto& rtv : cachedRenderTargets) rtv.Reset();
+        cachedBufferCount = 0;
+        bufferNeedsFullRedraw.fill(true);
         // 绘制目标只借用设备内的批次，先解绑再回收资源。
         // The drawing target only borrows the in-device batch, so unbind before releasing anything.
         drawingTarget.Detach();
@@ -235,20 +252,42 @@ struct DcompBackend::Impl {
         clearAfterResize = false;
     }
 
-    // 销毁透明宿主窗口并注销本实例创建的窗口类。
-    // Destroy the transparent host window and unregister the window class owned by this instance.
+    // 销毁透明宿主窗口并注销本实例创建的窗口类；销毁或注销失败时保留句柄与类所有权，便于之后重试。
+    // Destroy the transparent host window and unregister the window class owned by this instance; when destruction or
+    // unregistration fails, the handle and class ownership are kept so a later pass can retry.
     void ReleaseWindow() {
-        if (window && GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId() &&
-            reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) == TransparentOverlayWindowProcedure)
-            DestroyWindow(window);
-        window = nullptr;
+        if (window) {
+            const bool procIntact = IsWindow(window) &&
+                reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) == TransparentOverlayWindowProcedure;
+            bool destroyed = !IsWindow(window);
+            if (!destroyed && procIntact) {
+                if (GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId()) {
+                    // 窗口线程本地销毁并检查返回值
+                    // Destroy on the owning thread and check the return value
+                    destroyed = DestroyWindow(window) != FALSE;
+                } else {
+                    // 跨线程释放：把销毁请求封送到窗口所属线程的消息队列，保留句柄等待下一轮确认
+                    // Cross-thread release: marshal the destroy request to the owning thread's message queue and keep the
+                    // handle until a later pass confirms
+                    PostMessageW(window, kOverlayHostDestroyMessage, 0, 0);
+                }
+            }
+            if (!destroyed) {
+                // 销毁尚未完成（跨线程、窗口过程已被子类化或 DestroyWindow 失败）：保留句柄与类所有权以便重试
+                // Destroy not yet complete (cross-thread, subclassed window proc, or DestroyWindow failure): keep the handle
+                // and class ownership so a later pass can retry
+                return;
+            }
+            window = nullptr;
+        }
         published.hostWindow.store(nullptr, std::memory_order_release);
         published.width.store(0, std::memory_order_release);
         published.height.store(0, std::memory_order_release);
         if (classOwned) {
-            UnregisterClassW(kOverlayHostClassName, module);
+            // 注销失败（仍有该类窗口存活）时保留 classOwned，便于重试
+            // Keep classOwned when unregistration fails (windows of the class still exist) so it can be retried
+            if (UnregisterClassW(kOverlayHostClassName, module)) classOwned = false;
         }
-        classOwned = false;
     }
 
     // 创建或同步透明宿主窗口的位置、尺寸和扩展样式。
@@ -391,21 +430,38 @@ struct DcompBackend::Impl {
         if (SUCCEEDED(result)) result = compositionVisual->SetContent(chain.Get());
         if (SUCCEEDED(result)) result = compositionDevice->Commit();
         if (FAILED(result)) return false;
-        // 重建交换链前释放旧 RTV 与后台缓冲引用，并为新交换链缓存一次 RTV。
-        // Release the previous RTV and back buffer before replacing the swap chain, then cache the new RTV once.
+        // 重建交换链前释放旧 RTV，并为新交换链的每个后台缓冲各缓存一个 RTV。
+        // Release the previous RTVs before replacing the swap chain, then cache one RTV per back buffer of the new chain.
         if (d3d11Context) {
             d3d11Context->OMSetRenderTargets(0, nullptr, nullptr);
         }
-        cachedRenderTarget.Reset();
-        cachedBackBuffer.Reset();
-        ComPtr<ID3D11Texture2D> backBuffer;
-        ComPtr<ID3D11RenderTargetView> renderTarget;
-        if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&backBuffer))) || !backBuffer) {
-            return false;
+        // 重建交换链前释放旧 RTV。
+        // Release the old RTVs before replacing the swap chain.
+        // 合成链只允许渲染当前缓冲（对非当前索引 CreateRenderTargetView 返回 E_INVALIDARG）。
+        // A composition chain only allows rendering the current buffer (CreateRenderTargetView on a non-current index fails with E_INVALIDARG).
+        // 创建时当前缓冲恒为 0 号，故此处只缓存 0 号 RTV。
+        // The current buffer is always index 0 at creation time, so only buffer 0's RTV is cached here.
+        // 其它索引在 Render 轮转到时现场创建并缓存。
+        // Other indices are created and cached on the fly in Render when the rotation reaches them.
+        if (d3d11Context) {
+            d3d11Context->OMSetRenderTargets(0, nullptr, nullptr);
         }
-        if (FAILED(d3d11Device->CreateRenderTargetView(backBuffer.Get(), nullptr, &renderTarget)) || !renderTarget) {
-            return false;
+        for (auto& rtv : cachedRenderTargets) rtv.Reset();
+        cachedBufferCount = 0;
+        bufferNeedsFullRedraw.fill(true);
+        {
+            ComPtr<ID3D11Texture2D> backBuffer;
+            ComPtr<ID3D11RenderTargetView> renderTarget;
+            if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&backBuffer))) || !backBuffer) {
+                return false;
+            }
+            if (FAILED(d3d11Device->CreateRenderTargetView(backBuffer.Get(), nullptr, &renderTarget)) || !renderTarget) {
+                return false;
+            }
+            cachedRenderTargets[0] = std::move(renderTarget);
         }
+        cachedBufferCount = desc.BufferCount < cachedRenderTargets.size()
+            ? desc.BufferCount : static_cast<UINT>(cachedRenderTargets.size());
         // 只限制独立合成链的排队深度，旧系统保留非阻塞呈现。
         // Bound queue depth on the independent composition chain only. Older systems retain nonblocking presentation.
         if (frameReady) CloseHandle(std::exchange(frameReady, nullptr));
@@ -414,8 +470,6 @@ struct DcompBackend::Impl {
         if (desc.Flags && SUCCEEDED(chain.As(&chain2)) && SUCCEEDED(chain2->SetMaximumFrameLatency(2)))
             frameReady = chain2->GetFrameLatencyWaitableObject();
         compositionSwapChain = std::move(chain);
-        cachedBackBuffer = std::move(backBuffer);
-        cachedRenderTarget = std::move(renderTarget);
         width = requestedWidth;
         height = requestedHeight;
         surfaceHasContent = false;
@@ -475,7 +529,7 @@ struct DcompBackend::Impl {
                           static_cast<int>(requestedHeight))) {
             return false;
         }
-        if ((sizeChanged || !compositionSwapChain || !cachedRenderTarget) &&
+        if ((sizeChanged || !compositionSwapChain || cachedBufferCount == 0) &&
             !CreateSurface(requestedWidth, requestedHeight)) {
             ReleaseDeviceOnly();
             return false;
@@ -483,9 +537,39 @@ struct DcompBackend::Impl {
         published.gameWindow.store(gameWindow, std::memory_order_release);
         const bool shouldDraw = prepare && prepare(gameWindow);
         if (!shouldDraw && !surfaceHasContent && !clearAfterResize) return true;
-        // 直接复用已缓存的后台缓冲渲染目标视图，所有界面（含紧凑性能面板）共用单条 D3D11 合成交换链。
-        // Reuse the cached back-buffer RTV so all UI (including the compact performance overlay) shares one D3D11 composition swap chain.
-        ID3D11RenderTargetView* target = cachedRenderTarget.Get();
+        // 每帧查询当前后台缓冲索引：翻转链下 Present 后当前缓冲可能轮转，画到旧缓冲会把过期内容呈现出来。
+        // Query the current back-buffer index every frame: under a flip chain the current buffer can rotate after Present,
+        // and drawing into a stale buffer presents outdated content.
+        UINT bufferIndex = 0;
+        {
+            ComPtr<IDXGISwapChain3> chain3;
+            if (SUCCEEDED(compositionSwapChain.As(&chain3)) && chain3) {
+                bufferIndex = chain3->GetCurrentBackBufferIndex();
+            }
+        }
+        if (bufferIndex >= cachedBufferCount) bufferIndex = 0;
+        // 合成链只允许渲染当前缓冲（对非当前索引 CreateRenderTargetView 返回 E_INVALIDARG）。
+        // A composition chain only allows rendering the current buffer (CreateRenderTargetView on a non-current index fails with E_INVALIDARG).
+        // 因此 0 号缓冲的 RTV 在创建时缓存。
+        // Buffer 0's RTV is therefore cached at creation.
+        // 非 0 索引在轮转到时现场取缓冲、创建并缓存 RTV。
+        // A non-zero index is fetched on the fly when the rotation reaches it, and its RTV created and cached.
+        ID3D11RenderTargetView* target = cachedRenderTargets[bufferIndex].Get();
+        if (!target && bufferIndex != 0) {
+            ComPtr<ID3D11Texture2D> backBuffer;
+            ComPtr<ID3D11RenderTargetView> renderTarget;
+            if (SUCCEEDED(compositionSwapChain->GetBuffer(bufferIndex, IID_PPV_ARGS(&backBuffer))) && backBuffer &&
+                SUCCEEDED(d3d11Device->CreateRenderTargetView(backBuffer.Get(), nullptr, &renderTarget)) && renderTarget) {
+                cachedRenderTargets[bufferIndex] = std::move(renderTarget);
+                target = cachedRenderTargets[bufferIndex].Get();
+            }
+        }
+        if (!target) {
+            // 当前缓冲不可渲染：整帧跳过且不 Present，避免把过期内容带上屏，下一帧重试。
+            // The current buffer is not renderable: skip the whole frame without Present so stale content never reaches
+            // the screen, and retry on the next frame.
+            return true;
+        }
         // 即使回调没有绘制内容，也要用空批次消除上一帧的可见区域。
         // An empty batch removes content visible in the previous frame even when callbacks draw nothing.
         batch.Begin(nullptr);
@@ -521,7 +605,10 @@ struct DcompBackend::Impl {
             busySince = 0;
         }
         const RECT full{0, 0, LONG(requestedWidth), LONG(requestedHeight)};
-        const bool partial = partialContext && !EqualRect(&dirty, &full);
+        // 尚未被整帧写过的缓冲不允许局部提交：首次呈现前必须整帧清除并重绘，避免把从未绘制的内容带上屏。
+        // A buffer that has never been fully written must not take a partial submit: a full clear and redraw is mandatory before
+        // its first present, so never-drawn content cannot reach the screen.
+        const bool partial = partialContext && !EqualRect(&dirty, &full) && !bufferNeedsFullRedraw[bufferIndex];
         constexpr float transparent[4]{};
         if (partial) partialContext->ClearView(target, transparent, &dirty, 1);
         else d3d11Context->ClearRenderTargetView(target, transparent);
@@ -564,6 +651,9 @@ struct DcompBackend::Impl {
             return false;
         }
         damage.Presented(batch);
+        // 本缓冲已成功呈现，记录它已经被写过内容（局部提交只在已写过的缓冲上进行）
+        // This buffer was presented successfully; record that it has been written (partial submits only happen on written buffers)
+        bufferNeedsFullRedraw[bufferIndex] = false;
         surfaceHasContent = !batch.Instances().empty();
         clearAfterResize = false;
         return true;

@@ -579,7 +579,17 @@ private:
     // Hash index plus a most-recently-used list (front is newest): lookup and eviction are constant time.
     mutable std::list<LayoutEntry> m_layouts;
     mutable std::unordered_map<LayoutKey, std::list<LayoutEntry>::iterator, LayoutKeyHash> m_layoutIndex;
-    void ClearLayoutCache() const { m_layoutIndex.clear(); m_layouts.clear(); }
+    // 清空前遍历并释放每个布局，避免语言或字体重建时泄漏 DirectWrite 布局及其持有的资源
+    // Release every cached layout before clearing so language/font rebuilds do not leak
+    // DirectWrite layouts and the resources they hold
+    void ClearLayoutCache() const {
+        for (auto& entry : m_layouts) {
+            if (entry.layout) entry.layout->Release();
+            entry.layout = nullptr;
+        }
+        m_layoutIndex.clear();
+        m_layouts.clear();
+    }
     std::string           m_lastLangCode;
     // 上次应用的游戏字体修订；变化时重建文本格式。
     // Game-font revision last applied; text formats rebuild when it changes.

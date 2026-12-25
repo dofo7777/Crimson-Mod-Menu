@@ -304,6 +304,38 @@ bool CopyIniDocumentText(CrimsonIniHandle doc, std::string* out) {
     if (!out->empty() && out->back() == '\0') out->pop_back();
     return true;
 }
+// 按配置路径派生的跨进程命名互斥锁守卫：把“重读-合并-替换”纳入同一个写事务，避免多写者丢失更新。
+// Guard for a cross-process named mutex derived from the config path: it folds the re-read/merge/replace sequence into one write transaction so concurrent writers cannot lose updates.
+class ScopedConfigWriteMutex {
+public:
+    explicit ScopedConfigWriteMutex(const std::wstring& path) {
+        // 路径先转小写再哈希，保证大小写不同的同一路径映射到同一个互斥锁。
+        // Lowercase the path before hashing so the same path with different casing maps to one mutex.
+        std::wstring lowered = path;
+        if (!lowered.empty()) CharLowerBuffW(lowered.data(), static_cast<DWORD>(lowered.size()));
+        std::uint64_t hash = 14695981039346656037ull;
+        for (const wchar_t c : lowered) {
+            hash ^= static_cast<std::uint64_t>(c);
+            hash *= 1099511628211ull;
+        }
+        const std::wstring name = L"Local\\CrimsonModMenuCfg-" + std::to_wstring(hash);
+        handle_ = CreateMutexW(nullptr, FALSE, name.c_str());
+        if (handle_) {
+            const DWORD wait = WaitForSingleObject(handle_, 5000);
+            owned_ = (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED);
+        }
+    }
+    ~ScopedConfigWriteMutex() {
+        if (owned_) ReleaseMutex(handle_);
+        if (handle_) CloseHandle(handle_);
+    }
+    ScopedConfigWriteMutex(const ScopedConfigWriteMutex&) = delete;
+    ScopedConfigWriteMutex& operator=(const ScopedConfigWriteMutex&) = delete;
+    bool Owned() const { return owned_; }
+private:
+    HANDLE handle_ = nullptr;
+    bool owned_ = false;
+};
 
 
 
@@ -377,6 +409,9 @@ HostConfig HostConfigStore::Load() {
     }
 
     HostConfig loaded{};
+    // 文件缺失时默认配置创建是否失败；失败时结束处保留脏标记供后台保存重试。
+    // Whether the default config creation failed when the file was missing; on failure the dirty flag stays set at the end so the background saver retries.
+    bool defaultSaveFailed = false;
     std::string iniText;
     const ModIniReadStatus status = path.empty()
         ? ModIniReadStatus::Failed
@@ -532,9 +567,9 @@ HostConfig HostConfigStore::Load() {
             }
         }
     } else if (status == ModIniReadStatus::Missing) {
-        // 文件不存在：落盘一份默认配置
-        // File missing: persist a default config
-        WriteConfigFile(path, loaded);
+        // 文件不存在：落盘一份默认配置；创建失败时记录下来，结束处保留脏标记并唤醒保存线程重试。
+        // File missing: persist a default config; record a failure so the dirty flag stays set at the end and the saver thread is woken to retry.
+        defaultSaveFailed = !WriteConfigFile(path, loaded);
     } else if (!path.empty()) {
         // 文件存在但读不了：只在内存中使用默认值，不覆盖用户文件
         // File exists but cannot be read: use defaults in memory only and never overwrite the user's file
@@ -562,7 +597,10 @@ HostConfig HostConfigStore::Load() {
         g_compact_overlay_opacity.store(loaded.compact_overlay_opacity, std::memory_order_relaxed);
         g_compact_overlay_rgb.store(loaded.compact_overlay_rgb, std::memory_order_relaxed);
         g_compact_overlay_corner.store(loaded.compact_overlay_corner, std::memory_order_relaxed);
-        g_cfg_dirty.store(false, std::memory_order_release);
+        // 默认配置创建失败时保持脏标记并唤醒保存线程，允许后台保存自动重试，而不是无条件清除。
+        // Keep the dirty flag and wake the saver thread when the default config creation failed so the background save retries automatically instead of clearing it unconditionally.
+        g_cfg_dirty.store(defaultSaveFailed, std::memory_order_release);
+        if (defaultSaveFailed && g_wake_event) SetEvent(g_wake_event);
     }
     return loaded;
 }
@@ -742,14 +780,15 @@ CompactOverlaySettings HostConfigStore::GetCompactOverlaySettings() const noexce
     return settings;
 }
 
-// 更新聚合周期，范围由诊断模块统一收敛到 10 到 600 秒
-// Update the aggregation period, with the diagnostics module clamping it into 10 through 600 seconds
+// 更新聚合周期，写入 g_cfg 前先夹紧到 10 到 600 秒，保证落盘的 INI 值与运行期一致。
+// Update the aggregation period, clamped into 10 through 600 seconds before storing so the persisted INI value matches the runtime value.
 void HostConfigStore::UpdateDiagnosticsPeriodSeconds(unsigned seconds) {
+    const unsigned clamped = std::clamp(seconds, 10u, 600u);
     {
         std::lock_guard lock(g_cfg_mutex);
-        g_cfg.diagnostics_period_seconds = seconds;
+        g_cfg.diagnostics_period_seconds = clamped;
     }
-    Diagnostics::Instance().SetPeriodSeconds(seconds);
+    Diagnostics::Instance().SetPeriodSeconds(clamped);
 }
 
 void HostConfigStore::UpdateCrashReportsPerType(int limit) {
@@ -970,7 +1009,13 @@ bool HostConfigStore::FlushPendingSave() {
 
     const bool ok = !path.empty() && WriteConfigFile(path, snap);
     std::unique_lock lock(g_cfg_mutex);
-    if (path != g_cfg_path) return ok;
+    if (path != g_cfg_path) {
+        // 写盘期间路径代次已改变：重新标记脏并唤醒保存线程，避免待保存内容只因路径不同就丢失。
+        // The path generation changed during the write: re-mark dirty and wake the saver thread so pending content is not lost just because the path differs.
+        g_cfg_dirty = true;
+        if (g_wake_event) SetEvent(g_wake_event);
+        return ok;
+    }
     // 仅当本次写入成功且渲染器发生变化时才需要提示重启。
     // The renderer only requires a restart if the successful write changed it.
     const bool rendererChanged = menu && ok && g_committed_menu && g_committed_menu->renderer != snap.renderer;
@@ -1002,6 +1047,13 @@ bool HostConfigStore::SaveNow() {
 // 原子写盘：通过共享 ModIni 文档与原子写盘接口在已有文件基础上更新已知键，保留未知键与注释
 // Atomic write: update known keys on top of the existing file via the shared ModIni document and atomic write API, keeping unknown keys and comments
 bool HostConfigStore::WriteConfigFile(const std::wstring& path, const HostConfig& cfg) {
+    // 跨进程写事务：同一配置路径的“重读-合并-替换”必须在命名互斥锁内完成。
+    // Cross-process write transaction: the re-read/merge/replace for one config path must complete inside the named mutex.
+    const ScopedConfigWriteMutex writeTransaction(path);
+    if (!writeTransaction.Owned()) {
+        LogWarn("HostConfigStore: save skipped; could not acquire the cross-process write mutex");
+        return false;
+    }
     std::string existing;
     // 已有文件则在其基础上更新；否则从编译期默认配置模板初始化
     // Update on top of the existing file when present; otherwise start from the compiled default config template

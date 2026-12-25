@@ -26,6 +26,14 @@ namespace {
 // The chosen preferred adapter, referenced once until process exit and reused for live VRAM queries
 IDXGIAdapter3* g_preferred_adapter = nullptr;
 
+// 保护首选适配器引用的互斥锁，供采样路径与统一清理入口共用。
+// Mutex protecting the preferred adapter reference, shared by the sampling paths and the unified cleanup entry.
+std::mutex g_preferred_adapter_mutex;
+// 实时内存采样与实时占用采样各自的互斥锁，提升到命名空间作用域以便统一清理入口复用。
+// Mutexes of the live memory and live utilisation samplers, hoisted to namespace scope so the unified cleanup entry can reuse them.
+std::mutex g_live_memory_mutex;
+std::mutex g_live_usage_mutex;
+
 std::string WideToUtf8(const std::wstring& text) {
     if (text.empty()) return {};
     const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
@@ -61,12 +69,13 @@ std::string ReadWindowsVersion() {
     return text;
 }
 
-// 首选显卡：跳过软件适配器，取显存最大的一个
-// Preferred adapter: skip software devices and keep the one with the most VRAM
-void ReadAdapter(std::string* model, std::uint64_t* vram_mib) {
+// 首选显卡：跳过软件适配器，取显存最大的一个；同时累加所有硬件适配器的专用显存总量。
+// Preferred adapter: skip software devices and keep the one with the most VRAM; also accumulate the total dedicated VRAM across all hardware adapters.
+void ReadAdapter(std::string* model, std::uint64_t* vram_mib, std::uint64_t* total_vram_mib) {
     IDXGIFactory1* factory = nullptr;
     if (FAILED(dxgi::CreateDiagnosticFactory(&factory)) || !factory) return;
     std::uint64_t best = 0;
+    std::uint64_t total = 0;
     for (UINT index = 0;; ++index) {
         IDXGIAdapter1* adapter = nullptr;
         if (factory->EnumAdapters1(index, &adapter) != S_OK) break;
@@ -74,6 +83,9 @@ void ReadAdapter(std::string* model, std::uint64_t* vram_mib) {
         DXGI_ADAPTER_DESC1 desc{};
         if (SUCCEEDED(adapter->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
             const std::uint64_t memory = desc.DedicatedVideoMemory / 1048576ull;
+            // 所有硬件适配器的专用显存都计入总量，与头文件中 vram_total_mib 的声明一致。
+            // Every hardware adapter's dedicated memory counts toward the total, matching the vram_total_mib declaration in the header.
+            total += memory;
             if (memory >= best) {
                 best = memory;
                 if (model) *model = WideToUtf8(desc.Description);
@@ -82,6 +94,9 @@ void ReadAdapter(std::string* model, std::uint64_t* vram_mib) {
                 // Keep an IDXGIAdapter3 reference to the chosen adapter so live VRAM queries can reuse it
                 IDXGIAdapter3* keep = nullptr;
                 if (SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&keep))) && keep) {
+                    // 替换首选适配器引用时持锁，避免与采样线程的读取竞争。
+                    // Hold the lock when replacing the preferred adapter reference so it cannot race with sampling threads reading it.
+                    std::lock_guard<std::mutex> lock(g_preferred_adapter_mutex);
                     if (g_preferred_adapter) g_preferred_adapter->Release();
                     g_preferred_adapter = keep;
                 }
@@ -90,6 +105,7 @@ void ReadAdapter(std::string* model, std::uint64_t* vram_mib) {
         adapter->Release();
     }
     factory->Release();
+    if (total_vram_mib) *total_vram_mib = total;
 }
 
 // 主显示器当前模式
@@ -165,7 +181,7 @@ const EnvironmentSnapshot& GetEnvironmentSnapshot() {
             snapshot.ram_total_mib = memory.ullTotalPhys / 1048576ull;
             snapshot.ram_available_mib = memory.ullAvailPhys / 1048576ull;
         }
-        ReadAdapter(&snapshot.gpu, &snapshot.vram_mib);
+        ReadAdapter(&snapshot.gpu, &snapshot.vram_mib, &snapshot.vram_total_mib);
         ReadPrimaryDisplay(&snapshot.display_width, &snapshot.display_height, &snapshot.display_refresh_hz);
         ReadGameExecutable(&snapshot.game_exe, &snapshot.game_version);
     });
@@ -234,12 +250,17 @@ bool ReadSystemVramMib(std::uint64_t now, std::uint64_t* out_mib) {
     // 若存在首选适配器 LUID，则优先统计该适配器的专用显存，避免核显与独显重复累加；未命中时回退全适配器求和。
     // Prefer matching the preferred adapter LUID to avoid summing integrated and discrete GPUs; fall back to summing all adapters if unmatched.
     wchar_t preferred_luid[64]{};
-    if (g_preferred_adapter) {
-        DXGI_ADAPTER_DESC1 desc{};
-        if (SUCCEEDED(g_preferred_adapter->GetDesc1(&desc))) {
-            std::swprintf(preferred_luid, std::size(preferred_luid), L"luid_0x%08lX_0x%08lX",
-                          static_cast<unsigned long>(desc.AdapterLuid.HighPart),
-                          static_cast<unsigned long>(desc.AdapterLuid.LowPart));
+    {
+        // 读取首选适配器时持锁，避免与枚举线程的替换竞争。
+        // Hold the lock while reading the preferred adapter so it cannot race with the enumerating thread replacing it.
+        std::lock_guard<std::mutex> lock(g_preferred_adapter_mutex);
+        if (g_preferred_adapter) {
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(g_preferred_adapter->GetDesc1(&desc))) {
+                std::swprintf(preferred_luid, std::size(preferred_luid), L"luid_0x%08lX_0x%08lX",
+                              static_cast<unsigned long>(desc.AdapterLuid.HighPart),
+                              static_cast<unsigned long>(desc.AdapterLuid.LowPart));
+            }
         }
     }
     const auto matches_preferred_luid = [&](const wchar_t* name) {
@@ -271,12 +292,17 @@ bool ReadSystemVramMib(std::uint64_t now, std::uint64_t* out_mib) {
 const LiveMemoryUsage& GetLiveMemoryUsage() {
     static LiveMemoryUsage usage;
     static ULONGLONG sampled_at = 0;
-    static std::mutex mutex;
+    // 返回当前线程私有的快照副本：锁释放后其他线程的采样不会修改调用方正在读取的对象。
+    // Thread-private snapshot copy: samples taken by other threads after the lock is released cannot mutate the object the caller is reading.
+    thread_local LiveMemoryUsage snapshot;
     // 加锁只保护采样节流：互斥量无竞争时开销可忽略，避免任意线程同时查询适配器
     // The lock only guards sample throttling: an uncontended mutex is negligible here and keeps two threads from querying the adapter at once
-    std::lock_guard<std::mutex> lock(mutex);
+    std::lock_guard<std::mutex> lock(g_live_memory_mutex);
     const ULONGLONG now = GetTickCount64();
-    if (sampled_at != 0 && now - sampled_at < 1000) return usage;
+    if (sampled_at != 0 && now - sampled_at < 1000) {
+        snapshot = usage;
+        return snapshot;
+    }
     sampled_at = now;
 
     MEMORYSTATUSEX memory{};
@@ -288,23 +314,34 @@ const LiveMemoryUsage& GetLiveMemoryUsage() {
     // 游戏自身的内存占用取工作集，与任务管理器“内存”一列一致。
     // The game's own memory reading uses the working set, matching the Memory column in Task Manager.
     PROCESS_MEMORY_COUNTERS_EX counters{};
+    // 扩展结构必须设置 cb，否则 GetProcessMemoryInfo 可能失败，导致进程内存读数恒为 0。
+    // The extended structure requires cb to be set, otherwise GetProcessMemoryInfo can fail and the process memory reading stays 0 forever.
+    counters.cb = sizeof(counters);
     usage.process_ram_used_mib = 0;
     if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)))
         usage.process_ram_used_mib = counters.WorkingSetSize / 1048576ull;
 
-    usage.vram_total_mib = GetEnvironmentSnapshot().vram_mib;
+    // 显存总量取全部硬件适配器的专用显存合计，与头文件声明一致。
+    // The VRAM total is the summed dedicated memory of all hardware adapters, matching the header declaration.
+    usage.vram_total_mib = GetEnvironmentSnapshot().vram_total_mib;
     usage.vram_used_mib = 0;
     std::uint64_t systemVram = 0;
     if (ReadSystemVramMib(now, &systemVram)) usage.vram_used_mib = systemVram;
     // QueryVideoMemoryInfo 返回本进程在该适配器上的用量，正好是游戏自己占的那一份。
     // QueryVideoMemoryInfo reports this process's usage on that adapter, which is exactly the game's own share.
     usage.process_vram_used_mib = 0;
-    if (g_preferred_adapter) {
-        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-        if (SUCCEEDED(g_preferred_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
-            usage.process_vram_used_mib = info.CurrentUsage / 1048576ull;
+    {
+        // 读取首选适配器时持锁，避免与枚举线程的替换竞争。
+        // Hold the lock while reading the preferred adapter so it cannot race with the enumerating thread replacing it.
+        std::lock_guard<std::mutex> adapterLock(g_preferred_adapter_mutex);
+        if (g_preferred_adapter) {
+            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+            if (SUCCEEDED(g_preferred_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+                usage.process_vram_used_mib = info.CurrentUsage / 1048576ull;
+        }
     }
-    return usage;
+    snapshot = usage;
+    return snapshot;
 }
 
 namespace {
@@ -469,12 +506,17 @@ const LiveUsage& GetLiveUsage() {
     static CpuTimes previous;
     static ProcessCpuTimes previous_process;
     static ULONGLONG sampled_at = 0;
-    static std::mutex mutex;
+    // 返回当前线程私有的快照副本：锁释放后其他线程的采样不会修改调用方正在读取的对象。
+    // Thread-private snapshot copy: samples taken by other threads after the lock is released cannot mutate the object the caller is reading.
+    thread_local LiveUsage snapshot;
     // 采样节流与查询对象共用一把锁，避免渲染线程与页面构建线程同时读写 PDH 查询。
     // One lock guards both the sample throttle and the query object, so the render and page-build threads never share a PDH query unsafely.
-    std::lock_guard<std::mutex> lock(mutex);
+    std::lock_guard<std::mutex> lock(g_live_usage_mutex);
     const ULONGLONG now = GetTickCount64();
-    if (sampled_at != 0 && now - sampled_at < 1000) return usage;
+    if (sampled_at != 0 && now - sampled_at < 1000) {
+        snapshot = usage;
+        return snapshot;
+    }
     sampled_at = now;
 
     CpuTimes current;
@@ -513,7 +555,8 @@ const LiveUsage& GetLiveUsage() {
     // 进程 GPU 与整机 GPU 同源同一次采样，可读性一致。
     // The process GPU share comes from the same sample as the machine-wide value, so both are readable together.
     usage.process_gpu_available = usage.gpu_available;
-    return usage;
+    snapshot = usage;
+    return snapshot;
 }
 
 namespace {
@@ -563,6 +606,30 @@ bool ReadCachedLiveMetrics(LiveMemoryUsage* out_memory, LiveUsage* out_usage) {
     if (out_memory) *out_memory = cache.memory;
     if (out_usage) *out_usage = cache.usage;
     return cache.has_memory && cache.has_usage;
+}
+
+// 诊断后台任务完全停止后调用的统一清理入口：释放首选适配器 COM 引用并关闭两个 PDH 查询，避免 ASI 卸载时泄漏。
+// Unified cleanup entry to call after diagnostics background tasks have fully stopped: releases the preferred adapter COM reference and closes both PDH queries so unloading the ASI leaks nothing.
+void ShutdownEnvironmentDiagnostics() {
+    {
+        std::lock_guard<std::mutex> lock(g_live_memory_mutex);
+        std::lock_guard<std::mutex> adapterLock(g_preferred_adapter_mutex);
+        if (g_preferred_adapter) {
+            g_preferred_adapter->Release();
+            g_preferred_adapter = nullptr;
+        }
+        if (g_adapter_memory.query) {
+            PdhCloseQuery(g_adapter_memory.query);
+            g_adapter_memory = AdapterMemoryQuery{};
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_live_usage_mutex);
+        if (g_gpu.query) {
+            PdhCloseQuery(g_gpu.query);
+            g_gpu = GpuQuery{};
+        }
+    }
 }
 
 // 结束 cmm 命名空间。

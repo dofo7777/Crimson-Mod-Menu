@@ -7,6 +7,7 @@
 #include <tsattrs.h>
 #include <inputscope.h>
 #include <algorithm>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -81,7 +82,8 @@ public:
         if (current) current->Release();
         if (!same) return CONNECT_E_NOCONNECTION;
         auto* previous = std::exchange(sink_, nullptr);
-        sinkMask_ = 0; pendingLock_ = 0;
+        sinkMask_ = 0;
+        pendingLocks_.clear();
         previous->Release();
         return S_OK;
     }
@@ -91,7 +93,14 @@ public:
         if (!sink_) return E_UNEXPECTED;
         if (lock_) {
             if (flags & TS_LF_SYNC) *session = TS_E_SYNCHRONOUS;
-            else { pendingLock_ |= flags; *session = TS_S_ASYNC; }
+            else {
+                // 每个异步请求按原始标志排队，锁释放后逐个授权，两个请求者都能收到各自的 OnLockGranted。
+                // Each async request is queued with its original flags and granted one by one after the lock releases.
+                // 不同标志也不会被按位或成无效组合。
+                // Differing flags are never OR-ed into an invalid combination.
+                pendingLocks_.push_back(flags);
+                *session = TS_S_ASYNC;
+            }
             return S_OK;
         }
         // TSF 可能在只读锁内请求升级；释放当前锁后再串行授予，绝不重入编辑器。
@@ -100,10 +109,13 @@ public:
         Microsoft::WRL::ComPtr<ITextStoreACPSink> sink(sink_);
         *session = sink->OnLockGranted(flags);
         lock_ = 0;
-        while (pendingLock_ && sink_) {
-            const DWORD pending = pendingLock_; pendingLock_ = 0;
+        while (!pendingLocks_.empty() && sink_) {
+            const DWORD pending = pendingLocks_.front();
+            pendingLocks_.pop_front();
             sink = sink_;
-            lock_ = pending; sink->OnLockGranted(pending); lock_ = 0;
+            lock_ = pending;
+            sink->OnLockGranted(pending);
+            lock_ = 0;
         }
         Publish();
         return S_OK;
@@ -279,7 +291,8 @@ private:
     HWND window_;
     Update update_;
     ITextStoreACPSink* sink_ = nullptr;
-    DWORD sinkMask_ = 0, lock_ = 0, pendingLock_ = 0;
+    DWORD sinkMask_ = 0, lock_ = 0;
+    std::deque<DWORD> pendingLocks_;
     bool composing_ = false, dirty_ = false, publishing_ = false, cancelling_ = false;
     std::wstring text_;
     std::vector<TS_ATTRVAL> attributes_;

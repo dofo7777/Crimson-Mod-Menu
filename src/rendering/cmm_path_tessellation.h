@@ -71,13 +71,22 @@ Point Move(const Point& p, const Point& direction, float distance) {
 }
 
 template<class Point>
-void Add(TESStesselator* tess, const Point* points, int count) {
+bool Add(TESStesselator* tess, const Point* points, int count) {
     static_assert(sizeof(Point) == 2 * sizeof(TESSreal));
+    // 提交前验证所有生成点有限：描边偏移、斜接与圆弧等派生计算可能产生 Inf/NaN，脏点会静默污染细分结果。
+    // 本项目内置的 libtess2 中 tessAddContour 返回 void，没有可检查的返回值，故失败判定完全依赖上述校验。
+    // Validate every generated point before submitting: derived computations such as stroke offsets, miters
+    // and arcs can produce Inf/NaN, and dirty points would silently poison the tessellation.
+    // The vendored libtess2 declares tessAddContour as returning void, so there is no return value to
+    // check; failure detection relies entirely on the validation above.
+    for (int i = 0; i < count; ++i)
+        if (!std::isfinite(points[i].x) || !std::isfinite(points[i].y)) return false;
     tessAddContour(tess, 2, points, sizeof(Point), count);
+    return true;
 }
 
 template<class Point>
-void Arc(TESStesselator* tess, const Point& center, const Point& first, const Point& last,
+bool Arc(TESStesselator* tess, const Point& center, const Point& first, const Point& last,
          float sweep, float radius, bool disk = false) {
     constexpr float turn = 2.f * std::numbers::pi_v<float>;
     const float step = 2.f * std::acos(std::clamp(1.f - 0.125f / radius, -1.f, 1.f));
@@ -92,7 +101,7 @@ void Arc(TESStesselator* tess, const Point& center, const Point& first, const Po
         contour[count++] = Move(center, Point{std::cos(angle), std::sin(angle)}, radius);
     }
     if (!disk) contour[count++] = Move(center, last, radius);
-    Add(tess, contour.data(), count);
+    return Add(tess, contour.data(), count);
 }
 
 template<class Point>
@@ -154,34 +163,33 @@ bool StrokeOutline(TESStesselator* tess, std::span<const Point> points, float ra
         }
     }
     if (closed) {
-        Add(tess, outline.data(), static_cast<int>(firstSide));
-        Add(tess, outline.data() + firstSide, static_cast<int>(outline.size() - firstSide));
+        if (!Add(tess, outline.data(), static_cast<int>(firstSide))) return false;
+        if (!Add(tess, outline.data() + firstSide, static_cast<int>(outline.size() - firstSide))) return false;
     } else {
-        Add(tess, outline.data(), static_cast<int>(outline.size()));
+        if (!Add(tess, outline.data(), static_cast<int>(outline.size()))) return false;
     }
     return true;
 }
 
 template<class Point>
-void Stroke(TESStesselator* tess, std::span<const Point> points, float radius, bool closed) {
+bool Stroke(TESStesselator* tess, std::span<const Point> points, float radius, bool closed) {
     constexpr float pi = std::numbers::pi_v<float>;
     const auto count = points.size();
     if (count == 1) {
-        Arc(tess, points[0], Point{1, 0}, Point{}, 2.f * pi, radius, true);
-        return;
+        return Arc(tess, points[0], Point{1, 0}, Point{}, 2.f * pi, radius, true);
     }
-    if (StrokeOutline(tess, points, radius, closed && count > 2)) return;
+    if (StrokeOutline(tess, points, radius, closed && count > 2)) return true;
     if (count > 4) {
         // 两段轮廓仍进入同一次 CPU 并集；接合处的圆帽不会成为独立绘制或重复混合。
         // Both outlines go into the same CPU union; their round caps are never drawn or blended separately.
         const auto middle = count / 2;
-        Stroke(tess, points.first(middle + 1), radius, false);
-        Stroke(tess, points.subspan(middle), radius, false);
+        if (!Stroke(tess, points.first(middle + 1), radius, false)) return false;
+        if (!Stroke(tess, points.subspan(middle), radius, false)) return false;
         if (closed) {
             const Point closing[]{points.back(), points.front()};
-            Stroke(tess, std::span<const Point>(closing), radius, false);
+            if (!Stroke(tess, std::span<const Point>(closing), radius, false)) return false;
         }
-        return;
+        return true;
     }
     const auto edges = closed && count > 2 ? count : count - 1;
     Point previous = edges == count ? Unit(points.back(), points.front()) : Point{};
@@ -190,22 +198,24 @@ void Stroke(TESStesselator* tess, std::span<const Point> points, float radius, b
         const Point direction = Unit(a, b), right{direction.y, -direction.x};
         const Point quad[]{Move(a, right, radius), Move(b, right, radius),
                            Move(b, right, -radius), Move(a, right, -radius)};
-        Add(tess, quad, 4);
+        if (!Add(tess, quad, 4)) return false;
         if (i == 0 && edges != count) {
-            Arc(tess, a, Point{-right.x, -right.y}, right, pi, radius);
+            if (!Arc(tess, a, Point{-right.x, -right.y}, right, pi, radius)) return false;
         } else {
             const float turn = std::atan2(previous.x * direction.y - previous.y * direction.x,
                                           previous.x * direction.x + previous.y * direction.y);
             const Point oldRight{previous.y, -previous.x};
             if (turn > 1.0e-5f) {
-                Arc(tess, a, oldRight, right, turn, radius);
+                if (!Arc(tess, a, oldRight, right, turn, radius)) return false;
             } else if (turn < -1.0e-5f) {
-                Arc(tess, a, Point{-right.x, -right.y}, Point{-oldRight.x, -oldRight.y}, -turn, radius);
+                if (!Arc(tess, a, Point{-right.x, -right.y}, Point{-oldRight.x, -oldRight.y}, -turn, radius)) return false;
             }
         }
-        if (i + 1 == edges && edges != count) Arc(tess, b, right, Point{-right.x, -right.y}, pi, radius);
+        if (i + 1 == edges && edges != count)
+            if (!Arc(tess, b, right, Point{-right.x, -right.y}, pi, radius)) return false;
         previous = direction;
     }
+    return true;
 }
 
 template<class Point>
@@ -289,9 +299,9 @@ bool Finish(TESStesselator* tess, float fringe, float peak, const Emit& emit) {
             inner[j] = Move(p, outward, -fringe);
             outer[j] = Move(p, outward, 0.5f);
         }
-        Add(mesh.get(), outer.data(), size);
+        if (!Add(mesh.get(), outer.data(), size)) return false;
         coverage.insert(coverage.end(), size, 0.f);
-        Add(mesh.get(), inner.data(), size);
+        if (!Add(mesh.get(), inner.data(), size)) return false;
         coverage.insert(coverage.end(), size, peak);
     }
     if (coverage.empty()) return true;

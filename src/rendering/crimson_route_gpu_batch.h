@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -127,6 +128,16 @@ struct Vertex {
 // 四边形边界提前截掉抗锯齿尾部。
 constexpr float kEdgeFeatherPixels = 1.25f;
 
+// 进程内单调的批次身份计数器：批次对象释放后地址可能被新批次复用，按裸地址缓存上传状态会
+// 把新批次误判成旧批次（ABA），跳过本该执行的顶点复制。每个批次构造时领取全局唯一身份。
+// Process-wide monotonic batch identity counter: a released batch's address can be reused by a new batch, and
+// caching upload state by raw address would mistake the new batch for the old one (ABA) and skip a vertex copy
+// that should have run. Every batch takes a globally unique identity at construction.
+inline std::uint64_t NextBatchIdentity() {
+  static std::atomic<std::uint64_t> counter{0};
+  return 1 + counter.fetch_add(1, std::memory_order_relaxed);
+}
+
 // Batch：把所有屏幕图元合并到一个动态顶点数组，避免逐线段 API 调用。
 class Batch {
  public:
@@ -151,6 +162,10 @@ class Batch {
   const std::vector<Vertex>& Vertices() const { return vertices_; }
   std::size_t MaximumVertices() const { return maximumVertices_; }
   std::uint64_t Revision() const { return revision_; }
+  // 进程内唯一的批次身份：上传缓存按它区分不同批次，地址复用不会误判。
+  // Process-wide unique batch identity: the upload cache distinguishes batches by it, so address reuse cannot
+  // misfire.
+  std::uint64_t Identity() const { return identity_; }
   static std::uint32_t PackColorValue(const Color& color) {
     return PackColor(color);
   }
@@ -185,18 +200,18 @@ class Batch {
       maximumY = std::max(maximumY, point.second);
     }
     constexpr float kCompositeGuardPixels = 1.0f;
-    clip->left = std::clamp<LONG>(
-        static_cast<LONG>(std::floor(minimumX - kCompositeGuardPixels)),
-        0, width);
-    clip->top = std::clamp<LONG>(
-        static_cast<LONG>(std::floor(minimumY - kCompositeGuardPixels)),
-        0, height);
-    clip->right = std::clamp<LONG>(
-        static_cast<LONG>(std::ceil(maximumX + kCompositeGuardPixels)),
-        0, width);
-    clip->bottom = std::clamp<LONG>(
-        static_cast<LONG>(std::ceil(maximumY + kCompositeGuardPixels)),
-        0, height);
+    // 先在浮点域钳制到目标整型范围再转换：超大但有限的坐标直接 static_cast<LONG> 是越界浮点转整数，
+    // 属于未定义行为，钳制必须发生在转换之前。
+    // Clamp in the floating domain to the target integer range before converting: casting a huge but finite
+    // coordinate straight to LONG is an out-of-range float-to-int conversion, which is undefined behavior —
+    // the clamp must happen before the cast.
+    const auto toPixel = [](float value, int limit) {
+      return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit)));
+    };
+    clip->left = toPixel(std::floor(minimumX - kCompositeGuardPixels), width);
+    clip->top = toPixel(std::floor(minimumY - kCompositeGuardPixels), height);
+    clip->right = toPixel(std::ceil(maximumX + kCompositeGuardPixels), width);
+    clip->bottom = toPixel(std::ceil(maximumY + kCompositeGuardPixels), height);
     return clip->left < clip->right && clip->top < clip->bottom;
   }
 
@@ -246,7 +261,10 @@ class Batch {
     const float deltaX = endX - startX;
     const float deltaY = endY - startY;
     const float length = std::hypot(deltaX, deltaY);
-    if (length <= 0.0001f) return false;
+    // 派生量同样验证有限：端点差可能溢出成 Inf，hypot 与下面的倒数随之产生 Inf/NaN 顶点。
+    // Derived values are validated finite too: the endpoint delta can overflow to Inf, and hypot plus the
+    // reciprocal below would then produce Inf/NaN vertices.
+    if (!std::isfinite(length) || length <= 0.0001f) return false;
     const float halfWidth = width * 0.5f;
     const float extent = halfWidth + kEdgeFeatherPixels;
     const float invLength = 1.0f / length;
@@ -275,8 +293,7 @@ class Batch {
     const Vertex fourth = MakeLine(
         x0 - sideX, y0 - sideY, -alongPad, -extent, length, halfWidth, packed,
         mode);
-    AppendQuad(first, second, third, fourth);
-    return true;
+    return AppendQuad(first, second, third, fourth);
   }
 
   // AddAnchoredRoundedRectangle：屏幕 UI 卡片随一个地图锚点移动，但自身
@@ -310,8 +327,7 @@ class Batch {
         centerX + extentX, centerY + extentY, extentX, extentY);
     const Vertex fourth = make(
         centerX - extentX, centerY + extentY, -extentX, extentY);
-    AppendQuad(first, second, third, fourth);
-    return true;
+    return AppendQuad(first, second, third, fourth);
   }
 
   // AddJoinedLineQuad：提交连续折线的一段共享边四边形。相邻段复用同一
@@ -356,8 +372,7 @@ class Batch {
     const Vertex fourth = MakeLine(
         startRightX, startRightY, 0.0f, -extent, 0.0f, halfWidth, packed,
         4.0f, startCenterX, startCenterY, fixedStroke);
-    AppendQuad(first, second, third, fourth);
-    return true;
+    return AppendQuad(first, second, third, fourth);
   }
 
   // AddAnchoredTriangle：三角形作为一个固定像素 UI 图元随地图锚点移动。
@@ -374,14 +389,13 @@ class Batch {
         vertices_.size() + 3 > maximumVertices_)
       return false;
     const std::uint32_t packed = PackColor(color);
-    AppendTriangle(
+    return AppendTriangle(
         Vertex{firstX, firstY, packed, 1.0f, 0.0f, 0.0f, 0.0f, 6.0f,
                anchorX, anchorY, 1.0f},
         Vertex{secondX, secondY, packed, 0.0f, 1.0f, 0.0f, 0.0f, 6.0f,
                anchorX, anchorY, 1.0f},
         Vertex{thirdX, thirdY, packed, 0.0f, 0.0f, 0.0f, 0.0f, 6.0f,
                anchorX, anchorY, 1.0f});
-    return true;
   }
 
   // AddJoinedBevel：拐角外侧本身就是一个三角形，直接提交三个顶点。
@@ -418,8 +432,7 @@ class Batch {
     const Vertex center = MakeLine(
         centerX, centerY, 0.0f, 0.0f, 0.0f, halfWidth, packed, 4.0f,
         centerX, centerY, fixedStroke);
-    AppendTriangle(previous, next, center);
-    return true;
+    return AppendTriangle(previous, next, center);
   }
 
   // AddCircle：用带 feather 的包围四边形做径向 smoothstep，比硬边多边形更圆。
@@ -448,8 +461,7 @@ class Batch {
     const Vertex fourth = MakeCircle(
         centerX - extent, centerY + extent, -extent, extent, radius, packed,
         centerX, centerY, fixedStroke);
-    AppendQuad(first, second, third, fourth);
-    return true;
+    return AppendQuad(first, second, third, fourth);
   }
 
   // AddRoundedRectangle：路线信息卡使用解析圆角矩形；一个卡片固定六顶点，
@@ -483,8 +495,7 @@ class Batch {
         centerX + extentX, centerY + extentY, extentX, extentY);
     const Vertex fourth = make(
         centerX - extentX, centerY + extentY, -extentX, extentY);
-    AppendQuad(first, second, third, fourth);
-    return true;
+    return AppendQuad(first, second, third, fourth);
   }
 
   // AddTriangle：提交一个实心三角形。路线信息卡用它绘制贴合路线的短尖角，
@@ -499,19 +510,33 @@ class Batch {
         vertices_.size() + 3 > maximumVertices_)
       return false;
     const std::uint32_t packed = PackColor(color);
-    AppendTriangle(
+    return AppendTriangle(
         Vertex{firstX, firstY, packed, 1.0f, 0.0f, 0.0f, 0.0f, 6.0f,
                firstX, firstY, 0.0f},
         Vertex{secondX, secondY, packed, 0.0f, 1.0f, 0.0f, 0.0f, 6.0f,
                secondX, secondY, 0.0f},
         Vertex{thirdX, thirdY, packed, 0.0f, 0.0f, 0.0f, 0.0f, 6.0f,
                thirdX, thirdY, 0.0f});
-    return true;
   }
 
  private:
-  void AppendTriangle(const Vertex& first, const Vertex& second,
+  // 顶点提交前的有限性检查：派生计算（端点差、hypot、倒数、半角等）可能溢出产生 Inf/NaN，
+  // 脏顶点会污染包围盒与稀疏区域统计，因此所有 Add 方法共用的这两个入口统一把关。
+  // Finiteness check before submitting vertices: derived computations (endpoint deltas, hypot, reciprocals,
+  // half-angles) can overflow into Inf/NaN, and dirty vertices would poison the bounds and sparse-region
+  // statistics, so the two chokepoints shared by every Add method guard them uniformly.
+  static bool FiniteVertex(const Vertex& vertex) {
+    return std::isfinite(vertex.x) && std::isfinite(vertex.y) &&
+        std::isfinite(vertex.u) && std::isfinite(vertex.v) && std::isfinite(vertex.w) &&
+        std::isfinite(vertex.radius) && std::isfinite(vertex.mode) &&
+        std::isfinite(vertex.anchorX) && std::isfinite(vertex.anchorY) &&
+        std::isfinite(vertex.fixedStroke);
+  }
+
+  bool AppendTriangle(const Vertex& first, const Vertex& second,
                       const Vertex& third) {
+    if (!FiniteVertex(first) || !FiniteVertex(second) || !FiniteVertex(third))
+      return false;
     const std::size_t begin = vertices_.size();
     vertices_.resize(begin + 3);
     vertices_[begin] = first;
@@ -522,10 +547,14 @@ class Batch {
     IncludeInBounds(third);
     IncludePrimitiveBounds(first, second, third, nullptr);
     AdvanceRevision();
+    return true;
   }
 
-  void AppendQuad(const Vertex& first, const Vertex& second,
+  bool AppendQuad(const Vertex& first, const Vertex& second,
                   const Vertex& third, const Vertex& fourth) {
+    if (!FiniteVertex(first) || !FiniteVertex(second) ||
+        !FiniteVertex(third) || !FiniteVertex(fourth))
+      return false;
     const std::size_t begin = vertices_.size();
     vertices_.resize(begin + 6);
     vertices_[begin] = first;
@@ -540,6 +569,7 @@ class Batch {
     IncludeInBounds(fourth);
     IncludePrimitiveBounds(first, second, third, &fourth);
     AdvanceRevision();
+    return true;
   }
 
   void IncludeInBounds(const Vertex& vertex) {
@@ -696,14 +726,16 @@ class Batch {
       bottom = std::max(bottom, point.second);
     }
     constexpr float kGuard = 1.0f;
-    destination->left = std::clamp<LONG>(
-        static_cast<LONG>(std::floor(left - kGuard)), 0, width);
-    destination->top = std::clamp<LONG>(
-        static_cast<LONG>(std::floor(top - kGuard)), 0, height);
-    destination->right = std::clamp<LONG>(
-        static_cast<LONG>(std::ceil(right + kGuard)), 0, width);
-    destination->bottom = std::clamp<LONG>(
-        static_cast<LONG>(std::ceil(bottom + kGuard)), 0, height);
+    // 与 ResolvePixelClip 同款：先在浮点域钳制再转换，避免越界浮点转整数。
+    // Same as ResolvePixelClip: clamp in the floating domain before converting, avoiding out-of-range
+    // float-to-int conversions.
+    const auto toPixel = [](float value, int limit) {
+      return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit)));
+    };
+    destination->left = toPixel(std::floor(left - kGuard), width);
+    destination->top = toPixel(std::floor(top - kGuard), height);
+    destination->right = toPixel(std::ceil(right + kGuard), width);
+    destination->bottom = toPixel(std::ceil(bottom + kGuard), height);
     return destination->left < destination->right &&
         destination->top < destination->bottom;
   }
@@ -899,6 +931,10 @@ class Batch {
   }
 
   std::size_t maximumVertices_ = 0;
+  // 构造时领取的全局唯一身份（见 NextBatchIdentity），上传缓存据此识别批次而不是按裸地址。
+  // Globally unique identity taken at construction (see NextBatchIdentity); the upload cache identifies batches
+  // by it rather than by raw address.
+  std::uint64_t identity_ = NextBatchIdentity();
   std::vector<Vertex> vertices_;
   std::vector<PrimitiveBounds> primitiveBounds_;
   std::uint64_t revision_ = 1;
@@ -1873,12 +1909,17 @@ class D3D12Renderer {
         batch.Vertices().size() > maximumVertices_)
       return false;
     const std::size_t bytes = batch.Vertices().size() * sizeof(Vertex);
-    if (uploadedBatches_[frame] != &batch ||
+    // 上传跳过按批次身份而非裸地址判断：旧批次释放后新批次复用同一地址、修订号与顶点数相同时，
+    // 地址比较会跳过本该执行的 memcpy 而继续上传旧顶点（ABA）。
+    // The upload skip compares the batch identity rather than the raw address: when a new batch reuses a released
+    // batch's address with the same revision and vertex count, an address comparison would skip the memcpy that
+    // should have run and keep uploading the old vertices (ABA).
+    if (uploadedIdentities_[frame] != batch.Identity() ||
         uploadedRevisions_[frame] != batch.Revision() ||
         uploadedVertexCounts_[frame] != batch.Vertices().size()) {
       std::memcpy(mapped_[frame], batch.Vertices().data(), bytes);
       ++uploadCopyCount_;
-      uploadedBatches_[frame] = &batch;
+      uploadedIdentities_[frame] = batch.Identity();
       uploadedRevisions_[frame] = batch.Revision();
       uploadedVertexCounts_[frame] = batch.Vertices().size();
     }
@@ -1927,7 +1968,7 @@ class D3D12Renderer {
         uploadBuffers_[frame]->Unmap(0, nullptr);
       mapped_[frame] = nullptr;
       Release(&uploadBuffers_[frame]);
-      uploadedBatches_[frame] = nullptr;
+      uploadedIdentities_[frame] = 0;
       uploadedRevisions_[frame] = 0;
       uploadedVertexCounts_[frame] = 0;
     }
@@ -1951,8 +1992,8 @@ class D3D12Renderer {
     other.uploadBuffers_.fill(nullptr);
     mapped_ = other.mapped_;
     other.mapped_.fill(nullptr);
-    uploadedBatches_ = other.uploadedBatches_;
-    other.uploadedBatches_.fill(nullptr);
+    uploadedIdentities_ = other.uploadedIdentities_;
+    other.uploadedIdentities_.fill(0);
     uploadedRevisions_ = other.uploadedRevisions_;
     other.uploadedRevisions_.fill(0);
     uploadedVertexCounts_ = other.uploadedVertexCounts_;
@@ -1976,7 +2017,10 @@ class D3D12Renderer {
   ID3D12PipelineState* pipeline_ = nullptr;
   std::array<ID3D12Resource*, kMaximumFrames> uploadBuffers_{};
   std::array<std::uint8_t*, kMaximumFrames> mapped_{};
-  std::array<const Batch*, kMaximumFrames> uploadedBatches_{};
+  // 上传缓存按批次身份（见 NextBatchIdentity）而非裸地址记录，避免地址复用造成的 ABA 误判。
+  // The upload cache records the batch identity (see NextBatchIdentity) rather than the raw address, avoiding
+  // ABA misjudgement from address reuse.
+  std::array<std::uint64_t, kMaximumFrames> uploadedIdentities_{};
   std::array<std::uint64_t, kMaximumFrames> uploadedRevisions_{};
   std::array<std::size_t, kMaximumFrames> uploadedVertexCounts_{};
   DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;

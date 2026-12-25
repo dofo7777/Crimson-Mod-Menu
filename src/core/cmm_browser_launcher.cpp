@@ -14,6 +14,17 @@ std::atomic<ShellExecuteFn> g_shellExecute{&ShellExecuteExW};
 
 bool OpenBrowserAsync(std::wstring url) {
     if (url.empty()) return false;
+    // 集中强制 http/https scheme 白名单与非空 host，不再完全依赖调用方预验证（当前调用链已有校验，此处为纵深防御兜底）。
+    // Centrally enforce an http/https scheme allowlist with a non-empty host instead of relying solely on caller pre-validation (current call chains already validate; this is defense in depth).
+    const std::size_t schemeEnd = url.find(L"://");
+    if (schemeEnd == std::wstring::npos) return false;
+    std::wstring scheme = url.substr(0, schemeEnd);
+    if (!scheme.empty()) CharLowerBuffW(scheme.data(), static_cast<DWORD>(scheme.size()));
+    if (scheme != L"http" && scheme != L"https") return false;
+    const std::size_t hostBegin = schemeEnd + 3;
+    if (hostBegin >= url.size()) return false;
+    const std::size_t hostEnd = url.find_first_of(L"/?#", hostBegin);
+    if (hostEnd == hostBegin) return false;
     ShellExecuteFn execute = &ShellExecuteExW;
 #ifdef CMM_UNIT_TESTS
     execute = g_shellExecute.load(std::memory_order_acquire);

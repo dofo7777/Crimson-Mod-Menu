@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <type_traits>
 #include <utility>
 
@@ -90,6 +91,12 @@ struct NativeFont::Impl {
     FT_Library library = nullptr;
     FT_Face face = nullptr;
     Resource<hb_font_t*, hb_font_destroy> font{nullptr, hb_font_destroy};
+    // 保护 face 与 font 的互斥量：字体栈缓存把同一个 NativeFont 共享给排版、度量与渲染线程，
+    // FT_Set_Char_Size/FT_Load_Glyph/hb_shape 都会修改共享状态，没有锁会数据竞争。
+    // Mutex guarding face and font: the font stack cache shares one NativeFont across the layout, metrics and
+    // render threads, and FT_Set_Char_Size/FT_Load_Glyph/hb_shape all mutate shared state — without the lock
+    // that is a data race.
+    std::mutex mutex;
 
     ~Impl() {
         font.reset();
@@ -148,6 +155,9 @@ std::unique_ptr<NativeFont> NativeFont::Open(std::vector<std::uint8_t> bytes, un
 
 bool NativeFont::ShapeLine(std::string_view utf8, float pixelSize, std::vector<PositionedGlyph>& result) {
     result.clear();
+    // hb_font_set_scale 与 hb_shape 会修改共享的 hb_font_t，持锁串行化。
+    // hb_font_set_scale and hb_shape mutate the shared hb_font_t; serialize under the lock.
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!ValidSize(pixelSize) || utf8.size() > 65536 ||
         utf8.find_first_of("\r\n") != std::string_view::npos) return false;
     if (utf8.empty()) return true;
@@ -206,6 +216,9 @@ bool NativeFont::ShapeLine(std::string_view utf8, float pixelSize, std::vector<P
 
 bool NativeFont::Rasterize(std::uint32_t index, float pixelSize, GlyphMask& result, bool bold) {
     result = {};
+    // FT_Set_Char_Size/FT_Load_Glyph/FT_Render_Glyph 都改写共享的 FT_Face 状态，持锁串行化。
+    // FT_Set_Char_Size/FT_Load_Glyph/FT_Render_Glyph all rewrite shared FT_Face state; serialize under the lock.
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     // 启用 hinting（网格拟合）：迁移前的 DirectWrite 默认渲染模式在小字号下把轮廓吸附到像素网格
     // （竖笔画对齐像素列、笔画宽度均匀）。FT_LOAD_NO_HINTING 让 15-24px 的 UI 字形笔画落在半像素
     // 位置上，平滑栅格化器被迫把每条竖笔画摊到相邻两列、权重不一 —— 字形四边形像素对齐（61fe9f3）
@@ -263,6 +276,7 @@ bool NativeFont::Rasterize(std::uint32_t index, float pixelSize, GlyphMask& resu
 
 bool NativeFont::Metrics(float pixelSize, FaceMetrics& result) {
     result = {};
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!ValidSize(pixelSize) ||
         FT_Set_Char_Size(impl_->face, 0, static_cast<FT_F26Dot6>(std::lround(pixelSize * 64)), 72, 72) ||
         !impl_->face->size) return false;
@@ -278,6 +292,9 @@ bool NativeFont::Metrics(float pixelSize, FaceMetrics& result) {
 
 unsigned NativeFont::GlyphIndex(std::uint32_t codepoint) const {
     if (codepoint > 0x10FFFFu) return 0;
+    // FT_Get_Char_Index 读取面状态，与栅格化同一把锁，避免与 FT_Set_Char_Size 并发。
+    // FT_Get_Char_Index reads face state; take the same lock as rasterization so it cannot race FT_Set_Char_Size.
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     return FT_Get_Char_Index(impl_->face, codepoint);
 }
 
