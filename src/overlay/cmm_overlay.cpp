@@ -157,9 +157,6 @@ void Overlay::WorkerLoop() {
     OverlayAssets::Instance().PrewarmWebpResources(m_selfModule);
     (void)GetEnvironmentSnapshot();
     InitializeGameSession();
-    // 启动时检测游戏字体大小设置（_uiMinFontSize），同步到配置快照。
-    // Detect the game's font size setting (_uiMinFontSize) at startup and sync it to the config snapshot.
-    HostConfigStore::Instance().UpdateGameUiMinFontSize(I18nManager::DetectGameUiMinFontSize());
     HANDLE dirWatch = INVALID_HANDLE_VALUE;
     const std::wstring optDir = I18nManager::ResolveGameOptionDirectory();
     if (!optDir.empty()) {
@@ -228,9 +225,6 @@ void Overlay::WorkerLoop() {
                 LogInfo("I18nManager: detected in-game language changed -> %s",
                         I18nManager::Instance().GetActiveLanguage().c_str());
             }
-            // 游戏内修改字体大小设置后热同步。
-            // Hot-sync when the in-game font size setting changes.
-            HostConfigStore::Instance().UpdateGameUiMinFontSize(I18nManager::DetectGameUiMinFontSize());
             if (!FindNextChangeNotification(dirWatch)) {
                 FindCloseChangeNotification(dirWatch);
                 dirWatch = INVALID_HANDLE_VALUE;
@@ -507,7 +501,7 @@ bool Overlay::Start(HMODULE selfModule) {
             auto& controller = OverlayRenderer::Instance().Controller();
             auto& theme = controller.GetTheme();
             theme.EnsureResources(dc, m_selfModule, lang);
-            const auto vp = ui::ComputeViewportMetrics(width, height, 0.0f, 0.0f, GetUiContentScale());
+            const auto vp = ui::ComputeViewportMetrics(width, height);
             const auto& input = OverlayInput::Instance();
             const bool pad = input.GetActiveDevice() == InputDevice::Gamepad;
             const std::uint32_t padMask = input.GetRadialPadMask();

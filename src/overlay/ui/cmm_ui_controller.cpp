@@ -4504,7 +4504,7 @@ bool UiController::RenderFrame(gfx::Surface* dc, float screenWidth, float screen
             clientH = static_cast<float>(crc.bottom - crc.top);
         }
     }
-    ViewportMetrics vp = ComputeViewportMetrics(screenWidth, screenHeight, clientW, clientH, GetUiContentScale());
+    ViewportMetrics vp = ComputeViewportMetrics(screenWidth, screenHeight, clientW, clientH);
 
     const auto hostCfg = HostConfigStore::Instance().GetSnapshot();
     InputDevice dev = hostCfg.force_gamepad_ui ? InputDevice::Gamepad : OverlayInput::Instance().GetActiveDevice();

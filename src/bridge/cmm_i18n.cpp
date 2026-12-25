@@ -7,7 +7,6 @@
 
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -1010,47 +1009,6 @@ std::string I18nManager::DetectGameLanguageCode() {
     // 选项文件缺失或未显式设置语言时回退 Windows 系统区域语言
     // Fall back to the Windows user locale when the option file is missing or omits _textLanguage
     return ResolveSystemLanguageCode();
-}
-
-// 从游戏 user_engine_option_save.xml 中解析 _uiMinFontSize 属性值（若不存在则返回游戏默认值 15）
-// Parse the _uiMinFontSize attribute value from the game's user_engine_option_save.xml
-// (returns the game default 15 if missing). Valid range is 15-24.
-int I18nManager::ParseGameUiMinFontSizeFromOptionXml(std::string_view xmlText) {
-    constexpr int kDefaultMinFontSize = 15;
-    constexpr int kMinValid = 15;
-    constexpr int kMaxValid = 24;
-    const std::size_t keyPos = xmlText.find("Name=\"_uiMinFontSize\"");
-    if (keyPos == std::string_view::npos) return kDefaultMinFontSize;
-    const std::size_t tagEnd = xmlText.find('>', keyPos);
-    const std::size_t searchEnd = (tagEnd == std::string_view::npos) ? xmlText.size() : tagEnd;
-    const std::string_view tagSlice = xmlText.substr(keyPos, searchEnd - keyPos);
-    const std::size_t valPos = tagSlice.find("_value=\"");
-    if (valPos == std::string_view::npos) return kDefaultMinFontSize;
-    const std::size_t valStart = valPos + 8;
-    const std::size_t valEnd = tagSlice.find('"', valStart);
-    if (valEnd == std::string_view::npos || valEnd <= valStart) return kDefaultMinFontSize;
-    const std::string_view raw = tagSlice.substr(valStart, valEnd - valStart);
-    int value = 0;
-    const auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), value);
-    if (parsed.ec != std::errc{} || parsed.ptr != raw.data() + raw.size()) return kDefaultMinFontSize;
-    if (value < kMinValid || value > kMaxValid) return kDefaultMinFontSize;
-    return value;
-}
-
-// 检测游戏当前的最小字体大小设置：读取 user_engine_option_save.xml 的 _uiMinFontSize，缺失时返回默认值 15
-// Detect the game's current minimum font size: read _uiMinFontSize from user_engine_option_save.xml,
-// falling back to the default 15 when missing
-int I18nManager::DetectGameUiMinFontSize() {
-    const std::filesystem::path xmlPath = FindGameOptionXmlPath();
-    if (!xmlPath.empty()) {
-        std::ifstream ifs(xmlPath, std::ios::binary);
-        if (ifs) {
-            std::ostringstream oss;
-            oss << ifs.rdbuf();
-            return ParseGameUiMinFontSizeFromOptionXml(oss.str());
-        }
-    }
-    return 15;
 }
 
 // 重新检测游戏语言并在变化时同步到 m_game_lang；返回当前生效语言是否发生变化

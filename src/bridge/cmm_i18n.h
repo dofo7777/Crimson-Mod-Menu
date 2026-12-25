@@ -44,15 +44,6 @@ public:
     // 从游戏 user_engine_option_save.xml 中解析 <OptionStringVector Name="_textLanguage" _value="..."/>
     // Parse <OptionStringVector Name="_textLanguage" _value="..."/> from the game's user_engine_option_save.xml
     static std::string ParseGameLanguageFromOptionXml(std::string_view xmlText);
-    // 从游戏 user_engine_option_save.xml 中解析 <OptionInt Name="_uiMinFontSize" _value="..."/>
-    // 未设置时返回游戏默认值 15；有效范围 15-24。
-    // Parse <OptionInt Name="_uiMinFontSize" _value="..."/> from the game's user_engine_option_save.xml.
-    // Returns the game default 15 when absent; valid range is 15-24.
-    static int ParseGameUiMinFontSizeFromOptionXml(std::string_view xmlText);
-    // 检测游戏当前的最小字体大小设置：读取 user_engine_option_save.xml 的 _uiMinFontSize，缺失时返回默认值 15
-    // Detect the game's current minimum font size: read _uiMinFontSize from user_engine_option_save.xml,
-    // falling back to the default 15 when missing
-    static int DetectGameUiMinFontSize();
     // 解析游戏选项文件（user_engine_option_save.xml）所在目录，供文件系统变更监听使用
     // Resolve the directory containing user_engine_option_save.xml for OS file-change notifications
     static std::wstring ResolveGameOptionDirectory();

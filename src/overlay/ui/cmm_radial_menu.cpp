@@ -1522,7 +1522,7 @@ bool UiController::RenderRadial(gfx::Surface* dc, float screenWidth, float scree
         clientW = static_cast<float>(client.right);
         clientH = static_cast<float>(client.bottom);
     }
-    const auto vp = ComputeViewportMetrics(screenWidth, screenHeight, clientW, clientH, GetUiContentScale());
+    const auto vp = ComputeViewportMetrics(screenWidth, screenHeight, clientW, clientH);
     const auto config = HostConfigStore::Instance().GetSnapshot();
     const auto device = config.force_gamepad_ui ? InputDevice::Gamepad : input.GetActiveDevice();
     RadialInput frame;

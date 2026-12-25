@@ -1184,7 +1184,7 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
         static thread_local CrimsonModSettingItem s_toast_items[1];
         static thread_local CrimsonModSettingItem s_diag_items[8];
         static thread_local CrimsonModSection s_sections[8];
-        static thread_local CrimsonModSettingItem s_appearance_items[9];
+        static thread_local CrimsonModSettingItem s_appearance_items[7];
 
         const auto& langs = cmm::I18nManager::GetSupportedLanguages();
         // 下拉框第 0 项为“自动”：优先跟随游戏语言，无法读取时使用系统语言
@@ -1514,40 +1514,6 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             PickByLang(lang_code,radialOpacityTitle,std::size(radialOpacityTitle),radialOpacityTitle[0].text),100,0,100,1,"%d%%",
             PickByLang(lang_code,opacityDescription,std::size(opacityDescription),opacityDescription[0].text));
         s_appearance_items[2].current_value = crimson::Value(static_cast<int>(cfg.radial_background_opacity));
-        // 跟随游戏字体大小：打开时从 user_engine_option_save.xml 读取 _uiMinFontSize 自动缩放。
-        // Follow game font size: when on, reads _uiMinFontSize from user_engine_option_save.xml for automatic scaling.
-        static const LangText followFontTitle[] = {
-            {"eng", "Follow Game Font Size"}, {"zho-cn", "跟随游戏字体大小"}, {"zho-tw", "跟隨遊戲字體大小"},
-            {"kor", "게임 글꼴 크기 따르기"}, {"jpn", "ゲームのフォントサイズに合わせる"}, {"ger", "Spielschriftgröße folgen"},
-            {"fre", "Suivre la taille de police du jeu"}, {"spa-es", "Seguir tamaño de fuente del juego"}, {"spa-mx", "Seguir tamaño de fuente del juego"},
-            {"por-br", "Seguir tamanho da fonte do jogo"}, {"rus", "Следовать размеру шрифта игры"}, {"ita", "Segui dimensione font del gioco"},
-            {"pol", "Podążaj za rozmiarem czcionki gry"}, {"tur", "Oyun yazı tipi boyutunu takip et"}, {"ara", "تتبع حجم خط اللعبة"}};
-        static const LangText followFontDesc[] = {
-            {"eng", "Automatically scale the menu font to match the game's UI min font size setting."},
-            {"zho-cn", "自动将菜单字体缩放至与游戏“最小字体大小”设置一致。"},
-            {"zho-tw", "自動將選單字體縮放至與遊戲「最小字體大小」設定一致。"}};
-        s_appearance_items[3] = crimson::Toggle("Appearance.FollowGameFontSize",
-            PickByLang(lang_code, followFontTitle, std::size(followFontTitle), followFontTitle[0].text),
-            true,
-            PickByLang(lang_code, followFontDesc, std::size(followFontDesc), followFontDesc[0].text));
-        s_appearance_items[3].current_value = crimson::Value(cfg.follow_game_font_size);
-        // 手动字体缩放：仅在“跟随游戏字体大小”关闭时生效。
-        // Manual font scale: only effective when "Follow Game Font Size" is off.
-        static const LangText fontScaleTitle[] = {
-            {"eng", "Font Scale"}, {"zho-cn", "字体缩放"}, {"zho-tw", "字體縮放"},
-            {"kor", "글꼴 배율"}, {"jpn", "フォント倍率"}, {"ger", "Schrift skalierung"},
-            {"fre", "Échelle de police"}, {"spa-es", "Escala de fuente"}, {"spa-mx", "Escala de fuente"},
-            {"por-br", "Escala da fonte"}, {"rus", "Масштаб шрифта"}, {"ita", "Scala font"},
-            {"pol", "Skala czcionki"}, {"tur", "Yazı tipi ölçeği"}, {"ara", "مقياس الخط"}};
-        static const LangText fontScaleDesc[] = {
-            {"eng", "Manual font scale percent (50-200). Only used when Follow Game Font Size is off. Detected game value: "},
-            {"zho-cn", "手动字体缩放百分比（50-200）。仅在“跟随游戏字体大小”关闭时生效。检测到的游戏值："},
-            {"zho-tw", "手動字體縮放百分比（50-200）。僅在「跟隨遊戲字體大小」關閉時生效。偵測到的遊戲值："}};
-        s_appearance_items[4] = crimson::IntSlider("Appearance.UiFontScalePercent",
-            PickByLang(lang_code, fontScaleTitle, std::size(fontScaleTitle), fontScaleTitle[0].text),
-            100, 50, 200, 5, "%d%%",
-            PickByLang(lang_code, fontScaleDesc, std::size(fontScaleDesc), fontScaleDesc[0].text));
-        s_appearance_items[4].current_value = crimson::Value(static_cast<int>(cfg.ui_font_scale_percent));
         // 自动透明度：根据游戏画面亮度自动调整菜单背景不透明度（仅非 DComp 后端生效）。
         // Auto-opacity: automatically adjusts menu backdrop opacity based on game-frame brightness
         // (only effective on the non-DComp backend).
@@ -1561,45 +1527,45 @@ int SelfGetTabContent(const char* tab_key, const char* lang_code, CrimsonModTabC
             {"eng", "When the menu opens, samples the game frame brightness and adjusts backdrop opacity. Only works on the Present backend (non-DComp). Off by default."},
             {"zho-cn", "打开菜单时采样游戏画面亮度并自动调整背景不透明度。仅 Present 后端（非 DComp）生效。默认关闭。"},
             {"zho-tw", "開啟選單時采樣遊戲畫面亮度並自動調整背景不透明度。僅 Present 後端（非 DComp）生效。預設關閉。"}};
-        s_appearance_items[5] = crimson::Toggle("Appearance.AutoOpacityEnabled",
+        s_appearance_items[3] = crimson::Toggle("Appearance.AutoOpacityEnabled",
             PickByLang(lang_code, autoOpacityTitle, std::size(autoOpacityTitle), autoOpacityTitle[0].text),
             false,
             PickByLang(lang_code, autoOpacityDesc, std::size(autoOpacityDesc), autoOpacityDesc[0].text));
-        s_appearance_items[5].current_value = crimson::Value(cfg.auto_opacity_enabled);
+        s_appearance_items[3].current_value = crimson::Value(cfg.auto_opacity_enabled);
         static const LangText autoOpacityDarkTitle[] = {
             {"eng", "Dark Scene Opacity"}, {"zho-cn", "较暗画面不透明度"}, {"zho-tw", "較暗畫面不透明度"},
             {"kor", "어두운 화면 불투명도"}, {"jpn", "暗い画面の不透明度"}, {"ger", "Transparenz bei dunkler Szene"},
             {"fre", "Opacité scène sombre"}, {"spa-es", "Opacidad escena oscura"}, {"spa-mx", "Opacidad escena oscura"},
             {"por-br", "Opacidade cena escura"}, {"rus", "Непрозрачность тёмной сцены"}, {"ita", "Opacità scena scura"},
             {"pol", "Krycie ciemnej sceny"}, {"tur", "Koyu sahne opaklığı"}, {"ara", "تعتيم المشهد الداكن"}};
-        s_appearance_items[6] = crimson::IntSlider("Appearance.AutoOpacityDark",
+        s_appearance_items[4] = crimson::IntSlider("Appearance.AutoOpacityDark",
             PickByLang(lang_code, autoOpacityDarkTitle, std::size(autoOpacityDarkTitle), autoOpacityDarkTitle[0].text),
             85, 0, 100, 5, "%d%%",
             PickByLang(lang_code, autoOpacityDesc, std::size(autoOpacityDesc), autoOpacityDesc[0].text));
-        s_appearance_items[6].current_value = crimson::Value(static_cast<int>(cfg.auto_opacity_dark));
+        s_appearance_items[4].current_value = crimson::Value(static_cast<int>(cfg.auto_opacity_dark));
         static const LangText autoOpacityBrightTitle[] = {
             {"eng", "Bright Scene Opacity"}, {"zho-cn", "较亮画面不透明度"}, {"zho-tw", "較亮畫面不透明度"},
             {"kor", "밝은 화면 불투명도"}, {"jpn", "明るい画面の不透明度"}, {"ger", "Transparenz bei heller Szene"},
             {"fre", "Opacité scène claire"}, {"spa-es", "Opacidad escena clara"}, {"spa-mx", "Opacidad escena clara"},
             {"por-br", "Opacidade cena clara"}, {"rus", "Непрозрачность светлой сцены"}, {"ita", "Opacità scena chiara"},
             {"pol", "Krycie jasnej sceny"}, {"tur", "Parlak sahne opaklığı"}, {"ara", "تعتيم المشهد الساطع"}};
-        s_appearance_items[7] = crimson::IntSlider("Appearance.AutoOpacityBright",
+        s_appearance_items[5] = crimson::IntSlider("Appearance.AutoOpacityBright",
             PickByLang(lang_code, autoOpacityBrightTitle, std::size(autoOpacityBrightTitle), autoOpacityBrightTitle[0].text),
             45, 0, 100, 5, "%d%%",
             PickByLang(lang_code, autoOpacityDesc, std::size(autoOpacityDesc), autoOpacityDesc[0].text));
-        s_appearance_items[7].current_value = crimson::Value(static_cast<int>(cfg.auto_opacity_bright));
+        s_appearance_items[5].current_value = crimson::Value(static_cast<int>(cfg.auto_opacity_bright));
         static const LangText autoOpacityThresholdTitle[] = {
             {"eng", "Brightness Threshold"}, {"zho-cn", "亮度阈值"}, {"zho-tw", "亮度閾值"},
             {"kor", "밝기 임계값"}, {"jpn", "明るさの閾値"}, {"ger", "Helligkeitsschwelle"},
             {"fre", "Seuil de luminosité"}, {"spa-es", "Umbral de brillo"}, {"spa-mx", "Umbral de brillo"},
             {"por-br", "Limite de brilho"}, {"rus", "Порог яркости"}, {"ita", "Soglia di luminosità"},
             {"pol", "Próg jasności"}, {"tur", "Parlaklık eşiği"}, {"ara", "عتبة السطوع"}};
-        s_appearance_items[8] = crimson::IntSlider("Appearance.AutoOpacityThreshold",
+        s_appearance_items[6] = crimson::IntSlider("Appearance.AutoOpacityThreshold",
             PickByLang(lang_code, autoOpacityThresholdTitle, std::size(autoOpacityThresholdTitle), autoOpacityThresholdTitle[0].text),
             128, 0, 255, 1, "%d",
             PickByLang(lang_code, autoOpacityDesc, std::size(autoOpacityDesc), autoOpacityDesc[0].text));
-        s_appearance_items[8].current_value = crimson::Value(static_cast<int>(cfg.auto_opacity_threshold));
-        s_sections[6] = {"sec_self_appearance",PickByLang(lang_code,appearanceTitle,std::size(appearanceTitle),appearanceTitle[0].text),s_appearance_items,9};
+        s_appearance_items[6].current_value = crimson::Value(static_cast<int>(cfg.auto_opacity_threshold));
+        s_sections[6] = {"sec_self_appearance",PickByLang(lang_code,appearanceTitle,std::size(appearanceTitle),appearanceTitle[0].text),s_appearance_items,7};
         // 性能诊断开关放在这里：诊断页签只在这个开关打开时出现，关掉后页签整体消失。
         // The performance diagnostics switch lives here: the Diagnostics tab only exists while this switch is on, so turning it off removes the whole tab.
         s_diag_items[0] = crimson::Toggle(
@@ -2157,14 +2123,12 @@ void SelfOnSettingChanged(const char*, const char* key, const CrimsonSettingValu
         if (std::strcmp(key,"Appearance.MenuBackground")==0) { config.UpdateMenuBackground(static_cast<cmm::MenuBackgroundMode>(val->int_val)); return; }
         if (std::strcmp(key,"Appearance.MenuBackgroundOpacity")==0) { config.UpdateMenuBackgroundOpacity(static_cast<unsigned>(val->int_val)); return; }
         if (std::strcmp(key,"Appearance.RadialBackgroundOpacity")==0) { config.UpdateRadialBackgroundOpacity(static_cast<unsigned>(val->int_val)); return; }
-        if (std::strcmp(key,"Appearance.UiFontScalePercent")==0) { config.UpdateUiFontScalePercent(static_cast<unsigned>(val->int_val)); return; }
         if (std::strcmp(key,"Appearance.AutoOpacityDark")==0) { config.UpdateAutoOpacityDark(static_cast<unsigned>(val->int_val)); return; }
         if (std::strcmp(key,"Appearance.AutoOpacityBright")==0) { config.UpdateAutoOpacityBright(static_cast<unsigned>(val->int_val)); return; }
         if (std::strcmp(key,"Appearance.AutoOpacityThreshold")==0) { config.UpdateAutoOpacityThreshold(static_cast<unsigned>(val->int_val)); return; }
     }
     if (val->type == CRIMSON_VALUE_BOOL) {
         auto& config = cmm::HostConfigStore::Instance();
-        if (std::strcmp(key,"Appearance.FollowGameFontSize")==0) { config.UpdateFollowGameFontSize(val->bool_val != 0); return; }
         if (std::strcmp(key,"Appearance.AutoOpacityEnabled")==0) { config.UpdateAutoOpacityEnabled(val->bool_val != 0); return; }
     }
     if (std::strcmp(key, "Audio.Volume") == 0 && val->type == CRIMSON_VALUE_INT) {
