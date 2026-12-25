@@ -600,7 +600,13 @@ bool Overlay::Start(HMODULE selfModule) {
                                                         std::move(closeCb), UsesComposition(),
                                                         config.isolate_direct_composition,
                                                         std::move(hasPreFgLayersCb))) {
+        // 引擎启动失败（引擎内部已事务回滚）：同步清理本层已初始化的字体加载器与 DComp 回调，不留下半启动状态
+        // Engine start failed (the engine has already rolled back transactionally): also clean up the font loader and DComp
+        // callbacks initialized at this layer, so no half-started state remains
+        const bool wasComposition = UsesComposition();
         m_backend.store(CRIMSON_OVERLAY_BACKEND_UNKNOWN, std::memory_order_release);
+        if (wasComposition) m_composition.Configure(nullptr, {}, {});
+        FontLoader::Instance().Shutdown();
         audio::Shutdown();
         return false;
     }
@@ -617,10 +623,13 @@ bool Overlay::Start(HMODULE selfModule) {
     return true;
 }
 
-// 停止叠加层：只执行一次，依次停止线程、输入子系统、Present 钩子与字体加载器
-// Stop the overlay: runs only once, then stops the thread, input subsystem, Present hook, and font loader in order
+// 停止叠加层：串行化执行，依次停止线程、输入子系统、Present 钩子与字体加载器；上次失败不锁定，下次调用可重试，成功后才返回 true
+// Stop the overlay: serialized, then stops the thread, input subsystem, Present hook, and font loader in order; a previous
+// failure is not latched so a later call can retry, and only success returns true
 bool Overlay::Stop() {
-    if (m_stopping.exchange(true, std::memory_order_acq_rel)) return m_stopSafe.load(std::memory_order_acquire);
+    std::lock_guard stopLock(m_stopMutex);
+    if (m_stopSafe.load(std::memory_order_acquire)) return true;
+    m_stopping.store(true, std::memory_order_release);
     m_isClosing.store(false, std::memory_order_release);
     m_openRequested.store(false, std::memory_order_release);
     OverlayInput::Instance().SetShuttingDown(true);

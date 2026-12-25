@@ -257,8 +257,8 @@ private:
     // Compile and cache the game-frame conversion shader blob (turns the PQ scene into a BGRA8 sRGB
     // backdrop under HDR PQ)
     bool EnsureGameFrameConvertPsBlob(ID3DBlob** outPs);
-    // 首次录制叠加层时初始化渲染器门面与原生绘制对象；失败后不再逐帧重试
-    // Initialize the renderer facade and the native draw objects on the first overlay record; no per-frame retry after a failure
+    // 首次录制叠加层时初始化渲染器门面与原生绘制对象；失败不锁定，下一帧重试
+    // Initialize the renderer facade and the native draw objects on the first overlay record; a failure is not latched and is retried on the next frame
     bool EnsureOverlayPipeline(HMODULE selfModule);
     rendering::GpuDraw12* EnsureDraw12(bool hdrPq);
     // 按当前帧尺寸与记录器图层目标的格式口径创建宿主自有的游戏画面副本；首次需要时才创建，绝不回读 CPU。
@@ -434,8 +434,19 @@ private:
     std::uint32_t             m_brightnessPollCounter = 0;
     ID3D11Texture2D*          m_brightnessStaging11 = nullptr;
     ID3D12Resource*           m_brightnessReadback12 = nullptr;
+    // 亮度复制独立的命令分配器/命令列表/围栏：不占用帧槽、不推进 m_nextSlot，重置前由独立围栏证明上一次复制已完成。
+    // Dedicated command allocator/list/fence for brightness copies: they never occupy a frame slot or advance m_nextSlot, and
+    // the dedicated fence proves the previous copy completed before any reset.
+    ID3D12CommandAllocator*   m_brightnessAllocator12 = nullptr;
+    ID3D12GraphicsCommandList* m_brightnessCmdList12 = nullptr;
+    ID3D12Fence*              m_brightnessFence12 = nullptr;
     bool                      m_brightnessCopyPending12 = false;
     std::uint64_t             m_brightnessFenceValue12 = 0;
+    // 上次读回布局：GetCopyableFootprints 得到的对齐行距、总字节数与格式，CPU 据此按格式解析。
+    // Last readback layout: aligned row pitch, total bytes and format from GetCopyableFootprints, used by the CPU parser.
+    UINT                      m_brightnessRowPitch12 = 0;
+    std::uint64_t             m_brightnessReadbackBytes12 = 0;
+    DXGI_FORMAT               m_brightnessFormat12 = DXGI_FORMAT_UNKNOWN;
     // 提交审计（回归测试读取）；与仅测试使用的录制失败注入。
     // The submit audit (read by the regression test) and the test-only record-failure injection.
     bool m_discardedRecording = false;

@@ -232,8 +232,12 @@ std::wstring Utf8ToWide(const char* utf8) {
     if (!utf8 || !utf8[0]) return {};
     const int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
     if (n <= 1) return {};
-    std::wstring out(static_cast<std::size_t>(n - 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out.data(), n - 1);
+    // 返回值 n 含终止 null，必须分配 n 个字符并检查第二次调用的返回值；只分配 n-1 会因缓冲不足让转换静默失败返回 0。
+    // The return value n includes the terminating null, so n characters must be allocated and the second call's return value
+    // checked; allocating only n-1 makes the conversion fail silently with 0 on an insufficient buffer.
+    std::wstring out(static_cast<std::size_t>(n), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out.data(), n) != n) return {};
+    out.resize(static_cast<std::size_t>(n - 1));
     return out;
 }
 
@@ -248,6 +252,13 @@ struct ManagedHookState {
     std::unordered_map<CrimsonHookHandle, std::shared_ptr<ManagedHookNode>> handles;
     std::unordered_map<void*, std::shared_ptr<ManagedWindowsHook>> windows_hooks;
     std::vector<RetiredWindowsHookModule> retired_windows_modules;
+    // 函数 Hook detour 所在模块的保留引用：无法证明 detour 在移除时刻已经退出。
+    // Retained references to modules owning function-hook detours: detour exit cannot be proven at removal time.
+    // 模块保持加载至进程退出，避免模组注销卸载 DLL 后游戏线程仍在执行 detour 造成 UAF。
+    // Modules stay loaded until process exit, preventing UAF when a game thread still executes the detour after the mod unloads its DLL.
+    // 与 Windows Hook 的 retain_until_exit 口径一致。
+    // Same policy as retain_until_exit for Windows hooks.
+    std::vector<HMODULE> retained_detour_modules;
     std::int32_t last_error_code = 0;
     std::string last_error_stage;
 
@@ -470,6 +481,23 @@ struct ManagedHookState {
             return 0;
         }
         nextRelay.SetTarget(chain->real_trampoline);
+
+        // detour 位于模组模块内：安装成功即保留该模块引用至进程退出（见 retained_detour_modules 注释）。
+        // The detour lives in the mod's module: a successful install retains a module reference until process exit (see retained_detour_modules).
+        // 取不到模块句柄说明 detour 不在已加载模块中，无法保证移除安全，按失败处理。
+        // If no module handle can be resolved, the detour is not in a loaded module and removal safety cannot be guaranteed, so the install fails.
+        HMODULE detourModule = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                reinterpret_cast<LPCWSTR>(request->detour), &detourModule) || !detourModule) {
+            RecordErrorLocked(static_cast<std::int32_t>(GetLastError()), "detour_module_pin");
+            if (createdNewChain) {
+                if (TeardownChainLocked(*chain)) chains.erase(key);
+            }
+            return 0;
+        }
+        // 引用故意不配对 FreeLibrary：保留至进程退出
+        // The reference is deliberately never paired with FreeLibrary: retained until process exit
+        retained_detour_modules.push_back(detourModule);
 
         auto node = std::make_shared<ManagedHookNode>();
         node->handle = next_handle++;

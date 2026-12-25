@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include "cmm_dcomp_backend.h"
 #include "cmm_menu_toggle.h"
 #include "ui/cmm_ui_widgets.h"
@@ -95,10 +96,13 @@ private:
     // 菜单是否正在播放关闭淡出动画
     // Whether the menu is playing its close fade-out animation
     std::atomic<bool>  m_isClosing{false};
-    // 正在停止标志（保证 Stop 只执行一次）
-    // Stopping flag (ensures Stop runs only once)
+    // 正在停止标志（置位后准备回调不再绘制；停止失败不复位，但允许下次 Stop 重试）
+    // Stopping flag (once set the prepare callback stops drawing; a failed stop is not reset, but a later Stop may retry)
     std::atomic<bool>  m_stopping{false};
     std::atomic<bool>  m_stopSafe{false};
+    // 序列化 Stop 调用：持锁时 m_stopSafe 为 false 只可能来自上一次失败的尝试，因此允许重试
+    // Serializes Stop calls: while this lock is held, m_stopSafe == false can only come from a previous failed attempt, so a retry is allowed
+    std::mutex         m_stopMutex;
     // 捕获到的游戏窗口
     // Captured game window
     std::atomic<HWND>  m_gameWindow{nullptr};

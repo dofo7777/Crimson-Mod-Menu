@@ -23,8 +23,9 @@ struct DcompTargetEntry {
     std::uint64_t generation = 0;
 };
 
-// 返回 CMM 列表入口使用的渲染目标信息。
-// Return the render-target information used by the CMM list entry point.
+// 返回 CMM 列表入口使用的渲染目标信息；快照在锁内完整读取，且目标指针只借给发布线程（跨线程读取返回 false）。
+// Return the render-target information used by the CMM list entry point; the snapshot is read completely under a lock, and the
+// target pointer is lent only to the publishing thread (cross-thread reads return false).
 bool GetDcompTargetEntry(DcompTargetEntry* entry) noexcept;
 // 在 Crimson Route surface 绘制期间发布当前 gfx 绘制目标。
 // Publish the current gfx drawing target while the Crimson Route surface is drawing.
