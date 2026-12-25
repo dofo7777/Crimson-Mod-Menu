@@ -129,6 +129,11 @@ struct DisplayRow {
     std::size_t    tab_index = 0;
     std::size_t    sec_index = 0;
     std::size_t    item_index = 0;
+    // 分区行的稳定身份键：折叠激活时按键重新定位，任一身份不匹配就拒绝操作，旧下标不得落到其他分区
+    // Stable identity keys for section rows: collapse activation re-locates by key and rejects on any
+    // identity mismatch, so a stale index never lands on another section
+    std::string    tab_key;
+    std::string    section_key;
     // ColorChannel 分量下标：0=R, 1=G, 2=B, 3=A
     // ColorChannel component index: 0=R, 1=G, 2=B, 3=A
     std::uint8_t   sub_index = 0;

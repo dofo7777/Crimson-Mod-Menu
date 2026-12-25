@@ -415,6 +415,10 @@ void UiModel::Rebuild(const std::string& langCode) {
     // 滚动只改变位置；先原位比较版本及展开状态，命中时不复制字符串和三个哈希集合。
     // Scrolling changes positions only; compare revision and expanded state in place so cache hits copy no strings or hash sets.
     const auto revision = registry.GetRevision();
+    // 返回列表的过渡帧：上一版构建仍处于详情页而当前已回到列表，用于按稳定 mod_id 找回真正的焦点行
+    // Transition frame back to the list: the previous build was still the detail page while we are back
+    // at the list now; used to re-find the true focus row by stable mod_id
+    const bool returningToList = lastBuild.detail && !inDetail;
     if (lastBuild.revision == revision && lastBuild.language == langCode && lastBuild.mod == activeModId &&
         lastBuild.query == search.query && lastBuild.tab == activeTabIndex && lastBuild.detail == inDetail &&
         lastBuild.searching == search.active && lastBuild.radialSelection == radialSelection && lastBuild.colors == expandedColors &&
@@ -610,6 +614,15 @@ void UiModel::Rebuild(const std::string& langCode) {
             }
             if (search.selectedResult >= search.results.size()) search.selectedResult = 0;
         }
+        // 返回列表时按稳定的 mod_id 找回真正的显示行下标；搜索结果下标是过滤后的下标，不得直接当作自然排序的列表行下标
+        // When returning to the list, re-find the true display row index by stable mod_id; a filtered
+        // search-result index must never be reused directly as a natural-order list row index
+        if (returningToList && !activeModId.empty()) {
+            const auto focusRow = std::find_if(rows.begin(), rows.end(), [&](const DisplayRow& row) {
+                return row.kind == RowKind::ModHeader && row.mod_id == activeModId;
+            });
+            if (focusRow != rows.end()) selectedRowIndex = static_cast<std::size_t>(focusRow - rows.begin());
+        }
         // 重建后把焦点修正到第一个可聚焦行
         // After rebuild, move focus to the first focusable row
         EnsureValidFocus(1);
@@ -653,9 +666,12 @@ void UiModel::Rebuild(const std::string& langCode) {
             for (std::size_t ti = 0; ti < active.tabs.size(); ++ti) {
                 if (!active.tabs[ti].is_homepage) {
                     registry.EnsureTabContentLoaded(activeIdx, ti, langCode);
+                    // 模组回调可能注销模组或改变列表；每次加载后立即检查修订并按 mod_id 重新定位，身份变化时中止整个构建
+                    // Mod callbacks may unregister mods or change the list; check the revision after every load
+                    // and re-locate by mod_id, aborting the whole build when the identity changed
+                    if (registry.GetRevision() != snapshotRevision && !resnapshot()) return;
                 }
             }
-            if (registry.GetRevision() != snapshotRevision && !resnapshot()) return;
             search.results.clear();
             const auto& smod = active;
             for (std::size_t ti = 0; ti < smod.tabs.size(); ++ti) {
@@ -783,6 +799,8 @@ void UiModel::Rebuild(const std::string& langCode) {
                 srow.mod_index = activeIdx;
                 srow.tab_index = ti;
                 srow.sec_index = si;
+                srow.tab_key = curTab.key;
+                srow.section_key = sec.key;
                 srow.title_utf8 = sec.title;
                 srow.collapsible = sec.collapsible;
                 srow.expanded = !isCollapsed;
