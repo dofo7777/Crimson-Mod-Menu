@@ -195,10 +195,10 @@ struct DcompBackend::Impl {
     gfx::Surface drawingTarget;
     rendering::GpuDrawBatch batch;
     rendering::GpuDraw11 gpuDraw;
-    // 合成交换链每个后台缓冲各自缓存 RTV：翻转链的当前缓冲随 Present 轮转，必须画到当前索引的缓冲，
-    // 不能所有帧都写创建时取到的 0 号缓冲。
-    // One cached RTV per composition swap-chain back buffer: a flip chain's current buffer rotates with each Present, so drawing
-    // must target the buffer at the current index instead of always writing buffer 0 fetched at creation time.
+    // 合成交换链每个后台缓冲各自缓存 RTV：翻转链的当前缓冲随 Present 轮转。
+    // Cache one RTV per composition swap-chain back buffer: a flip chain's current buffer rotates with each Present.
+    // 必须画到当前索引的缓冲，不能所有帧都写创建时取到的 0 号缓冲。
+    // Drawing must target the buffer at the current index instead of always writing buffer 0 fetched at creation time.
     std::array<ComPtr<ID3D11RenderTargetView>, DXGI_MAX_SWAP_CHAIN_BUFFERS> cachedRenderTargets;
     UINT cachedBufferCount = 0;
     // 每个缓冲是否已被整帧写过：首次呈现某缓冲前必须整帧重绘，避免局部提交把从未绘制的内容带上屏。
@@ -435,11 +435,14 @@ struct DcompBackend::Impl {
         if (d3d11Context) {
             d3d11Context->OMSetRenderTargets(0, nullptr, nullptr);
         }
-        // 重建交换链前释放旧 RTV。合成链只允许渲染当前缓冲（对非当前索引 CreateRenderTargetView 返回 E_INVALIDARG），
-        // 创建时当前缓冲恒为 0 号，故此处只缓存 0 号 RTV；其它索引在 Render 轮转到时现场创建并缓存。
-        // Release the old RTVs before replacing the swap chain. A composition chain only allows rendering the current buffer
-        // (CreateRenderTargetView on a non-current index fails with E_INVALIDARG); the current buffer is always index 0 at
-        // creation time, so only buffer 0's RTV is cached here and other indices are created and cached on the fly in Render.
+        // 重建交换链前释放旧 RTV。
+        // Release the old RTVs before replacing the swap chain.
+        // 合成链只允许渲染当前缓冲（对非当前索引 CreateRenderTargetView 返回 E_INVALIDARG）。
+        // A composition chain only allows rendering the current buffer (CreateRenderTargetView on a non-current index fails with E_INVALIDARG).
+        // 创建时当前缓冲恒为 0 号，故此处只缓存 0 号 RTV。
+        // The current buffer is always index 0 at creation time, so only buffer 0's RTV is cached here.
+        // 其它索引在 Render 轮转到时现场创建并缓存。
+        // Other indices are created and cached on the fly in Render when the rotation reaches them.
         if (d3d11Context) {
             d3d11Context->OMSetRenderTargets(0, nullptr, nullptr);
         }
@@ -545,11 +548,12 @@ struct DcompBackend::Impl {
             }
         }
         if (bufferIndex >= cachedBufferCount) bufferIndex = 0;
-        // 合成链只允许渲染当前缓冲（对非当前索引 CreateRenderTargetView 返回 E_INVALIDARG），
-        // 因此 0 号缓冲的 RTV 在创建时缓存，非 0 索引在轮转到时现场取缓冲、创建并缓存 RTV。
-        // A composition chain only allows rendering the current buffer (CreateRenderTargetView on a non-current index fails
-        // with E_INVALIDARG), so buffer 0's RTV is cached at creation, while a non-zero index is fetched and its RTV created
-        // and cached on the fly when the rotation reaches it.
+        // 合成链只允许渲染当前缓冲（对非当前索引 CreateRenderTargetView 返回 E_INVALIDARG）。
+        // A composition chain only allows rendering the current buffer (CreateRenderTargetView on a non-current index fails with E_INVALIDARG).
+        // 因此 0 号缓冲的 RTV 在创建时缓存。
+        // Buffer 0's RTV is therefore cached at creation.
+        // 非 0 索引在轮转到时现场取缓冲、创建并缓存 RTV。
+        // A non-zero index is fetched on the fly when the rotation reaches it, and its RTV created and cached.
         ID3D11RenderTargetView* target = cachedRenderTargets[bufferIndex].Get();
         if (!target && bufferIndex != 0) {
             ComPtr<ID3D11Texture2D> backBuffer;

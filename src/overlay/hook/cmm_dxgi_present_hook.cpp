@@ -329,10 +329,12 @@ std::mutex g_gameSwapChainHookMutex;
 // 注入的帧准备/渲染/请求关闭回调
 // Injected frame-prepare, render, and request-close callbacks
 HMODULE g_selfModule = nullptr;
-// prepare 回调序列化锁：两条交换链可能在不同线程同时进入 Present 钩子，回调内读写的普通字段必须串行化；
+// prepare 回调序列化锁：两条交换链可能在不同线程同时进入 Present 钩子。
+// Prepare-callback serialization lock: two swap chains can enter the Present hook on different threads at once.
+// 回调内读写的普通字段必须串行化。
+// The plain fields the callback reads and writes must be serialized.
 // 使用递归锁防止回调内部重入 Present 时自死锁。
-// Prepare-callback serialization lock: two swap chains can enter the Present hook on different threads at once, so the plain
-// fields the callback reads and writes must be serialized; recursive so a callback that re-enters Present cannot self-deadlock.
+// A recursive mutex prevents self-deadlock when a callback re-enters Present.
 std::recursive_mutex g_prepareCbMutex;
 PresentFramePrepareCallback g_prepareCb;
 PresentRenderCallback g_renderCb;
@@ -1283,10 +1285,10 @@ HRESULT STDMETHODCALLTYPE ResizeBuffersHook(DxgiResizeBuffersFn original, IDXGIS
     const bool tracked = BeginPresentResize(swapChain);
     struct EndResize { bool tracked; ~EndResize() { FinishPresentResize(tracked); } } endResize{tracked};
     if (tracked && !TryReleasePresentRendererBeforeResize(swapChain)) {
-        // 拿不到渲染锁或 GPU 仍在使用后台缓冲：不调用原 ResizeBuffers，向游戏返回可重试的 WAS_STILL_DRAWING，
-        // 避免在渲染器仍引用后台缓冲时让游戏释放它们
-        // Render lock unavailable or GPU still using the back buffers: do not call the original ResizeBuffers and return
-        // retryable WAS_STILL_DRAWING to the game, so buffers the renderer still references are never released
+        // 拿不到渲染锁或 GPU 仍在使用后台缓冲：不调用原 ResizeBuffers。
+        // Render lock unavailable or GPU still using the back buffers: do not call the original ResizeBuffers.
+        // 向游戏返回可重试的 WAS_STILL_DRAWING，避免在渲染器仍引用后台缓冲时让游戏释放它们。
+        // Return retryable WAS_STILL_DRAWING to the game so buffers the renderer still references are never released.
         LogResizeDeferred("ResizeBuffers");
         const HRESULT busy = DXGI_ERROR_WAS_STILL_DRAWING;
         StorePresentResizeResult(tracked, busy);
@@ -1407,11 +1409,12 @@ bool InstallRealSwapChainHooksLocked(IDXGISwapChain* swapChain, const void* tabl
     std::uint32_t installedBits = 0;
     std::uint32_t replacedBits = 0;
     if (present1Shared) {
-        // 共址时必须装四参数跳板：它原样转发 R9，三参数 Present 调用多出的 R9 会被原函数忽略，四参数 Present1 调用则不会丢失
-        // pPresentParameters；反之三参数跳板会吞掉四参数调用的 R9，属于 ABI 未定义行为。
-        // On a shared address the four-argument detour is mandatory: it forwards R9 verbatim, so a three-argument Present call (whose
-        // extra R9 the original ignores) and a four-argument Present1 call (which must keep pPresentParameters) are both safe, whereas
-        // a three-argument detour would swallow R9 — undefined behavior at the ABI level.
+        // 共址时必须装四参数跳板：它原样转发 R9。
+        // On a shared address the four-argument detour is mandatory: it forwards R9 verbatim.
+        // 三参数 Present 调用多出的 R9 会被原函数忽略，四参数 Present1 调用则不会丢失 pPresentParameters。
+        // A three-argument Present call's extra R9 is ignored by the original, while a four-argument Present1 call keeps pPresentParameters.
+        // 反之三参数跳板会吞掉四参数调用的 R9，属于 ABI 未定义行为。
+        // A three-argument detour would instead swallow R9, which is undefined behavior at the ABI level.
         if (Present1Hooks::Install(const_cast<void*>(slots.present1))) {
             installedBits |= kSwapChainPresentHook | kSwapChainPresent1Hook;
             replacedBits |= kSwapChainPresent1Hook;
@@ -1705,11 +1708,12 @@ bool CapturePresentSwapChain(IUnknown* device, IDXGISwapChain* swapChain,
     const HWND captureWindow =
         outputWindow ? outputWindow : GetSwapChainWindow(hookSwapChain);
     if (!captureWindow) {
-        // 没有可用输出窗口（ForCoreWindow/ForComposition）：不写入捕获表，避免 AttachViews 的 ComPtr 引用长期占用捕获槽、
-        // 并阻止其他模组销毁重建交换链；虚表钩子已经安装，呈现路径会因窗口不匹配而安全跳过。
-        // No usable output window (ForCoreWindow/ForComposition): skip the capture table so the ComPtr references held by
-        // AttachViews never occupy a capture slot or stop other mods from destroying and recreating the chain; the vtable hooks
-        // are already installed and the present path skips safely on the window mismatch.
+        // 没有可用输出窗口（ForCoreWindow/ForComposition）：不写入捕获表。
+        // No usable output window (ForCoreWindow/ForComposition): skip the capture table.
+        // 避免 AttachViews 的 ComPtr 引用长期占用捕获槽，并阻止其他模组销毁重建交换链。
+        // This keeps the ComPtr references held by AttachViews from occupying a capture slot or stopping other mods from recreating the chain.
+        // 虚表钩子已经安装，呈现路径会因窗口不匹配而安全跳过。
+        // The vtable hooks are already installed, and the present path skips safely on the window mismatch.
         queue->Release();
         SafeRelease(&effectiveNativeQueue);
         SafeRelease(&nativeSwapChain);

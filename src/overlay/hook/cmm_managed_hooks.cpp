@@ -252,11 +252,12 @@ struct ManagedHookState {
     std::unordered_map<CrimsonHookHandle, std::shared_ptr<ManagedHookNode>> handles;
     std::unordered_map<void*, std::shared_ptr<ManagedWindowsHook>> windows_hooks;
     std::vector<RetiredWindowsHookModule> retired_windows_modules;
-    // 函数 Hook detour 所在模块的保留引用：无法证明 detour 在移除时刻已经退出，模块保持加载至进程退出，
-    // 避免模组注销卸载 DLL 后游戏线程仍在执行 detour 造成 UAF（与 Windows Hook 的 retain_until_exit 口径一致）。
-    // Retained references to modules owning function-hook detours: detour exit cannot be proven at removal time, so the modules
-    // stay loaded until process exit, preventing UAF when a game thread still executes the detour after the mod unloads its DLL
-    // (same policy as retain_until_exit for Windows hooks).
+    // 函数 Hook detour 所在模块的保留引用：无法证明 detour 在移除时刻已经退出。
+    // Retained references to modules owning function-hook detours: detour exit cannot be proven at removal time.
+    // 模块保持加载至进程退出，避免模组注销卸载 DLL 后游戏线程仍在执行 detour 造成 UAF。
+    // Modules stay loaded until process exit, preventing UAF when a game thread still executes the detour after the mod unloads its DLL.
+    // 与 Windows Hook 的 retain_until_exit 口径一致。
+    // Same policy as retain_until_exit for Windows hooks.
     std::vector<HMODULE> retained_detour_modules;
     std::int32_t last_error_code = 0;
     std::string last_error_stage;
@@ -482,10 +483,9 @@ struct ManagedHookState {
         nextRelay.SetTarget(chain->real_trampoline);
 
         // detour 位于模组模块内：安装成功即保留该模块引用至进程退出（见 retained_detour_modules 注释）。
+        // The detour lives in the mod's module: a successful install retains a module reference until process exit (see retained_detour_modules).
         // 取不到模块句柄说明 detour 不在已加载模块中，无法保证移除安全，按失败处理。
-        // The detour lives in the mod's module: a successful install retains a module reference until process exit (see
-        // retained_detour_modules). If no module handle can be resolved, the detour is not in a loaded module and removal
-        // safety cannot be guaranteed, so the install fails.
+        // If no module handle can be resolved, the detour is not in a loaded module and removal safety cannot be guaranteed, so the install fails.
         HMODULE detourModule = nullptr;
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                                 reinterpret_cast<LPCWSTR>(request->detour), &detourModule) || !detourModule) {

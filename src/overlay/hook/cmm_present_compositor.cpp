@@ -1267,10 +1267,10 @@ void PresentBackend::PollBrightnessD3D12() noexcept {
     if (!m_gameFrameSource.d3d12 || m_gameFrameSource.width == 0 || m_gameFrameSource.height == 0) return;
     if (BrightnessBytesPerPixel(m_gameFrameSource.format) == 0) return;
 
-    // 行距与总字节数必须取 GetCopyableFootprints 的对齐值：D3D12 要求行距 256 字节对齐，
+    // 行距与总字节数必须取 GetCopyableFootprints 的对齐值：D3D12 要求行距 256 字节对齐。
+    // Row pitch and total bytes must come from GetCopyableFootprints: D3D12 requires 256-byte pitch alignment.
     // 手工按 width*4 计算会让复制失败或越界写（FP16 还会低估总字节数）。
-    // Row pitch and total bytes must come from GetCopyableFootprints: D3D12 requires 256-byte pitch alignment, and a
-    // hand-computed width*4 pitch makes the copy fail or overrun (FP16 also underestimates the total bytes).
+    // A hand-computed width*4 pitch makes the copy fail or overrun (FP16 also underestimates the total bytes).
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
     UINT rowCount = 0;
     UINT64 rowSize = 0;
@@ -1307,11 +1307,12 @@ void PresentBackend::PollBrightnessD3D12() noexcept {
         m_brightnessFormat12 = m_gameFrameSource.format;
     }
 
-    // 亮度复制使用独立的命令分配器/命令列表/围栏：不借用帧槽（帧槽受 m_slotFenceValues 保护，借用会重置仍在 GPU 执行的命令列表），
+    // 亮度复制使用独立的命令分配器/命令列表/围栏。
+    // Brightness copies use a dedicated command allocator/list/fence.
+    // 不借用帧槽（帧槽受 m_slotFenceValues 保护，借用会重置仍在 GPU 执行的命令列表）。
+    // They never borrow a frame slot (guarded by m_slotFenceValues; borrowing could reset a command list still executing on the GPU).
     // 也不推进 m_nextSlot 或共享 m_nextFenceValue。
-    // Brightness copies use a dedicated command allocator/list/fence: they never borrow a frame slot (frame slots are guarded by
-    // m_slotFenceValues, and borrowing one could reset a command list still executing on the GPU), and they never advance
-    // m_nextSlot or the shared m_nextFenceValue.
+    // They never advance m_nextSlot or the shared m_nextFenceValue.
     if (!m_brightnessAllocator12 || !m_brightnessCmdList12 || !m_brightnessFence12) {
         SafeRelease(&m_brightnessCmdList12);
         SafeRelease(&m_brightnessAllocator12);
@@ -1368,10 +1369,10 @@ void PresentBackend::PollBrightnessD3D12() noexcept {
     ID3D12CommandList* lists[] = { list };
     queue->ExecuteCommandLists(1, lists);
 
-    // 信号独立围栏；即使 Signal 失败也标记为在途——围栏值永远不会到达，后续采样自动停止，
-    // 而不是冒险重置仍在执行的分配器。
-    // Signal the dedicated fence; even when Signal fails the copy is marked in flight — the fence value never arrives, so later
-    // sampling stops by itself instead of risking a reset of a still-executing allocator.
+    // 信号独立围栏；即使 Signal 失败也标记为在途——围栏值永远不会到达。
+    // Signal the dedicated fence; even when Signal fails the copy is marked in flight — the fence value never arrives.
+    // 后续采样自动停止，而不是冒险重置仍在执行的分配器。
+    // Later sampling stops by itself instead of risking a reset of a still-executing allocator.
     m_brightnessFenceValue12 += 1;
     (void)queue->Signal(m_brightnessFence12, m_brightnessFenceValue12);
     m_brightnessCopyPending12 = true;
@@ -1731,10 +1732,11 @@ bool PresentBackend::SubmitD3D11(IDXGISwapChain* swapChain, const rendering::Gpu
     if (m_gpuSubmitFailed.load(std::memory_order_acquire)) return false;
 
     // 每帧获取当前后台缓冲与 RTV，绘制后解绑并释放，不跨帧持有交换链缓冲引用。
-    // 多缓冲翻转链必须绘制当前索引的缓冲，不能无条件取 0 号缓冲（取不到 IDXGISwapChain3 时回退 0 号，保持旧行为）。
-    // Acquire the current back buffer and RTV per frame, unbind and release them after drawing; no swap-chain buffer reference
-    // is held across frames. A multi-buffer flip chain must draw the buffer at the current index, not unconditionally buffer 0
-    // (falls back to buffer 0 when IDXGISwapChain3 is unavailable, keeping the old behavior).
+    // Acquire the current back buffer and RTV per frame, unbind and release them after drawing; no swap-chain buffer reference is held across frames.
+    // 多缓冲翻转链必须绘制当前索引的缓冲，不能无条件取 0 号缓冲。
+    // A multi-buffer flip chain must draw the buffer at the current index, not unconditionally buffer 0.
+    // 取不到 IDXGISwapChain3 时回退 0 号，保持旧行为。
+    // Falls back to buffer 0 when IDXGISwapChain3 is unavailable, keeping the old behavior.
     UINT bufferIndex = 0;
     {
         IDXGISwapChain3* chain3 = nullptr;

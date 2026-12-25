@@ -632,11 +632,12 @@ bool DisableFunctionHooks(const std::vector<FunctionHook*>& hooks) {
 // 批量卸载函数 Hook：先逐个禁用，再逐个移除并清空描述；单个失败不中断遍历，失败项保留描述供下次重试。
 // Batch-remove function hooks: disable each one, then remove each and clear the descriptor; a single failure does not stop the
 // traversal, and failed entries keep their descriptor so a later call can retry.
-// 移除使用 MH_RemoveHookRetainingTrampoline：无法证明"已进入 detour 但尚未增加在途计数"的线程已经退出（入口跳转与计数增加之间存在
-// 窗口），释放跳板会让这类在途调用跳进已释放内存，因此跳板保留至进程退出。
-// Removal uses MH_RemoveHookRetainingTrampoline: a thread that entered the detour but has not yet incremented the in-flight
-// counter cannot be proven to have exited (there is a window between the entry jump and the counter increment), and freeing the
-// trampoline would let such an in-flight call jump into freed memory, so trampolines are retained until process exit.
+// 移除使用 MH_RemoveHookRetainingTrampoline。
+// Removal uses MH_RemoveHookRetainingTrampoline.
+// 无法证明"已进入 detour 但尚未增加在途计数"的线程已经退出（入口跳转与计数增加之间存在窗口）。
+// A thread that entered the detour but has not yet incremented the in-flight counter cannot be proven to have exited.
+// 释放跳板会让这类在途调用跳进已释放内存，因此跳板保留至进程退出。
+// Freeing the trampoline would let such an in-flight call jump into freed memory, so trampolines are retained until process exit.
 bool RemoveFunctionHooks(const std::vector<FunctionHook*>& hooks) {
     std::lock_guard<std::mutex> lock(g_functionHooksMutex);
     // 收集仍处于安装状态且字段完整的有效 Hook
