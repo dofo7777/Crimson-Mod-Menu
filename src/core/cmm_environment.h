@@ -22,6 +22,9 @@ struct EnvironmentSnapshot {
     // Preferred graphics adapter and its VRAM (MiB)
     std::string gpu;
     std::uint64_t vram_mib = 0;
+    // 全部硬件适配器的专用显存合计（MiB）
+    // Total dedicated VRAM across all hardware adapters (MiB)
+    std::uint64_t vram_total_mib = 0;
     // 主显示器当前模式
     // Current mode of the primary monitor
     std::uint32_t display_width = 0;
@@ -88,6 +91,10 @@ void RequestLiveMetricsSample();
 // 非阻塞读取最近一次后台采样的内存与占用快照；若尚未完成首次采样则返回 false
 // Read the latest cached live memory and utilisation snapshot without blocking; returns false before the first sample completes
 bool ReadCachedLiveMetrics(LiveMemoryUsage* out_memory, LiveUsage* out_usage);
+
+// 诊断后台任务完全停止后调用的统一清理入口：释放首选适配器引用并关闭 PDH 查询，避免 ASI 卸载时泄漏。
+// Unified cleanup entry to call after diagnostics background tasks have fully stopped: releases the preferred adapter reference and closes the PDH queries so unloading the ASI leaks nothing.
+void ShutdownEnvironmentDiagnostics();
 
 // 结束 cmm 命名空间。
 // End the cmm namespace.

@@ -157,13 +157,11 @@ LogExportResult WriteLogArchive(const fs::path& root, const fs::path& destinatio
 }
 
 LogExportResult ExportSupportLogs(HMODULE module) {
-    // 导出前先同步刷盘宿主日志与全部模组托管日志，确保最新记录进入压缩包。
-    // Flush host logs and all managed mod logs before archiving so the newest entries are included.
+    // 先唤醒并等待模块库存队列排空，再执行主机与模组日志的最终刷盘，最后归档，避免档案缺少最新模块加载记录。
+    // Wake and drain the module inventory queue first, then run the final host and mod log flushes before archiving, so the archive cannot miss the latest module load records.
+    FlushModuleInventory();
     FlushLog();
     ModLogStore::Instance().FlushAll();
-    // 导出时唤醒模块写线程，避免档案漏掉最近的加载记录
-    // Wake the module writer during export so the archive includes the latest load records
-    ModuleInventoryTick();
 
     SYSTEMTIME utc{};
     GetSystemTime(&utc);

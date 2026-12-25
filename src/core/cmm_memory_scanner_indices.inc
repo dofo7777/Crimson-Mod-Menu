@@ -22,6 +22,9 @@ struct PointerSlotImageRange {
 
 std::mutex g_pointerSlotIndexMutex;
 ImageView g_pointerSlotIndexImage{};
+// 缓存映像的身份戳（PE 时间戳），与基址、大小共同防止卸载后新映像复用旧索引。
+// Identity stamp (PE timestamp) of the cached image; together with base and size it prevents a new image from reusing a stale index after an unload.
+std::uint32_t g_pointerSlotIndexStamp = 0;
 bool g_pointerSlotIndexAttempted = false;
 std::atomic<bool> g_pointerSlotIndexReady{false};
 std::vector<PointerSlotIndexEntry> g_pointerSlotIndex;
@@ -30,13 +33,15 @@ std::vector<PointerSlotDataRange> g_pointerSlotDataRanges;
 bool BuildPointerSlotIndexLocked(const ImageView& image) {
   if (g_pointerSlotIndexAttempted &&
       g_pointerSlotIndexImage.base == image.base &&
-      g_pointerSlotIndexImage.size == image.size)
+      g_pointerSlotIndexImage.size == image.size &&
+      g_pointerSlotIndexStamp == ImageStamp(image))
     return g_pointerSlotIndexReady;
 
 
   g_pointerSlotIndex.clear();
   g_pointerSlotDataRanges.clear();
   g_pointerSlotIndexImage = image;
+  g_pointerSlotIndexStamp = ImageStamp(image);
   g_pointerSlotIndexAttempted = true;
   g_pointerSlotIndexReady = false;
   if (!image.base || !image.headers) return false;
@@ -142,7 +147,8 @@ bool IsReadableImageDataRange(const ImageView& image, const void* pointer,
   if (!pointer || size == 0 ||
       !g_pointerSlotIndexReady.load(std::memory_order_acquire) ||
       g_pointerSlotIndexImage.base != image.base ||
-      g_pointerSlotIndexImage.size != image.size)
+      g_pointerSlotIndexImage.size != image.size ||
+      g_pointerSlotIndexStamp != ImageStamp(image))
     return false;
   const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(pointer);
   if (size > std::numeric_limits<std::uintptr_t>::max() - address)
@@ -367,6 +373,9 @@ struct CachedImageFunctionEntry {
 
 std::mutex g_functionEntryIndexMutex;
 ImageView g_functionEntryIndexImage{};
+// 缓存映像的身份戳（PE 时间戳），与基址、大小共同防止卸载后新映像复用旧索引。
+// Identity stamp (PE timestamp) of the cached image; together with base and size it prevents a new image from reusing a stale index after an unload.
+std::uint32_t g_functionEntryIndexStamp = 0;
 bool g_functionEntryIndexAttempted = false;
 std::vector<CachedImageFunctionEntry> g_functionEntryIndex;
 
@@ -381,12 +390,14 @@ bool HasPossibleFunctionEntryDetour(const std::uint8_t* entry) {
 bool EnsureFunctionEntryIndex(const ImageView& image) {
   if (g_functionEntryIndexAttempted &&
       g_functionEntryIndexImage.base == image.base &&
-      g_functionEntryIndexImage.size == image.size)
+      g_functionEntryIndexImage.size == image.size &&
+      g_functionEntryIndexStamp == ImageStamp(image))
     return !g_functionEntryIndex.empty();
 
 
   g_functionEntryIndex.clear();
   g_functionEntryIndexImage = image;
+  g_functionEntryIndexStamp = ImageStamp(image);
   g_functionEntryIndexAttempted = true;
   if (!image.base || !image.headers ||
       image.headers->OptionalHeader.NumberOfRvaAndSizes <=

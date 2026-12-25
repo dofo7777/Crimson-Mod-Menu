@@ -257,6 +257,9 @@ struct ModLogChannel {
     // 仅日志线程访问，成功写入后提升，供查看器跳过无变化的文件。
     // Writer-only generation advances after successful writes so viewers can skip unchanged files.
     std::uint64_t revision = 0;
+    // 粘性 IO 错误标志：首个打开/写入/flush 错误置位，整行写成功后清除，供 Flush 上报。
+    // Sticky IO error flag: set on the first open/write/flush error, cleared after a fully written line, and reported by Flush.
+    bool io_failed = false;
 };
 
 #ifdef CMM_UNIT_TESTS
@@ -457,11 +460,30 @@ bool ModLogStore::Log(const char* mod_id, CrimsonLogLevel level, const char* cat
             if (const auto resume = g_writeResume.load()) WaitForSingleObject(resume, 5000);
         }
 #endif
+        // 循环处理部分写入，并记录首个打开/写入/flush 错误供 Flush 上报；只有整行写完才推进 revision。
+        // Loop over partial writes and record the first open/write/flush error for Flush to report; the revision advances only after the whole line is written.
         if (OpenChannel(*channel, maxFiles)) {
-            DWORD written = 0;
-            if (WriteFile(channel->file_handle, line.data(), static_cast<DWORD>(line.size()), &written, nullptr) && written)
+            std::size_t offset = 0;
+            while (offset < line.size()) {
+                DWORD written = 0;
+                const DWORD request = static_cast<DWORD>(std::min<std::size_t>(line.size() - offset, MAXDWORD));
+                if (!WriteFile(channel->file_handle, line.data() + offset, request, &written, nullptr) || written == 0) {
+                    channel->io_failed = true;
+                    break;
+                }
+                offset += written;
+            }
+            if (offset == line.size()) {
+                // 整行写成功：清除之前的粘性错误并推进 revision。
+                // Full line written: clear any earlier sticky error and advance the revision.
+                channel->io_failed = false;
                 ++channel->revision;
-            if (flags & CRIMSON_MOD_LOG_FLUSH_IMMEDIATELY) FlushFileBuffers(channel->file_handle);
+            }
+            if ((flags & CRIMSON_MOD_LOG_FLUSH_IMMEDIATELY) && !FlushFileBuffers(channel->file_handle)) {
+                channel->io_failed = true;
+            }
+        } else {
+            channel->io_failed = true;
         }
         // 宿主镜像日志同样在后台写，调用线程不会等待另一条磁盘路径。
         // Mirrored host logs also run in the background so callers never wait for another disk path.
@@ -484,7 +506,11 @@ bool ModLogStore::Flush(const char* mod_id) {
         const auto it = state.channels.find(mod_id);
         if (state.stopping || it == state.channels.end()) return false;
         done = QueueResultLocked<bool>(state, [channel = it->second] {
-            return channel->file_handle == INVALID_HANDLE_VALUE || FlushFileBuffers(channel->file_handle) != FALSE;
+            // 有粘性 IO 错误或句柄无效时返回失败，而不是无条件返回成功。
+            // Report failure on a sticky IO error or an invalid handle instead of unconditionally succeeding.
+            if (channel->io_failed) return false;
+            return channel->file_handle != INVALID_HANDLE_VALUE &&
+                   FlushFileBuffers(channel->file_handle) != FALSE;
         });
     }
     return done.get();
@@ -555,9 +581,16 @@ int ModLogStore::Read(const char* mod_id, const char* file_name, std::uint32_t m
         done = QueueResultLocked<Result>(state, [channel, root, id, name, maximum, previous] {
             Result result;
             if (name.empty()) {
-                result.generation = channel ? channel->revision : 0;
-                if (previous == result.generation) { result.status = 2; return result; }
-                if (!channel || channel->file_path.empty()) { result.status = 1; return result; }
+                // 先验证当前频道与文件是否存在：不存在时返回 0，而不是以空内容返回成功。
+                // Verify the current channel and file exist first: return 0 when absent instead of succeeding with empty content.
+                if (!channel || channel->file_path.empty()) return result;
+                result.generation = channel->revision;
+                if (previous == result.generation) {
+                    // 仅当文件仍存在时才报告“未变化”，避免 revision 为 0 绕过存在性检查返回 2。
+                    // Report unchanged only while the file still exists so a zero revision cannot bypass the existence check and return 2.
+                    result.status = GetFileAttributesW(channel->file_path.c_str()) != INVALID_FILE_ATTRIBUTES ? 2 : 0;
+                    return result;
+                }
             }
             const std::wstring path = name.empty() ? channel->file_path :
                 (root.empty() ? DefaultManagedLogRoot() : root) + L"\\" + Utf8ToWide(id) + L"\\" + Utf8ToWide(name);

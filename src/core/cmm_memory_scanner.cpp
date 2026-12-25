@@ -121,23 +121,26 @@ bool PatternMatchesAt(const std::uint8_t* candidate, const CompiledPattern& pat)
     return true;
 }
 
-// 在 CDAL 已加载时优先读取其保存的原始字节，否则直接从内存拷贝。
-// Prefer reading original bytes saved by CDAL when loaded; otherwise copy directly from live memory.
+// 在 CDAL 已加载时优先读取其保存的原始字节，否则通过 ReadProcessMemory 读取。
+// Prefer reading original bytes saved by CDAL when loaded; otherwise read through ReadProcessMemory.
 bool ReadOriginalMemory(const void* address, void* out, std::size_t size) noexcept {
     if (!address || !out || size == 0) return false;
-    const auto cdal = cdal_interop::ProbeCdalInspect();
+    // 持有 cdal.dll 模块引用的会话，保证 read_original 调用期间模块不会被卸载。
+    // Session holding a cdal.dll module reference so the module cannot be unloaded during the read_original call.
+    const cdal_interop::CdalInspectSession cdal;
     if (cdal.HasReadOriginal()) {
-        if (cdal.read_original(reinterpret_cast<std::uintptr_t>(address), out, size, nullptr) == 0) {
+        if (cdal.API().read_original(reinterpret_cast<std::uintptr_t>(address), out, size, nullptr) == 0) {
             return true;
         }
     }
-    if (!IsReadableMemory(address, size)) return false;
-    std::memcpy(out, address, size);
-    return true;
+    // 实际读取改用 ReadProcessMemory 并校验完整字节数，消除先检查后直接解引用的 TOCTOU 窗口。
+    // Perform the actual read through ReadProcessMemory with full byte-count verification to close the TOCTOU window of dereferencing right after a check.
+    SIZE_T copied = 0;
+    return ReadProcessMemory(GetCurrentProcess(), address, out, size, &copied) && copied == size;
 }
 
-// 在已验证可读的 [begin, end) 内扫描模式，收集最多 max_collect 个命中并统计最多 count_limit 次命中
-// Scan [begin, end) (already verified readable), collecting up to max_collect hits and counting up to count_limit hits
+// 在已验证可读的 [begin, end) 内扫描模式，收集最多 max_collect 个命中并统计最多 count_limit 次命中；扫描始终在分块读取的副本上进行。
+// Scan [begin, end) (already verified readable) on chunked copies read via ReadProcessMemory with full byte-count verification, collecting up to max_collect hits and counting up to count_limit hits.
 std::uint32_t ScanReadableRange(const std::uint8_t* begin, const std::uint8_t* end,
                                 const CompiledPattern& pat,
                                 void** out_matches, std::uint32_t max_collect,
@@ -147,61 +150,56 @@ std::uint32_t ScanReadableRange(const std::uint8_t* begin, const std::uint8_t* e
         static_cast<std::size_t>(end - begin) < pat.size) {
         return 0;
     }
-    const auto cdal = cdal_interop::ProbeCdalInspect();
-    if (cdal.HasReadOriginal() && (!cdal.hook_count || cdal.hook_count() > 0)) {
-        // CDAL 存在活动钩子时分块读取原始字节，使被挂钩函数的序言签名仍可正常匹配。
-        // When CDAL has active hooks, scan chunked original bytes so prologue signatures still match hooked functions.
-        constexpr std::size_t kChunkBytes = 65536;
-        std::vector<std::uint8_t> chunk(kChunkBytes + pat.size);
-        const std::uint8_t anchorByte = pat.values[pat.anchor];
-        std::uint32_t count = 0;
-        const std::size_t totalBytes = static_cast<std::size_t>(end - begin);
-        std::size_t offset = 0;
-        while (offset + pat.size <= totalBytes) {
-            const std::size_t windowSize = std::min(kChunkBytes + pat.size - 1, totalBytes - offset);
-            const std::size_t stepBytes = std::min(kChunkBytes, totalBytes - offset);
-            const std::uint8_t* windowPtr = begin + offset;
-            if (cdal.read_original(reinterpret_cast<std::uintptr_t>(windowPtr), chunk.data(), windowSize, nullptr) != 0) {
-                std::memcpy(chunk.data(), windowPtr, windowSize);
-            }
-            const std::size_t maxStart = std::min(stepBytes, windowSize - pat.size + 1);
-            const std::uint8_t* cursor = chunk.data() + pat.anchor;
-            const std::uint8_t* limitPtr = chunk.data() + maxStart - 1 + pat.anchor;
-            while (cursor <= limitPtr) {
-                const auto* hit = static_cast<const std::uint8_t*>(std::memchr(
-                    cursor, anchorByte, static_cast<std::size_t>(limitPtr - cursor) + 1));
-                if (!hit) break;
-                const std::size_t localStart = static_cast<std::size_t>((hit - pat.anchor) - chunk.data());
-                if (PatternMatchesAt(chunk.data() + localStart, pat)) {
-                    if (out_matches && collected < max_collect) {
-                        out_matches[collected++] = const_cast<std::uint8_t*>(windowPtr + localStart);
-                    }
-                    ++count;
-                    if (count_limit != 0 && count >= count_limit) return count;
-                }
-                cursor = hit + 1;
-            }
-            offset += stepBytes;
-        }
-        return count;
-    }
+    // 持有 cdal.dll 模块引用的会话，保证扫描期间读取原始字节的函数指针有效。
+    // Session holding a cdal.dll module reference so the original-byte function pointers stay valid during the scan.
+    const cdal_interop::CdalInspectSession cdal;
+    // CDAL 存在活动钩子时分块读取原始字节，使被挂钩函数的序言签名仍可正常匹配。
+    // When CDAL has active hooks, read chunked original bytes so prologue signatures still match hooked functions.
+    const bool useCdalOriginal = cdal.HasReadOriginal() &&
+        (!cdal.API().hook_count || cdal.API().hook_count() > 0);
+    constexpr std::size_t kChunkBytes = 65536;
+    std::vector<std::uint8_t> chunk(kChunkBytes + pat.size);
     const std::uint8_t anchorByte = pat.values[pat.anchor];
-    const std::uint8_t* last = end - pat.size;
-    const std::uint8_t* cursor = begin + pat.anchor;
     std::uint32_t count = 0;
-    while (cursor <= last + pat.anchor) {
-        const auto* hit = static_cast<const std::uint8_t*>(std::memchr(
-            cursor, anchorByte, static_cast<std::size_t>(last + pat.anchor - cursor) + 1));
-        if (!hit) break;
-        const std::uint8_t* start = hit - pat.anchor;
-        if (PatternMatchesAt(start, pat)) {
-            if (out_matches && collected < max_collect) {
-                out_matches[collected++] = const_cast<std::uint8_t*>(start);
-            }
-            ++count;
-            if (count_limit != 0 && count >= count_limit) break;
+    const std::size_t totalBytes = static_cast<std::size_t>(end - begin);
+    std::size_t offset = 0;
+    while (offset + pat.size <= totalBytes) {
+        const std::size_t windowSize = std::min(kChunkBytes + pat.size - 1, totalBytes - offset);
+        const std::size_t stepBytes = std::min(kChunkBytes, totalBytes - offset);
+        const std::uint8_t* windowPtr = begin + offset;
+        bool loaded = false;
+        if (useCdalOriginal) {
+            loaded = cdal.API().read_original(reinterpret_cast<std::uintptr_t>(windowPtr), chunk.data(), windowSize, nullptr) == 0;
         }
-        cursor = hit + 1;
+        if (!loaded) {
+            SIZE_T copied = 0;
+            loaded = ReadProcessMemory(GetCurrentProcess(), windowPtr, chunk.data(), windowSize, &copied) &&
+                     copied == windowSize;
+        }
+        if (!loaded) {
+            // 整块无法读取时跳过该块，绝不直接解引用未经读取验证的内存。
+            // Skip the chunk entirely when it cannot be read; never dereference memory that was not verified by an actual read.
+            offset += stepBytes;
+            continue;
+        }
+        const std::size_t maxStart = std::min(stepBytes, windowSize - pat.size + 1);
+        const std::uint8_t* cursor = chunk.data() + pat.anchor;
+        const std::uint8_t* limitPtr = chunk.data() + maxStart - 1 + pat.anchor;
+        while (cursor <= limitPtr) {
+            const auto* hit = static_cast<const std::uint8_t*>(std::memchr(
+                cursor, anchorByte, static_cast<std::size_t>(limitPtr - cursor) + 1));
+            if (!hit) break;
+            const std::size_t localStart = static_cast<std::size_t>((hit - pat.anchor) - chunk.data());
+            if (PatternMatchesAt(chunk.data() + localStart, pat)) {
+                if (out_matches && collected < max_collect) {
+                    out_matches[collected++] = const_cast<std::uint8_t*>(windowPtr + localStart);
+                }
+                ++count;
+                if (count_limit != 0 && count >= count_limit) return count;
+            }
+            cursor = hit + 1;
+        }
+        offset += stepBytes;
     }
     return count;
 }
@@ -248,8 +246,12 @@ std::wstring Utf8ToWide(const char* utf8) {
     if (!utf8 || !utf8[0]) return {};
     const int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
     if (n <= 1) return {};
-    std::wstring out(static_cast<std::size_t>(n - 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out.data(), n - 1);
+    // n 含终止 null，必须分配 n 个字符并检查第二次转换的返回值，成功后去掉终止符。
+    // n includes the terminating null, so allocate n characters, check the second call's return value, and drop the terminator afterwards.
+    std::wstring out(static_cast<std::size_t>(n), L'\0');
+    const int written = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out.data(), n);
+    if (written <= 0) return {};
+    out.resize(static_cast<std::size_t>(written) - 1);
     return out;
 }
 
@@ -270,6 +272,12 @@ void ForEachAlternative(std::string_view alternatives, Callback&& callback) {
     }
 }
 
+// 映像身份戳：PE 头时间戳与基址、大小共同标识一个具体的映射实例，避免卸载后新映像复用旧缓存。
+// Image identity stamp: the PE header timestamp together with base and size identifies one concrete mapping so a new image cannot reuse a stale cache after an unload.
+std::uint32_t ImageStamp(const ImageView& image) noexcept {
+    return image.headers ? image.headers->FileHeader.TimeDateStamp : 0;
+}
+
 // MSVC x64 RTTI 索引（按映像缓存，避免多模组重复扫描数据节）
 // MSVC x64 RTTI index (cached per image so multiple mods do not rescan data sections)
 
@@ -281,6 +289,7 @@ struct RttiVtableEntry {
 struct CachedRttiIndex {
     const std::uint8_t* base = nullptr;
     std::size_t size = 0;
+    std::uint32_t stamp = 0;
     std::vector<RttiVtableEntry> entries;
 };
 
@@ -333,13 +342,15 @@ const CachedRttiIndex* GetOrBuildRttiIndexLocked(const ImageView& image) {
     if (!image) return nullptr;
     const auto key = reinterpret_cast<std::uintptr_t>(image.base);
     auto it = g_rttiIndices.find(key);
-    if (it != g_rttiIndices.end() && it->second.base == image.base && it->second.size == image.size) {
+    if (it != g_rttiIndices.end() && it->second.base == image.base && it->second.size == image.size &&
+        it->second.stamp == ImageStamp(image)) {
         return &it->second;
     }
 
     CachedRttiIndex idx;
     idx.base = image.base;
     idx.size = image.size;
+    idx.stamp = ImageStamp(image);
 
     struct DataRange {
         const std::uint8_t* begin;
@@ -482,6 +493,19 @@ bool IsReadableMemory(const void* pointer, std::size_t size) noexcept {
             (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) {
             return false;
         }
+        // 显式要求读保护白名单（与 QueryMemoryRegion 一致）：PAGE_EXECUTE 等只执行页面不得被误判为可读。
+        // Require an explicit read-protection allowlist (same list as QueryMemoryRegion) so execute-only pages such as PAGE_EXECUTE are never misjudged as readable.
+        switch (info.Protect & 0xffu) {
+            case PAGE_READONLY:
+            case PAGE_READWRITE:
+            case PAGE_WRITECOPY:
+            case PAGE_EXECUTE_READ:
+            case PAGE_EXECUTE_READWRITE:
+            case PAGE_EXECUTE_WRITECOPY:
+                break;
+            default:
+                return false;
+        }
         const std::uintptr_t regionBegin = reinterpret_cast<std::uintptr_t>(info.BaseAddress);
         if (info.RegionSize == 0 || info.RegionSize > std::numeric_limits<std::uintptr_t>::max() - regionBegin) {
             return false;
@@ -544,15 +568,11 @@ ImageView OpenMemoryImage(const std::uint8_t* base, std::size_t size) noexcept {
     return {base, nt, imageSize};
 }
 
-ImageView OpenModuleImage(const char* module_name_utf8) noexcept {
-    HMODULE mod = nullptr;
-    if (!module_name_utf8 || !module_name_utf8[0]) {
-        mod = GetModuleHandleW(nullptr);
-    } else {
-        const std::wstring wide = Utf8ToWide(module_name_utf8);
-        if (wide.empty()) return {};
-        mod = GetModuleHandleW(wide.c_str());
-    }
+namespace {
+
+// 从已解析的模块句柄校验并打开 PE64 映像。
+// Validate and open a PE64 image from an already-resolved module handle.
+ImageView OpenModuleImageFromHandle(HMODULE mod) noexcept {
     if (!mod) return {};
     const auto* base = reinterpret_cast<const std::uint8_t*>(mod);
     if (!IsReadableMemory(base, sizeof(IMAGE_DOS_HEADER))) return {};
@@ -573,6 +593,53 @@ ImageView OpenModuleImage(const char* module_name_utf8) noexcept {
         return {};
     }
     return OpenMemoryImage(base, nt->OptionalHeader.SizeOfImage);
+}
+
+// 打开模块映像并在整个使用期间持有模块引用，析构时释放，避免扫描期间其他线程 FreeLibrary 该模块导致野指针。
+// Open a module image and hold a module reference for its entire lifetime, released on destruction, so another thread cannot FreeLibrary the module mid-scan and leave dangling pointers.
+class HeldModuleImage {
+public:
+    explicit HeldModuleImage(const char* module_name_utf8) noexcept {
+        if (!module_name_utf8 || !module_name_utf8[0]) {
+            // 主可执行映像随进程共存亡，无需增加引用计数。
+            // The main executable lives as long as the process, so no reference count is needed.
+            image_ = OpenModuleImageFromHandle(GetModuleHandleW(nullptr));
+            return;
+        }
+        const std::wstring wide = Utf8ToWide(module_name_utf8);
+        if (wide.empty()) return;
+        HMODULE mod = nullptr;
+        // GetModuleHandleExW 成功时增加引用计数，与析构中的 FreeLibrary 配对。
+        // GetModuleHandleExW increments the reference count on success, paired with FreeLibrary in the destructor.
+        if (!GetModuleHandleExW(0, wide.c_str(), &mod)) return;
+        module_ = mod;
+        image_ = OpenModuleImageFromHandle(mod);
+    }
+    ~HeldModuleImage() noexcept {
+        if (module_) FreeLibrary(module_);
+    }
+    HeldModuleImage(const HeldModuleImage&) = delete;
+    HeldModuleImage& operator=(const HeldModuleImage&) = delete;
+
+    ImageView View() const noexcept { return image_; }
+
+private:
+    HMODULE module_ = nullptr;
+    ImageView image_{};
+};
+
+} // namespace
+
+ImageView OpenModuleImage(const char* module_name_utf8) noexcept {
+    HMODULE mod = nullptr;
+    if (!module_name_utf8 || !module_name_utf8[0]) {
+        mod = GetModuleHandleW(nullptr);
+    } else {
+        const std::wstring wide = Utf8ToWide(module_name_utf8);
+        if (wide.empty()) return {};
+        mod = GetModuleHandleW(wide.c_str());
+    }
+    return OpenModuleImageFromHandle(mod);
 }
 
 bool HasExceptionDirectory(const ImageView& image) noexcept {
@@ -728,7 +795,10 @@ bool QueryModuleInfo(const char* module_name_utf8, CrimsonModuleInfo* out_info) 
     *out_info = {};
     out_info->struct_size = savedSize;
 
-    const ImageView image = OpenModuleImage(module_name_utf8);
+    // 查询期间持有模块引用，防止模块被中途卸载。
+    // Hold a module reference for the duration of the query so the module cannot be unloaded mid-way.
+    const HeldModuleImage held(module_name_utf8);
+    const ImageView image = held.View();
     if (!image) return false;
     out_info->base_address = const_cast<std::uint8_t*>(image.base);
     out_info->image_size = image.size;
@@ -739,7 +809,10 @@ bool QueryModuleInfo(const char* module_name_utf8, CrimsonModuleInfo* out_info) 
 
 bool VisitImports(const char* module_name_utf8, CrimsonImportVisitFn visitor, void* context) {
     if (!visitor) return false;
-    const ImageView image = OpenModuleImage(module_name_utf8);
+    // 枚举期间持有模块引用，防止模块被中途卸载。
+    // Hold a module reference for the duration of the enumeration so the module cannot be unloaded mid-way.
+    const HeldModuleImage held(module_name_utf8);
+    const ImageView image = held.View();
     if (!image || image.headers->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_IMPORT) return false;
     const auto range = [&](std::uint64_t offset, std::size_t bytes) {
         return offset <= image.size && bytes <= image.size - static_cast<std::size_t>(offset) &&
@@ -896,18 +969,21 @@ bool ScanPattern(const ImageView& suppliedImage, const CrimsonScanRequest* reque
         // 如果不要求收集多条且要求唯一，计数到 2 即可提前停止
         // If not collecting multiple hits and uniqueness is required, stop early once count hits 2
         const std::uint32_t limit = (requireUnique && (!savedMatches || savedMax <= 1)) ? 2u : 0u;
+        // out_matches 非空但容量为零时退化为本地首命中槽位，避免越界读取 savedMatches[0]。
+        // When out_matches is non-null but has zero capacity, fall back to a local first-hit slot instead of reading savedMatches[0] out of bounds.
+        const bool collectToSaved = (savedMatches != nullptr) && (savedMax > 0);
         for (const ScanRange& r : ranges) {
             void* localFirst = nullptr;
             std::uint32_t localCollected = 0;
             const std::uint32_t remLimit = (limit != 0) ? (limit - totalMatches) : 0u;
             const std::uint32_t hits = ScanReadableRange(
                 r.begin, r.end, pat,
-                savedMatches ? savedMatches : &localFirst,
-                savedMatches ? savedMax : 1u,
-                savedMatches ? collectedCount : localCollected,
+                collectToSaved ? savedMatches : &localFirst,
+                collectToSaved ? savedMax : 1u,
+                collectToSaved ? collectedCount : localCollected,
                 remLimit);
             if (totalMatches == 0 && hits > 0) {
-                firstMatch = savedMatches ? savedMatches[0] : localFirst;
+                firstMatch = collectToSaved ? savedMatches[0] : localFirst;
             }
             totalMatches += hits;
             if (limit != 0 && totalMatches >= limit) break;
@@ -1365,15 +1441,24 @@ bool FindRttiVtable(const ImageView& suppliedImage, const CrimsonRttiVtableReque
 }
 
 bool ScanPattern(const CrimsonScanRequest* request, CrimsonScanResult* out_result) {
-    return ScanPattern(OpenModuleImage(request ? request->module_name : nullptr), request, out_result);
+    // 整个公开扫描调用期间持有模块引用，退出时自动释放。
+    // Hold the module reference for the entire public scan call; released automatically on exit.
+    const HeldModuleImage image(request ? request->module_name : nullptr);
+    return ScanPattern(image.View(), request, out_result);
 }
 
 bool ResolveAddress(const CrimsonScanResolveRequest* request, CrimsonScanResolveResult* out_result) {
-    return ResolveAddress(OpenModuleImage(request ? request->module_name : nullptr), request, out_result);
+    // 整个公开解析调用期间持有模块引用，退出时自动释放。
+    // Hold the module reference for the entire public resolve call; released automatically on exit.
+    const HeldModuleImage image(request ? request->module_name : nullptr);
+    return ResolveAddress(image.View(), request, out_result);
 }
 
 bool FindRttiVtable(const CrimsonRttiVtableRequest* request, CrimsonRttiVtableResult* out_result) {
-    return FindRttiVtable(OpenModuleImage(request ? request->module_name : nullptr), request, out_result);
+    // 整个公开 RTTI 查询期间持有模块引用，退出时自动释放。
+    // Hold the module reference for the entire public RTTI query; released automatically on exit.
+    const HeldModuleImage image(request ? request->module_name : nullptr);
+    return FindRttiVtable(image.View(), request, out_result);
 }
 bool InspectDetour(const void* entry, CrimsonDetourInfo* out_info) {
     if (!out_info || out_info->struct_size != sizeof(CrimsonDetourInfo)) return false;
@@ -1386,6 +1471,27 @@ bool InspectDetour(const void* entry, CrimsonDetourInfo* out_info) {
     out_info->overwritten_bytes = static_cast<std::uint32_t>(detour.overwrittenBytes);
     if (detour.encoding)
         std::strncpy(out_info->encoding, detour.encoding, sizeof(out_info->encoding) - 1);
+    // 解析跳转目标所属模块并把模块名以有界 UTF-8 复制进公开结构，避免 destination_module 恒空。
+    // Resolve the module owning the jump target and copy its name into the public struct as bounded UTF-8 so destination_module is no longer always empty.
+    if (detour.destination) {
+        HMODULE owner = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(detour.destination), &owner) && owner) {
+            wchar_t path[MAX_PATH]{};
+            const DWORD length = GetModuleFileNameW(owner, path, MAX_PATH);
+            if (length > 0 && length < MAX_PATH) {
+                path[length] = L'\0';
+                const wchar_t* base = path;
+                for (const wchar_t* p = path; *p; ++p) {
+                    if (*p == L'\\' || *p == L'/') base = p + 1;
+                }
+                char utf8[MAX_PATH * 3]{};
+                if (WideCharToMultiByte(CP_UTF8, 0, base, -1, utf8, static_cast<int>(sizeof(utf8)), nullptr, nullptr) > 0) {
+                    std::strncpy(out_info->destination_module, utf8, sizeof(out_info->destination_module) - 1);
+                }
+            }
+        }
+    }
     return true;
 }
 
