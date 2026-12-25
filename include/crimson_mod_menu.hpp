@@ -547,9 +547,19 @@ class DrawList {
     // Rebind path commands to this batch's buffers after a copy or move so none points at the source batch.
     void RebindPaths() {
         size_t next=0;
+        size_t nextClip=0;
         for (auto& c : commands_) {
-            if (c.kind!=CRIMSON_DRAW_PATH_FILL && c.kind!=CRIMSON_DRAW_PATH_STROKE &&
-                c.kind!=CRIMSON_DRAW_STATE_CLIP_PATH) continue;
+            // 裁剪路径命令从 clipPaths_ 重绑，填充与描边路径从 paths_ 重绑，两套存储分别按记录顺序对应。
+            // Clip path commands rebind from clipPaths_ while fill and stroke paths rebind from paths_; the two
+            // stores correspond in recording order separately.
+            if (c.kind==CRIMSON_DRAW_STATE_CLIP_PATH) {
+                if (nextClip>=clipPaths_.size()) { c.path_points=nullptr; c.path_point_count=0; continue; }
+                const auto& stored=clipPaths_[nextClip++];
+                c.path_points=stored.data();
+                c.path_point_count=static_cast<uint32_t>(stored.size());
+                continue;
+            }
+            if (c.kind!=CRIMSON_DRAW_PATH_FILL && c.kind!=CRIMSON_DRAW_PATH_STROKE) continue;
             if (next>=paths_.size()) { c.path_points=nullptr; c.path_point_count=0; continue; }
             const auto& stored=paths_[next++];
             c.path_points=stored.data();
@@ -598,14 +608,15 @@ class DrawList {
 public:
     DrawList() = default;
     DrawList(const DrawList& other) : commands_(other.commands_), paths_(other.paths_),
-        meshVertices_(other.meshVertices_), meshIndices_(other.meshIndices_), paints_(other.paints_),
+        meshVertices_(other.meshVertices_), meshIndices_(other.meshIndices_), clipPaths_(other.clipPaths_),
+        paints_(other.paints_),
         layers_(other.layers_), filterChains_(other.filterChains_) {
         RebindPaths(); RebindPaints(); RebindMeshes();
     }
     DrawList& operator=(const DrawList& other) {
         if (this!=&other) {
             commands_=other.commands_; paths_=other.paths_; meshVertices_=other.meshVertices_;
-            meshIndices_=other.meshIndices_; paints_=other.paints_; layers_=other.layers_;
+            meshIndices_=other.meshIndices_; clipPaths_=other.clipPaths_; paints_=other.paints_; layers_=other.layers_;
             filterChains_=other.filterChains_;
             RebindPaths(); RebindPaints(); RebindMeshes();
         }
@@ -613,9 +624,11 @@ public:
     }
     DrawList(DrawList&& other) noexcept : commands_(std::move(other.commands_)), paths_(std::move(other.paths_)),
         meshVertices_(std::move(other.meshVertices_)), meshIndices_(std::move(other.meshIndices_)),
+        clipPaths_(std::move(other.clipPaths_)),
         paints_(std::move(other.paints_)), layers_(std::move(other.layers_)),
         filterChains_(std::move(other.filterChains_)) {
         other.commands_.clear(); other.paths_.clear(); other.meshVertices_.clear(); other.meshIndices_.clear();
+        other.clipPaths_.clear();
         other.paints_.clear(); other.layers_.clear(); other.filterChains_.clear();
         RebindPaths(); RebindPaints(); RebindMeshes();
     }
@@ -623,9 +636,11 @@ public:
         if (this!=&other) {
             commands_=std::move(other.commands_); paths_=std::move(other.paths_);
             meshVertices_=std::move(other.meshVertices_); meshIndices_=std::move(other.meshIndices_);
+            clipPaths_=std::move(other.clipPaths_);
             paints_=std::move(other.paints_); layers_=std::move(other.layers_);
             filterChains_=std::move(other.filterChains_);
             other.commands_.clear(); other.paths_.clear(); other.meshVertices_.clear(); other.meshIndices_.clear();
+            other.clipPaths_.clear();
             other.paints_.clear(); other.layers_.clear(); other.filterChains_.clear();
             RebindPaths(); RebindPaints(); RebindMeshes();
         }
@@ -636,12 +651,11 @@ public:
         paths_.clear();
         meshVertices_.clear();
         meshIndices_.clear();
+        clipPaths_.clear();
         paints_.clear();
         layers_.clear();
         filterChains_.clear();
         hasLayerFallback_ = false;
-        layerFallback_used_ = false;
-        layerFallback_used_flag_ = false;
     }
     size_t Size() const { return commands_.size(); }
     // 只读访问已记录的命令：调用方可在提交前检查或按宿主能力回退，引用在下次追加或清空后失效。
@@ -1111,8 +1125,11 @@ public:
         if (!BeginLayer(a, b, opacity, filters, nullptr, 0)) return StateScope();
         return StateScope(this, true, CRIMSON_DRAW_LAYER_END);
     }
-    // 游戏画面图层请求当前会被所有宿主拒绝；调用方仍须检查 Flush 结果并自行绘制兜底。
-    // Every current host rejects a game-frame layer request; the caller must check Flush and draw its own fallback.
+    // 游戏画面图层请求当前会被所有宿主拒绝：整批提交失败时 SDK 用调用方给定的兜底色填充图层范围重试一次，
+    // Flush 仍返回 false，调用方仍须检查返回值并决定是否再绘制自己的兜底内容。
+    // Every current host rejects a game-frame layer request: when the whole batch fails the SDK retries once by
+    // filling the layer bounds with the caller-supplied fallback colour, Flush still returns false, and the caller
+    // must still check the return value and decide whether to draw its own fallback content.
     StateScope GameFrameLayer(Point a, Point b, float opacity, std::initializer_list<LayerFilter> filters,
                               LayerFallback fallback) {
         if (!BeginLayer(a, b, opacity, filters, &fallback.color, 1)) return StateScope();
@@ -1166,18 +1183,25 @@ private:
         command.paint = &paints_.back();
         command.state[0] = opacity;
         if (fallback) {
-            // 兜底色随本层记下，Flush 整批失败时用它重试。
-            // The fallback colour is remembered with the layer so a failed Flush can retry with it.
+            // 兜底色与图层范围随本层记下，Flush 整批失败时用兜底色填充该范围重试一次。
+            // The fallback colour and the layer bounds are remembered with the layer so a failed Flush retries
+            // once by filling those bounds with the fallback colour.
             layerFallback_ = *fallback;
+            layerFallbackLeft_ = a.x;
+            layerFallbackTop_ = a.y;
+            layerFallbackRight_ = b.x;
+            layerFallbackBottom_ = b.y;
             hasLayerFallback_ = true;
         }
         return true;
     }
 
-    bool layerFallback_used_ = false;
     CrimsonColorRGBA layerFallback_{};
+    float layerFallbackLeft_ = 0.0f;
+    float layerFallbackTop_ = 0.0f;
+    float layerFallbackRight_ = 0.0f;
+    float layerFallbackBottom_ = 0.0f;
     bool hasLayerFallback_ = false;
-    bool layerFallback_used_flag_ = false;
 
 public:
     // 仅含几何、文字、图片和椭圆裁剪的列表允许分批提交，裁剪作用域在批次边界恢复。
@@ -1245,6 +1269,21 @@ public:
         // The host copies the batch and nested pointers synchronously; release borrowed storage after the call,
         // whether it succeeds or fails.
         const bool submitted = api.submit_draw_commands(commands_.data(), static_cast<uint32_t>(commands_.size())) != 0;
+        // 整批被拒且本层登记了兜底色：用兜底色填充图层范围提交一次，让失败可见而不是静默丢帧；返回值仍报告
+        // 内容未提交，调用方照旧检查 Flush 结果。
+        // The batch was refused and this layer registered a fallback colour: submit one fill of the layer bounds
+        // with that colour so the failure stays visible instead of silently dropping the frame; the return value
+        // still reports the content as not submitted, so the caller keeps checking the Flush result.
+        if (!submitted && hasLayerFallback_) {
+            CrimsonDrawCommand fallbackCommand{};
+            fallbackCommand.kind = CRIMSON_DRAW_FILL_RECT;
+            fallbackCommand.left = layerFallbackLeft_;
+            fallbackCommand.top = layerFallbackTop_;
+            fallbackCommand.right = layerFallbackRight_;
+            fallbackCommand.bottom = layerFallbackBottom_;
+            fallbackCommand.color = layerFallback_;
+            api.submit_draw_commands(&fallbackCommand, 1);
+        }
         Clear();
         return submitted;
     }
