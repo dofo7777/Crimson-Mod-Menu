@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 
 namespace cmm::ui {
 
@@ -448,7 +449,7 @@ void UiController::ReturnToModList() {
         // 未保存修改拦截：弹出保存询问模态框
         // Intercept unsaved changes: trigger save prompt modal
         if (!HostConfigStore::Instance().GetSnapshot().auto_save &&
-            ModRegistry::Instance().HasUnsavedChanges(m_model.activeModIndex)) {
+            ActiveModHasUnsavedChanges()) {
             m_model.savePrompt = {};
             m_model.savePrompt.active = true;
             m_model.savePrompt.exitTarget = SavePromptExitTarget::ReturnToModList;
@@ -481,7 +482,7 @@ void UiController::EndSliderDrag() {
     m_sliderDragSavePending = false;
     // 关闭流程可能已统一保存，已无未保存修改时不重复回调
     // The close path may already have saved everything; skip a duplicate callback when nothing is unsaved
-    if (ModRegistry::Instance().HasUnsavedChanges(m_model.activeModIndex)) AutoSaveActiveMod();
+    if (ActiveModHasUnsavedChanges()) AutoSaveActiveMod();
 }
 
 // 关闭菜单时只保存确有宿主管理修改的模组，随后请求一次异步写盘。
@@ -1005,7 +1006,8 @@ void UiController::JumpToSearchResult(std::size_t resultIndex) {
                 // 禁用的模组留在列表，只提示先启用。
                 // A disabled mod stays in the list with only a hint to enable it first.
             } else {
-                m_model.savedListIndex = resultIndex;
+                // 不保存过滤后的结果下标：返回列表时由 Rebuild 按 activeModId 找回真正的显示行
+                // Do not save the filtered result index; Rebuild re-finds the true display row by activeModId on return
                 m_model.activeModId = res.mod_id;
                 m_model.activeModIndex = res.mod_index;
                 m_model.activeTabIndex = 0;
@@ -1046,7 +1048,15 @@ bool UiController::HandleCloseHotkey(MenuToggleClock::time_point now) {
 bool UiController::RequestCloseMenu() {
     if (m_model.radialSelection) { m_radialReturnRequested = true; return true; }
     if (m_model.inDetail && !HostConfigStore::Instance().GetSnapshot().auto_save &&
-        ModRegistry::Instance().HasUnsavedChanges(m_model.activeModIndex)) {
+        ActiveModHasUnsavedChanges()) {
+        // 打开保存提示前取消按键录制与文本编辑，避免录制分支抢先消费模态输入导致保存提示无法响应
+        // Cancel keybind capture and text editing before opening the save prompt so the capture
+        // branch cannot consume modal input first and leave the save prompt unanswerable
+        if (m_model.capturingRowIndex != SIZE_MAX) {
+            OverlayInput::Instance().CancelKeybindCapture();
+            m_model.capturingRowIndex = SIZE_MAX;
+        }
+        if (m_model.isEditingText) CancelTextEdit();
         m_model.savePrompt = {};
         m_model.savePrompt.active = true;
         m_model.savePrompt.exitTarget = SavePromptExitTarget::CloseMenu;
@@ -1054,6 +1064,18 @@ bool UiController::RequestCloseMenu() {
         return true;
     }
     return false;
+}
+
+// 按稳定的 mod_id 查询当前模组是否有未保存修改；注册表允许工作线程注销模组，
+// 快照中的数字下标此后可能指向另一个模组，因此必须按 mod_id 重新定位
+// Query unsaved changes for the active mod by its stable mod_id; the registry lets worker threads
+// unregister mods, so a snapshot numeric index may since point at a different mod and must be re-resolved by mod_id
+bool UiController::ActiveModHasUnsavedChanges() const {
+    RegisteredMod mod;
+    std::size_t index = 0;
+    if (!ModRegistry::Instance().GetModSnapshot(m_model.activeModId, index, mod)) return false;
+    return mod.has_unsaved_changes ||
+        (mod.mod_id == kHostModId && HostConfigStore::Instance().MenuSaveFailed());
 }
 
 // 提交当前文本编辑：按编辑类型（十六进制颜色 / 数值 / 普通文本）把缓冲区写回模组设置
@@ -1098,6 +1120,7 @@ void UiController::CommitTextEdit() {
     if (m_model.editingRowIndex < m_model.rows.size()) {
         const auto& row = m_model.rows[m_model.editingRowIndex];
         const std::string tabKey = (row.tab_index < m_model.tabs.size()) ? m_model.tabs[row.tab_index].tab_key : std::string();
+        bool applied = false;
         if (m_model.editingIsHexColor) {
             // 十六进制颜色编辑：解析成功才应用
             // Hex color edit: apply only when parsing succeeds
@@ -1107,31 +1130,63 @@ void UiController::CommitTextEdit() {
                 OwnedSettingValue val;
                 val.type = CRIMSON_VALUE_COLOR;
                 val.color_val = col;
-                ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, val);
+                applied = ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, val);
             }
         } else if (m_model.editingNumeric) {
-            // 数值编辑：夹取到取值范围，整数项四舍五入取整
-            // Numeric edit: clamp to the allowed range, round for integer items
+            // 数值编辑：去除首尾空白后要求完整消费，先检查有限性与整数范围再取整转换
+            // Numeric edit: trim surrounding whitespace and require full consumption; check finiteness
+            // and the integer range before rounding and converting
+            std::string text = m_model.Editor().text;
+            const auto first = text.find_first_not_of(" \t\r\n");
+            const auto last = text.find_last_not_of(" \t\r\n");
+            text = first == std::string::npos ? std::string() : text.substr(first, last - first + 1);
+            float v = 0.0f;
+            std::size_t pos = 0;
+            bool parsed = false;
             try {
-                float v = std::stof(m_model.Editor().text);
+                v = std::stof(text, &pos);
+                parsed = pos == text.size();
+            } catch (...) {
+                parsed = false;
+            }
+            if (parsed && std::isfinite(v)) {
+                // 夹取到取值范围，整数项四舍五入取整
+                // Clamp to the allowed range, round for integer items
                 v = std::clamp(v, row.item.min_value, row.item.max_value);
                 OwnedSettingValue val;
+                bool inRange = true;
                 if (row.item.is_integer) {
-                    // 整数设置项使用 INT 类型存储
-                    // Store integer settings as CRIMSON_VALUE_INT
-                    val.type = CRIMSON_VALUE_INT;
-                    val.int_val = static_cast<std::int32_t>(std::lround(v));
+                    // 整数设置项使用 INT 类型存储；取整前先检查 int32 范围，避免 NaN 或越界转换结果不可靠
+                    // Store integer settings as CRIMSON_VALUE_INT; check the int32 range before rounding
+                    // so NaN or out-of-range conversions never produce unreliable results
+                    const double rounded = std::round(static_cast<double>(v));
+                    if (rounded >= static_cast<double>(std::numeric_limits<std::int32_t>::min()) &&
+                        rounded <= static_cast<double>(std::numeric_limits<std::int32_t>::max())) {
+                        val.type = CRIMSON_VALUE_INT;
+                        val.int_val = static_cast<std::int32_t>(rounded);
+                    } else {
+                        inRange = false;
+                    }
                 } else {
                     val.type = CRIMSON_VALUE_FLOAT;
                     val.float_val = v;
                 }
-                ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, val);
-            } catch (...) {
+                if (inRange) applied = ModRegistry::Instance().ApplySettingChange(row.mod_id, tabKey, row.item.key, val);
             }
         } else {
-            SetRowText(m_model, row, m_model.Editor().text);
+            applied = SetRowText(m_model, row, m_model.Editor().text);
         }
-        AutoSaveActiveMod();
+        if (applied) {
+            AutoSaveActiveMod();
+            CancelTextEdit();
+        } else {
+            // 应用失败：保留编辑会话并显示错误，避免输入被静默丢弃后仍自动保存并关闭编辑器
+            // Apply failed: keep the editing session and show an error so the input is not silently
+            // discarded while the editor still auto-saves and closes
+            m_model.SetStatusBanner(I18nManager::Instance().GetText("cmm_status_apply_failed",
+                "Could not apply that value. Check the input and try again."));
+        }
+        return;
     }
     CancelTextEdit();
 }
@@ -1944,7 +1999,12 @@ void UiController::ProcessTextEditInput(const ViewportMetrics& vp, const std::ve
     if (mouse.wheelDelta != 0 && PointInRect(mouse.x, mouse.y, AsGfxRect(scroll.viewport))) {
         UINT lines = 3;
         SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
-        const float amount = lines == WHEEL_PAGESCROLL ? scroll.viewport.bottom - scroll.viewport.top : static_cast<float>(lines) * m_theme.FormatValueLeft()->GetFontSize();
+        // 字体栈不可用时文本样式可能为空；回退固定行高，避免空指针调用导致游戏进程崩溃
+        // Text formats may be null when the font stack is unavailable; fall back to a fixed line height
+        // so the wheel branch never makes a null call that could crash the game process
+        const gfx::TextFormat* valueFormat = m_theme.FormatValueLeft();
+        const float lineHeight = valueFormat ? valueFormat->GetFontSize() : 19.0f;
+        const float amount = lines == WHEEL_PAGESCROLL ? scroll.viewport.bottom - scroll.viewport.top : static_cast<float>(lines) * lineHeight;
         if (scroll.vertical) scroll.y -= mouse.wheelDelta * amount;
         else scroll.x -= mouse.wheelDelta * amount;
         scroll.Clamp(); scroll.UpdateBar();
@@ -2461,13 +2521,20 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
     }
     if (row.kind == RowKind::Section && row.collapsible) {
         const auto mods = ModRegistry::Instance().GetModsSnapshot();
-        if (row.mod_index < mods.size() && row.tab_index < mods[row.mod_index].tabs.size() &&
-            row.sec_index < mods[row.mod_index].tabs[row.tab_index].sections.size()) {
-            const auto& tab = mods[row.mod_index].tabs[row.tab_index];
-            const auto& sec = tab.sections[row.sec_index];
-            const std::string secKey = row.mod_id + ":" + tab.key + ":" + sec.key;
-            if (m_model.toggledSections.contains(secKey)) m_model.toggledSections.erase(secKey);
-            else m_model.toggledSections.insert(secKey);
+        // 按稳定键重新定位模组、页签与分区；任一身份不匹配就拒绝操作，仅通过边界检查的旧下标不得切换其他分区
+        // Re-locate the mod, tab and section by stable keys; reject on any identity mismatch so a stale
+        // index that merely passes bounds checks cannot toggle another section
+        const auto modIt = std::find_if(mods.begin(), mods.end(), [&](const RegisteredMod& m) { return m.mod_id == row.mod_id; });
+        if (modIt != mods.end()) {
+            const auto tabIt = std::find_if(modIt->tabs.begin(), modIt->tabs.end(), [&](const RegisteredTab& t) { return t.key == row.tab_key; });
+            if (tabIt != modIt->tabs.end()) {
+                const auto secIt = std::find_if(tabIt->sections.begin(), tabIt->sections.end(), [&](const RegisteredSection& s) { return s.key == row.section_key; });
+                if (secIt != tabIt->sections.end()) {
+                    const std::string secKey = row.mod_id + ":" + tabIt->key + ":" + secIt->key;
+                    if (m_model.toggledSections.contains(secKey)) m_model.toggledSections.erase(secKey);
+                    else m_model.toggledSections.insert(secKey);
+                }
+            }
         }
         return;
     }
@@ -3709,7 +3776,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
     if (result == MenuSaveResult::Saved && (waiting || m_hostSaveBannerPending)) {
         m_hostSaveBannerPending = false;
         const bool newerEdits = m_model.activeModId == kHostModId &&
-            ModRegistry::Instance().HasUnsavedChanges(m_model.activeModIndex);
+            ActiveModHasUnsavedChanges();
         if (newerEdits) m_model.statusBanner.clear();
         else m_model.SetStatusBanner(I18nManager::Instance().GetText("cmm_status_saved", "Settings saved."));
         // 单独保存失败后，玩家也可能在重试期间打开退出提示。

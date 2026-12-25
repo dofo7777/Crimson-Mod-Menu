@@ -223,6 +223,10 @@ private:
     // 统一处理关闭菜单请求（若存在未保存修改则弹出保存询问弹窗）；返回 false 表示立即关闭菜单
     // Unified menu-close request handler (opens save prompt when unsaved changes exist); returns false to close immediately
     bool RequestCloseMenu();
+    // 按稳定的 mod_id 查询当前模组是否有未保存修改，避免注册表变化后快照数字下标指向其他模组
+    // Query unsaved changes for the active mod by its stable mod_id, avoiding snapshot numeric indices
+    // that may point at a different mod after registry changes
+    bool ActiveModHasUnsavedChanges() const;
     bool HandleCloseHotkey(MenuToggleClock::time_point now);
 
     // 打开游戏设置风格文件浏览/保存模态框
