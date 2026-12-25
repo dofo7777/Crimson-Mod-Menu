@@ -29,6 +29,7 @@
 #include "bridge/cmm_i18n.h"
 #include <cstring>
 #include <algorithm>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include "audio/cmm_ui_audio.h"
@@ -773,7 +774,12 @@ namespace {
 // The bitmap is created on the first draw and kept: its identity is process-wide unique and its revision stays
 // put, which is what keeps the atlas from re-uploading it.
 struct ResidentImageEntry {
-    std::vector<std::uint8_t> pixels;
+    // 像素由 shared_ptr 共享持有：查询把所有权保留到消费方同线程同步复制完成，另一线程的 DestroyImage
+    // 擦除登记表条目时释放不掉调用方尚未读完的像素。
+    // Pixels are held by shared_ptr: a lookup keeps ownership until the consumer's synchronous same-thread copy
+    // finishes, so a DestroyImage on another thread cannot free pixels the caller is still reading when it erases
+    // the registry entry.
+    std::shared_ptr<const std::vector<std::uint8_t>> pixels;
     unsigned width = 0;
     unsigned height = 0;
     Microsoft::WRL::ComPtr<cmm::gfx::Bitmap> bitmap;
@@ -786,6 +792,10 @@ constexpr std::size_t kMaxResidentImages = 4096;
 
 std::mutex residentImageMutex;
 std::unordered_map<std::uint64_t, ResidentImageEntry> residentImages;
+// 每线程保留最近一次查询的像素所有权：批次在提供者返回后同线程同步复制像素，下一次查询之前旧像素不会被释放。
+// Per-thread retention of the most recent lookup's pixel ownership: the batch copies pixels synchronously on the
+// same thread after the provider returns, so the previous lookup's pixels stay alive until the next lookup.
+thread_local std::shared_ptr<const std::vector<std::uint8_t>> retainedLookupPixels;
 // 标识从 2^40 起：图集缓存按标识登记常驻界面位图，而 gfx::Bitmap 的身份也从 1 起单调递增，
 // 两个序列若重叠，批次就会把宿主的位图当成模组的常驻图像（或反过来）而画错内容。
 // Identities start at 2^40 because the atlas caches resident UI bitmaps by identity and gfx::Bitmap identities
@@ -809,7 +819,7 @@ Microsoft::WRL::ComPtr<cmm::gfx::Bitmap> ResidentBitmap(std::uint64_t id, cmm::g
     if (found == residentImages.end()) return nullptr;
     auto& entry = found->second;
     if (!entry.bitmap &&
-        !target->CreateBitmapFromPixels(entry.pixels.data(), entry.width, entry.height, entry.width * 4u,
+        !target->CreateBitmapFromPixels(entry.pixels->data(), entry.width, entry.height, entry.width * 4u,
                                         &entry.bitmap)) return nullptr;
     return entry.bitmap;
 }
@@ -826,10 +836,11 @@ std::uint64_t CreateImage(const std::uint8_t* pixels, std::uint32_t width, std::
         ResidentImageEntry entry;
         entry.width = width;
         entry.height = height;
-        entry.pixels.resize(std::size_t(width) * height * 4u);
+        std::vector<std::uint8_t> copied(std::size_t(width) * height * 4u);
         for (unsigned y = 0; y < height; ++y)
-            std::memcpy(entry.pixels.data() + std::size_t(y) * width * 4u, pixels + std::size_t(y) * stride,
+            std::memcpy(copied.data() + std::size_t(y) * width * 4u, pixels + std::size_t(y) * stride,
                         std::size_t(width) * 4u);
+        entry.pixels = std::make_shared<std::vector<std::uint8_t>>(std::move(copied));
         std::lock_guard<std::mutex> lock(residentImageMutex);
         if (residentImages.size() >= kMaxResidentImages) {
             StateLogOnce(cmm::api::StateLogReason::ResidentImageLimit,
@@ -1785,7 +1796,10 @@ bool LookupResidentImage(void* context, std::uint64_t image_id, const std::uint8
         return false;
     }
     const auto& entry = found->second;
-    *pixels = entry.pixels.data();
+    // 把本次查询的像素所有权留在当前线程，见 retainedLookupPixels 的说明。
+    // Keep this lookup's pixel ownership on the current thread, see the note on retainedLookupPixels.
+    retainedLookupPixels = entry.pixels;
+    *pixels = retainedLookupPixels->data();
     *width = entry.width;
     *height = entry.height;
     *stride = entry.width * 4u;
