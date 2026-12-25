@@ -2875,9 +2875,16 @@ public:
         }
         CrimsonFileHandle h = Api().file_open(id_.c_str(), relative, CRIMSON_FILE_READ);
         if (!h) return false;
+        // 打开后立即用 RAII 接管句柄：out_data.resize 抛 bad_alloc 等异常时句柄也会被关闭，不会泄漏。
+        // Take the handle over with RAII immediately after opening: if out_data.resize throws bad_alloc the handle
+        // is still closed and never leaks.
+        struct CloseGuard {
+            const CrimsonModMenuApiV1& api;
+            CrimsonFileHandle handle;
+            ~CloseGuard() { if (handle) api.file_close(handle); }
+        } close_guard{Api(), h};
         const int64_t size = Api().file_size(h);
         if (size < 0 || size > 64LL * 1024 * 1024) {
-            Api().file_close(h);
             return false;
         }
         out_data.resize(static_cast<size_t>(size));
@@ -2890,7 +2897,6 @@ public:
             if (got <= 0) { ok = false; break; }
             offset += static_cast<size_t>(got);
         }
-        Api().file_close(h);
         if (!ok) out_data.clear();
         return ok;
     }
@@ -2920,7 +2926,12 @@ public:
             if (CRIMSON_API_HAS(Api(), file_delete)) Api().file_delete(id_.c_str(), tmp.c_str());
             return false;
         }
-        return Api().file_replace(id_.c_str(), tmp.c_str(), relative) != 0;
+        // 替换失败同样删除 .pending 临时文件：除成功替换外的所有退出路径都清理临时文件。
+        // A failed replace deletes the .pending temporary file too: every exit path except a successful replace
+        // cleans the temporary file up.
+        if (Api().file_replace(id_.c_str(), tmp.c_str(), relative) != 0) return true;
+        if (CRIMSON_API_HAS(Api(), file_delete)) Api().file_delete(id_.c_str(), tmp.c_str());
+        return false;
     }
     bool RemoveModFile(const char* relative) const {
         return CRIMSON_API_HAS(Api(), file_delete) && relative && Api().file_delete(id_.c_str(), relative) != 0;
