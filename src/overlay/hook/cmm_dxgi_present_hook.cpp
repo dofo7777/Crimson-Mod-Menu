@@ -329,6 +329,11 @@ std::mutex g_gameSwapChainHookMutex;
 // 注入的帧准备/渲染/请求关闭回调
 // Injected frame-prepare, render, and request-close callbacks
 HMODULE g_selfModule = nullptr;
+// prepare 回调序列化锁：两条交换链可能在不同线程同时进入 Present 钩子，回调内读写的普通字段必须串行化；
+// 使用递归锁防止回调内部重入 Present 时自死锁。
+// Prepare-callback serialization lock: two swap chains can enter the Present hook on different threads at once, so the plain
+// fields the callback reads and writes must be serialized; recursive so a callback that re-enters Present cannot self-deadlock.
+std::recursive_mutex g_prepareCbMutex;
 PresentFramePrepareCallback g_prepareCb;
 PresentRenderCallback g_renderCb;
 PresentPreFgHasLayersCallback g_hasPreFgLayersCb;
@@ -505,6 +510,9 @@ HMODULE g_streamlineRetained = nullptr;
 HMODULE g_dxgiRetained = nullptr;
 bool g_nativeProbeAllowed = false;
 std::mutex g_bootstrapMutex;
+// 序列化引擎 Stop 调用：持锁期间观测到 TeardownStarted 只可能来自上一次失败的尝试，因此允许重试
+// Serializes engine Stop calls: while this lock is held, an observed TeardownStarted state can only come from a previous failed attempt, so a retry is allowed
+std::mutex g_engineStopMutex;
 
 void NTAPI OnModuleLoaded(ULONG reason, const ModuleNotificationData* data, void*) {
     cmm::OnModuleLoadNotification(reason, data);
@@ -815,7 +823,14 @@ void ApplyPendingColor(std::uintptr_t identity, std::uintptr_t pairedIdentity) {
 
     // 未进入 drawable 的交换链也先完成热键与窗口树准备；渲染仅在完整钩子链可用时继续。
     // Prepare hotkeys and the window tree even before a drawable swap chain is captured; rendering continues only when the complete hook chain is ready.
-    const bool shouldDraw = g_prepareCb ? g_prepareCb(gameWindow) : false;
+    // 整个回调在 prepare 锁内串行执行，避免两条交换链在不同线程并发读写回调内的普通字段。
+    // The whole callback runs serialized under the prepare lock so two swap chains on different threads cannot concurrently
+    // read and write the callback's plain fields.
+    bool shouldDraw = false;
+    {
+        std::lock_guard prepareLock(g_prepareCbMutex);
+        shouldDraw = g_prepareCb ? g_prepareCb(gameWindow) : false;
+    }
     if (!shouldDraw) {
         g_postFgOverlayReady.store(false, std::memory_order_release);
     }
@@ -1249,6 +1264,17 @@ void StorePresentResizeResult(bool tracked, HRESULT result) {
     }
 }
 
+// resize 因渲染器忙而推迟时限频记录一次日志，避免游戏逐帧重试刷屏
+// Rate-limited log for a resize deferred because the renderer is busy, so per-frame game retries cannot spam the log
+void LogResizeDeferred(const char* entry) {
+    static std::atomic<ULONGLONG> nextLog{0};
+    const ULONGLONG now = GetTickCount64();
+    auto next = nextLog.load(std::memory_order_relaxed);
+    if (now >= next && nextLog.compare_exchange_strong(next, now + 5000, std::memory_order_relaxed)) {
+        LogWarn("present_resize_deferred=1; reason=renderer_busy; entry=%s", entry);
+    }
+}
+
 HRESULT STDMETHODCALLTYPE ResizeBuffersHook(DxgiResizeBuffersFn original, IDXGISwapChain* swapChain,
                                             UINT bufferCount, UINT width,
                                             UINT height, DXGI_FORMAT format,
@@ -1256,7 +1282,16 @@ HRESULT STDMETHODCALLTYPE ResizeBuffersHook(DxgiResizeBuffersFn original, IDXGIS
     ScopedRuntimeHookCall hookCall;
     const bool tracked = BeginPresentResize(swapChain);
     struct EndResize { bool tracked; ~EndResize() { FinishPresentResize(tracked); } } endResize{tracked};
-    if (tracked) (void)TryReleasePresentRendererBeforeResize(swapChain);
+    if (tracked && !TryReleasePresentRendererBeforeResize(swapChain)) {
+        // 拿不到渲染锁或 GPU 仍在使用后台缓冲：不调用原 ResizeBuffers，向游戏返回可重试的 WAS_STILL_DRAWING，
+        // 避免在渲染器仍引用后台缓冲时让游戏释放它们
+        // Render lock unavailable or GPU still using the back buffers: do not call the original ResizeBuffers and return
+        // retryable WAS_STILL_DRAWING to the game, so buffers the renderer still references are never released
+        LogResizeDeferred("ResizeBuffers");
+        const HRESULT busy = DXGI_ERROR_WAS_STILL_DRAWING;
+        StorePresentResizeResult(tracked, busy);
+        return busy;
+    }
     const HRESULT result =
         original ? original(swapChain, bufferCount, width, height, format, flags)
                  : E_FAIL;
@@ -1274,7 +1309,14 @@ HRESULT STDMETHODCALLTYPE ResizeBuffers1Hook(DxgiResizeBuffers1Fn original,
     ScopedRuntimeHookCall hookCall;
     const bool tracked = BeginPresentResize(swapChain);
     struct EndResize { bool tracked; ~EndResize() { FinishPresentResize(tracked); } } endResize{tracked};
-    if (tracked) (void)TryReleasePresentRendererBeforeResize(swapChain);
+    if (tracked && !TryReleasePresentRendererBeforeResize(swapChain)) {
+        // 与 ResizeBuffers 同口径：渲染器忙时不调用原 ResizeBuffers1，返回可重试错误
+        // Same rule as ResizeBuffers: when the renderer is busy, skip the original ResizeBuffers1 and return a retryable error
+        LogResizeDeferred("ResizeBuffers1");
+        const HRESULT busy = DXGI_ERROR_WAS_STILL_DRAWING;
+        StorePresentResizeResult(tracked, busy);
+        return busy;
+    }
     const HRESULT result = original
         ? original(swapChain, bufferCount, width, height, format, flags,
                    nodeMasks, presentQueues)
@@ -1359,19 +1401,23 @@ HookSnapshots SnapshotSwapChainHooks() {
 // Installation core with slot targets already read: installs inline hooks on each target and publishes state (caller holds g_gameSwapChainHookMutex)
 bool InstallRealSwapChainHooksLocked(IDXGISwapChain* swapChain, const void* table,
                                       const SwapChainHookSlots& slots) {
-    // Present1 与 Present 共用实现时同一目标只能安装一种调用约定，经 Present 入口统一接管。
-    // When Present1 and Present share an implementation, one target can hold only one calling convention, routed through the Present entry.
+    // Present1 与 Present 共用实现时同一目标只能安装一种调用约定，共址时安装四参数 Present1 跳板统一接管。
+    // When Present1 and Present share an implementation, one target can hold only one calling convention; on a shared address the four-argument Present1 detour takes over both entries.
     const bool present1Shared = slots.present1 && slots.present1 == slots.present;
     std::uint32_t installedBits = 0;
     std::uint32_t replacedBits = 0;
-    if (PresentHooks::Install(const_cast<void*>(slots.present))) {
-        installedBits |= kSwapChainPresentHook;
-        // 共用地址同时覆盖两个 Present 入口，缺失入口会按同一实现补装。
-        // A shared address covers both Present entries, and the missing entry is retried through the same implementation.
-        if (present1Shared) {
-            installedBits |= kSwapChainPresent1Hook;
+    if (present1Shared) {
+        // 共址时必须装四参数跳板：它原样转发 R9，三参数 Present 调用多出的 R9 会被原函数忽略，四参数 Present1 调用则不会丢失
+        // pPresentParameters；反之三参数跳板会吞掉四参数调用的 R9，属于 ABI 未定义行为。
+        // On a shared address the four-argument detour is mandatory: it forwards R9 verbatim, so a three-argument Present call (whose
+        // extra R9 the original ignores) and a four-argument Present1 call (which must keep pPresentParameters) are both safe, whereas
+        // a three-argument detour would swallow R9 — undefined behavior at the ABI level.
+        if (Present1Hooks::Install(const_cast<void*>(slots.present1))) {
+            installedBits |= kSwapChainPresentHook | kSwapChainPresent1Hook;
             replacedBits |= kSwapChainPresent1Hook;
         }
+    } else if (PresentHooks::Install(const_cast<void*>(slots.present))) {
+        installedBits |= kSwapChainPresentHook;
     }
     if (ResizeHooks::Install(const_cast<void*>(slots.resize))) {
         installedBits |= kSwapChainResizeHook;
@@ -1414,6 +1460,18 @@ bool InstallRealSwapChainHooks(IDXGISwapChain* swapChain, bool forceRetry) {
     return InstallRealSwapChainHooksLocked(swapChain, table, ReadSwapChainHookSlots(watch));
 }
 
+// Present 类槽位的目标可能由 Present 池或 Present1 池持有（共址时统一由四参数池接管），诊断时两边都要查询
+// A present-slot target may be held by either the Present pool or the Present1 pool (on a shared address the four-argument pool takes over), so diagnostics must query both
+bool AnyPresentPoolHooksTarget(const void* target) {
+    return PresentHooks::HooksTarget(target) || Present1Hooks::HooksTarget(target);
+}
+
+// 判断目标入口是否仍跳转到两个 Present 池中任意一个的跳板
+// Whether the target entry still jumps to a detour of either Present pool
+bool AnyPresentPoolOwnsEntryJump(const void* target) {
+    return PresentHooks::OwnsEntryJump(target) || Present1Hooks::OwnsEntryJump(target);
+}
+
 // 入口诊断：Present 入口计数停滞且槽位未变时，检查我们的补丁是否仍在函数入口；只记录日志，绝不重新改写第三方占据的入口（避免 Hook 抢夺导致游戏崩溃）
 // Entry diagnostics: when the Present entry counter stalls with unchanged slots, check whether our patch is still at the function entry; log only, never rewrite entries occupied by third parties (avoids hook fights that can crash the game)
 void DiagnoseSwapChainHookEntry(const SwapChainHookSlots& slots) {
@@ -1424,10 +1482,10 @@ void DiagnoseSwapChainHookEntry(const SwapChainHookSlots& slots) {
         const char* slot;
     };
     const EntryCheck checks[] = {
-        {slots.present, PresentHooks::HooksTarget(slots.present),
-         PresentHooks::OwnsEntryJump(slots.present), "present"},
-        {slots.present1, Present1Hooks::HooksTarget(slots.present1),
-         Present1Hooks::OwnsEntryJump(slots.present1), "present1"},
+        {slots.present, AnyPresentPoolHooksTarget(slots.present),
+         AnyPresentPoolOwnsEntryJump(slots.present), "present"},
+        {slots.present1, AnyPresentPoolHooksTarget(slots.present1),
+         AnyPresentPoolOwnsEntryJump(slots.present1), "present1"},
     };
     for (const auto& check : checks) {
         if (!check.target || !check.hooked || check.owns) continue;
@@ -1537,13 +1595,13 @@ void LogSwapChainIntegritySnapshotLine(const HookSnapshot& sample) {
     char presentEntryOwner[64] = "none";
     char present1EntryOwner[64] = "none";
     const SlotInfo present = describe(slots.present,
-                                      PresentHooks::HooksTarget(slots.present),
-                                      &PresentHooks::OwnsEntryJump,
+                                      AnyPresentPoolHooksTarget(slots.present),
+                                      &AnyPresentPoolOwnsEntryJump,
                                       presentTargetModule, sizeof(presentTargetModule),
                                       presentEntryOwner, sizeof(presentEntryOwner));
     const SlotInfo present1 = describe(slots.present1,
-                                       Present1Hooks::HooksTarget(slots.present1),
-                                       &Present1Hooks::OwnsEntryJump,
+                                       AnyPresentPoolHooksTarget(slots.present1),
+                                       &AnyPresentPoolOwnsEntryJump,
                                        present1TargetModule, sizeof(present1TargetModule),
                                        present1EntryOwner, sizeof(present1EntryOwner));
     LogInfo("swap_chain_integrity=1; chain=0x%llx; table_is_new=%d; slots_changed=%d; "
@@ -1646,6 +1704,18 @@ bool CapturePresentSwapChain(IUnknown* device, IDXGISwapChain* swapChain,
 
     const HWND captureWindow =
         outputWindow ? outputWindow : GetSwapChainWindow(hookSwapChain);
+    if (!captureWindow) {
+        // 没有可用输出窗口（ForCoreWindow/ForComposition）：不写入捕获表，避免 AttachViews 的 ComPtr 引用长期占用捕获槽、
+        // 并阻止其他模组销毁重建交换链；虚表钩子已经安装，呈现路径会因窗口不匹配而安全跳过。
+        // No usable output window (ForCoreWindow/ForComposition): skip the capture table so the ComPtr references held by
+        // AttachViews never occupy a capture slot or stop other mods from destroying and recreating the chain; the vtable hooks
+        // are already installed and the present path skips safely on the window mismatch.
+        queue->Release();
+        SafeRelease(&effectiveNativeQueue);
+        SafeRelease(&nativeSwapChain);
+        LogInfo("present_capture_skipped=1; reason=no_output_window; hooks_installed=1");
+        return false;
+    }
     SwapChainWatch appWatch, nativeWatch;
     appWatch.AttachViews(hookSwapChain);
     if (effectiveNativeSwapChain && nativeSwapChainIdentity != appSwapChainIdentity)
@@ -1843,6 +1913,8 @@ HRESULT STDMETHODCALLTYPE CreateSwapChainForCompositionHook(CreateSwapChainForCo
 
 // factory 创建返回后，按 vtable 槽位安装四个 CreateSwapChain* 钩子（跳过已匹配或被他模块占用的目标）
 // After a factory is created, install the four CreateSwapChain* vtable hooks (skipping already-matching or foreign-owned targets)
+// 槽位口径：IDXGIFactory 止于 11（10=CreateSwapChain），IDXGIFactory1 止于 13，IDXGIFactory2 止于 17（15=ForHwnd、16=ForCoreWindow、17=ForComposition）
+// Slot layout: IDXGIFactory ends at 11 (10=CreateSwapChain), IDXGIFactory1 at 13, and IDXGIFactory2 at 17 (15=ForHwnd, 16=ForCoreWindow, 17=ForComposition)
 using FactoryHooks = MethodHookPool<CreateSwapChainFn, &CreateSwapChainHook>;
 using HwndFactoryHooks = MethodHookPool<CreateSwapChainForHwndFn, &CreateSwapChainForHwndHook>;
 using CoreFactoryHooks = MethodHookPool<CreateSwapChainForCoreWindowFn, &CreateSwapChainForCoreWindowHook>;
@@ -1858,7 +1930,7 @@ bool InstallReturnedFactoryHooks(IUnknown* createdFactory) {
     const bool legacyInstalled = FactoryHooks::Install(ReadVtableSlot(factory, 10));
     const bool hwndInstalled = HwndFactoryHooks::Install(ReadVtableSlot(factory2, 15));
     const bool coreWindowInstalled = CoreFactoryHooks::Install(ReadVtableSlot(factory2, 16));
-    const bool compositionInstalled = CompositionFactoryHooks::Install(ReadVtableSlot(factory2, 24));
+    const bool compositionInstalled = CompositionFactoryHooks::Install(ReadVtableSlot(factory2, 17));
 
 // factory 方法掩码：bit0=CreateSwapChain、bit1=ForHwnd、bit2=ForCoreWindow、bit3=ForComposition
 // factory method mask: bit0=CreateSwapChain, bit1=ForHwnd, bit2=ForCoreWindow, bit3=ForComposition
@@ -2076,6 +2148,60 @@ bool PresentTarget::Current(const char* stage) const {
     return false;
 }
 
+namespace {
+
+// 启动失败回滚：逆序禁用并移除已安装的导出/工厂方法/交换链钩子、注销模块通知、释放保留模块并清空回调，恢复到未启动状态。
+// Roll back a failed engine start: disable and remove installed export/factory-method/swap-chain hooks in reverse order,
+// unregister module notifications, free retained modules and clear callbacks, restoring the not-started state.
+// 跳板保留至进程退出（见 RemoveFunctionHooks），因此即使在途回调未完全排空也可以安全移除钩子记录。
+// Trampolines are retained until process exit (see RemoveFunctionHooks), so the hook records can be removed safely even when
+// in-flight callbacks have not fully drained.
+void RollbackFailedEngineStart() {
+    SetRuntimeHooksTeardownState(kRuntimeHooksTeardownStarted);
+    std::vector<FunctionHook*> hooks = {
+        &g_createStreamlineDxgiFactory2ExportHook,
+        &g_createStreamlineDxgiFactory1ExportHook,
+        &g_createStreamlineDxgiFactoryExportHook,
+        &g_createDxgiFactory2ExportHook,
+        &g_createDxgiFactory1ExportHook,
+        &g_createDxgiFactoryExportHook,
+    };
+    Resize1Hooks::AppendHooks(hooks);
+    ResizeHooks::AppendHooks(hooks);
+    ColorHooks::AppendHooks(hooks);
+    Present1Hooks::AppendHooks(hooks);
+    PresentHooks::AppendHooks(hooks);
+    CompositionFactoryHooks::AppendHooks(hooks);
+    CoreFactoryHooks::AppendHooks(hooks);
+    HwndFactoryHooks::AppendHooks(hooks);
+    FactoryHooks::AppendHooks(hooks);
+    if (!DisableFunctionHooks(hooks)) {
+        LogError("engine_start_rollback_disable_failed=1");
+    }
+    (void)WaitForRuntimeHookCallsToDrain(1000);
+    if (!RemoveFunctionHooks(hooks)) {
+        LogError("engine_start_rollback_remove_failed=1");
+    }
+    StopModuleNotifications();
+    if (g_streamlineRetained) { FreeLibrary(g_streamlineRetained); g_streamlineRetained = nullptr; }
+    if (g_dxgiRetained) { FreeLibrary(g_dxgiRetained); g_dxgiRetained = nullptr; }
+    g_nativeProbeAllowed = false;
+    g_dxgiExportHookStatusMask.store(0, std::memory_order_release);
+    g_streamlineDxgiExportHookStatusMask.store(0, std::memory_order_release);
+    g_dxgiFactoryMethodHookStatusMask.store(0, std::memory_order_release);
+    g_dxgiSwapChainHookStatusMask.store(0, std::memory_order_release);
+    g_streamlineExportHookAttemptModule.store(nullptr, std::memory_order_release);
+    g_streamlineUnavailableLoggedMask.store(0, std::memory_order_release);
+    g_selfModule = nullptr;
+    g_prepareCb = nullptr;
+    g_renderCb = nullptr;
+    g_hasPreFgLayersCb = nullptr;
+    g_closeCb = nullptr;
+    SetRuntimeHooksTeardownState(kRuntimeHooksActive);
+}
+
+} // namespace
+
 // 单例访问
 // Singleton accessor
 DxgiPresentHookEngine& DxgiPresentHookEngine::Instance() {
@@ -2125,6 +2251,13 @@ bool DxgiPresentHookEngine::Start(HMODULE selfModule,
     const MH_STATUS mhInit = MH_Initialize();
     if (mhInit != MH_OK && mhInit != MH_ERROR_ALREADY_INITIALIZED) {
         LogWarn("MH_Initialize failed: %d", static_cast<int>(mhInit));
+        // 启动失败回滚：清空已保存的回调与模块句柄，不留下半启动状态
+        // Roll back the failed start: clear the stored callbacks and module handle so no half-started state remains
+        g_selfModule = nullptr;
+        g_prepareCb = nullptr;
+        g_renderCb = nullptr;
+        g_hasPreFgLayersCb = nullptr;
+        g_closeCb = nullptr;
         return false;
     }
 
@@ -2136,7 +2269,14 @@ bool DxgiPresentHookEngine::Start(HMODULE selfModule,
     }
     if (!allowWindowDiscovery) LogInfo("present_target_validation=1");
     StartModuleNotifications();
-    return InstallDxgiFactoryExportHooks() || allowWindowDiscovery;
+    // 启动实现为事务：导出钩子安装失败且不允许窗口发现时，逆序回滚已安装的钩子、模块通知与保留模块
+    // Start is transactional: when export-hook installation fails and window discovery is not allowed, roll back the installed
+    // hooks, module notifications and retained modules in reverse order
+    if (!InstallDxgiFactoryExportHooks() && !allowWindowDiscovery) {
+        RollbackFailedEngineStart();
+        return false;
+    }
+    return true;
 }
 
 // 轮询晚加载的 Streamline：导出或 factory 方法尚缺时，在同一模块句柄上按冷却时间补装
@@ -2321,7 +2461,11 @@ DxgiPresentHookEngine::BackendSnapshot DxgiPresentHookEngine::GetBackendSnapshot
 // 停止钩子引擎：逆序卸载全部钩子、等待回调排空、释放后端与捕获表
 // Stop the hook engine: uninstall all hooks in reverse order, drain in-flight callbacks, release the backend and capture table
 bool DxgiPresentHookEngine::Stop() {
-    if (GetRuntimeHooksTeardownState() != kRuntimeHooksActive) return GetRuntimeHooksTeardownState() == kRuntimeHooksTornDown;
+    std::lock_guard stopLock(g_engineStopMutex);
+    // 已彻底停止直接返回成功；处于 TeardownStarted 说明上一次停止中途失败（本锁排除了"正在停止"的并发情况），允许重试。
+    // Already fully stopped returns success; TeardownStarted means the previous stop failed midway (this lock rules out a
+    // concurrent in-progress stop), so a retry is allowed.
+    if (GetRuntimeHooksTeardownState() == kRuntimeHooksTornDown) return true;
 
     g_dxgiSwapChainHookStatusMask.store(0, std::memory_order_release);
     g_streamlineFactoryRetryAfterTick.store(0, std::memory_order_release);
