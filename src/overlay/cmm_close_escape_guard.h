@@ -249,9 +249,11 @@ public:
     }
 
 private:
-    // 鼠标键在消息集合中位于 512 之后：左、右、中、X1、X2。
-    // Mouse buttons follow index 512 in the message set: left, right, middle, X1, X2.
-    static constexpr std::size_t kButtonBase = 512;
+    // 鼠标键在消息集合中位于键盘身份空间之后：左、右、中、X1、X2。
+    // Mouse buttons follow the keyboard identity space in the message set: left, right, middle, X1, X2.
+    // 键盘身份 = 虚拟键码 | 扩展位<<8 | 扫描码<<9，最大 0x1FFFF，按钮基址须超过它。
+    // Keyboard identity = vk | extended<<8 | scan<<9, max 0x1FFFF, so the button base must exceed it.
+    static constexpr std::size_t kButtonBase = 0x20000;
     static constexpr USHORT kRawDown[5] = {RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN,
                                            RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_5_DOWN};
     static constexpr USHORT kRawUp[5] = {RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_UP, RI_MOUSE_MIDDLE_BUTTON_UP,
@@ -276,10 +278,13 @@ private:
             }
             default: return -1;
         }
-        // 左右修饰键共享虚拟键，用扩展位区分。
-        // Left/right modifiers share a virtual key; the extended bit tells them apart.
+        // 键身份同时纳入虚拟键码、扫描码与扩展位，左右 Shift 等键靠扫描码区分。
+        // Key identity includes the VK code, scan code and extended bit, so left/right Shift are told apart.
+        // 避免共享虚拟键码的键被映射成同一个按住条目，放错释放或造成游戏卡键。
+        // Keys sharing a virtual key code can no longer collapse into one held entry and misroute releases.
         const bool extended = (static_cast<std::uintptr_t>(lParam) & (std::uintptr_t{1} << 24)) != 0;
-        return static_cast<int>((wParam & 0xFF) | (extended ? 0x100 : 0));
+        const std::uintptr_t scan = (static_cast<std::uintptr_t>(lParam) >> 16) & 0xFF;
+        return static_cast<int>((wParam & 0xFF) | (extended ? 0x100 : 0) | (scan << 9));
     }
 
     static const RAWINPUT* ValidRaw(const void* data, std::size_t& bytes) {
@@ -298,8 +303,13 @@ private:
         return raw->header.dwType == RIM_TYPEMOUSE && bytes >= offsetof(RAWINPUT, data.mouse) + sizeof(RAWMOUSE);
     }
 
+    // 原始输入键身份同时纳入虚拟键码、MakeCode 与 E0/E1 标志，左右修饰键不再共用条目。
+    // Raw key identity includes the VKey, MakeCode and E0/E1 flags, so left/right modifiers no longer share an entry.
     static std::size_t RawKeyId(const RAWKEYBOARD& keyboard) {
-        return (keyboard.VKey & 0xFF) | ((keyboard.Flags & RI_KEY_E0) ? 0x100 : 0);
+        return (keyboard.VKey & 0xFF) |
+            ((keyboard.Flags & RI_KEY_E0) ? 0x100 : 0) |
+            ((keyboard.Flags & RI_KEY_E1) ? 0x200 : 0) |
+            (static_cast<std::size_t>(keyboard.MakeCode & 0xFF) << 10);
     }
 
     // 被清零的记录 VKey 为 0，不参与跟踪。
@@ -380,8 +390,10 @@ private:
     }
 
     std::mutex m_mutex;
+    // 消息身份最大 0x1FFFF，按钮占 kButtonBase 起 5 位；原始键身份最大 0x3FFFF。
+    // Message identities reach 0x1FFFF with buttons in 5 slots at kButtonBase; raw key identities reach 0x3FFFF.
     std::bitset<kButtonBase + 5> m_messageHeld;
-    std::bitset<512> m_rawKeys;
+    std::bitset<0x40000> m_rawKeys;
     std::uint8_t m_rawButtons = 0;
 };
 

@@ -367,7 +367,29 @@ struct TsfImeManager::Impl final : public ITfUIElementSink, public ITfInputProce
             IsNativeElement(dwUIElementId)) {
             return S_OK;
         }
-        RefreshElement(dwUIElementId, false);
+        if (RefreshElement(dwUIElementId, false)) return S_OK;
+        // 更新采集失败：活动快照可能已过期，使其失效并清除可见状态，同时把该元素标记回原生绘制。
+        // The update capture failed: invalidate the possibly stale snapshot, clear its visible state, mark it native.
+        // 避免持续显示已经过期的候选内容。
+        // This keeps expired candidates from continuing to show.
+        const bool candidateInvalidated = dwUIElementId == activeCandidateId;
+        const bool readingInvalidated = dwUIElementId == activeReadingId;
+        if (candidateInvalidated) activeCandidateId = TF_INVALID_UIELEMENTID;
+        if (readingInvalidated) activeReadingId = TF_INVALID_UIELEMENTID;
+        if (!candidateInvalidated && !readingInvalidated) return S_OK;
+        nativeElements.insert(dwUIElementId);
+        std::lock_guard<std::mutex> lock(owner->m_snapshotMutex);
+        owner->m_snapshot.revision = ++owner->m_snapshotRevision;
+        if (candidateInvalidated) {
+            owner->m_snapshot.visible = false;
+            owner->m_snapshot.candidates.clear();
+            owner->m_snapshot.totalCount = 0;
+            owner->m_snapshot.selectedInPage = 0;
+            owner->m_snapshot.pageStart = 0;
+            owner->m_snapshot.pageIndex = 0;
+            owner->m_snapshot.pageCount = 1;
+        }
+        if (readingInvalidated) owner->m_snapshot.readingUtf8.clear();
         return S_OK;
     }
 
@@ -506,7 +528,12 @@ void TsfImeManager::EnsureAttachedOnWindowThread(HWND hwnd) {
 
 void TsfImeManager::DetachOnWindowThread() {
     if (m_impl && m_impl->windowThreadId != GetCurrentThreadId()) return;
-    EndVirtualInputOnWindowThread();
+    // 恢复未完成时仍继续卸载（窗口可能正在销毁），保留的文档等对象随 impl 丢弃而泄漏。
+    // Detach still proceeds when the restore is incomplete; retained objects leak when impl is dropped.
+    // 属卸载边界的少量泄漏，换取不操作已失效的 COM 链路。
+    // A small unload-boundary leak traded for never touching a dead COM chain.
+    if (!EndVirtualInputOnWindowThread())
+        LogWarn("TSF IME: detach proceeds with virtual input restore incomplete");
     ClearSnapshot();
     Impl* impl = m_impl;
     m_impl = nullptr;
@@ -752,8 +779,8 @@ void TsfImeManager::SetVirtualCaretOnWindowThread(RECT caret) {
     if (m_impl && m_impl->virtualStore) m_impl->virtualStore->SetCaret(caret);
 }
 
-void TsfImeManager::EndVirtualInputOnWindowThread() {
-    if (!m_impl || m_impl->windowThreadId != GetCurrentThreadId() || m_impl->endingVirtualInput) return;
+bool TsfImeManager::EndVirtualInputOnWindowThread() {
+    if (!m_impl || m_impl->windowThreadId != GetCurrentThreadId() || m_impl->endingVirtualInput) return true;
     auto& impl = *m_impl;
     impl.endingVirtualInput = true;
     // 先阻止提交，再结束 TSF 组合；解除文档关联后才清空文本存储。
@@ -765,15 +792,47 @@ void TsfImeManager::EndVirtualInputOnWindowThread() {
             compositions->TerminateComposition(nullptr);
     }
     ClearSnapshot();
+    // 逐步检查恢复结果：关联或焦点尚未恢复时保留必要对象与恢复状态供下次重试。
+    // Check each restore result; while association or focus is unrestored, keep objects and state for a retry.
+    // 不再无条件释放 previousAssociation/previousFocus、Discard 文本存储并清空所有状态。
+    // No more unconditional release of previousAssociation/previousFocus, store discard and state clearing.
+    bool restorePending = false;
     if (impl.virtualDocument) {
         if (impl.virtualWindow) {
             ITfDocumentMgr* replaced = nullptr;
-            impl.threadMgrEx->AssociateFocus(impl.virtualWindow, impl.previousAssociation, &replaced);
+            const HRESULT hr = impl.threadMgrEx->AssociateFocus(impl.virtualWindow, impl.previousAssociation, &replaced);
             if (replaced) replaced->Release();
-            impl.virtualWindow = nullptr;
+            if (SUCCEEDED(hr)) {
+                impl.virtualWindow = nullptr;
+            } else {
+                LogWarn("TSF IME: AssociateFocus restore failed (hr=0x%08X); state retained for retry",
+                        static_cast<unsigned>(hr));
+                restorePending = true;
+            }
         }
-        if (impl.focusChanged) impl.threadMgrEx->SetFocus(impl.previousFocus);
-        impl.virtualDocument->Pop(TF_POPF_ALL);
+        if (impl.focusChanged) {
+            if (!impl.previousFocus) {
+                // 没有可恢复的焦点对象，视为已恢复，避免无意义的重试。
+                // No focus object to restore; treat it as restored to avoid pointless retries.
+                impl.focusChanged = false;
+            } else {
+                const HRESULT hr = impl.threadMgrEx->SetFocus(impl.previousFocus);
+                if (SUCCEEDED(hr)) {
+                    impl.focusChanged = false;
+                } else {
+                    LogWarn("TSF IME: SetFocus restore failed (hr=0x%08X); state retained for retry",
+                            static_cast<unsigned>(hr));
+                    restorePending = true;
+                }
+            }
+        }
+        const HRESULT popResult = impl.virtualDocument->Pop(TF_POPF_ALL);
+        if (FAILED(popResult))
+            LogWarn("TSF IME: document Pop failed (hr=0x%08X)", static_cast<unsigned>(popResult));
+    }
+    if (restorePending) {
+        impl.endingVirtualInput = false;
+        return false;
     }
     if (impl.virtualContext) { impl.virtualContext->Release(); impl.virtualContext = nullptr; }
     if (impl.virtualDocument) { impl.virtualDocument->Release(); impl.virtualDocument = nullptr; }
@@ -783,6 +842,7 @@ void TsfImeManager::EndVirtualInputOnWindowThread() {
     impl.focusChanged = false;
     impl.virtualSession = 0;
     impl.endingVirtualInput = false;
+    return true;
 }
 
 void TsfImeManager::SetEditingActive(bool active) {
