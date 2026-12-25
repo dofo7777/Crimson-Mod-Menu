@@ -10,7 +10,9 @@
 #include "../overlay/cmm_binding_filter.h"
 
 #include <cstdint>
+#include <condition_variable>
 #include <deque>
+#include <thread>
 #include <initializer_list>
 #include <utility>
 #include <memory>
@@ -390,6 +392,14 @@ struct DiscardHandler {
     std::shared_ptr<void> module;
 };
 
+// 同一注册代次的保存门控：保存全程持有，注销在结束持久化前获取一次以等待进行中的保存结束。
+// Save gate of one registration generation: held for the whole save; unregister acquires it once before ending persistence to wait for in-flight saves.
+// 使用递归互斥，保存回调内发起的嵌套保存不会自死锁，跨线程保存仍然完全序列化。
+// A recursive mutex is used so nested saves started inside a save callback cannot self-deadlock, while cross-thread saves still fully serialize.
+struct ModSaveGate {
+    std::recursive_mutex serialize;
+};
+
 // 已注册模组的完整宿主侧状态（信息与页签均懒加载，回调原样保存）
 // Full host-side state of a registered mod (info and tabs are lazy-loaded, callbacks kept as-is)
 struct RegisteredMod {
@@ -462,6 +472,9 @@ struct RegisteredMod {
     // Edited tabs survive invalidation and replacement of the localized tab list.
     std::unordered_set<std::string> edited_tabs;
     std::uint64_t registration_id = 0;
+    // 本注册代次的保存门控，重注册时换新；快照拷贝共享同一门控。
+    // Save gate of this registration generation, replaced on re-registration; snapshot copies share the same gate.
+    std::shared_ptr<ModSaveGate> save_gate;
     void MarkEdited(const std::string& key) {
         if (managed_tabs.contains(key)) return;
         edited_tabs.insert(key);
@@ -598,6 +611,18 @@ struct VisibleItemRecord {
     bool        is_hovered = false;
 };
 
+// 叠加层回调的生命周期门控：进入回调与活动计数受互斥保护，拆除时禁止新进入并等待计数归零。
+// Lifetime gate of an overlay callback: entry and the active count are mutex-protected; teardown blocks new entries and waits for the count to drain.
+struct OverlayCallbackGate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool accepting = true;
+    std::size_t active = 0;
+    // 当前正位于回调内的线程；拆除时只等待其他线程，避免回调内注销自身图层时自死锁。
+    // Threads currently inside the callback; teardown waits only for other threads so a callback unregistering its own layer cannot self-deadlock.
+    std::vector<std::thread::id> activeThreads;
+};
+
 // 已注册的游戏叠加层
 // A registered game overlay layer
 struct RegisteredOverlayLayer {
@@ -629,13 +654,9 @@ struct RegisteredOverlayLayer {
     // Render snapshots retain the callback module through the end of the frame.
     std::shared_ptr<void> callbackModule;
     std::shared_ptr<void> callbackData;
-    std::shared_ptr<std::atomic<bool>> callbackActive;
+    std::shared_ptr<OverlayCallbackGate> callbackGate;
 
     CrimsonPresentFn present = nullptr;
-
-    void CancelCallback() const noexcept {
-        if (callbackActive) callbackActive->store(false, std::memory_order_release);
-    }
 };
 
 // 线程安全的模组注册与按需懒加载中心（单例）
@@ -708,9 +729,15 @@ public:
     // 确保指定模组的页签列表已加载
     // Ensure the given mod's tab list is loaded
     void EnsureModTabsLoaded(std::size_t mod_index, const std::string& lang_code);
+    // 按稳定身份（mod_id + 注册代次）懒加载，避免锁外失效的下标查询到另一个模组。
+    // Lazy-load by stable identity (mod_id + registration generation) so an index that went stale outside the lock cannot query another mod.
+    void EnsureModTabsLoadedFor(const std::string& mod_id, std::uint64_t registration_id, const std::string& lang_code);
     // 确保指定页签的内容已加载
     // Ensure the given tab's content is loaded
     void EnsureTabContentLoaded(std::size_t mod_index, std::size_t tab_index, const std::string& lang_code);
+    // 按稳定身份懒加载页签内容，原因同上。
+    // Lazy-load tab content by stable identity, for the same reason as above.
+    void EnsureTabContentLoadedFor(const std::string& mod_id, std::uint64_t registration_id, const std::string& tab_key, const std::string& lang_code);
 
     // 动态刷新与实时修改 API
     // Dynamic refresh and runtime-modification API
@@ -955,6 +982,9 @@ private:
     // 在持锁状态下查询模组是否被玩家禁用（未注册视为未禁用）。
     // Query under the lock whether the player disabled a mod (unregistered counts as not disabled).
     bool ModDisabledLocked(const std::string& mod_id) const;
+    // 统一弹窗入队：两个队列总容量、句柄有效性与重启通知去重（含结果队列）都在这里检查。
+    // Unified dialog enqueue: combined capacity of both queues, handle validity and restart-notice dedup (including the result queue) are all checked here.
+    bool EnqueueDialogLocked(const std::shared_ptr<DialogRequest>& request);
     void QueueRestartNoticeLocked(const RegisteredMod& mod, std::shared_ptr<DialogRequest> notice);
     // 应用一次生效状态变化；返回是否实际变化。
     // Apply one effective-state change; returns whether it actually changed.
