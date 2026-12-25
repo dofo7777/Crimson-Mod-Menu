@@ -3836,14 +3836,19 @@ public:
     }
     App& OnEnabledChanged(std::function<void(bool)> callback, uint32_t flags = CRIMSON_MOD_ENABLE_DEFAULT) {
         bool apply_now = false;
+        bool has_callback = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             on_enabled_changed_ = std::move(callback);
             enabled_listener_flags_ = flags;
             apply_now = started_;
+            // 在锁内算出是否有回调，锁外只使用这个布尔，避免在锁外读取 on_enabled_changed_ 造成数据竞争。
+            // Compute whether a callback exists while holding the lock and use only that bool outside it,
+            // avoiding a data race from reading on_enabled_changed_ unlocked.
+            has_callback = static_cast<bool>(on_enabled_changed_);
         }
         if (apply_now) {
-            mod_.SetEnabledListener(on_enabled_changed_ ? &App::CallbackEnabledChanged : nullptr, this, flags);
+            mod_.SetEnabledListener(has_callback ? &App::CallbackEnabledChanged : nullptr, this, flags);
         }
         return *this;
     }
