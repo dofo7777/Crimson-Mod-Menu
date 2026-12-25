@@ -49,6 +49,9 @@ bool ModRegistry::IsModEnabled(const std::string& mod_id) const {
 
 bool ModRegistry::SetModEnabled(const std::string& mod_id, bool enabled) {
     if (!CanDisableMod(mod_id)) return false;
+    // 存在性检查、配置更新与状态转换在同一串行临界区内完成，两次相反切换的外部副作用不会乱序。
+    // The existence check, config update and state transition complete inside one serialized section, so opposite toggles cannot reorder their external effects.
+    std::lock_guard serial(m_hotkey_mutex);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; })) return false;
@@ -60,6 +63,8 @@ bool ModRegistry::SetModEnabled(const std::string& mod_id, bool enabled) {
         config.UpdateModEnabled(mod_id, enabled);
         config.RequestAsyncSave();
     }
+    // 返回语义：模组已注册即返回 true；状态未变化或需重启延迟生效由 ApplyModEnabled 内部处理。
+    // Return semantics: true whenever the mod is registered; no-change or restart-deferred transitions are handled inside ApplyModEnabled.
     ApplyModEnabled(mod_id, enabled, true);
     return true;
 }
@@ -72,11 +77,13 @@ bool ModRegistry::ApplyModEnabled(const std::string& mod_id, bool enabled, bool 
     const std::string message = i18n.GetText("cmm_restart_mod_toggle",
         "The change to this mod's enabled state will take effect after restarting the game.");
     const std::string close = i18n.GetText("cmm_key_close", "Close");
+    // 整个状态转换（提交与后续副作用）都留在串行锁内，保证 Hook 同步与监听通知严格按提交顺序执行。
+    // The whole state transition (commit plus subsequent side effects) stays inside the serialization lock, so hook sync and listener notification strictly follow commit order.
+    std::lock_guard serial(m_hotkey_mutex);
     CrimsonModEnabledChangedFn fn = nullptr;
     void* user_data = nullptr;
     std::shared_ptr<void> module;
     {
-        std::lock_guard serial(m_hotkey_mutex);
         std::lock_guard<std::mutex> lock(m_mutex);
         const auto mod = std::find_if(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; });
         if (mod == m_mods.end()) return false;
@@ -84,17 +91,14 @@ bool ModRegistry::ApplyModEnabled(const std::string& mod_id, bool enabled, bool 
         if (player_toggle && mod->enable_requires_restart) {
             // 需要重启的模组保持当前生效状态；每个模组最多排队一条重启提示。
             // Restart-only mods keep their effective state; queue at most one restart notice per mod.
-            if (enabled != mod->enabled && m_next_dialog && std::none_of(m_dialogs.begin(), m_dialogs.end(), [&](const auto& dialog) {
-                return dialog->restart_notice && dialog->mod_id == mod_id;
-            })) {
+            if (enabled != mod->enabled) {
                 auto notice = std::make_shared<DialogRequest>();
                 notice->mod_id = mod_id;
                 notice->restart_notice = true;
                 notice->title = title;
                 notice->message = (mod->mod_name.empty() ? mod->mod_id : mod->mod_name) + "\n\n" + message;
                 notice->yes_text = close;
-                notice->handle = m_next_dialog++;
-                m_dialogs.push_back(std::move(notice));
+                EnqueueDialogLocked(std::move(notice));
             }
             return false;
         }

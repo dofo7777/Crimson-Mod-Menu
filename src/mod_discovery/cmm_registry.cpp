@@ -24,6 +24,7 @@
 #include <format>
 #include <set>
 #include <string_view>
+#include <thread>
 
 namespace cmm {
 // 回调离开注册表锁后仍持有代码所在模块；不等待渲染线程，也不永久固定模块。
@@ -356,6 +357,44 @@ void SafeInvokeOverlayRender(CrimsonModOverlayRenderFn fn, const char* layer_id,
     }
 }
 
+// 禁止新进入回调并等待活动计数归零；返回后其他线程的旧回调绝不会再执行或仍在执行。
+// Block new callback entries and wait for the active count to drain; after this returns no old callback on other threads runs or is still running.
+void RetireOverlayCallback(const std::shared_ptr<OverlayCallbackGate>& gate) {
+    if (!gate) return;
+    std::unique_lock lock(gate->mutex);
+    gate->accepting = false;
+    // 只等待其他线程的回调：回调内注销自身图层不能等自己，否则自死锁。
+    // Wait only for other threads' callbacks: a callback unregistering its own layer must not wait for itself, or it self-deadlocks.
+    const auto self = std::this_thread::get_id();
+    gate->cv.wait(lock, [&] {
+        return std::none_of(gate->activeThreads.begin(), gate->activeThreads.end(),
+            [&](const std::thread::id& id) { return id != self; });
+    });
+}
+
+// 渲染线程进入回调时登记活动计数与所在线程，离开时注销并唤醒等待拆除的线程；门控已关闭时进入失败。
+// The render thread registers the active count and its thread id on callback entry and removes them on exit, waking threads waiting to tear down; entry fails once the gate is closed.
+struct OverlayCallbackScope {
+    std::shared_ptr<OverlayCallbackGate> gate;
+    bool entered = false;
+    explicit OverlayCallbackScope(const std::shared_ptr<OverlayCallbackGate>& value) : gate(value) {
+        if (!gate) { entered = true; return; }
+        std::lock_guard lock(gate->mutex);
+        if (!gate->accepting) return;
+        ++gate->active;
+        gate->activeThreads.push_back(std::this_thread::get_id());
+        entered = true;
+    }
+    ~OverlayCallbackScope() {
+        if (!gate || !entered) return;
+        std::lock_guard lock(gate->mutex);
+        const auto it = std::find(gate->activeThreads.begin(), gate->activeThreads.end(), std::this_thread::get_id());
+        if (it != gate->activeThreads.end()) gate->activeThreads.erase(it);
+        --gate->active;
+        gate->cv.notify_all();
+    }
+};
+
 // 安全调用注册中心登记的按钮回调
 // Safely invoke a registry-registered button handler
 void SafeInvokeButtonHandler(CrimsonModButtonCallbackFn fn, const char* mod_id, const char* item_key, void* user_data) noexcept {
@@ -459,6 +498,13 @@ bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) 
     item.max_value = c_item.constraints.max_value;
     item.step = (std::isfinite(c_item.constraints.step) && c_item.constraints.step > 0.0f) ? c_item.constraints.step : 1.0f;
     item.is_integer = (c_item.constraints.is_integer != 0);
+    if (item.control_type == CRIMSON_CONTROL_SLIDER || item.control_type == CRIMSON_CONTROL_NUMBER) {
+        // 数值约束必须有限且有序；整数控件的范围不允许明显越出 int32（float 圆整到 2^31 的边界值除外，交互路径会二次钳制）。
+        // Numeric constraints must be finite and ordered; integer ranges must not clearly exceed int32 (except the boundary float rounds to 2^31, which the interaction path clamps again).
+        const double dmin = static_cast<double>(item.min_value), dmax = static_cast<double>(item.max_value);
+        if (!std::isfinite(dmin) || !std::isfinite(dmax) || dmin > dmax) return false;
+        if (item.is_integer && (dmin < -2147483648.0 || dmax > 2147483648.0)) return false;
+    }
     item.value_format = SafeStr(c_item.constraints.value_format);
     item.options.clear();
     const auto count = c_item.constraints.option_count;
@@ -480,7 +526,13 @@ bool ParseSingleItem(const CrimsonModSettingItem& c_item, RegisteredItem& item) 
             } else owned.push_back(SafeStr(labels[i]));
         }
         item.options = OptionLabels(std::move(owned));
-        if (large && (!ValidValue(item, item.default_value) || !ValidValue(item, item.current_value))) return false;
+        // 下拉框的初始下标在注册时校验（不仅大列表）：INT 类型的越界值直接拒绝；NONE 类型沿用既有宽容行为（其 int_val 恒为 0，交互路径会规范化）。
+        // Dropdown initial indices are validated at registration (not only large lists): out-of-range INT values are rejected, while NONE-typed values keep the existing tolerant behavior (their int_val is always 0 and the interaction path normalizes it).
+        const auto indexValid = [&](const OwnedSettingValue& v) {
+            return v.type == CRIMSON_VALUE_NONE || ValidValue(item, v);
+        };
+        if ((item.control_type == CRIMSON_CONTROL_DROPDOWN || item.control_type == CRIMSON_CONTROL_ENUM_BUTTON) &&
+            (!indexValid(item.default_value) || !indexValid(item.current_value))) return false;
     }
     // 文件路径不能套用普通文本的 64 字节上限，否则已确认的目标会被截断到另一条路径。
     // File paths must not inherit the 64-byte text default, which would truncate a confirmed destination into a different path.
@@ -666,25 +718,31 @@ void ModRegistry::Clear() {
     std::vector<std::shared_ptr<void>> released;
     std::vector<RegisteredMod> mods;
     std::vector<RegisteredOverlayLayer> layers;
+    std::vector<std::shared_ptr<OverlayCallbackGate>> retired_gates;
     ActiveCustomPage page;
     std::vector<ActiveCustomPage> exits;
-    std::lock_guard serial(m_hotkey_mutex);
-    std::lock_guard<std::mutex> lock(m_mutex);
-    RemoveHotkeysLocked(nullptr, released);
-    mods.swap(m_mods);
-    m_storedEnableStatesPending = false;
-    retiredSnapshot = std::move(m_presentLayersSnapshot);
-    layers.swap(m_overlay_layers);
-    for (const auto& layer : layers) layer.CancelCallback();
-    ChartStore::Instance().Clear();
-    RemoveToastsLocked(nullptr);
-    m_dialogs.clear();
-    m_dialog_results.clear();
-    page = std::exchange(m_custom_page, {});
-    exits.swap(m_pending_page_exits);
-    m_custom_page_thread = 0;
-    m_visible_key_pool.clear();
-    ++m_revision;
+    {
+        std::lock_guard serial(m_hotkey_mutex);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        RemoveHotkeysLocked(nullptr, released);
+        mods.swap(m_mods);
+        m_storedEnableStatesPending = false;
+        retiredSnapshot = std::move(m_presentLayersSnapshot);
+        layers.swap(m_overlay_layers);
+        for (const auto& layer : layers) if (layer.callbackGate) retired_gates.push_back(layer.callbackGate);
+        ChartStore::Instance().Clear();
+        RemoveToastsLocked(nullptr);
+        m_dialogs.clear();
+        m_dialog_results.clear();
+        page = std::exchange(m_custom_page, {});
+        exits.swap(m_pending_page_exits);
+        m_custom_page_thread = 0;
+        m_visible_key_pool.clear();
+        ++m_revision;
+    }
+    // 回调门控在锁外拆除：等待进行中的回调结束，返回后旧回调不再进入。
+    // Callback gates are retired outside the locks: wait for in-flight callbacks; no old callback enters after this returns.
+    for (const auto& gate : retired_gates) RetireOverlayCallback(gate);
 }
 
 // 注册（或同名替换）一个 Mod；先校验 ABI 版本与 mod_id 合法性
@@ -740,6 +798,9 @@ bool ModRegistry::RegisterMod(const CrimsonModRegistration* reg, std::uint64_t* 
             return entry.mod_id != mod.mod_id && IdEqualsIgnoreCase(entry.mod_id, mod.mod_id);
         })) return false;
     mod.registration_id = mod.load_revision = ++m_nextLoadRevision;
+    // 每个注册代次拥有独立的保存门控，同名重注册时换新。
+    // Each registration generation owns its own save gate, replaced on same-id re-registration.
+    mod.save_gate = std::make_shared<ModSaveGate>();
     bool replaced = false;
     for (auto& existing : m_mods) {
         if (existing.mod_id == mod.mod_id) {
@@ -794,8 +855,10 @@ bool ModRegistry::UnregisterMod(const std::string& mod_id, std::uint64_t owner) 
     // Removed records are destroyed after unlocking; dropping the last module reference under the locks would run DLL_PROCESS_DETACH there.
     std::vector<std::shared_ptr<void>> released;
     std::vector<RegisteredOverlayLayer> retired_layers;
+    std::vector<std::shared_ptr<OverlayCallbackGate>> retired_gates;
     std::vector<ActiveCustomPage> retired_pages;
     RegisteredMod retired_mod;
+    std::shared_ptr<ModSaveGate> save_gate;
     std::lock_guard serial(m_hotkey_mutex);
     std::unique_lock lock(m_mutex);
     const auto active = std::find_if(m_mods.begin(), m_mods.end(), [&](const auto& mod) {
@@ -810,12 +873,13 @@ bool ModRegistry::UnregisterMod(const std::string& mod_id, std::uint64_t owner) 
     RemoveHotkeysLocked(&mod_id, released);
     std::erase_if(m_dialogs, [&](const auto& d) { return d->mod_id == mod_id; });
     std::erase_if(m_dialog_results, [&](const auto& d) { return d.first->mod_id == mod_id; });
+    save_gate = active->save_gate;
     retired_mod = std::move(*active);
     m_mods.erase(active);
     retiredSnapshot = std::move(m_presentLayersSnapshot);
     std::erase_if(m_overlay_layers, [&](RegisteredOverlayLayer& l) {
         if (l.mod_id != mod_id) return false;
-        l.CancelCallback();
+        if (l.callbackGate) retired_gates.push_back(l.callbackGate);
         retired_layers.push_back(std::move(l));
         return true;
     });
@@ -838,6 +902,12 @@ bool ModRegistry::UnregisterMod(const std::string& mod_id, std::uint64_t owner) 
     m_visible_key_pool.erase(mod_id);
     ++m_revision;
     lock.unlock();
+    // 回调门控在锁外拆除：注销返回前等待进行中的叠加层回调结束，之后旧回调不再进入。
+    // Callback gates are retired outside the lock: unregister waits for in-flight overlay callbacks before returning, and no old callback enters afterwards.
+    for (const auto& gate : retired_gates) RetireOverlayCallback(gate);
+    // 结束持久化前获取一次本代次保存门控，等待进行中的保存全部结束，避免注销后仍有保存写文件或重建缓存。
+    // Acquire this generation's save gate once before ending persistence, waiting for all in-flight saves so none writes files or rebuilds caches after unregister.
+    if (save_gate) { std::lock_guard gate_lock(save_gate->serialize); }
     ModPersistenceStore::Instance().EndRegistration(mod_id);
     return true;
 }
@@ -917,6 +987,17 @@ std::string ModRegistry::GetModHomepageUrl(const std::string& mod_id, const std:
 // Lazily load a mod's tab list and homepage info per language
 void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& lang_code) {
     std::string mod_id;
+    std::uint64_t registration_id = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (mod_index >= m_mods.size()) return;
+        mod_id = m_mods[mod_index].mod_id;
+        registration_id = m_mods[mod_index].registration_id;
+    }
+    EnsureModTabsLoadedFor(mod_id, registration_id, lang_code);
+}
+
+void ModRegistry::EnsureModTabsLoadedFor(const std::string& mod_id, std::uint64_t registration_id, const std::string& lang_code) {
     std::uint64_t load_revision = 0;
     bool has_homepage = false;
     CrimsonModGetTabsFn fn = nullptr;
@@ -928,9 +1009,11 @@ void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& 
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (mod_index >= m_mods.size()) return;
-        const auto& m = m_mods[mod_index];
-        mod_id = m.mod_id;
+        const auto it = std::find_if(m_mods.begin(), m_mods.end(), [&](const auto& m) {
+            return m.mod_id == mod_id && m.registration_id == registration_id;
+        });
+        if (it == m_mods.end()) return;
+        const auto& m = *it;
         load_revision = m.load_revision;
         has_homepage = m.has_homepage;
         fn = m.get_tabs;
@@ -980,19 +1063,34 @@ void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& 
 
         if (fn) {
             CrimsonModTabList c_list{};
-            if (InvokeModCallback(mod_id, "get_tabs", SafeInvokeGetTabs, fn, lang_code.c_str(), &c_list, user_data) && c_list.tab_count > 0 && c_list.tabs) {
+            // 只有回调成功且返回结构合法才算加载成功；瞬时故障不缓存，下次访问重试。
+            // Only a successful callback with a valid structure counts as loaded; transient failures are not cached and are retried on the next access.
+            const bool invoked = InvokeModCallback(mod_id, "get_tabs", SafeInvokeGetTabs, fn, lang_code.c_str(), &c_list, user_data) != 0;
+            if (invoked && (c_list.tab_count == 0 || c_list.tabs)) {
                 // 页签数量硬上限 7，防止恶意 Mod 夸大
                 // Hard cap of 7 tabs to guard against malicious mods
                 const std::uint32_t count = std::min<std::uint32_t>(c_list.tab_count, 7u);
+                std::unordered_set<std::string> seen_keys;
+                bool keys_ok = true;
                 for (std::uint32_t t = 0; t < count; ++t) {
                     RegisteredTab rt;
                     rt.key = c_list.tabs[t].key ? SafeStr(c_list.tabs[t].key) : std::format("tab_{}", t);
+                    // 页签 key 必须通过 INI 名校验、保持唯一且不占用保留字，否则整份列表视为非法。
+                    // A tab key must pass INI-name validation, stay unique and avoid reserved words, otherwise the whole list is invalid.
+                    if (!SafeIniName(rt.key) || rt.key == "__homepage__" || !seen_keys.insert(rt.key).second) {
+                        keys_ok = false;
+                        break;
+                    }
                     rt.title = c_list.tabs[t].title ? SafeStr(c_list.tabs[t].title) : rt.key;
                     new_tabs.push_back(std::move(rt));
                 }
+                tabs_ok = keys_ok;
             }
+        } else {
+            // 没有 get_tabs 回调的 Mod 没有页签可拉取，直接标记已加载。
+            // A mod without a get_tabs callback has no tabs to fetch, so mark it loaded directly.
+            tabs_ok = true;
         }
-        tabs_ok = true;
     }
 
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -1017,24 +1115,39 @@ void ModRegistry::EnsureModTabsLoaded(std::size_t mod_index, const std::string& 
 // 按需加载某个页签的分区/条目内容，解析校验通过后写回缓存
 // Lazily load one tab's sections/items, validate them, then write back into the cache
 void ModRegistry::EnsureTabContentLoaded(std::size_t mod_index, std::size_t tab_index, const std::string& lang_code) {
-    std::string mod_id;
+    std::string mod_id, tab_key;
+    std::uint64_t registration_id = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (mod_index >= m_mods.size()) return;
+        const auto& m = m_mods[mod_index];
+        if (tab_index >= m.tabs.size()) return;
+        mod_id = m.mod_id;
+        registration_id = m.registration_id;
+        tab_key = m.tabs[tab_index].key;
+    }
+    EnsureTabContentLoadedFor(mod_id, registration_id, tab_key, lang_code);
+}
+
+void ModRegistry::EnsureTabContentLoadedFor(const std::string& mod_id, std::uint64_t registration_id, const std::string& tab_key, const std::string& lang_code) {
     std::uint64_t load_revision = 0;
-    std::string tab_key;
     CrimsonModGetTabContentFn fn = nullptr;
     void* user_data = nullptr;
     std::shared_ptr<void> callbackModule;
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (mod_index >= m_mods.size()) return;
-        const auto& m = m_mods[mod_index];
-        if (tab_index >= m.tabs.size()) return;
-        const auto& t = m.tabs[tab_index];
+        const auto modIt = std::find_if(m_mods.begin(), m_mods.end(), [&](const auto& m) {
+            return m.mod_id == mod_id && m.registration_id == registration_id;
+        });
+        if (modIt == m_mods.end()) return;
+        const auto& m = *modIt;
+        const auto tabIt = std::find_if(m.tabs.begin(), m.tabs.end(), [&](const auto& t) { return t.key == tab_key; });
+        if (tabIt == m.tabs.end()) return;
+        const auto& t = *tabIt;
         if (t.is_homepage || (t.content_loaded && t.loaded_lang_code == lang_code)) return;
         if (!m.get_tab_content) return;
-        mod_id = m.mod_id;
         load_revision = m.load_revision;
-        tab_key = t.key;
         fn = m.get_tab_content;
         user_data = m.user_data;
         callbackModule = m.callbackModule;
@@ -1387,14 +1500,21 @@ bool ModRegistry::SetItemRadialState(const std::string& mod_id, const std::strin
     for (auto& mod : m_mods) if (mod.mod_id == mod_id) {
         const auto id = tab + "\n" + key;
         auto& cfg = mod.item_radial_configs[id];
-        if (cfg.state_mode == CRIMSON_RADIAL_STATE_NONE) cfg.state_mode = CRIMSON_RADIAL_STATE_TOGGLE;
-        if (cfg.state_mode == CRIMSON_RADIAL_STATE_MULTI && !cfg.states.empty()) {
-            cfg.active_state = std::clamp(state->active_state, 0, static_cast<std::int32_t>(cfg.states.size() - 1));
+        RadialItemConfig next = cfg;
+        if (next.state_mode == CRIMSON_RADIAL_STATE_NONE) next.state_mode = CRIMSON_RADIAL_STATE_TOGGLE;
+        if (next.state_mode == CRIMSON_RADIAL_STATE_MULTI && !next.states.empty()) {
+            next.active_state = std::clamp(state->active_state, 0, static_cast<std::int32_t>(next.states.size() - 1));
         } else {
-            cfg.active_state = state->active_state != 0 ? 1 : 0;
+            next.active_state = state->active_state != 0 ? 1 : 0;
         }
-        cfg.is_active = state->is_active;
-        cfg.status_text = state->status_text ? state->status_text : "";
+        next.is_active = state->is_active;
+        // status_text 为 nullptr 时保留已有文案，只有非空指针才替换。
+        // A null status_text keeps the existing label; only a non-null pointer replaces it.
+        if (state->status_text) next.status_text = state->status_text;
+        // 内容未变化时不提升修订号，运行时高频采样不会触发页面重建。
+        // Unchanged content keeps the revision, so high-frequency runtime sampling does not rebuild pages.
+        if (next == cfg) return true;
+        cfg = std::move(next);
         for (auto& page : mod.tabs) if (page.key == tab)
             for (auto& section : page.sections) for (auto& item : section.items)
                 if (item.key == key) item.radial_config = cfg;
@@ -1826,18 +1946,29 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
             case CRIMSON_CONTROL_SLIDER:
             case CRIMSON_CONTROL_NUMBER: {
                 int dir = (delta_direction == 0) ? 1 : (delta_direction > 0 ? 1 : -1);
-                float cur = item.is_integer
-                    ? static_cast<float>(item.current_value.int_val)
-                    : item.current_value.float_val;
-                float next = AdvanceNumericStep(cur,item.min_value,item.max_value,item.step,dir);
-                // delta==0 时越上界回绕到最小值，否则钳制到最大值
-                // delta==0 wraps to min_value on overflow, otherwise clamps to max_value
-                if (delta_direction==0 && cur>=item.max_value) next=item.min_value;
-                else if (next < item.min_value) next = item.min_value;
                 if (item.is_integer) {
+                    // 整数控件全程走 double 路径，大整数的小步进不再经 float 中转丢失精度。
+                    // Integer controls stay on the double path end to end, so small steps on large integers no longer lose precision through a float round-trip.
+                    const double cur = static_cast<double>(item.current_value.int_val);
+                    double next = AdvanceNumericStepDouble(cur, item.min_value, item.max_value, item.step, dir);
+                    // delta==0 时越上界回绕到最小值，否则钳制到最大值
+                    // delta==0 wraps to min_value on overflow, otherwise clamps to max_value
+                    if (delta_direction==0 && cur>=static_cast<double>(item.max_value)) next=item.min_value;
+                    else if (next < static_cast<double>(item.min_value)) next = item.min_value;
+                    if (!std::isfinite(next)) next = static_cast<double>(item.min_value);
+                    // 注册时已校验约束，这里再次钳制保证四舍五入后的转换必在 int32 范围内。
+                    // Constraints were validated at registration; clamp again so the rounded conversion always fits int32.
+                    next = std::clamp(next, -2147483648.0, 2147483647.0);
                     item.current_value.type = CRIMSON_VALUE_INT;
-                    item.current_value.int_val = static_cast<std::int32_t>(std::lround(next));
+                    item.current_value.int_val = static_cast<std::int32_t>(std::llround(next));
                 } else {
+                    float cur = item.current_value.float_val;
+                    float next = AdvanceNumericStep(cur,item.min_value,item.max_value,item.step,dir);
+                    // delta==0 时越上界回绕到最小值，否则钳制到最大值
+                    // delta==0 wraps to min_value on overflow, otherwise clamps to max_value
+                    if (delta_direction==0 && cur>=item.max_value) next=item.min_value;
+                    else if (next < item.min_value) next = item.min_value;
+                    if (!std::isfinite(next)) next = item.min_value;
                     item.current_value.type = CRIMSON_VALUE_FLOAT;
                     item.current_value.float_val = next;
                 }
@@ -1853,12 +1984,16 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
                     break;
                 }
                 if (!item.options.empty()) {
-                    int count = static_cast<int>(item.options.size());
-                    int cur = item.current_value.int_val;
-                    int dir = (delta_direction < 0) ? -1 : 1;
-                    int next = (cur + dir + count) % count;
+                    // 下标先规范化再以 64 位模运算循环，越界值既不会有符号溢出也不会算出负下标。
+                    // Normalize the index first, then cycle with 64-bit modulo so out-of-range values can neither overflow nor produce a negative index.
+                    const std::int64_t count = static_cast<std::int64_t>(item.options.size());
+                    std::int64_t cur = static_cast<std::int64_t>(item.current_value.int_val) % count;
+                    if (cur < 0) cur += count;
+                    const std::int64_t dir = (delta_direction < 0) ? -1 : 1;
+                    std::int64_t next = (cur + dir) % count;
+                    if (next < 0) next += count;
                     item.current_value.type = CRIMSON_VALUE_INT;
-                    item.current_value.int_val = next;
+                    item.current_value.int_val = static_cast<std::int32_t>(next);
                     value_changed = true;
                 }
                 break;
@@ -1933,8 +2068,8 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
     return true;
 }
 
-// 设置文本类条目的值（截断到 max_length 并校验绑定兼容性），然后在锁外回调 Mod
-// Set a text item's value (truncated to max_length, binding-compatibility checked), then notify the mod outside the lock
+// 设置文本类条目的值（统一经 ValidValue 校验，超长或非法内容直接拒绝），然后在锁外回调 Mod
+// Set a text item's value (validated uniformly via ValidValue; overlong or invalid content is rejected), then notify the mod outside the lock
 bool ModRegistry::SetItemTextValue(std::size_t mod_index,
                                   std::size_t tab_index,
                                   std::size_t section_index,
@@ -1974,22 +2109,17 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
             default:
                 return false;
         }
+        // 提交前统一构造候选值并走 ValidValue：单行控件禁止写入换行，超长按 UTF-8 码点拒绝而不是按字节静默截断。
+        // Build a candidate value and validate it uniformly via ValidValue before committing: single-line controls cannot receive line breaks, and overlong input is rejected by UTF-8 code point count instead of being silently byte-truncated.
+        OwnedSettingValue candidate{};
+        candidate.type = CRIMSON_VALUE_STRING;
+        candidate.str_val = new_text;
+        if (!ValidValue(item, candidate)) return false;
         // 绑定类控件要校验键盘/手柄兼容性
         // Binding controls validate keyboard/gamepad compatibility
         if (!AllowedBinding(mod,tab.key,item,new_text)) return false;
-        if (item.control_type == CRIMSON_CONTROL_FONT) {
-            OwnedSettingValue candidate{};
-            candidate.type = CRIMSON_VALUE_STRING; candidate.str_val = new_text;
-            if (!ValidValue(item, candidate)) return false;
-        }
-        // 文件路径超长时拒绝提交，不得静默截断或切开 UTF-8 文件名。
-        // Reject overlong file paths instead of silently truncating them or splitting a UTF-8 filename.
-        if (item.control_type == CRIMSON_CONTROL_FILE_PATH && new_text.size() > item.max_length) return false;
-        // 写入字符串值并按 max_length 截断
-        // Store the string value, truncated to max_length
         RememberRestartBaseline(mod, tab_key, item);
-        item.current_value.type = CRIMSON_VALUE_STRING;
-        item.current_value.str_val = new_text.substr(0, item.max_length);
+        item.current_value = std::move(candidate);
         mod.MarkEdited(tab_key);
         ++m_revision;
         updated = item.current_value;
@@ -2122,13 +2252,11 @@ static std::shared_ptr<DialogRequest> MakeRestartNotice(const std::string& mod_i
 }
 
 void ModRegistry::QueueRestartNoticeLocked(const RegisteredMod& mod, std::shared_ptr<DialogRequest> notice) {
-    if (!m_next_dialog || std::any_of(m_dialogs.begin(), m_dialogs.end(), [&](const auto& dialog) {
-        return dialog->restart_notice && dialog->mod_id == mod.mod_id;
-    })) return;
     const auto& name = mod.mod_name.empty() ? mod.fallback_name : mod.mod_name;
     notice->message = (name.empty() ? mod.mod_id : name) + " " + notice->message;
-    notice->handle = m_next_dialog++;
-    m_dialogs.push_back(std::move(notice));
+    // 容量与去重检查统一走入队函数，重启通知不再绕过限制。
+    // Capacity and dedup checks go through the unified enqueue, so restart notices no longer bypass the limits.
+    EnqueueDialogLocked(std::move(notice));
 }
 
 void ModRegistry::NotifyHostRendererSaved() {
@@ -2161,6 +2289,24 @@ bool ModRegistry::SaveMod(std::size_t mod_index, const char* expected_mod) {
     std::vector<std::string> cleared_tabs;
     std::unordered_set<std::string> saving_tabs;
     std::uint64_t registration_id = 0;
+    std::shared_ptr<ModSaveGate> save_gate;
+
+    // 先按稳定身份取到本代次的保存门控并持有，同模组保存完全序列化，避免旧快照后写盘覆盖新值。
+    // Resolve this generation's save gate by stable identity and hold it first, fully serializing same-mod saves so an old snapshot cannot overwrite newer values on disk.
+    {
+        std::lock_guard lock(m_mutex);
+        if (mod_index >= m_mods.size()) return false;
+        const auto& mod = m_mods[mod_index];
+        if (expected_mod && mod.mod_id != expected_mod) return false;
+        registration_id = mod.registration_id;
+        save_gate = mod.save_gate;
+    }
+    if (!save_gate) return false;
+    std::unique_lock gate_lock(save_gate->serialize);
+    {
+        std::lock_guard lock(m_mutex);
+        if (mod_index >= m_mods.size() || m_mods[mod_index].registration_id != registration_id) return false;
+    }
 
     // 只重建已失效且有编辑的页签。回调可修改注册表，因此释放锁后调用，再按键重新定位。
     // Rebuild only invalidated tabs with edits. Invoke callbacks outside the registry lock and resolve again by key.
@@ -2740,11 +2886,12 @@ bool ModRegistry::SetOverlayLayer(const std::string& mod_id, const std::string& 
         ((layer->fields & CRIMSON_OVERLAY_PRE_FG) && !(layer->fields & CRIMSON_OVERLAY_CONTENT)) ||
         ((layer->fields & CRIMSON_OVERLAY_CONTENT) && !layer->on_render && !present)) return false;
     const bool update_callback = (layer->fields & CRIMSON_OVERLAY_CONTENT) != 0;
-    auto callback_active = update_callback ? std::make_shared<std::atomic<bool>>(true) : nullptr;
+    auto callback_gate = update_callback ? std::make_shared<OverlayCallbackGate>() : nullptr;
     auto module = present ? RetainCallbackModule(present) : update_callback ? RetainCallbackModule(layer->on_render) : nullptr;
     std::shared_ptr<void> retired_module, retired_data;
+    std::shared_ptr<OverlayCallbackGate> retired_gate;
     LayerSnapshot retiredSnapshot;
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::unique_lock<std::mutex> lock(m_mutex);
     if (std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; })) return false;
     auto it = std::find_if(m_overlay_layers.begin(), m_overlay_layers.end(), [&](const auto& l) { return l.mod_id == mod_id && l.layer_id == layer_id; });
     if (it == m_overlay_layers.end()) {
@@ -2755,10 +2902,9 @@ bool ModRegistry::SetOverlayLayer(const std::string& mod_id, const std::string& 
     if (update_callback) {
         it->display_name = layer->display_name ? layer->display_name : layer_id;
         retiredSnapshot = std::move(m_presentLayersSnapshot);
-        it->CancelCallback();
+        retired_gate = std::exchange(it->callbackGate, std::move(callback_gate));
         retired_module = std::exchange(it->callbackModule, std::move(module));
         retired_data = std::exchange(it->callbackData, std::move(callback_data));
-        it->callbackActive = std::move(callback_active);
         it->render_fn = layer->on_render;
         it->present = present;
         it->user_data = layer->user_data;
@@ -2768,6 +2914,10 @@ bool ModRegistry::SetOverlayLayer(const std::string& mod_id, const std::string& 
     if (layer->fields & CRIMSON_OVERLAY_ENABLED) it->enabled = layer->enabled != 0;
     InvalidateHostOverlaysTabLocked();
     ++m_revision;
+    lock.unlock();
+    // 旧回调门控在锁外拆除：替换返回前等待进行中的旧回调结束，之后旧回调不再进入。
+    // The old callback gate is retired outside the lock: in-flight old callbacks finish before the replacement returns, and no old callback enters afterwards.
+    RetireOverlayCallback(retired_gate);
     return true;
 }
 
@@ -2796,17 +2946,20 @@ bool ModRegistry::RegisterOverlayLayer(const std::string& mod_id, const std::str
 bool ModRegistry::UnregisterOverlayLayer(const std::string& mod_id, const std::string& layer_id) {
     LayerSnapshot retiredSnapshot;
     RegisteredOverlayLayer retired;
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::unique_lock<std::mutex> lock(m_mutex);
     const auto layer = std::find_if(m_overlay_layers.begin(), m_overlay_layers.end(), [&](const auto& l) {
         return l.mod_id == mod_id && l.layer_id == layer_id;
     });
     if (layer == m_overlay_layers.end()) return false;
     retiredSnapshot = std::move(m_presentLayersSnapshot);
-    layer->CancelCallback();
     retired = std::move(*layer);
     m_overlay_layers.erase(layer);
     InvalidateHostOverlaysTabLocked();
     ++m_revision;
+    lock.unlock();
+    // 门控在锁外拆除：注销返回前等待进行中的回调结束，之后旧回调不再进入。
+    // The gate is retired outside the lock: in-flight callbacks finish before unregister returns, and no old callback enters afterwards.
+    RetireOverlayCallback(retired.callbackGate);
     return true;
 }
 
@@ -2938,7 +3091,10 @@ void ModRegistry::RenderPresentLayers(const CrimsonPresentFrame& frame) {
         // before_resize frames ignore enabled/disabled state
         if (!l.present) continue;
         if (!frame.before_resize && (!l.enabled || entry.mod_disabled)) continue;
-        if (l.callbackActive && !l.callbackActive->load(std::memory_order_acquire)) continue;
+        // 进出回调经门控登记活动计数，拆除方等待计数归零后才返回。
+        // Callback entry and exit register the active count through the gate; teardown returns only after the count drains.
+        OverlayCallbackScope callback_scope(l.callbackGate);
+        if (!callback_scope.entered) continue;
         LARGE_INTEGER start{}, end{};
         const bool timed = measure && QueryPerformanceCounter(&start);
         InvokeModCallback(l.mod_id, "overlay.present", SafeInvokePresent, l.present, l.layer_id.c_str(), &frame, l.user_data);
@@ -2982,7 +3138,11 @@ void ModRegistry::RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx, vo
         if (entry.mod_disabled) continue;
         // 跳过禁用或没有渲染回调的层
         // Skip disabled layers or layers without a render callback
-        if (!l.enabled || !l.render_fn || (l.callbackActive && !l.callbackActive->load(std::memory_order_acquire))) continue;
+        if (!l.enabled || !l.render_fn) continue;
+        // 进出回调经门控登记活动计数，拆除方等待计数归零后才返回。
+        // Callback entry and exit register the active count through the gate; teardown returns only after the count drains.
+        OverlayCallbackScope callback_scope(l.callbackGate);
+        if (!callback_scope.entered) continue;
         // 只在诊断开启时取时钟，关闭时渲染循环不增加额外开销
         // Read the clock only while diagnostics are enabled so a disabled run adds no render-loop cost
         LARGE_INTEGER started{};

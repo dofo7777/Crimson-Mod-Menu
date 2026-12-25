@@ -130,13 +130,18 @@ void ModRegistry::RemoveHotkeysLocked(const std::string* mod_id, std::vector<std
 
 void ModRegistry::ResolveHotkeyItem(HotkeyListenerState& listener, std::unique_lock<std::recursive_mutex>& serial) {
     if (listener.item_key.empty()) return;
-    std::size_t modIndex = SIZE_MAX, tabIndex = SIZE_MAX;
+    std::string mod_id;
+    std::uint64_t registration_id = 0;
     {
         std::lock_guard lock(m_mutex);
         if (listener.resolved_revision == m_revision) return;
-        for (std::size_t i = 0; i < m_mods.size(); ++i) if (m_mods[i].mod_id == listener.mod_id) { modIndex = i; break; }
+        for (const auto& mod : m_mods) if (mod.mod_id == listener.mod_id) {
+            mod_id = mod.mod_id;
+            registration_id = mod.registration_id;
+            break;
+        }
     }
-    if (modIndex == SIZE_MAX) return;
+    if (mod_id.empty()) return;
     const auto language = I18nManager::Instance().GetActiveLanguage();
     // get_tabs/get_homepage/get_tab_content 不属于热键回调契约，调用期间释放串行锁，
     // 让它们可以等待正在注册或注销的工作线程；只有本线程分发，重新加锁后再检查监听状态。
@@ -145,15 +150,19 @@ void ModRegistry::ResolveHotkeyItem(HotkeyListenerState& listener, std::unique_l
     serial.unlock();
     // 首次采样主动加载设置，不要求玩家先打开对应页签；失败仅在修订变化后重试。
     // Load settings on first sampling without requiring the player to open the tab; failures retry only after a revision change.
-    EnsureModTabsLoaded(modIndex, language);
+    // 懒加载按稳定身份（mod_id + 注册代次 + 页签 key）定位，锁外失效的下标不会查询到另一个模组或页签。
+    // Lazy loading resolves by stable identity (mod_id + registration generation + tab key), so an index that went stale outside the lock cannot query another mod or tab.
+    EnsureModTabsLoadedFor(mod_id, registration_id, language);
+    bool tab_present = false;
     {
         std::lock_guard lock(m_mutex);
-        if (modIndex < m_mods.size() && m_mods[modIndex].mod_id == listener.mod_id) {
-            const auto& tabs = m_mods[modIndex].tabs;
-            for (std::size_t i = 0; i < tabs.size(); ++i) if (tabs[i].key == listener.tab_key) { tabIndex = i; break; }
+        for (const auto& mod : m_mods) {
+            if (mod.mod_id != mod_id || mod.registration_id != registration_id) continue;
+            for (const auto& tab : mod.tabs) if (tab.key == listener.tab_key) { tab_present = true; break; }
+            break;
         }
     }
-    if (tabIndex != SIZE_MAX) EnsureTabContentLoaded(modIndex, tabIndex, language);
+    if (tab_present) EnsureTabContentLoadedFor(mod_id, registration_id, listener.tab_key, language);
     serial.lock();
     if (!listener.active) return;
     std::string text;

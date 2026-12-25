@@ -168,30 +168,48 @@ enum class ReadResult { Missing, Loaded, Unreadable };
 // Distinguish a missing file from an existing unreadable one; only the former allows creating a new file.
 ReadResult ReadStoredFile(const std::wstring& path, std::string& text) {
     text.clear();
-    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        const DWORD error = GetLastError();
-        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ReadResult::Missing : ReadResult::Unreadable;
-    }
-    struct CloseFile { HANDLE value; ~CloseFile() { CloseHandle(value); } } close{file};
-    LARGE_INTEGER size{};
-    bool ok = GetFileSizeEx(file, &size) && size.QuadPart >= 0 &&
-        static_cast<std::uint64_t>(size.QuadPart) <= kMaxStoredFileBytes;
-    if (ok) {
-        text.resize(static_cast<std::size_t>(size.QuadPart));
-        std::size_t total = 0;
-        while (ok && total < text.size()) {
-            DWORD read = 0;
-            ok = ReadFile(file, text.data() + total, static_cast<DWORD>(text.size() - total), &read, nullptr) && read != 0;
-            total += read;
+    // 读取前后比较文件标识、大小与最后写入时间；期间被外部写入改动时重试，避免基于撕裂内容合并后覆盖原文件。
+    // Compare file identity, size and last-write time before and after reading; retry when an external write changed them meanwhile, avoiding merges based on torn content that would overwrite the original file.
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ReadResult::Missing : ReadResult::Unreadable;
         }
+        struct CloseFile { HANDLE value; ~CloseFile() { CloseHandle(value); } } close{file};
+        BY_HANDLE_FILE_INFORMATION before{}, after{};
+        LARGE_INTEGER size{};
+        bool ok = GetFileInformationByHandle(file, &before) && GetFileSizeEx(file, &size) && size.QuadPart >= 0 &&
+            static_cast<std::uint64_t>(size.QuadPart) <= kMaxStoredFileBytes;
+        if (ok) {
+            text.resize(static_cast<std::size_t>(size.QuadPart));
+            std::size_t total = 0;
+            while (ok && total < text.size()) {
+                DWORD read = 0;
+                ok = ReadFile(file, text.data() + total, static_cast<DWORD>(text.size() - total), &read, nullptr) && read != 0;
+                total += read;
+            }
+        }
+        // 读取后再次取样：标识、大小或写入时间变化说明期间有外部写入，重试而不是接受撕裂内容。
+        // Sample again after reading: a changed identity, size or write time means an external write happened meanwhile; retry instead of accepting torn content.
+        if (ok) ok = GetFileInformationByHandle(file, &after) != FALSE;
+        const bool stable = ok && before.dwVolumeSerialNumber == after.dwVolumeSerialNumber &&
+            before.nFileIndexHigh == after.nFileIndexHigh && before.nFileIndexLow == after.nFileIndexLow &&
+            before.ftLastWriteTime.dwLowDateTime == after.ftLastWriteTime.dwLowDateTime &&
+            before.ftLastWriteTime.dwHighDateTime == after.ftLastWriteTime.dwHighDateTime &&
+            before.nFileSizeHigh == after.nFileSizeHigh && before.nFileSizeLow == after.nFileSizeLow;
+        if (ok && !stable) {
+            text.clear();
+            continue;
+        }
+        if (!ok) return ReadResult::Unreadable;
+        if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);
+        // 宿主只写 UTF-8；其他编码可能是手工编辑，保留原文件而不是覆盖。
+        // The host only writes UTF-8; other encodings may be hand edits, so keep the file instead of overwriting it.
+        return ValidUtf8(text) ? ReadResult::Loaded : ReadResult::Unreadable;
     }
-    if (!ok) return ReadResult::Unreadable;
-    if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);
-    // 宿主只写 UTF-8；其他编码可能是手工编辑，保留原文件而不是覆盖。
-    // The host only writes UTF-8; other encodings may be hand edits, so keep the file instead of overwriting it.
-    return ValidUtf8(text) ? ReadResult::Loaded : ReadResult::Unreadable;
+    return ReadResult::Unreadable;
 }
 
 // 旧文件与版本备份都先完整复制到临时文件，失败时不能留下貌似成功的目标。
@@ -860,14 +878,16 @@ bool HostManagedImportLegacy(const char* source_path, const char* target_relativ
     if (source.empty()) return false;
     std::wstring target;
     if (!HostManagedFilePath(target_relative, &target)) return false;
-    if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        if (!overwrite) return true;
-        if (!CopyFileW(source.c_str(), target.c_str(), FALSE)) return false;
-        DeleteFileW(source.c_str());
-        return true;
+    if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES && !overwrite) return true;
+    // 复用原子复制辅助（临时文件→替换），失败不会留下不完整的目标文件。
+    // Reuse the atomic copy helper (temporary file then replace), so failure never leaves a partial target.
+    if (!CopyFileAtomically(source, target, overwrite)) return false;
+    // 源文件在搬移成功后删除；删除失败（文件已不存在除外）必须如实报告。
+    // Delete the source after a successful move; a failed delete (other than the file already being gone) must be reported.
+    if (!DeleteFileW(source.c_str())) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return false;
     }
-    if (!CopyFileW(source.c_str(), target.c_str(), TRUE)) return false;
-    DeleteFileW(source.c_str());
     return true;
 }
 
@@ -938,8 +958,13 @@ std::int64_t CopyIniString(std::string_view value, char* output, std::uint32_t c
 bool IniNameValid(const char* value) {
     if (!value || !*value) return false;
     const std::string_view text(value);
-    return text.size() <= 4096 && ValidUtf8(text) &&
-        text.find_first_of("\r\n=[]") == std::string_view::npos;
+    if (text.size() > 4096 || !ValidUtf8(text) ||
+        text.find_first_of("\r\n=[]") != std::string_view::npos) return false;
+    // 解析器会修剪首尾空白并把 ; # 开头的行视为注释，这些名字写入后无法原样读回，必须拒绝。
+    // The parser trims surrounding whitespace and treats lines starting with ; or # as comments, so such names cannot round-trip and must be rejected.
+    if (text.front() == ' ' || text.front() == '\t' || text.front() == ';' || text.front() == '#') return false;
+    if (text.back() == ' ' || text.back() == '\t') return false;
+    return true;
 }
 
 } // namespace

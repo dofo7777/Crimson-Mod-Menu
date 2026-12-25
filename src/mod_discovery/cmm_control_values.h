@@ -25,6 +25,13 @@ template<class T> inline bool Number(std::string_view s, T& value) {
     const auto [end, error] = std::from_chars(s.data(), s.data()+s.size(), value);
     return error == std::errc{} && end == s.data()+s.size() && std::isfinite(static_cast<double>(value));
 }
+// 按 UTF-8 码点计数字符串长度，与公开的“最大长度（字符数）”语义一致。
+// Count a string's length in UTF-8 code points, matching the public "max length (characters)" semantics.
+inline std::size_t Utf8Length(std::string_view text) {
+    std::size_t count = 0;
+    for (const unsigned char c : text) if ((c & 0xC0) != 0x80) ++count;
+    return count;
+}
 // 按控件类型校验设置值是否合法（类型匹配 + 范围/长度/字符集检查）
 // Validate a setting value against its control type (type match plus range/length/charset checks)
 inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
@@ -37,8 +44,9 @@ inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
     case CRIMSON_CONTROL_LONG_TEXT: return false;                   // 长文本控件不接受持久化值
                                                                         // Long-text control accepts no persisted value
     case CRIMSON_CONTROL_TOGGLE:
-        return v.type==CRIMSON_VALUE_BOOL;                           // 开关必须是布尔值
-                                                                        // Toggle must be a bool
+    case CRIMSON_CONTROL_REORDER_ITEM:
+        return v.type==CRIMSON_VALUE_BOOL;                           // 开关与排序项必须是布尔值
+                                                                        // Toggles and reorder items must be bool values
     case CRIMSON_CONTROL_SLIDER:
     case CRIMSON_CONTROL_NUMBER: {
         // 滑条/数值框：类型须与是否整数匹配，且必须在 [min_value, max_value] 范围内
@@ -65,9 +73,9 @@ inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
                                                                     // Color picker must be a color value
     default: break;
     }
-    // 以下控件统一按字符串校验：类型、最大长度、不得嵌入空字符
-    // The remaining controls are validated as strings: type, max length, no embedded NUL
-    if (v.type!=CRIMSON_VALUE_STRING || text.size()>item.max_length || text.find('\0')!=text.npos) return false;
+    // 以下控件统一按字符串校验：类型、最大长度（UTF-8 码点）、不得嵌入空字符
+    // The remaining controls are validated as strings: type, max length in UTF-8 code points, no embedded NUL
+    if (v.type!=CRIMSON_VALUE_STRING || Utf8Length(text)>item.max_length || text.find('\0')!=text.npos) return false;
     switch (item.control_type) {
     case CRIMSON_CONTROL_FONT:
         return !text.empty() && text.size() < 256 && text.find_first_of("\r\n")==text.npos &&
@@ -77,8 +85,12 @@ inline bool ValidValue(const RegisteredItem& item, const OwnedSettingValue& v) {
     case CRIMSON_CONTROL_GAMEPAD_BIND:
     case CRIMSON_CONTROL_DATE:
     case CRIMSON_CONTROL_TIME:
-        return text.find_first_of("\r\n")==text.npos; // 单行文本类控件禁止换行
-                                                     // Single-line text controls forbid line breaks
+    case CRIMSON_CONTROL_FILE_PATH:
+        return text.find_first_of("\r\n")==text.npos; // 单行文本与文件路径类控件禁止换行
+                                                     // Single-line text and file-path controls forbid line breaks
+    case CRIMSON_CONTROL_RANGE_SLIDER:
+        return true;                                  // 范围滑块按 "low,high" 字符串存储，具体解析由控件负责
+                                                     // Range sliders store a "low,high" string; parsing is up to the control
     case CRIMSON_CONTROL_MULTILINE_TEXT:
         return true;                                  // 多行文本允许任意内容
                                                      // Multiline text allows any content

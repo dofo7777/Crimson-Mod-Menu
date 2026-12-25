@@ -931,22 +931,72 @@ std::string I18nManager::ResolveSystemLanguageCode() {
     return "eng";
 }
 
+// 在标签片段内按属性名提取值：与属性顺序无关，支持单双引号及等号两侧空白，属性名前必须是空白或标签起点。
+// Extract an attribute value from a tag slice by name: independent of attribute order, supporting both quote styles and whitespace around '=', with the name delimited by whitespace or the tag start.
+bool FindTagAttribute(std::string_view tag, std::string_view name, std::string_view& outValue) {
+    const auto isSpace = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    std::size_t from = 0;
+    while (true) {
+        const std::size_t pos = tag.find(name, from);
+        if (pos == std::string_view::npos) return false;
+        from = pos + name.size();
+        if (pos > 0 && !isSpace(tag[pos - 1]) && tag[pos - 1] != '<') continue;
+        std::size_t cursor = pos + name.size();
+        while (cursor < tag.size() && isSpace(tag[cursor])) ++cursor;
+        if (cursor >= tag.size() || tag[cursor] != '=') continue;
+        ++cursor;
+        while (cursor < tag.size() && isSpace(tag[cursor])) ++cursor;
+        if (cursor >= tag.size() || (tag[cursor] != '"' && tag[cursor] != '\'')) continue;
+        const char quote = tag[cursor];
+        const std::size_t valueStart = ++cursor;
+        const std::size_t valueEnd = tag.find(quote, valueStart);
+        if (valueEnd == std::string_view::npos) return false;
+        outValue = tag.substr(valueStart, valueEnd - valueStart);
+        return true;
+    }
+}
+
+// 解码 XML 预定义实体，保证带转义的属性值也能参与语言查找。
+// Decode the predefined XML entities so escaped attribute values still participate in language lookup.
+std::string DecodeXmlEntities(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '&') {
+            const std::size_t semi = text.find(';', i + 1);
+            if (semi != std::string_view::npos && semi - i <= 6) {
+                const std::string_view entity = text.substr(i + 1, semi - i - 1);
+                const char decoded = entity == "amp" ? '&' : entity == "lt" ? '<' : entity == "gt" ? '>' :
+                    entity == "quot" ? '"' : entity == "apos" ? '\'' : '\0';
+                if (decoded) { out += decoded; i = semi; continue; }
+            }
+        }
+        out += text[i];
+    }
+    return out;
+}
+
 // 从游戏 user_engine_option_save.xml 中解析 _textLanguage 属性值（若不存在或未识别则返回空串）
 // Parse the _textLanguage attribute value from the game's user_engine_option_save.xml (returns empty if missing/unrecognized)
 std::string I18nManager::ParseGameLanguageFromOptionXml(std::string_view xmlText) {
-    const std::size_t keyPos = xmlText.find("Name=\"_textLanguage\"");
-    if (keyPos == std::string_view::npos) return {};
-    const std::size_t tagEnd = xmlText.find('>', keyPos);
-    const std::size_t searchEnd = (tagEnd == std::string_view::npos) ? xmlText.size() : tagEnd;
-    const std::string_view tagSlice = xmlText.substr(keyPos, searchEnd - keyPos);
-    const std::size_t valPos = tagSlice.find("_value=\"");
-    if (valPos == std::string_view::npos) return {};
-    const std::size_t valStart = valPos + 8;
-    const std::size_t valEnd = tagSlice.find('"', valStart);
-    if (valEnd == std::string_view::npos || valEnd <= valStart) return {};
-    const std::string_view raw = tagSlice.substr(valStart, valEnd - valStart);
-    const int idx = FindLanguageOptionIndex(raw);
-    return (idx > 0) ? std::string(kSupportedLanguages[static_cast<std::size_t>(idx)].code) : std::string();
+    // 先定位包含 _textLanguage 的完整标签，再与属性顺序无关地提取 Name 与 _value，单双引号均支持。
+    // Locate the full tag containing _textLanguage first, then extract Name and _value regardless of attribute order, supporting both quote styles.
+    std::size_t searchFrom = 0;
+    while (true) {
+        const std::size_t keyPos = xmlText.find("_textLanguage", searchFrom);
+        if (keyPos == std::string_view::npos) return {};
+        searchFrom = keyPos + 1;
+        const std::size_t tagStart = xmlText.rfind('<', keyPos);
+        if (tagStart == std::string_view::npos) continue;
+        std::size_t tagEnd = xmlText.find('>', keyPos);
+        if (tagEnd == std::string_view::npos) tagEnd = xmlText.size() - 1;
+        const std::string_view tag = xmlText.substr(tagStart, tagEnd - tagStart + 1);
+        std::string_view name, value;
+        if (!FindTagAttribute(tag, "Name", name) || name != "_textLanguage") continue;
+        if (!FindTagAttribute(tag, "_value", value)) return {};
+        const int idx = FindLanguageOptionIndex(DecodeXmlEntities(value));
+        return (idx > 0) ? std::string(kSupportedLanguages[static_cast<std::size_t>(idx)].code) : std::string();
+    }
 }
 
 // 查找最新的 user_engine_option_save.xml 路径（优先 Pearl Abyss\CD\save，兼容旧路径 Pearl Abyss\save）
@@ -998,12 +1048,23 @@ std::wstring I18nManager::ResolveGameOptionDirectory() {
 std::string I18nManager::DetectGameLanguageCode() {
     const std::filesystem::path xmlPath = FindGameOptionXmlPath();
     if (!xmlPath.empty()) {
-        std::ifstream ifs(xmlPath, std::ios::binary);
-        if (ifs) {
-            std::ostringstream oss;
-            oss << ifs.rdbuf();
-            const std::string xmlLang = ParseGameLanguageFromOptionXml(oss.str());
-            if (!xmlLang.empty()) return xmlLang;
+        // 语言检测只读取有界大小的文件，异常超大文件直接走现有语言回退，避免检测线程过量分配内存。
+        // Language detection only reads files within a bounded size; abnormally large files go straight to the existing language fallback instead of allocating excessively on the detection thread.
+        constexpr std::uintmax_t kMaxOptionXmlBytes = 1024 * 1024;
+        std::error_code ec;
+        const std::uintmax_t size = std::filesystem::file_size(xmlPath, ec);
+        if (!ec && size <= kMaxOptionXmlBytes) {
+            std::ifstream ifs(xmlPath, std::ios::binary);
+            if (ifs) {
+                std::string buffer(static_cast<std::size_t>(size), '\0');
+                ifs.read(buffer.data(), static_cast<std::streamsize>(size));
+                // 流读取失败单独检查，失败时同样回退而不是解析不完整内容。
+                // Stream read failures are checked separately and also fall back instead of parsing incomplete content.
+                if (ifs.gcount() == static_cast<std::streamsize>(size)) {
+                    const std::string xmlLang = ParseGameLanguageFromOptionXml(buffer);
+                    if (!xmlLang.empty()) return xmlLang;
+                }
+            }
         }
     }
     // 选项文件缺失或未显式设置语言时回退 Windows 系统区域语言

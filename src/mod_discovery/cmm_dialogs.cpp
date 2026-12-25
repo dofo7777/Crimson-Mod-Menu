@@ -21,6 +21,24 @@ void InvokeInputResult(CrimsonInputDialogResultFn fn, CrimsonDialogHandle handle
 }
 }
 
+// 统一弹窗入队：两个队列总容量、句柄有效性与重启通知去重（含已进入结果队列的通知）都在这里检查。
+// Unified dialog enqueue: combined capacity of both queues, handle validity and restart-notice dedup (including notices already in the result queue) are all checked here.
+bool ModRegistry::EnqueueDialogLocked(const std::shared_ptr<DialogRequest>& request) {
+    if (m_dialogs.size() + m_dialog_results.size() >= 64 || !m_next_dialog) return false;
+    if (request->restart_notice) {
+        const bool pending_duplicate = std::any_of(m_dialogs.begin(), m_dialogs.end(), [&](const auto& dialog) {
+            return dialog->restart_notice && dialog->mod_id == request->mod_id;
+        });
+        const bool result_duplicate = std::any_of(m_dialog_results.begin(), m_dialog_results.end(), [&](const auto& completion) {
+            return completion.first->restart_notice && completion.first->mod_id == request->mod_id;
+        });
+        if (pending_duplicate || result_duplicate) return false;
+    }
+    request->handle = m_next_dialog++;
+    m_dialogs.push_back(request);
+    return true;
+}
+
 CrimsonDialogHandle ModRegistry::ShowInputDialog(const std::string& mod_id, const CrimsonInputDialogOptions& options, bool multiline) {
     if (mod_id.empty() || options.struct_size != sizeof(options) || options.reserved ||
         !options.title || !*options.title || options.max_bytes > 131072) return 0;
@@ -35,10 +53,9 @@ CrimsonDialogHandle ModRegistry::ShowInputDialog(const std::string& mod_id, cons
     request->on_input_result = options.on_result;
     request->user_data = options.user_data;
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_dialogs.size() + m_dialog_results.size() >= 64 || !m_next_dialog || ModDisabledLocked(mod_id) ||
+    if (ModDisabledLocked(mod_id) ||
         std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; })) return 0;
-    request->handle = m_next_dialog++;
-    m_dialogs.push_back(request);
+    if (!EnqueueDialogLocked(request)) return 0;
     return request->handle;
 }
 
@@ -70,11 +87,9 @@ CrimsonDialogHandle ModRegistry::ShowDialog(const std::string& mod_id, const Cri
     request->on_result = options.on_result;
     request->user_data = options.user_data;
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_dialogs.size() + m_dialog_results.size() >= 64 || !m_next_dialog ||
-        std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; }) ||
+    if (std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; }) ||
         ModDisabledLocked(mod_id)) return 0;
-    request->handle = m_next_dialog++;
-    m_dialogs.push_back(request);
+    if (!EnqueueDialogLocked(request)) return 0;
     return request->handle;
 }
 
@@ -118,11 +133,9 @@ CrimsonDialogHandle ModRegistry::ShowKnowledgePopup(const std::string& mod_id, c
         request->image_height = image->height;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_dialogs.size() + m_dialog_results.size() >= 64 || !m_next_dialog ||
-        std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; }) ||
+    if (std::none_of(m_mods.begin(), m_mods.end(), [&](const auto& m) { return m.mod_id == mod_id; }) ||
         ModDisabledLocked(mod_id)) return 0;
-    request->handle = m_next_dialog++;
-    m_dialogs.push_back(request);
+    if (!EnqueueDialogLocked(request)) return 0;
     return request->handle;
 }
 
