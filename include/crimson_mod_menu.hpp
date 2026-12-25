@@ -2393,6 +2393,10 @@ public:
     }
     bool ReadGamepad(uint32_t controller_index, CrimsonGamepadState& out_state) const {
         out_state = {};
+        // 宿主实现要求 struct_size 严格等于 sizeof(*state)，清零后必须重新填写，否则本方法始终返回 0。
+        // The host implementation requires struct_size to equal sizeof(*state) exactly, so it must be refilled
+        // after zeroing, or this method always returns 0.
+        out_state.struct_size = sizeof(out_state);
         return CRIMSON_API_HAS(api_, read_gamepad) && api_.read_gamepad(controller_index, &out_state) != 0;
     }
     bool PrepareHookMemory(const char* module_name = nullptr) const {
