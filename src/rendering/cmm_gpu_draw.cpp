@@ -1429,6 +1429,15 @@ bool GpuDrawBatch::AddLayoutShadow(const TextLayout& layout, const FontStack* fa
     // or filtering fails) — the d620203 behavior, so no text is lost.
     const auto emitGlyphFallback = [&](const LayoutLine& line, float lineX, float baseline) -> bool {
         for (const auto& glyph : line.glyphs) {
+            // 字形级水平裁剪前置到 GlyphFor 之前：按笔位置加保守边距拒绝水平方向不可见的字形，
+            // 避免其进入缓存查询与图集分配；垂直方向由调用方的行级裁剪覆盖。
+            // Glyph-level horizontal cull moved ahead of GlyphFor: reject glyphs outside the clip
+            // horizontally by pen position plus a conservative margin, so they never enter the cache
+            // lookup or atlas allocation; vertical coverage comes from the caller's line-level cull.
+            const float penX = lineX + glyph.x * scale;
+            const float glyphMargin = size * 2.0f + 4.0f;
+            if (penX + glyph.advance * scale + glyphMargin < clipCommand.left ||
+                penX - glyphMargin > clipCommand.right) continue;
             NativeFont* face = faces->Font(glyph.font);
             if (!face) continue;
             const CachedGlyph* cached = nullptr;
@@ -1447,6 +1456,18 @@ bool GpuDrawBatch::AddLayoutShadow(const TextLayout& layout, const FontStack* fa
         return true;
     };
     for (const auto& line : layout.Lines()) {
+        // 行级裁剪前置：整行包围盒与裁剪框不相交时跳过整行，不可见行不再触发字形查询、
+        // 行位图合成、九点模糊与图集分配（长文本滚动时这是逐帧卡顿与图集耗尽的根因）。
+        // Line-level cull moved ahead of glyph processing: lines whose bounds miss the clip rect are skipped,
+        // so invisible lines cause no glyph lookups, line-bitmap composition, nine-tap blur or atlas
+        // allocation (with long scrolled text this was the root cause of per-frame stalls and atlas
+        // exhaustion).
+        const float cullMargin = size + static_cast<float>(pad) + 4.0f;
+        const float lineTop = originY + line.top * scale + offset;
+        const float lineBottom = originY + (line.top + line.height) * scale + offset;
+        const float lineLeft = originX + line.x * scale + offset;
+        if (lineBottom + cullMargin < clipCommand.top || lineTop - cullMargin > clipCommand.bottom ||
+            lineLeft + line.width * scale + cullMargin < clipCommand.left || lineLeft - cullMargin > clipCommand.right) continue;
         placed.clear();
         const float lineX = originX + line.x * scale + offset;
         const float baseline = originY + (line.top + line.baseline) * scale + offset;
@@ -2707,7 +2728,27 @@ bool GpuDrawBatch::AddLayout(const TextLayout& layout, float originX, float orig
     const auto emit = [&](float offsetX, float offsetY, CrimsonColorRGBA tint, unsigned variant) {
         for (const auto& line : layout.Lines()) {
             const float baseline = originY + (line.top + line.baseline) * scale + offsetY;
+            // 行级裁剪前置：整行包围盒与裁剪框不相交时跳过整行，不可见文本不再产生字形查询、
+            // 栅格化与图集分配（长文本滚动时这是逐帧卡顿与图集耗尽的根因之一）。
+            // Line-level cull moved ahead of glyph processing: lines whose bounds miss the clip rect are
+            // skipped, so invisible text causes no glyph lookups, rasterization or atlas allocation
+            // (one of the root causes of per-frame stalls and atlas exhaustion with long scrolled text).
+            const float cullMargin = size + 4.0f;
+            const float lineTop = originY + line.top * scale + offsetY;
+            const float lineBottom = originY + (line.top + line.height) * scale + offsetY;
+            const float lineLeft = originX + line.x * scale + offsetX;
+            if (lineBottom + cullMargin < clip.top || lineTop - cullMargin > clip.bottom ||
+                lineLeft + line.width * scale + cullMargin < clip.left || lineLeft - cullMargin > clip.right) continue;
             for (const auto& placed : line.glyphs) {
+                // 字形级水平裁剪同样前置到 GlyphFor 之前：按笔位置加保守边距拒绝水平方向
+                // 不可见的字形；垂直方向由上面的行级裁剪覆盖。
+                // Glyph-level horizontal cull also precedes GlyphFor: reject glyphs outside the clip
+                // horizontally by pen position plus a conservative margin; vertical coverage comes from
+                // the line-level cull above.
+                const float penX = originX + (line.x + placed.x) * scale + offsetX;
+                const float glyphMargin = size * 2.0f + 4.0f;
+                if (penX + placed.advance * scale + glyphMargin < clip.left ||
+                    penX - glyphMargin > clip.right) continue;
                 NativeFont* face = faces->Font(placed.font);
                 if (!face) continue;
                 const CachedGlyph* cached = nullptr;
