@@ -19,6 +19,20 @@
 
 namespace cmm {
 
+// 键码与修饰键打包进同一个 64 位值（低 32 位键码、高 32 位修饰键），绑定更新整体原子发布。
+// Key code and modifiers pack into one 64-bit value (low 32 = code, high 32 = modifiers) published atomically.
+// 避免读到「新键码 + 旧修饰键」的撕裂组合。
+// Readers never see a torn "new code + old modifiers" pair.
+constexpr std::uint64_t PackKeyBinding(std::uint32_t code, std::uint32_t mods) noexcept {
+    return static_cast<std::uint64_t>(code) | (static_cast<std::uint64_t>(mods) << 32);
+}
+constexpr std::uint32_t KeyBindingCode(std::uint64_t packed) noexcept {
+    return static_cast<std::uint32_t>(packed & 0xFFFFFFFFu);
+}
+constexpr std::uint32_t KeyBindingMods(std::uint64_t packed) noexcept {
+    return static_cast<std::uint32_t>(packed >> 32);
+}
+
 // A captured key can still be down when the picker applies the new shortcut.
 class CapturedKeyboardPress {
 public:
@@ -398,7 +412,9 @@ public:
     bool IsRadialTriggerHeld() const noexcept {
         return m_radialKeyHeld.load(std::memory_order_acquire) || m_radialPadHeld.load(std::memory_order_acquire);
     }
-    std::uint32_t GetRadialKeyCode() const noexcept { return m_radialKeyCode.load(std::memory_order_acquire); }
+    std::uint32_t GetRadialKeyCode() const noexcept {
+        return KeyBindingCode(m_radialKeyBinding.load(std::memory_order_acquire));
+    }
     // 每帧键盘触发键状态（UpdateFrame 读取物理键后调用；单测可直接驱动）。
     // Per-frame keyboard trigger state (called by UpdateFrame with the physical key; unit tests may drive it directly).
     void ProcessRadialKeyState(bool keyDown, bool foreground);
@@ -513,6 +529,9 @@ private:
     std::array<SubclassRecord, 8> m_subclasses{};
     std::mutex                   m_subclassMutex;
     SubclassRecord* FindSubclass(HWND hwnd) noexcept;
+    // 在窗口线程摘除子类：先转纯转发，再在同一执行上下文内重新检查并恢复原窗口过程；返回是否成功摘除。
+    // Unsubclass on the window thread: pass-through first, then re-check and restore the original proc; returns success.
+    bool RestoreWndProcOnWindowThread(HWND hwnd, SubclassRecord* record);
     // 在窗口线程恢复菜单打开前的光标
     // Restore the pre-menu cursor on the window thread
     void RestoreCursorOnWindowThread(HWND hwnd, WNDPROC original);
@@ -526,6 +545,9 @@ private:
     std::atomic<int>             m_imeCaretY{0};
     std::atomic<int>             m_imeLineH{24};
     std::atomic<bool>            m_imePosDirty{false};
+    // 位置世代号单调递增：窗口线程应用坐标后据此判断脏标记是否已被更新的坐标取代。
+    // Monotonic position generation; the window thread uses it to tell whether newer coordinates superseded the dirty flag.
+    std::atomic<std::uint32_t>   m_imePosGeneration{0};
     // 若游戏原本解绑了 IMM 上下文，记录是否由我们在编辑期间临时恢复默认上下文（仅窗口线程访问）
     // Whether we temporarily restored the default IMM context while editing because the game detached it (window thread only)
     bool                         m_restoredDefaultImc = false;
@@ -574,10 +596,9 @@ private:
     // also set it when they consume ESC, so the poll cannot re-fire on a stale rising tick for the same press.
     std::atomic<bool>            m_escClaimedByWindow{false};
     bool                         m_prevToggleComboDown = false;
-    // 菜单开关绑定：键盘虚拟键码 + 修饰键
-    // Menu toggle binding: keyboard VK code + modifiers
-    std::atomic<std::uint32_t>   m_toggleKeyCode{VK_F5};
-    std::atomic<std::uint32_t>   m_toggleKeyMods{0};
+    // 菜单开关绑定：键盘虚拟键码 + 修饰键，打包进同一个 64 位原子值整体发布
+    // Menu toggle binding: keyboard VK code + modifiers, packed into one 64-bit atomic published as a whole
+    std::atomic<std::uint64_t>   m_toggleKeyBinding{PackKeyBinding(VK_F5, 0)};
     // 菜单开关手柄组合键掩码（默认 LB + Back）
     // Menu toggle gamepad combo mask (default LB + Back)
     std::atomic<std::uint32_t>   m_togglePadMask{XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_BACK};
@@ -599,10 +620,9 @@ private:
     // Whether all gamepad buttons were seen released after capture started
     bool                         m_capturePadArmed = false;
     ULONGLONG                    m_captureStartTick = 0;
-    // 轮盘快捷菜单绑定与触发状态（默认 F6 与 RB + View）
-    // Radial quick menu bindings and trigger state (default F6 and RB + View)
-    std::atomic<std::uint32_t>   m_radialKeyCode{VK_F6};
-    std::atomic<std::uint32_t>   m_radialKeyMods{0};
+    // 轮盘快捷菜单绑定与触发状态（默认 F6 与 RB + View）；键盘绑定同样打包整体发布
+    // Radial quick menu bindings and trigger state (default F6 and RB + View); the keyboard binding is packed too
+    std::atomic<std::uint64_t>   m_radialKeyBinding{PackKeyBinding(VK_F6, 0)};
     std::atomic<std::uint32_t>   m_radialPadMask{XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER};
     std::atomic<bool>            m_radialActive{false};
     std::atomic<bool>            m_radialKeyHeld{false};
