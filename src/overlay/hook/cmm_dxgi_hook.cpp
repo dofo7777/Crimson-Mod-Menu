@@ -761,8 +761,42 @@ void InsertAfterGameUi(ID3D12GraphicsCommandList* list, std::span<const native_u
                 unsigned(viewFormat), sameDevice, desc.SampleDesc.Count, desc.MipLevels, desc.DepthOrArraySize);
             return;
         }
+        // Stay on the native list. Use its completed output only when this same
+        // recording already released the exact current image after the UI pass.
+        auto state = choice->state;
+        if (const auto* t = choice->handoff; t && t->cursor) {
+            Microsoft::WRL::ComPtr<ID3D12Resource> image;
+            if (target.chain && (!target.perBuffer ||
+                SameCanonicalComIdentity(queue, target.presentQueue.Get())) &&
+                (target.chain3 || SUCCEEDED(target.retained.As(&target.chain3)))) {
+                const auto index = target.chain3->GetCurrentBackBufferIndex();
+                if (index < windowDesc.BufferCount &&
+                    SUCCEEDED(target.chain->GetBuffer(index, IID_PPV_ARGS(&image))) && image) {
+                    if (t->Released(image.Get()) && !SameCanonicalComIdentity(image.Get(), selected.Get()) &&
+                        target.chain3->GetCurrentBackBufferIndex() == index && target.Current("ui_handoff")) {
+                        const auto imageDesc = image->GetDesc();
+                        const auto view = GpuBackend::UiViewFormat(imageDesc.Format);
+                        Microsoft::WRL::ComPtr<ID3D12Device> owner;
+                        if (imageDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+                            imageDesc.Width == desc.Width && imageDesc.Height == desc.Height &&
+                            imageDesc.MipLevels == 1 && imageDesc.DepthOrArraySize == 1 &&
+                            imageDesc.SampleDesc.Count == 1 && view != DXGI_FORMAT_UNKNOWN &&
+                            (imageDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) &&
+                            SUCCEEDED(image->GetDevice(IID_PPV_ARGS(&owner))) &&
+                            SameCanonicalComIdentity(owner.Get(), device.Get())) {
+                            selected = std::move(image);
+                            desc = imageDesc;
+                            viewFormat = view;
+                            state = D3D12_RESOURCE_STATE_PRESENT;
+                            static std::atomic<bool> logged{};
+                            if (!logged.exchange(true))
+                                LogInfo("native_ui_handoff=inline_output format=%u", unsigned(desc.Format));
+                        }
+                    }
+                }
+            }
+        }
         auto* output = selected.Get();
-        const auto state = choice->state;
         const auto scope = choice->scope;
         if (outputs.size() > 1 && !g_uiMultiSelected.fetch_add(1, std::memory_order_relaxed))
             LogInfo("native_ui_multi candidates=%zu selected=%td state=0x%x size=%llux%u format=%u",

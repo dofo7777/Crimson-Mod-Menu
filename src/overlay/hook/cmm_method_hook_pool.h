@@ -21,19 +21,28 @@ public:
     using Fn = Result(STDMETHODCALLTYPE*)(Args...);
     static constexpr std::size_t kCapacity = 8;
 
-    static bool Install(void* target) {
+    static bool Install(void* target, HookInstallDiagnostic* diagnostic = nullptr) {
         if (!target) return false;
         std::lock_guard lock(Mutex());
-        if (!IsRuntimeHooksActive()) return false;
+        if (!IsRuntimeHooksActive()) {
+            if (diagnostic) diagnostic->reason = "runtime_inactive";
+            return false;
+        }
         for (const auto& entry : Entries())
-            if (GetFunctionHookTargetState(&entry.hook, target) == FunctionHookTargetState::Matching) return true;
+            if (GetFunctionHookTargetState(&entry.hook, target) == FunctionHookTargetState::Matching) {
+                if (diagnostic) diagnostic->reason = "already_installed";
+                return true;
+            }
         for (std::size_t i = 0; i < kCapacity; ++i) {
             auto& entry = Entries()[i];
             if (!IsFunctionHookInstalled(&entry.hook)) {
-                return InstallFunctionHooks({{&entry.hook, target,
-                    reinterpret_cast<void*>(Detours()[i]), reinterpret_cast<void**>(&entry.original)}});
+                const bool ok = InstallFunctionHooks({{&entry.hook, target,
+                    reinterpret_cast<void*>(Detours()[i]), reinterpret_cast<void**>(&entry.original)}}, diagnostic);
+                if (ok && diagnostic) *diagnostic = {"installed", "MH_OK"};
+                return ok;
             }
         }
+        if (diagnostic) diagnostic->reason = "pool_full";
         return false;
     }
 

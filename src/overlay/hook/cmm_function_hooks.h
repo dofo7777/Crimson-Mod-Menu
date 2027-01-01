@@ -99,7 +99,12 @@ bool IsFunctionHookInstalled(const FunctionHook* hook);
 FunctionHookTargetState GetFunctionHookTargetState(const FunctionHook* hook, const void* target);
 // 批量排队安装（MH_QueueEnableHook + MH_ApplyQueued），失败时原子回滚
 // Batched queued install (MH_QueueEnableHook + MH_ApplyQueued) with atomic rollback on failure
-bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests);
+struct HookInstallDiagnostic {
+    const char* reason = "unknown";
+    const char* status = "not_called";
+};
+bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests,
+                          HookInstallDiagnostic* diagnostic = nullptr);
 // 批量禁用但不释放 trampoline（卸载前先禁用，再排空在途调用）
 // Batched disable that keeps the trampolines allocated (disable first, then drain in-flight calls before removal)
 bool DisableFunctionHooks(const std::vector<FunctionHook*>& hooks);

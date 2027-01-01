@@ -36,6 +36,7 @@ constexpr unsigned capacity = 16;
 struct Recording {
     ID3D12CommandList* list = nullptr;
     Pass pass{};
+    Handoff trail{};
     std::uint64_t sequences[capacity]{};
 };
 struct Color {
@@ -43,7 +44,6 @@ struct Color {
     std::uint64_t sequence = 0;
 };
 std::array<Color, capacity> colors{};
-std::array<std::atomic<Resource*>, capacity> filter{};
 std::array<Resource*, 8> hudless{};
 unsigned cleanCursor = 0;
 std::array<Recording, 1024> recordings{};
@@ -91,12 +91,14 @@ void NoteColor(ID3D12CommandList* list, Resource* color, std::uint64_t sequence)
                 if ((row.pass.touched | row.pass.written) & bit) row = {};
             }
         }
-        filter[index].store(color, std::memory_order_release);
     }
     colors[index] = {color, sequence};
     auto& row = Record(list);
     if (row.list != list) row = {list, {}};
     row.sequences[index] = sequence;
+    // Only output releases after the latest UI draw can qualify.
+    row.trail = {};
+    row.trail.source = color;
     row.pass.written |= bit;
     row.pass.touched |= bit;
     row.pass.finished &= ~bit;
@@ -283,11 +285,49 @@ void Render(void* self, void* context, int first, int last) {
     ++marked;
 }
 
+const void* NextRelay(const std::uint8_t* address) noexcept {
+    __try {
+        FunctionEntryDetour relay{};
+        return DecodeFunctionEntryDetour(address, &relay) ? relay.destination : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+// Only the actual ExecuteCommandLists method can use the existing MinHook
+// chaining path. Preserve the previous transfer as the original call. Never
+// install on the other module or on the intermediate relay.
+bool CanChainExecute(void* target, const FunctionEntryDetour& redirect) noexcept {
+    if (redirect.overwrittenBytes != 5 || !redirect.encoding ||
+        std::strcmp(redirect.encoding, "rel32_jump") != 0) return false;
+    const auto moduleOf = [](const void* address) {
+        HMODULE module{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(address), &module);
+        return module;
+    };
+    const auto original = moduleOf(target);
+    const auto self = moduleOf(&installed);
+    if (!original || !self || original == self) return false;
+    const auto* cursor = redirect.destination;
+    for (unsigned hop = 0; hop != 4 && cursor; ++hop) {
+        if (cursor == target) return false;
+        if (const auto owner = moduleOf(cursor)) {
+            return owner != original && owner != self;
+        }
+        cursor = static_cast<const std::uint8_t*>(NextRelay(cursor));
+    }
+    return false;
+}
+
+std::atomic<bool> awaitingExecute{};
 // 驱动可以在 Reset 后切换方法表。回调只收集地址，后台维护线程安装各自的跳板。
 // Drivers can switch method tables on Reset. Collect addresses here and install separate trampolines on the worker.
 struct Methods {
     std::array<std::atomic<void*>, 8> targets{};
     unsigned processed = 0;
+    bool available = false;
     void Notice(void* target) noexcept {
         if (!target) return;
         for (auto& item : targets) {
@@ -302,22 +342,44 @@ struct Methods {
             if (!target) break;
             ++processed;
             FunctionEntryDetour redirect{};
-            const bool ready = IsCommittedExecutableDetourTarget(target) &&
-                !DecodeFunctionEntryDetour(static_cast<const std::uint8_t*>(target), &redirect) &&
-                Pool::Install(target);
+            HookInstallDiagnostic detail{};
+            bool ready = false;
+            if (!IsCommittedExecutableDetourTarget(target)) detail.reason = "invalid_executable_target";
+            else if (DecodeFunctionEntryDetour(static_cast<const std::uint8_t*>(target), &redirect)) {
+                if (std::strcmp(name, "execute") == 0 && CanChainExecute(target, redirect)) {
+                    ready = Pool::Install(target, &detail);
+                    if (ready) detail.reason = "installed_chained";
+                } else detail.reason = "preexisting_redirect";
+            } else ready = Pool::Install(target, &detail);
+            available |= ready;
             char module[96]{};
-            LogInfo("native_ui_method=%s variant=%u ready=%d module=%s", name, processed, ready,
-                    HookModuleNameForAddress(target, module, sizeof(module)));
-            if (!ready && processed == 1) return false;
+            LogInfo("native_ui_method=%s variant=%u ready=%d module=%s reason=%s status=%s",
+                    name, processed, ready, HookModuleNameForAddress(target, module, sizeof(module)),
+                    detail.reason, detail.status);
         }
-        return true;
+        return available;
     }
     void Clear() noexcept {
+        available = false;
         processed = 0;
         for (auto& item : targets) item.store(nullptr);
     }
 };
 Methods closeMethods, resetMethods, barrierMethods, executeMethods;
+Methods enhancedMethods, copyMethods, regionMethods, resolveMethods;
+using EnhancedFn = void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList7*, UINT, const D3D12_BARRIER_GROUP*);
+using CopyFn = void (STDMETHODCALLTYPE*)(List*, Resource*, Resource*);
+using RegionFn = void (STDMETHODCALLTYPE*)(List*, const D3D12_TEXTURE_COPY_LOCATION*, UINT, UINT, UINT,
+                                          const D3D12_TEXTURE_COPY_LOCATION*, const D3D12_BOX*);
+using ResolveFn = void (STDMETHODCALLTYPE*)(List*, Resource*, UINT, Resource*, UINT, DXGI_FORMAT);
+void ObserveMethods(List* list) {
+    copyMethods.Notice(Method(list, 17));
+    regionMethods.Notice(Method(list, 16));
+    resolveMethods.Notice(Method(list, 19));
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList7> modern;
+    if (SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&modern))) && modern.Get() == list)
+        enhancedMethods.Notice(Method(modern.Get(), 80));
+}
 
 HRESULT STDMETHODCALLTYPE Reset(ResetFn original, List* list, ID3D12CommandAllocator* allocator,
                                 ID3D12PipelineState* state) {
@@ -328,6 +390,9 @@ HRESULT STDMETHODCALLTYPE Reset(ResetFn original, List* list, ID3D12CommandAlloc
         if (list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT) {
             closeMethods.Notice(Method(list, 9));
             barrierMethods.Notice(Method(list, 26));
+            static thread_local void** observed{};
+            auto** current = *reinterpret_cast<void***>(list);
+            if (observed != current) { observed = current; ObserveMethods(list); }
         }
         std::lock_guard lock(metadata);
         auto& row = Record(list);
@@ -336,37 +401,97 @@ HRESULT STDMETHODCALLTYPE Reset(ResetFn original, List* list, ID3D12CommandAlloc
     return hr;
 }
 
+// Copy destinations invalidate prior releases. A transfer from the UI
+// also invalidates any output that was released before that transfer.
+void Transfer(List* list, Resource* dst, Resource* src) {
+    if (!Active() || hostSubmission || !dst || !src) return;
+    std::lock_guard lock(metadata);
+    auto& row = Record(list);
+    if (row.list != list || !row.trail.cursor) return;
+    row.trail.Forget(src == row.trail.source ? nullptr : dst);
+}
+void STDMETHODCALLTYPE Copy(CopyFn original, List* list, Resource* dst, Resource* src) {
+    original(list, dst, src);
+    Transfer(list, dst, src);
+}
+void STDMETHODCALLTYPE Region(RegionFn original, List* list, const D3D12_TEXTURE_COPY_LOCATION* dst,
+                              UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box) {
+    original(list, dst, x, y, z, src, box);
+    if (src && dst) Transfer(list, dst->pResource, src->pResource);
+}
+void STDMETHODCALLTYPE Resolve(ResolveFn original, List* list, Resource* dst, UINT d, Resource* src,
+                               UINT s, DXGI_FORMAT format) {
+    original(list, dst, d, src, s, format);
+    Transfer(list, dst, src);
+}
+void Track(Recording& row, const D3D12_RESOURCE_BARRIER& b) {
+    auto& t = row.trail;
+    if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
+        const auto& tr = b.Transition;
+        const bool whole = b.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE &&
+            (tr.Subresource == 0 || tr.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+        constexpr unsigned writes = D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_COPY_DEST |
+                                    D3D12_RESOURCE_STATE_RESOLVE_DEST | D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        const bool ready = whole && (unsigned(tr.StateBefore) & writes) &&
+                           tr.StateAfter == D3D12_RESOURCE_STATE_PRESENT;
+        t.Transition(tr.pResource, ready);
+    } else if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) t.Forget(nullptr);
+    else return;
+    for (auto bits = row.pass.written; bits; bits &= bits - 1) {
+        const auto index = std::countr_zero(bits);
+        auto* color = colors[index].key;
+        if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
+            if (b.Transition.pResource != color) continue;
+        } else if ((b.Aliasing.pResourceBefore || b.Aliasing.pResourceAfter) &&
+                   b.Aliasing.pResourceBefore != color && b.Aliasing.pResourceAfter != color) continue;
+        ++transitions;
+        row.pass.Barrier(1u << index, b);
+    }
+}
 void STDMETHODCALLTYPE Barriers(BarrierFn original, List* list, UINT count, const D3D12_RESOURCE_BARRIER* data) {
     original(list, count, data);
     if (!Active() || hostSubmission || !data || !count) return;
     barriers.fetch_add(1, std::memory_order_relaxed);
-    for (UINT i = 0; i < count; ++i) {
-        const auto& b = data[i];
-        if (b.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && b.Type != D3D12_RESOURCE_BARRIER_TYPE_ALIASING)
-            continue;
-        // 大多数屏障只涉及离屏资源。先无锁过滤，命中后在锁内复核捕获身份。
-        // Reject unrelated offscreen transitions without locking. Recheck captured identities under the lock.
-        for (UINT j = 0; j < filter.size(); ++j) {
-            auto* color = filter[j].load(std::memory_order_relaxed);
-            if (!color) break;
-            if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
-                if (b.Transition.pResource != color) continue;
-            } else if ((b.Aliasing.pResourceBefore || b.Aliasing.pResourceAfter) &&
-                       b.Aliasing.pResourceBefore != color && b.Aliasing.pResourceAfter != color) {
-                continue;
-            }
-            std::lock_guard lock(metadata);
-            if (colors[j].key != color) continue;
-            transitions.fetch_add(1, std::memory_order_relaxed);
-            auto& row = Record(list);
-            if (row.list != list || !(row.pass.written & (1u << j))) continue;
-            row.pass.Barrier(1u << j, b);
+    std::lock_guard lock(metadata);
+    auto& row = Record(list);
+    if (row.list != list) return;
+    for (UINT i = 0; i < count; ++i) Track(row, data[i]);
+}
+D3D12_RESOURCE_STATES Legacy(D3D12_BARRIER_LAYOUT layout) noexcept {
+    switch (layout) {
+    case D3D12_BARRIER_LAYOUT_RENDER_TARGET: return D3D12_RESOURCE_STATE_RENDER_TARGET;
+    case D3D12_BARRIER_LAYOUT_COPY_DEST: return D3D12_RESOURCE_STATE_COPY_DEST;
+    case D3D12_BARRIER_LAYOUT_RESOLVE_DEST: return D3D12_RESOURCE_STATE_RESOLVE_DEST;
+    case D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS: return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    case D3D12_BARRIER_LAYOUT_COMMON: return D3D12_RESOURCE_STATE_COMMON;
+    case D3D12_BARRIER_LAYOUT_SHADER_RESOURCE: return D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+    case D3D12_BARRIER_LAYOUT_COPY_SOURCE: return D3D12_RESOURCE_STATE_COPY_SOURCE;
+    default: return D3D12_RESOURCE_STATE_DEPTH_WRITE; // Reject unsupported layouts.
+    }
+}
+void STDMETHODCALLTYPE Enhanced(EnhancedFn original, ID3D12GraphicsCommandList7* list, UINT count,
+                                const D3D12_BARRIER_GROUP* groups) {
+    original(list, count, groups);
+    if (!Active() || hostSubmission || !groups || !count) return;
+    std::lock_guard lock(metadata);
+    auto& row = Record(list);
+    if (row.list != list) return;
+    for (UINT g = 0; g < count; ++g) {
+        if (groups[g].Type != D3D12_BARRIER_TYPE_TEXTURE) continue;
+        for (UINT i = 0; i < groups[g].NumBarriers; ++i) {
+            const auto& x = groups[g].pTextureBarriers[i];
+            D3D12_RESOURCE_BARRIER b{};
+            b.Transition = {x.pResource, x.Subresources.IndexOrFirstMipLevel,
+                            Legacy(x.LayoutBefore), Legacy(x.LayoutAfter)};
+            if (x.SyncBefore == D3D12_BARRIER_SYNC_SPLIT || x.SyncAfter == D3D12_BARRIER_SYNC_SPLIT ||
+                x.Flags != D3D12_TEXTURE_BARRIER_FLAG_NONE ||
+                (x.Subresources.NumMipLevels && (x.Subresources.FirstArraySlice || x.Subresources.FirstPlane)))
+                b.Flags = D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY;
+            Track(row, b);
         }
     }
 }
 
-// 在列表仍借用引擎纹理时直接取得资源接口，避免依赖其他列表的地址缓存。
-// Acquire the resource interface while this list still borrows the engine texture, independently of other lists.
 Resource* AcquireColor(Resource* color) noexcept {
     Resource* resource = nullptr;
     __try {
@@ -377,7 +502,7 @@ Resource* AcquireColor(Resource* color) noexcept {
 
 // 同一列表可先画菜单中间层再画主界面。只收集本列表实际写过且状态有效的目标。
 // A menu can draw intermediates before the main UI. Collect only valid writes on this list.
-unsigned ClosingFrame(List* list, Candidate (&outputs)[capacity]) noexcept {
+unsigned ClosingFrame(List* list, Candidate (&outputs)[capacity], Handoff& trail) noexcept {
     std::lock_guard lock(metadata);
     auto& row = Record(list);
     if (row.list != list) return 0;
@@ -385,6 +510,7 @@ unsigned ClosingFrame(List* list, Candidate (&outputs)[capacity]) noexcept {
     if (!pass.written) { row = {}; return 0; }
     ++trackedLists;
     ++closedUi;
+    trail = row.trail;
     unsigned count = 0;
     for (auto bits = pass.written & ~pass.invalid; bits; bits &= bits - 1) {
         const auto index = std::countr_zero(bits);
@@ -394,7 +520,7 @@ unsigned ClosingFrame(List* list, Candidate (&outputs)[capacity]) noexcept {
             continue;
         }
         const auto state = (pass.finished & (1u << index)) ? pass.states[index] : D3D12_RESOURCE_STATE_RENDER_TARGET;
-        outputs[count++] = {color, row.sequences[index], state};
+        outputs[count++] = {color, row.sequences[index], state, color == trail.source ? &trail : nullptr};
         if (state == D3D12_RESOURCE_STATE_RENDER_TARGET) ++stillTarget;
         else ++transitioned;
     }
@@ -407,7 +533,8 @@ unsigned ClosingFrame(List* list, Candidate (&outputs)[capacity]) noexcept {
 HRESULT STDMETHODCALLTYPE Close(CloseFn original, List* list) {
     if (hostSubmission || !Active() || !submitBatch) return original(list);
     Candidate outputs[capacity];
-    const auto count = ClosingFrame(list, outputs);
+    Handoff trail;
+    const auto count = ClosingFrame(list, outputs, trail);
     if (!count) return original(list);
     if (count > 1) std::sort(outputs, outputs + count);
     ++matches;
@@ -448,10 +575,29 @@ using ResetPool = MethodHookPool<ResetFn, &Reset>;
 using BarrierPool = MethodHookPool<BarrierFn, &Barriers>;
 using ExecutePool = MethodHookPool<ExecuteFn, &Execute>;
 
+using CopyPool = MethodHookPool<CopyFn, &Copy>;
+using RegionPool = MethodHookPool<RegionFn, &Region>;
+using ResolvePool = MethodHookPool<ResolveFn, &Resolve>;
+using EnhancedPool = MethodHookPool<EnhancedFn, &Enhanced>;
 bool InstallMethods() {
+    enhancedMethods.Install<EnhancedPool>("enhanced");
+    resolveMethods.Install<ResolvePool>("resolve");
+    regionMethods.Install<RegionPool>("region");
+    copyMethods.Install<CopyPool>("copy");
     return closeMethods.Install<ClosePool>("close") &&
            resetMethods.Install<ResetPool>("reset") && barrierMethods.Install<BarrierPool>("barrier") &&
            executeMethods.Install<ExecutePool>("execute");
+}
+
+bool AttachRenderer() {
+    FunctionEntryDetour redirect{};
+    return IsCommittedExecutableDetourTarget(entry) && IsCommittedExecutableDetourTarget(playbackEntry) &&
+        !DecodeFunctionEntryDetour(static_cast<const std::uint8_t*>(playbackEntry), &redirect) &&
+        !DecodeFunctionEntryDetour(static_cast<const std::uint8_t*>(entry), &redirect) &&
+        InstallFunctionHooks({{&playbackHook, playbackEntry, reinterpret_cast<void*>(&Playback),
+                               reinterpret_cast<void**>(&replay)},
+                              {&rendererHook, entry, reinterpret_cast<void*>(&Render),
+                               reinterpret_cast<void**>(&render)}});
 }
 
 bool Attach(Queue* queue) {
@@ -462,6 +608,7 @@ bool Attach(Queue* queue) {
         FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) ||
         FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr,
                                          IID_PPV_ARGS(&list)))) return false;
+    ObserveMethods(list.Get());
     closeMethods.Notice(Method(list.Get(), 9));
     barrierMethods.Notice(Method(list.Get(), 26));
     if (FAILED(list->Close())) return false;
@@ -471,14 +618,7 @@ bool Attach(Queue* queue) {
     closeMethods.Notice(Method(list.Get(), 9));
     barrierMethods.Notice(Method(list.Get(), 26));
     if (FAILED(list->Close()) || !InstallMethods()) return false;
-    FunctionEntryDetour redirect{};
-    return IsCommittedExecutableDetourTarget(entry) && IsCommittedExecutableDetourTarget(playbackEntry) &&
-        !DecodeFunctionEntryDetour(static_cast<const std::uint8_t*>(playbackEntry), &redirect) &&
-        !DecodeFunctionEntryDetour(static_cast<const std::uint8_t*>(entry), &redirect) &&
-        InstallFunctionHooks({{&playbackHook, playbackEntry, reinterpret_cast<void*>(&Playback),
-                               reinterpret_cast<void**>(&replay)},
-                              {&rendererHook, entry, reinterpret_cast<void*>(&Render),
-                               reinterpret_cast<void**>(&render)}});
+    return AttachRenderer();
 }
 }
 
@@ -491,6 +631,20 @@ ID3D12Resource* Candidate::Acquire() const noexcept {
 bool Active() noexcept { return installed.load(std::memory_order_acquire) && IsRuntimeHooksActive(); }
 
 void PollDiagnostics() noexcept {
+    // A rejected first queue must not discard a later independent implementation.
+    // Do not retry a known-unsafe target or keep a queue reference after resize.
+    if (awaitingExecute.load(std::memory_order_acquire) && IsRuntimeHooksActive() &&
+        executeMethods.processed < executeMethods.targets.size() &&
+        executeMethods.targets[executeMethods.processed].load(std::memory_order_acquire)) {
+        try {
+            if (executeMethods.Install<ExecutePool>("execute")) {
+                awaitingExecute.store(false, std::memory_order_release);
+                const bool ok = AttachRenderer();
+                installed.store(ok, std::memory_order_release);
+                LogInfo("native_ui_stage=alternate_queue native_ui_hooks=%d", int(ok));
+            }
+        } catch (...) { LogWarn("native_ui_stage=alternate_queue reason=exception"); }
+    }
     if (!Active()) return;
     try { InstallMethods(); } catch (...) {}
     if (GetTickCount64() < nextReport) return;
@@ -515,7 +669,6 @@ void ResetTargets() noexcept {
     }
     std::lock_guard lock(metadata);
     colors.fill({});
-    for (auto& item : filter) item.store(nullptr, std::memory_order_release);
     recordings.fill({});
     hudless.fill(nullptr);
     cleanCursor = 0;
@@ -560,6 +713,7 @@ void Start(bool enabled, Submit submit, Finish finish, BeforeExecute beforeExecu
     beforeExecuteBatch = beforeExecute;
     finishBatch = finish;
     closedUi = stillTarget = transitioned = badResource = multiple = noEligible = 0;
+    awaitingExecute.store(false, std::memory_order_release);
     attempted.store(false, std::memory_order_release);
     scopes = 0;
     outputSequence = 0;
@@ -588,17 +742,30 @@ void Install(Queue* queue) noexcept {
         return;
     }
     bool ok = false;
-    try { ok = Attach(queue); } catch (...) {}
+    try { ok = Attach(queue); }
+    catch (...) { LogWarn("native_ui_stage=attach reason=exception"); }
     installed.store(ok, std::memory_order_release);
     LogInfo("native_ui_hooks=%d", ok);
+    if (!ok) {
+        const bool wait = executeMethods.processed && !executeMethods.available &&
+                          closeMethods.available && barrierMethods.available && resetMethods.available;
+        LogWarn("native_ui_stage=attach result=failed execute_variants=%u retry=%s",
+                executeMethods.processed, wait ? "alternate_queue" : "unavailable");
+        awaitingExecute.store(wait, std::memory_order_release);
+    }
 }
 
 void AppendHooks(std::vector<FunctionHook*>& out) {
+    awaitingExecute.store(false, std::memory_order_release);
     installed.store(false, std::memory_order_release);
     out.push_back(&rendererHook);
     out.push_back(&playbackHook);
     ClosePool::AppendHooks(out);
     ResetPool::AppendHooks(out);
+    CopyPool::AppendHooks(out);
+    RegionPool::AppendHooks(out);
+    ResolvePool::AppendHooks(out);
+    EnhancedPool::AppendHooks(out);
     BarrierPool::AppendHooks(out);
     ExecutePool::AppendHooks(out);
 }
@@ -614,6 +781,10 @@ void Stop() noexcept {
     finishBatch = nullptr;
     closeMethods.Clear();
     resetMethods.Clear();
+    copyMethods.Clear();
+    regionMethods.Clear();
+    resolveMethods.Clear();
+    enhancedMethods.Clear();
     barrierMethods.Clear();
     executeMethods.Clear();
     ResetTargets();

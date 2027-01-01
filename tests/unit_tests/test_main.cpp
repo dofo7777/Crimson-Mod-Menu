@@ -1166,13 +1166,31 @@ int TestOverlayInputStateMachine() {
     input.SetToggleBindings("F5", "Back,LeftShoulder");
     input.Reset();
 
+    // A combo may be held across multiple samples. Only the rising edge is an action.
+    {
+        XINPUT_GAMEPAD toggle{};
+        toggle.wButtons = XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_LEFT_SHOULDER;
+        input.SetVirtualGamepadState(toggle);
+        input.SetVirtualGamepadState(toggle);
+        auto actions = input.ConsumePendingActions();
+        CMM_EXPECT(actions.size() == 1 && actions.front() == cmm::OverlayAction::ToggleOpen);
+        input.SetVirtualGamepadState({});
+        input.SetVirtualGamepadState(toggle);
+        CMM_EXPECT(input.ConsumePendingAction() == cmm::OverlayAction::ToggleOpen);
+        input.SetVirtualGamepadState({});
+        input.Reset();
+    }
+
     {
         cmm::test::ScopedKeyboardState keyboard;
         using cmm::OverlayAction;
         // 即使菜单重置或渲染暂停，按住开关键也只有首次按下生效。
         // A held toggle fires only on the initial press across menu resets and render stalls.
         input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, 1);
+        // Some message sources send a second down without setting the repeat bit.
+        input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, 1);
         CMM_EXPECT(input.ConsumePendingAction() == OverlayAction::ToggleOpen);
+        CMM_EXPECT(input.ConsumePendingAction() == OverlayAction::None);
         input.Reset();
         input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, (1LL << 30) | 1);
         CMM_EXPECT(input.ConsumePendingAction() == OverlayAction::None);
@@ -3407,6 +3425,16 @@ int main(int argc, char** argv) {
     // The test process is not the game, so the host entry refuses by default; allow it so real initialization
     // paths such as the window watchdog stay covered
     SetEnvironmentVariableW(L"CMM_ALLOW_NON_GAME_PROCESS", L"1");
+    if (std::getenv("CMM_TEST_MENU_INPUT_ONLY")) {
+        if (RunPreparedTest(TestCaptureLifecycle)) return 1;
+        if (RunPreparedTest(TestCloseEscapeIsolation)) return 1;
+        if (RunPreparedTest(TestHeldReleaseAndCloseGuards)) return 1;
+        if (RunPreparedTest(TestAltF4QuitInterception)) return 1;
+        if (RunPreparedTest(TestAltF4MenuInterception)) return 1;
+        if (RunPreparedTest(TestMethodHookPool)) return 1;
+        if (RunPreparedTest(TestXInputHooksAndCursorClip)) return 1;
+        return RunPreparedTest(TestOverlayInputStateMachine);
+    }
     if (std::getenv("CMM_TEST_CI_SHADOW_ONLY")) return RunPreparedTest(TestReproGameFontRenderFrame);
     if (std::getenv("CMM_TEST_LOCALIZATION_ONLY")) {
         if (TestGameLanguageDetection() || TestSdkLocalization()) return 1;

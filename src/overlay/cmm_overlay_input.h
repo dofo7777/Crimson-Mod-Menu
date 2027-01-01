@@ -584,6 +584,8 @@ private:
     int                          m_imeCursorPos = -1;
     bool                         m_imeActive = false;
 
+    std::atomic<UINT> m_pressedToggle{};
+    std::atomic<ULONGLONG> m_lastAcceptedToggle{};
     bool                         m_prevToggleComboDown = false;
     // 菜单开关绑定：键盘虚拟键码 + 修饰键，打包进同一个 64 位原子值整体发布
     // Menu toggle binding: keyboard VK code + modifiers, packed into one 64-bit atomic published as a whole

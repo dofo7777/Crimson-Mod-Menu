@@ -452,11 +452,16 @@ FunctionHookTargetState GetFunctionHookTargetState(const FunctionHook* hook,
 
 // 批量安装函数 Hook：校验请求 -> 初始化 MinHook -> 逐个 CreateHook -> QueueEnable + ApplyQueued；任一阶段失败则整体回滚
 // Batch-install function hooks: validate requests -> initialize MinHook -> CreateHook one by one -> QueueEnable + ApplyQueued; any failure rolls the whole batch back
-bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
+bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests,
+                          HookInstallDiagnostic* diagnostic) {
+    const auto failure = [diagnostic](const char* reason, MH_STATUS status) {
+        if (diagnostic) *diagnostic = {reason, MH_StatusToString(status)};
+    };
     std::lock_guard<std::mutex> lock(g_functionHooksMutex);
     // 空请求列表直接失败
     // Reject an empty request list
     if (requests.empty()) {
+        if (diagnostic) diagnostic->reason = "empty_request_list";
         LogFunctionHookFailure("empty_request_list", -1, nullptr,
                                MH_ERROR_NOT_CREATED);
         return false;
@@ -465,6 +470,7 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
     // Refuse to install once runtime hooks have been torn down
     if (g_runtimeHooksTornDown.load(std::memory_order_acquire) !=
         kRuntimeHooksActive) {
+        if (diagnostic) diagnostic->reason = "runtime_hooks_torn_down";
         LogFunctionHookFailure("runtime_hooks_torn_down", -1, nullptr,
                                MH_ERROR_DISABLED);
         return false;
@@ -476,6 +482,7 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
         const FunctionHookRequest& request = requests[requestIndex];
         if (!request.hook || !request.target || !request.replacement ||
             !request.original || request.hook->installed) {
+            if (diagnostic) diagnostic->reason = "invalid_request";
             LogFunctionHookFailure("invalid_request",
                                    static_cast<int>(requestIndex), &request,
                                    MH_ERROR_NOT_CREATED);
@@ -488,6 +495,7 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
     const MH_STATUS initializeResult = MH_Initialize();
     if (initializeResult != MH_OK &&
         initializeResult != MH_ERROR_ALREADY_INITIALIZED) {
+        failure("initialize", initializeResult);
         LogFunctionHookFailure("initialize", -1, nullptr, initializeResult);
         return false;
     }
@@ -506,6 +514,7 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
         result = MH_CreateHook(request.target, request.replacement,
                                request.original);
         if (result != MH_OK) {
+            failure("create", result);
             failedRequestIndex = requestIndex;
             break;
         }
@@ -567,13 +576,17 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests) {
          ++requestIndex) {
         result = MH_QueueEnableHook(requests[requestIndex].target);
         if (result != MH_OK) {
+            failure("queue_enable", result);
             failedRequestIndex = requestIndex;
             break;
         }
     }
     // 应用队列，使 Hook 正式生效
     // Apply the queue so the hooks take effect
-    if (result == MH_OK) result = MH_ApplyQueued();
+    if (result == MH_OK) {
+        result = MH_ApplyQueued();
+        if (result != MH_OK) failure("apply_queued", result);
+    }
 
     // Enable 阶段失败：先入队禁用、再移除，尽量整体回滚
     // Enable phase failed: queue-disable then remove, rolling back as a whole

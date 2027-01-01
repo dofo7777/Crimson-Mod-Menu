@@ -74,6 +74,23 @@ HWND CreateTestWindow(bool visible) {
 }
 
 int TestCaptureLifecycle() {
+    {
+        using cmm::hook::native_ui::Handoff;
+        Handoff handoff{};
+        auto* first = reinterpret_cast<ID3D12Resource*>(std::uintptr_t{1});
+        auto* second = reinterpret_cast<ID3D12Resource*>(std::uintptr_t{2});
+        handoff.Transition(first, true);
+        CAPTURE_EXPECT(handoff.Released(first) && !handoff.Released(second));
+        handoff.Transition(second, true);
+        handoff.Transition(first, false);
+        CAPTURE_EXPECT(!handoff.Released(first) && handoff.Released(second));
+        handoff.Forget(nullptr);
+        CAPTURE_EXPECT(!handoff.Released(second) && !handoff.Released(nullptr));
+        handoff.Transition(first, true);
+        handoff = {};
+        CAPTURE_EXPECT(!handoff.Released(first));
+    }
+
     namespace t = cmm::hook::testing;
     namespace trace = cmm::hook::ui_trace;
     trace::Trace events;

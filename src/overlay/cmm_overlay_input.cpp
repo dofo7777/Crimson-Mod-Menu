@@ -1601,6 +1601,8 @@ void OverlayInput::SetMenuOpen(bool open) {
 // 清空所有待处理的输入事件与瞬时状态
 // Clear all pending input events and transient state
 void OverlayInput::Reset() {
+    m_pressedToggle.store(0);
+    m_lastAcceptedToggle.store(0);
     std::lock_guard<std::mutex> lock(m_mutex);
     m_virtualGamepadActive = false;
     m_holdKeys.store(0);
@@ -2197,6 +2199,21 @@ KeybindCaptureResult OverlayInput::ConsumeKeybindCaptureResult() {
 
 // 游戏窗口的子类化 WndProc：分流自定义消息，并在菜单打开时吞掉输入
 // Subclassed WndProc of the game window: handle custom messages and swallow input while the menu is open
+static void ObserveToggleRelease(std::atomic<UINT>& heldKey, UINT msg, WPARAM wParam) {
+    if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY || (msg == WM_ACTIVATEAPP && !wParam)) {
+        heldKey.store(0);
+        return;
+    }
+    if (msg == WM_KEYUP || msg == WM_SYSKEYUP || msg == WM_LBUTTONUP || msg == WM_RBUTTONUP ||
+        msg == WM_MBUTTONUP || msg == WM_XBUTTONUP) {
+        UINT key = msg == WM_LBUTTONUP ? VK_LBUTTON : msg == WM_RBUTTONUP ? VK_RBUTTON :
+            msg == WM_MBUTTONUP ? VK_MBUTTON : msg == WM_XBUTTONUP ?
+            (GET_XBUTTON_WPARAM(wParam) == XBUTTON2 ? VK_XBUTTON2 : VK_XBUTTON1) :
+            NormalizeBindingVk(static_cast<UINT>(wParam));
+        if (key) heldKey.compare_exchange_strong(key, 0);
+    }
+}
+
 LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     auto& self = OverlayInput::Instance();
@@ -2231,6 +2248,7 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     // Menu input routing consumes the same suppression state as the API hooks: either flag set means menu open.
     // 消除 SetMenuOpen 两次写入之间窗口线程仍把键鼠消息转发给游戏、而轮询类输入已被屏蔽的不一致窗口。
     // This closes the inconsistent gap between SetMenuOpen's two stores where key/mouse messages still reached the game.
+    ObserveToggleRelease(self.m_pressedToggle, msg, wParam);
     const bool menuInputOpen = self.IsMenuOpen() || g_suppressGameInput.load(std::memory_order_acquire);
 
     // 同一窗口也可能由系统接管拖动。捕获权切换后，延迟的光标恢复消息不能再释放它。
@@ -2724,6 +2742,7 @@ bool OverlayInput::ShouldSwallowShortcutCharacter(wchar_t character, bool allowA
 // 菜单打开时的消息处理入口；返回 true 表示消息已被消费
 // Message handler while the menu is open; returns true when the message was consumed
 bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    ObserveToggleRelease(m_pressedToggle, msg, wParam);
     // [GameHTML] clickeffectpanel.html:69-73 #ClickEffect 独立于控件拾取；在编辑、录制和弹窗消费之前记录按下。
     // [GameHTML] clickeffectpanel.html:69-73 #ClickEffect is independent of picking; capture presses before editors, binding capture and modals consume them.
     if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK ||
@@ -3756,6 +3775,13 @@ bool OverlayInput::HandleToggleMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM f
     }
     if (IsCapturingKeybind() || !MatchesToggleKey(vk) || ToggleBindingTypesText()) return false;
     if (!repeat) {
+        // A duplicate down can arrive without the repeat bit. Key-up rearms
+        // immediately, and a missing release cannot block later presses.
+        const auto code = NormalizeBindingVk(vk);
+        const auto now = GetTickCount64();
+        if (m_pressedToggle.load() == code && now - m_lastAcceptedToggle.load() < 100) return true;
+        m_lastAcceptedToggle.store(now);
+        m_pressedToggle.store(code);
         SetActiveDevice(InputDevice::KeyboardMouse);
         PushAction(OverlayAction::ToggleOpen);
     }

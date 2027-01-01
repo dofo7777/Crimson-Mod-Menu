@@ -9,12 +9,33 @@
 
 namespace cmm::hook::native_ui {
 
+// Only compare the recorded addresses with live resources during the Close callback.
+struct Handoff {
+    ID3D12Resource* releases[8]{};
+    unsigned cursor{};
+    ID3D12Resource* source{};
+
+    void Forget(ID3D12Resource* resource) noexcept {
+        if (!cursor) return;
+        for (auto& item : releases) if (!resource || item == resource) item = nullptr;
+    }
+    void Transition(ID3D12Resource* resource, bool terminal) noexcept {
+        Forget(resource);
+        if (resource && terminal) releases[cursor++ % 8] = resource;
+    }
+    bool Released(ID3D12Resource* resource) const noexcept {
+        if (resource) for (auto* item : releases) if (item == resource) return true;
+        return false;
+    }
+};
+
 // 资源只在当前列表关闭前借用。优先取仍可绘制的目标，同类按本列表最后一次写入倒序选择。
 // Borrow resources only until this list closes. Prefer live render targets, then the latest write on this list.
 struct Candidate {
     ID3D12Resource* color;
     std::uint64_t scope;
     D3D12_RESOURCE_STATES state;
+    const Handoff* handoff = nullptr;
 
     bool operator<(const Candidate& other) const noexcept {
         const bool live = state == D3D12_RESOURCE_STATE_RENDER_TARGET;
