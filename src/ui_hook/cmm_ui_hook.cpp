@@ -96,6 +96,7 @@ void NoteColor(ID3D12CommandList* list, Resource* color, std::uint64_t sequence)
     auto& row = Record(list);
     if (row.list != list) row = {list, {}};
     row.sequences[index] = sequence;
+    // 只有最近一次 UI 绘制之后释放的输出才符合交接条件
     // Only output releases after the latest UI draw can qualify.
     row.trail = {};
     row.trail.source = color;
@@ -294,6 +295,7 @@ const void* NextRelay(const std::uint8_t* address) noexcept {
     }
 }
 
+// 只有真正的 ExecuteCommandLists 方法可以使用现有 MinHook 链式接管路径；将先前的跳转保留为 original 调用，绝不安装到其他模块或中间中继上
 // Only the actual ExecuteCommandLists method can use the existing MinHook
 // chaining path. Preserve the previous transfer as the original call. Never
 // install on the other module or on the intermediate relay.
@@ -401,6 +403,7 @@ HRESULT STDMETHODCALLTYPE Reset(ResetFn original, List* list, ID3D12CommandAlloc
     return hr;
 }
 
+// 拷贝目标会让先前的释放记录失效；从 UI 目标发起的传输也会让此前释放的任何输出失效
 // Copy destinations invalidate prior releases. A transfer from the UI
 // also invalidates any output that was released before that transfer.
 void Transfer(List* list, Resource* dst, Resource* src) {
@@ -466,7 +469,9 @@ D3D12_RESOURCE_STATES Legacy(D3D12_BARRIER_LAYOUT layout) noexcept {
     case D3D12_BARRIER_LAYOUT_COMMON: return D3D12_RESOURCE_STATE_COMMON;
     case D3D12_BARRIER_LAYOUT_SHADER_RESOURCE: return D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     case D3D12_BARRIER_LAYOUT_COPY_SOURCE: return D3D12_RESOURCE_STATE_COPY_SOURCE;
-    default: return D3D12_RESOURCE_STATE_DEPTH_WRITE; // Reject unsupported layouts.
+    // 拒绝不支持的屏障布局
+    // Reject unsupported layouts.
+    default: return D3D12_RESOURCE_STATE_DEPTH_WRITE;
     }
 }
 void STDMETHODCALLTYPE Enhanced(EnhancedFn original, ID3D12GraphicsCommandList7* list, UINT count,
@@ -631,6 +636,7 @@ ID3D12Resource* Candidate::Acquire() const noexcept {
 bool Active() noexcept { return installed.load(std::memory_order_acquire) && IsRuntimeHooksActive(); }
 
 void PollDiagnostics() noexcept {
+    // 首个队列被拒绝时不得放弃后续独立的队列实现；不要重试已知不安全的目标，也不要在调整大小后保留队列引用
     // A rejected first queue must not discard a later independent implementation.
     // Do not retry a known-unsafe target or keep a queue reference after resize.
     if (awaitingExecute.load(std::memory_order_acquire) && IsRuntimeHooksActive() &&

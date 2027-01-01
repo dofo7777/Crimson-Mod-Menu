@@ -1,6 +1,7 @@
 #include "rendering/cmm_gfx.h"
 #include "rendering/cmm_gpu_draw.h"
 #include "overlay/hook/cmm_dxgi_hook.h"
+#include "ui_hook/cmm_ui_hook.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -608,6 +609,377 @@ int CheckUiBufferResize(Target12& gpu) {
     return 0;
 }
 
+struct HandoffFixtureState {
+    ID3D12Device* device = nullptr;
+    ID3D12CommandQueue* queue = nullptr;
+    IDXGISwapChain3* chain = nullptr;
+    ID3D12Resource* engineColor = nullptr;
+    ID3D12Resource* expectedBackBuffer = nullptr;
+    cmm::hook::GpuBackend* backend = nullptr;
+    const GpuDrawBatch* batch = nullptr;
+    bool switchedToBackBuffer = false;
+    bool submitSucceeded = false;
+    bool sawAnyOutput = false;
+};
+
+HandoffFixtureState* g_handoffFixture = nullptr;
+volatile int g_fixtureSink = 0;
+
+__declspec(noinline) void FixtureUiRender(void*, void*, int first, int last) {
+    g_fixtureSink += first + last + 1;
+}
+
+__declspec(noinline) void FixtureUiPlayback(void*, void*, void*, const void*) {
+    g_fixtureSink += 3;
+}
+
+void OnHandoffSubmit(ID3D12GraphicsCommandList* list,
+                     std::span<const cmm::hook::native_ui::Candidate> outputs) noexcept {
+    auto* state = g_handoffFixture;
+    if (!state || outputs.empty()) return;
+    state->sawAnyOutput = true;
+    const auto& choice = outputs.front();
+    ComPtr<ID3D12Resource> chosen = choice.Acquire();
+    if (!chosen) return;
+    D3D12_RESOURCE_STATES initialState = choice.state;
+    if (choice.handoff && choice.handoff->cursor && state->chain) {
+        const UINT idx = state->chain->GetCurrentBackBufferIndex();
+        ComPtr<ID3D12Resource> backBuffer;
+        if (SUCCEEDED(state->chain->GetBuffer(idx, IID_PPV_ARGS(&backBuffer))) && backBuffer &&
+            choice.handoff->Released(backBuffer.Get()) && backBuffer.Get() != chosen.Get()) {
+            chosen = std::move(backBuffer);
+            initialState = D3D12_RESOURCE_STATE_PRESENT;
+            state->switchedToBackBuffer = (chosen.Get() == state->expectedBackBuffer);
+        }
+    }
+    state->queue->AddRef();
+    if (!state->backend->BindD3D12(state->chain, state->queue,
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, false, chosen.Get())) {
+        return;
+    }
+    cmm::hook::PresentTarget target;
+    state->chain->QueryInterface(IID_PPV_ARGS(&target.chain3));
+    target.chain = state->chain;
+    target.queue = state->queue;
+    target.uiList = list;
+    target.uiColor = chosen.Get();
+    target.uiState = initialState;
+    target.index = state->chain->GetCurrentBackBufferIndex();
+    target.SnapshotRevisionForTest();
+    state->submitSucceeded = state->backend->SubmitForTest(target, *state->batch);
+}
+
+void OnHandoffFinish(ID3D12CommandList* list, ID3D12CommandQueue* queue) noexcept {
+    if (g_handoffFixture && g_handoffFixture->backend) {
+        g_handoffFixture->backend->FinishUiList(list, queue);
+    }
+}
+
+// 真实 D3D12 同列表合成测试：模拟游戏在 Close 前用 Enhanced Barrier 把 BackBuffer 切到 PRESENT，
+// 验证 CMM 切换到已释放的 BackBuffer 并实际写出像素，以及 CopyResource 使旧释放失效后回退。
+// Real D3D12 same-list composition test: simulate the game transitioning the back buffer to PRESENT via
+// Enhanced Barrier before Close, verifying CMM switches to the released back buffer and renders pixels,
+// and falls back after CopyResource invalidates the prior release.
+int CheckNativeUiSameListHandoffPixels(Target12& gpu) {
+    namespace hooks = cmm::hook::testing;
+    namespace native_ui = cmm::hook::native_ui;
+
+    WNDCLASSW wc{};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpszClassName = L"CmmHandoffPixelTest";
+    CMM_EXPECT_FILTER(RegisterClassW(&wc));
+    struct Window {
+        HWND hwnd;
+        ~Window() {
+            cmm::hook::testing::ResetCapturedSwapChains();
+            if (hwnd) DestroyWindow(hwnd);
+            UnregisterClassW(L"CmmHandoffPixelTest", GetModuleHandleW(nullptr));
+        }
+    } window{CreateWindowW(wc.lpszClassName, L"", WS_POPUP, 0, 0, kSize, kSize, nullptr, nullptr, wc.hInstance, nullptr)};
+    CMM_EXPECT_FILTER(window.hwnd);
+    ComPtr<IDXGIFactory4> factory;
+    CMM_EXPECT_FILTER(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
+    DXGI_SWAP_CHAIN_DESC1 scDesc{};
+    scDesc.Width = kSize;
+    scDesc.Height = kSize;
+    scDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    scDesc.SampleDesc.Count = 1;
+    scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scDesc.BufferCount = 2;
+    scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    ComPtr<IDXGISwapChain1> chain1;
+    CMM_EXPECT_FILTER(SUCCEEDED(factory->CreateSwapChainForHwnd(
+        gpu.queue.Get(), window.hwnd, &scDesc, nullptr, nullptr, &chain1)));
+    ComPtr<IDXGISwapChain3> chain3;
+    CMM_EXPECT_FILTER(SUCCEEDED(chain1.As(&chain3)));
+
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC texDesc{};
+    texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    texDesc.Width = kSize;
+    texDesc.Height = kSize;
+    texDesc.DepthOrArraySize = 1;
+    texDesc.MipLevels = 1;
+    texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    texDesc.SampleDesc.Count = 1;
+    texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    texDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    const D3D12_CLEAR_VALUE clearVal{DXGI_FORMAT_B8G8R8A8_UNORM, {0.f, 0.f, 0.f, 0.f}};
+    ComPtr<ID3D12Resource> engineColor;
+    ComPtr<ID3D12Resource> copyScratch;
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.device->CreateCommittedResource(
+        &heap, D3D12_HEAP_FLAG_NONE, &texDesc, D3D12_RESOURCE_STATE_RENDER_TARGET,
+        &clearVal, IID_PPV_ARGS(&engineColor))));
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.device->CreateCommittedResource(
+        &heap, D3D12_HEAP_FLAG_NONE, &texDesc, D3D12_RESOURCE_STATE_COPY_SOURCE,
+        &clearVal, IID_PPV_ARGS(&copyScratch))));
+
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc{};
+    rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    rtvHeapDesc.NumDescriptors = 2;
+    ComPtr<ID3D12DescriptorHeap> rtvHeap;
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap))));
+    const UINT rtvStride = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    const D3D12_CPU_DESCRIPTOR_HANDLE engineRtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE bbRtv = engineRtv;
+    bbRtv.ptr += rtvStride;
+    gpu.device->CreateRenderTargetView(engineColor.Get(), nullptr, engineRtv);
+
+    // 构造 ReadAttachment 所需的最小模拟上下文（匹配 StartFixture 设置的 gpuDraw/commands 偏移）
+    // Build the minimal mock context expected by ReadAttachment (matching gpuDraw/commands offsets set by StartFixture)
+    struct MockContext {
+        void* table[0x330 / sizeof(void*)]{};
+        std::uint8_t gpuObj[0xAB0]{};
+        std::uint8_t first[0x38]{};
+        std::uint8_t texture[0x108]{};
+        void* targets[1]{};
+        void* commands[2]{};
+        void* gpuPtr = nullptr;
+    } mockCtx{};
+    mockCtx.table[0xB8 / sizeof(void*)] = reinterpret_cast<void*>(&FixtureUiPlayback);
+    mockCtx.table[0x328 / sizeof(void*)] = reinterpret_cast<void*>(std::uintptr_t{1});
+    mockCtx.commands[1] = gpu.list.Get();
+    std::uintptr_t tableAddr = reinterpret_cast<std::uintptr_t>(mockCtx.table);
+    std::memcpy(mockCtx.gpuObj, &tableAddr, sizeof(tableAddr));
+    std::uintptr_t cmdsAddr = reinterpret_cast<std::uintptr_t>(mockCtx.commands);
+    std::memcpy(mockCtx.gpuObj + 0xAA8, &cmdsAddr, sizeof(cmdsAddr));
+    mockCtx.targets[0] = mockCtx.first;
+    std::uintptr_t targetsAddr = reinterpret_cast<std::uintptr_t>(mockCtx.targets);
+    std::memcpy(mockCtx.gpuObj + 0x50, &targetsAddr, sizeof(targetsAddr));
+    const unsigned rtCount = 1;
+    std::memcpy(mockCtx.gpuObj + 0x58, &rtCount, sizeof(rtCount));
+    std::uintptr_t texAddr = reinterpret_cast<std::uintptr_t>(mockCtx.texture);
+    std::memcpy(mockCtx.first + 0x30, &texAddr, sizeof(texAddr));
+    ID3D12Resource* engPtr = engineColor.Get();
+    std::memcpy(mockCtx.texture + 0x100, &engPtr, sizeof(engPtr));
+    mockCtx.gpuPtr = mockCtx.gpuObj;
+
+    GpuDrawBatch batch;
+    batch.Begin(nullptr);
+    const cmm::rendering::Point triangle[]{{2.0f, 2.0f}, {28.0f, 2.0f}, {2.0f, 28.0f}};
+    CMM_EXPECT_FILTER(batch.FillPath(triangle, 3, kWhite, nullptr));
+
+    cmm::hook::GpuBackend backend;
+    HandoffFixtureState fixture{};
+    fixture.device = gpu.device.Get();
+    fixture.queue = gpu.queue.Get();
+    fixture.chain = chain3.Get();
+    fixture.engineColor = engineColor.Get();
+    fixture.backend = &backend;
+    fixture.batch = &batch;
+    g_handoffFixture = &fixture;
+
+    native_ui::StartFixture(reinterpret_cast<void*>(&FixtureUiRender),
+                            reinterpret_cast<void*>(&FixtureUiPlayback),
+                            &OnHandoffSubmit, &OnHandoffFinish);
+    native_ui::Install(gpu.queue.Get());
+    if (!native_ui::Active()) {
+        native_ui::Stop();
+        g_handoffFixture = nullptr;
+        std::printf("[SKIP] CheckNativeUiSameListHandoffPixels requires native_ui hooks\n");
+        return 0;
+    }
+
+    auto readbackBackBuffer = [&](ID3D12Resource* bb, D3D12_RESOURCE_STATES bbState,
+                                  std::vector<std::uint8_t>& pixels) -> bool {
+        HRESULT hr = gpu.allocator->Reset();
+        if (FAILED(hr)) { std::fprintf(stderr, "readback allocator->Reset failed: 0x%08X (removed=0x%08X)\n", unsigned(hr), unsigned(gpu.device->GetDeviceRemovedReason())); return false; }
+        hr = gpu.list->Reset(gpu.allocator.Get(), nullptr);
+        if (FAILED(hr)) { std::fprintf(stderr, "readback list->Reset failed: 0x%08X\n", unsigned(hr)); return false; }
+        D3D12_RESOURCE_BARRIER toCopy{};
+        toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        toCopy.Transition = {bb, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                             bbState, D3D12_RESOURCE_STATE_COPY_SOURCE};
+        gpu.list->ResourceBarrier(1, &toCopy);
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        src.pResource = bb;
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource = gpu.readback.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint = gpu.footprint;
+        gpu.list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        D3D12_RESOURCE_BARRIER toPresent = toCopy;
+        toPresent.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        toPresent.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+        gpu.list->ResourceBarrier(1, &toPresent);
+        hr = gpu.list->Close();
+        if (FAILED(hr)) { std::fprintf(stderr, "readback list->Close failed: 0x%08X\n", unsigned(hr)); return false; }
+        ID3D12CommandList* const lists[]{gpu.list.Get()};
+        gpu.queue->ExecuteCommandLists(1, lists);
+        if (FAILED(gpu.queue->Signal(gpu.fence.Get(), ++gpu.fenceValue))) return false;
+        if (FAILED(gpu.fence->SetEventOnCompletion(gpu.fenceValue, nullptr))) return false;
+        void* mapped = nullptr;
+        const D3D12_RANGE readRange{0, static_cast<size_t>(gpu.footprint.Footprint.RowPitch) * kSize};
+        if (FAILED(gpu.readback->Map(0, &readRange, &mapped))) return false;
+        pixels.resize(kPixels);
+        const auto* srcBytes = static_cast<const std::uint8_t*>(mapped);
+        for (unsigned y = 0; y < kSize; ++y)
+            std::memcpy(pixels.data() + std::size_t(y) * kSize * 4u,
+                        srcBytes + std::size_t(y) * gpu.footprint.Footprint.RowPitch, kSize * 4u);
+        const D3D12_RANGE noWrite{0, 0};
+        gpu.readback->Unmap(0, &noWrite);
+        return true;
+    };
+
+    // 场景 1：同一命令列表内先画 engineColor，再通过 Enhanced Barrier 将 BackBuffer 切回 PRESENT
+    // Case 1: Draw to engineColor, then transition the back buffer to PRESENT via Enhanced Barrier on the same list
+    {
+        const UINT bbIndex = chain3->GetCurrentBackBufferIndex();
+        ComPtr<ID3D12Resource> bb;
+        CMM_EXPECT_FILTER(SUCCEEDED(chain3->GetBuffer(bbIndex, IID_PPV_ARGS(&bb))));
+        gpu.device->CreateRenderTargetView(bb.Get(), nullptr, bbRtv);
+        fixture.expectedBackBuffer = bb.Get();
+        fixture.switchedToBackBuffer = false;
+        fixture.submitSucceeded = false;
+        fixture.sawAnyOutput = false;
+
+        CMM_EXPECT_FILTER(SUCCEEDED(gpu.allocator->Reset()));
+        CMM_EXPECT_FILTER(SUCCEEDED(gpu.list->Reset(gpu.allocator.Get(), nullptr)));
+        const float clear[4]{0.f, 0.f, 0.f, 0.f};
+        gpu.list->ClearRenderTargetView(engineRtv, clear, 0, nullptr);
+        D3D12_RESOURCE_BARRIER bbToRt{};
+        bbToRt.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        bbToRt.Transition = {bb.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                             D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET};
+        gpu.list->ResourceBarrier(1, &bbToRt);
+        gpu.list->ClearRenderTargetView(bbRtv, clear, 0, nullptr);
+
+        FixtureUiRender(nullptr, &mockCtx.gpuPtr, 0, 1);
+
+        D3D12_RESOURCE_BARRIER engToSrv{};
+        engToSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        engToSrv.Transition = {engineColor.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                               D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+        gpu.list->ResourceBarrier(1, &engToSrv);
+
+        ComPtr<ID3D12GraphicsCommandList7> list7;
+        if (SUCCEEDED(gpu.list.As(&list7)) && list7) {
+            D3D12_TEXTURE_BARRIER texBarrier{};
+            texBarrier.SyncBefore = D3D12_BARRIER_SYNC_RENDER_TARGET;
+            texBarrier.SyncAfter = D3D12_BARRIER_SYNC_NONE;
+            texBarrier.AccessBefore = D3D12_BARRIER_ACCESS_RENDER_TARGET;
+            texBarrier.AccessAfter = D3D12_BARRIER_ACCESS_NO_ACCESS;
+            texBarrier.LayoutBefore = D3D12_BARRIER_LAYOUT_RENDER_TARGET;
+            texBarrier.LayoutAfter = D3D12_BARRIER_LAYOUT_PRESENT;
+            texBarrier.pResource = bb.Get();
+            texBarrier.Subresources.IndexOrFirstMipLevel = 0;
+            D3D12_BARRIER_GROUP group{};
+            group.Type = D3D12_BARRIER_TYPE_TEXTURE;
+            group.NumBarriers = 1;
+            group.pTextureBarriers = &texBarrier;
+            list7->Barrier(1, &group);
+        } else {
+            D3D12_RESOURCE_BARRIER bbToPresent = bbToRt;
+            bbToPresent.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            bbToPresent.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+            gpu.list->ResourceBarrier(1, &bbToPresent);
+        }
+
+        CMM_EXPECT_FILTER(SUCCEEDED(gpu.list->Close()));
+        ID3D12CommandList* const lists[]{gpu.list.Get()};
+        gpu.queue->ExecuteCommandLists(1, lists);
+        CMM_EXPECT_FILTER(SUCCEEDED(gpu.queue->Signal(gpu.fence.Get(), ++gpu.fenceValue)));
+        CMM_EXPECT_FILTER(SUCCEEDED(gpu.fence->SetEventOnCompletion(gpu.fenceValue, nullptr)));
+
+        CMM_EXPECT_FILTER(fixture.sawAnyOutput);
+        CMM_EXPECT_FILTER(fixture.switchedToBackBuffer);
+        CMM_EXPECT_FILTER(fixture.submitSucceeded);
+
+        std::vector<std::uint8_t> pixels;
+        CMM_EXPECT_FILTER(readbackBackBuffer(bb.Get(), D3D12_RESOURCE_STATE_PRESENT, pixels));
+        const auto inside = At(pixels, 6, 6);
+        const auto outside = At(pixels, 50, 50);
+        CMM_EXPECT_FILTER(inside.red >= 250 && inside.green >= 250 && inside.blue >= 250 && inside.alpha >= 250);
+        CMM_EXPECT_FILTER(outside.red == 0 && outside.green == 0 && outside.blue == 0 && outside.alpha == 0);
+        std::printf("[native_ui_handoff/d3d12] inside=(%d,%d,%d,%d) outside=(%d,%d,%d,%d)\n",
+                    inside.red, inside.green, inside.blue, inside.alpha,
+                    outside.red, outside.green, outside.blue, outside.alpha);
+    }
+
+    // 场景 2：释放 BackBuffer 之后又发生 CopyResource（写入 BackBuffer），应使交接记录失效并保持 BackBuffer 为空
+    // Case 2: CopyResource into the back buffer after releasing it invalidates handoff and keeps the back buffer empty
+    {
+        const UINT bbIndex = chain3->GetCurrentBackBufferIndex();
+        ComPtr<ID3D12Resource> bb;
+        CMM_EXPECT_FILTER(SUCCEEDED(chain3->GetBuffer(bbIndex, IID_PPV_ARGS(&bb))));
+        gpu.device->CreateRenderTargetView(bb.Get(), nullptr, bbRtv);
+        fixture.expectedBackBuffer = bb.Get();
+        fixture.switchedToBackBuffer = false;
+        fixture.submitSucceeded = false;
+        fixture.sawAnyOutput = false;
+
+        CMM_EXPECT_FILTER(SUCCEEDED(gpu.allocator->Reset()));
+        CMM_EXPECT_FILTER(SUCCEEDED(gpu.list->Reset(gpu.allocator.Get(), nullptr)));
+        const float clear[4]{0.f, 0.f, 0.f, 0.f};
+        D3D12_RESOURCE_BARRIER engToRt{};
+        engToRt.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        engToRt.Transition = {engineColor.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET};
+        gpu.list->ResourceBarrier(1, &engToRt);
+        gpu.list->ClearRenderTargetView(engineRtv, clear, 0, nullptr);
+        D3D12_RESOURCE_BARRIER bbToRt{};
+        bbToRt.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        bbToRt.Transition = {bb.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                             D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET};
+        gpu.list->ResourceBarrier(1, &bbToRt);
+        gpu.list->ClearRenderTargetView(bbRtv, clear, 0, nullptr);
+
+        FixtureUiRender(nullptr, &mockCtx.gpuPtr, 0, 1);
+
+        D3D12_RESOURCE_BARRIER bbToPresent = bbToRt;
+        bbToPresent.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        bbToPresent.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+        gpu.list->ResourceBarrier(1, &bbToPresent);
+
+        // 随后重新将 BackBuffer 切回 RENDER_TARGET，使之前的 PRESENT 释放失效
+        // Reopening the back buffer as RENDER_TARGET invalidates the prior PRESENT release
+        gpu.list->ResourceBarrier(1, &bbToRt);
+
+        CMM_EXPECT_FILTER(SUCCEEDED(gpu.list->Close()));
+        ID3D12CommandList* const lists[]{gpu.list.Get()};
+        gpu.queue->ExecuteCommandLists(1, lists);
+        CMM_EXPECT_FILTER(SUCCEEDED(gpu.queue->Signal(gpu.fence.Get(), ++gpu.fenceValue)));
+        CMM_EXPECT_FILTER(SUCCEEDED(gpu.fence->SetEventOnCompletion(gpu.fenceValue, nullptr)));
+
+        CMM_EXPECT_FILTER(fixture.sawAnyOutput);
+        CMM_EXPECT_FILTER(!fixture.switchedToBackBuffer);
+
+        std::vector<std::uint8_t> pixels;
+        CMM_EXPECT_FILTER(readbackBackBuffer(bb.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, pixels));
+        const auto inside = At(pixels, 6, 6);
+        CMM_EXPECT_FILTER(inside.red == 0 && inside.green == 0 && inside.blue == 0 && inside.alpha == 0);
+    }
+
+    backend.ReleaseAll();
+    native_ui::Stop();
+    hooks::ResetCapturedSwapChains();
+    g_handoffFixture = nullptr;
+    return 0;
+}
+
 } // namespace
 
 int TestLayerFilterPixels() {
@@ -622,6 +994,7 @@ int TestLayerFilterPixels() {
         return 0;
     }
     if (CheckUiBufferResize(target12)) return 1;
+    if (CheckNativeUiSameListHandoffPixels(target12)) return 1;
     {
         GpuDrawBatch first, second;
         first.Begin(nullptr);

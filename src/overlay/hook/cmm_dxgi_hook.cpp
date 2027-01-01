@@ -761,6 +761,7 @@ void InsertAfterGameUi(ID3D12GraphicsCommandList* list, std::span<const native_u
                 unsigned(viewFormat), sameDevice, desc.SampleDesc.Count, desc.MipLevels, desc.DepthOrArraySize);
             return;
         }
+        // 保持在游戏原生命令列表上绘制；仅当同一录制已经在 UI Pass 之后释放了当前图像时，才使用该完成输出
         // Stay on the native list. Use its completed output only when this same
         // recording already released the exact current image after the UI pass.
         auto state = choice->state;

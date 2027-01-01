@@ -2199,6 +2199,8 @@ KeybindCaptureResult OverlayInput::ConsumeKeybindCaptureResult() {
 
 // 游戏窗口的子类化 WndProc：分流自定义消息，并在菜单打开时吞掉输入
 // Subclassed WndProc of the game window: handle custom messages and swallow input while the menu is open
+// 记录开关快捷键的释放事件（含失焦与销毁），松开后立即重置防抖状态
+// Observe toggle key release (including focus loss and window destruction) to rearm immediately
 static void ObserveToggleRelease(std::atomic<UINT>& heldKey, UINT msg, WPARAM wParam) {
     if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY || (msg == WM_ACTIVATEAPP && !wParam)) {
         heldKey.store(0);
@@ -3775,6 +3777,7 @@ bool OverlayInput::HandleToggleMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM f
     }
     if (IsCapturingKeybind() || !MatchesToggleKey(vk) || ToggleBindingTypesText()) return false;
     if (!repeat) {
+        // 部分消息源会在未设置 repeat 位的情况下连续发送第二次按下；松键立即复位，漏掉松键也不会阻塞后续按下
         // A duplicate down can arrive without the repeat bit. Key-up rearms
         // immediately, and a missing release cannot block later presses.
         const auto code = NormalizeBindingVk(vk);

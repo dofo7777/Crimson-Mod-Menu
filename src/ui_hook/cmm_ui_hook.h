@@ -9,6 +9,7 @@
 
 namespace cmm::hook::native_ui {
 
+// 仅在 Close 回调期间将记录的地址与存活资源地址比对
 // Only compare the recorded addresses with live resources during the Close callback.
 struct Handoff {
     ID3D12Resource* releases[8]{};

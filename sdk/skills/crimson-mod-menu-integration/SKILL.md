@@ -49,11 +49,11 @@ Check set_draw_layer and submit_draw_commands. Retired slots can return zero eve
 
 Use DrawList and Client::Text. Query get_font_info for the font family. Use the same App::ApplyMinFontSize result for measurement and drawing when available. In C, set struct_size to sizeof(CrimsonFontSizeInfo) and use min_font_size only if get_font_size_info succeeds.
 
-CMM 2.2.1 uses D3D12 UI Hook and retains CRIMSON_OVERLAY_BACKEND_PRESENT for compatibility. Use command layers for content that draws with the menu. In native callbacks, release back buffer references on before_resize. Never call Present or resize the swap chain.
+Crimson Mod Menu 2.2.1 uses D3D12 UI Hook and retains CRIMSON_OVERLAY_BACKEND_PRESENT for compatibility. Use command layers for content that draws with the menu. In native callbacks, release back buffer references on before_resize. Never call Present or resize the swap chain.
 
-See wiki/Drawing-API.md for GPU effects and offscreen surfaces (@aux and @aux2). Game-frame layers and read-only @background sampling need a usable frame copy. Handle missing frames. The API provides no CPU pixel readback.
+See [drawing operations and runtime refusals](../../../wiki/Drawing-API.md) for GPU effects and offscreen surfaces (@aux and @aux2). Game-frame layers and read-only @background sampling need a usable frame copy. Handle missing frames. The API provides no CPU pixel readback.
 
-For split charts (wiki/Charts.md), keep up to four series in order and clear both bounds for independent scales. Set both bounds for percentages (0 to 100). Retry without CRIMSON_CHART_SPLIT_SERIES on older hosts.
+For [split charts](../../../wiki/Charts.md), keep up to four series in order and clear both bounds for independent scales. Set both bounds for percentages (0 to 100). Retry without CRIMSON_CHART_SPLIT_SERIES on older hosts.
 
 ## Custom pages and embedded controls
 
@@ -61,4 +61,4 @@ Use set_tab_custom_page for one tab or set_mod_custom_page for direct entry. Cle
 
 In on_render, use draw_control for registered settings in virtual 1920 × 1080 coordinates. Keep host callbacks and localization. Use focus_control and CRIMSON_CONTROL_STATE_EXIT_* for navigation. Check both scroll functions and call end_scroll_area exactly once per successful begin_scroll_area.
 
-See wiki/Pages.md for layout flags, draw_keyguide, draw_tab_bar, draw_section_header, draw_panel_sheet, draw_scrollbar, get_theme_palette and per-control examples.
+See [custom pages](../../../wiki/Pages.md) for layout flags, draw_keyguide, draw_tab_bar, draw_section_header, draw_panel_sheet, draw_scrollbar, get_theme_palette and per-control examples.

@@ -36,4 +36,4 @@ To check a local host binary for Direct2D, DirectWrite and DIB imports, pass Nat
 .\scripts\Validate-Integration.ps1 -SdkRoot 'C:\path\to\Crimson-Mod-Menu' -NativeHostBinary 'C:\path\to\CrimsonModMenu.asi'
 ```
 
-The import check only covers visible imports. In game, verify overlays, resize, HDR and performance on the target renderer. CMM 2.2.1 uses D3D12 UI Hook.
+The import check only covers visible imports. In game, verify overlays, resize, HDR and performance on the target renderer. Crimson Mod Menu 2.2.1 uses D3D12 UI Hook.

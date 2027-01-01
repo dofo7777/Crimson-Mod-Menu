@@ -1166,6 +1166,7 @@ int TestOverlayInputStateMachine() {
     input.SetToggleBindings("F5", "Back,LeftShoulder");
     input.Reset();
 
+    // 组合键可能在多个采样周期内保持按下，只有上升沿才触发一次动作
     // A combo may be held across multiple samples. Only the rising edge is an action.
     {
         XINPUT_GAMEPAD toggle{};
@@ -1187,6 +1188,7 @@ int TestOverlayInputStateMachine() {
         // 即使菜单重置或渲染暂停，按住开关键也只有首次按下生效。
         // A held toggle fires only on the initial press across menu resets and render stalls.
         input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, 1);
+        // 部分消息源会在未设置 repeat 位的情况下发送第二次按下
         // Some message sources send a second down without setting the repeat bit.
         input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, 1);
         CMM_EXPECT(input.ConsumePendingAction() == OverlayAction::ToggleOpen);
