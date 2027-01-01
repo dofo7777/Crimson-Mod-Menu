@@ -263,12 +263,13 @@ public:
     void UpdateFrame();
     // 测试叠加层使用真实 XInput 状态处理器，包括按住、录制和文本编辑。
     // The test overlay uses the real XInput state processor, including holds, binding capture and text editing.
-    void SetVirtualGamepadState(const XINPUT_GAMEPAD& gamepad);
+    void SetVirtualGamepadState(const XINPUT_GAMEPAD& gamepad, bool touchpad = false);
 #ifdef CMM_UNIT_TESTS
     // 测试替换真实手柄读取（nullptr 恢复），并单独驱动一次手柄轮询
     // Tests replace the physical pad read (nullptr restores it) and drive one gamepad poll on its own
     static void SetXInputReaderForTests(DWORD (WINAPI* reader)(DWORD, XINPUT_STATE*));
     void UpdateGamepadForTests();
+    static void SetPlayStationForTests(const XINPUT_GAMEPAD* pad, bool click = false);
     // 仅在本线程的快捷键匹配中替换修饰键读取，传入 nullptr 恢复系统读取。
     // Override modifier reads for this thread's binding checks only. nullptr restores GetKeyState.
     using BindingKeyState = std::array<bool, 256>;
@@ -440,7 +441,7 @@ private:
     // 轮询 XInput 手柄状态并翻译为动作
     // Poll XInput gamepad state and translate it into actions
     void UpdateGamepad(GamepadSamples& samples);
-    void ProcessGamepadState(const XINPUT_STATE& state);
+    void ProcessGamepadState(const XINPUT_STATE& state, unsigned extraButtons = 0);
     // 写入录制结果并结束按键录制
     // Store the capture result and end keybind capture
     void FinishKeybindCapture(KeybindCaptureResult result);
@@ -545,9 +546,9 @@ private:
     HCURSOR                      m_savedCursor = nullptr;
     bool                         m_menuCursorActive = false;
     int                          m_menuShowCursorBoost = 0;
-    // 关闭菜单时待补偿给系统 ShowCursor 的净差值（跨线程原子累加，窗口线程消费）
-    // Net ShowCursor delta suppressed while open, pending compensation on close (accumulated atomically, consumed on window thread)
-    std::atomic<int>             m_pendingSuppressedShowDelta{0};
+    // 关闭请求由窗口线程消费一次，摘除子类时也要处理尚未派发的请求。
+    // The window thread consumes each close once, including outstanding restores during detach.
+    std::atomic<bool>            m_cursorRestorePending{false};
 
     // 线程安全 IME 同步状态（由渲染线程写入，窗口线程消费）
     // Thread-safe IME sync state (written by the render thread, consumed by the window thread)
@@ -586,7 +587,6 @@ private:
     bool                         m_imeActive = false;
 
     std::atomic<UINT> m_pressedToggle{};
-    std::atomic<ULONGLONG> m_lastAcceptedToggle{};
     bool                         m_prevToggleComboDown = false;
     // 菜单开关绑定：键盘虚拟键码 + 修饰键，打包进同一个 64 位原子值整体发布
     // Menu toggle binding: keyboard VK code + modifiers, packed into one 64-bit atomic published as a whole
@@ -596,7 +596,7 @@ private:
     std::atomic<std::uint32_t>   m_togglePadMask{XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_BACK};
     // 上一帧手柄按键/扳机值（用于边沿与持续导航）
     // Previous-frame gamepad buttons/triggers (for edge detection and hold-to-repeat navigation)
-    WORD                         m_prevGamepadButtons = 0;
+    unsigned                     m_prevGamepadButtons = 0;
     BYTE                         m_prevLeftTrigger = 0;
     BYTE                         m_prevRightTrigger = 0;
     // 导航持续重复状态：方向、起始节拍与上次重复节拍
@@ -611,6 +611,9 @@ private:
     // 录制开始后是否已观察到手柄全部松开
     // Whether all gamepad buttons were seen released after capture started
     bool                         m_capturePadArmed = false;
+    bool                         m_nativeTouchChord = false;
+    DWORD                        m_menuPadSlot = XUSER_MAX_COUNT;
+    bool                         m_menuPadNative = false;
     ULONGLONG                    m_captureStartTick = 0;
     // 轮盘快捷菜单绑定与触发状态（默认 F6 与 RB + View）；键盘绑定同样打包整体发布
     // Radial quick menu bindings and trigger state (default F6 and RB + View); the keyboard binding is packed too

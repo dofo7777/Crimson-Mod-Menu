@@ -115,24 +115,17 @@ void UiController::RenderDialog(gfx::Surface* dc, const ViewportMetrics& vp, con
         if (buttonCount > 1) modal.keyguides[1].holdMs = request->no_hold_ms;
     }
     if (m_dialogExitStarted) { actions.clear();mouse={}; }
-    Widgets::UpdateModalKeyguideFocus(modal,actions,mouse);
-    const auto previous = modal.selectedButton;
-    for (auto& action : actions) {
-        if (action == OverlayAction::ToggleOpen) action = OverlayAction::None;
-        if (action == OverlayAction::NavLeft || action == OverlayAction::NavRight)
-            modal.selectedButton = (modal.selectedButton + 1) % buttonCount;
-        if (action == OverlayAction::BackOrClose) modal.selectedButton = buttonCount - 1;
-    }
-    if (mouse.valid && (mouse.moved || mouse.leftClicked)) for (int i = 0; i < buttonCount; ++i)
-        if (PointInRect(mouse.x, mouse.y, modal.buttonBounds[i])) modal.selectedButton = i;
     int choice = -1;
-    for (int i = 0; !m_dialogExitStarted && i < buttonCount; ++i) {
-        // [GameHTML] modalmessage.thtml:126 .cpp-modal-confirm：独立弹窗继续接受 A 的应用动作来确认当前按钮。
-        // [GameHTML] modalmessage.thtml:126 .cpp-modal-confirm: standalone dialogs accept the A apply action to confirm the selected button.
-        auto state = Widgets::ReadKeyguideInput(m_dialogModel, modal.keyguides[i], actions, mouse, i == modal.selectedButton, true);
-        if (newDialog || m_dialogExitStarted) state={};
+    if (!m_dialogExitStarted && buttonCount > 0) {
+        // [GameHTML] keyguide.thtml:40-50：与菜单弹窗共用按下目标，退出时保留最后一帧。
+        // [GameHTML] keyguide.thtml:40-50: share the menu's press target and freeze the last frame on exit.
+        const int previous = modal.selectedButton;
+        Widgets::UpdateModalKeyguideFocus(modal, actions, mouse);
+        const int i = modal.selectedButton;
+        auto state = Widgets::ReadKeyguideInput(m_dialogModel, modal.keyguides[i], actions, mouse, true, true);
+        if (newDialog) state = {};
         if (Widgets::UpdateKeyguideHold(modal.keyguides[i], modal.holds[i], state,
-            previous != modal.selectedButton || mouse.wheelDelta != 0 || (mouse.leftClicked && !state.hovered), now)) choice = i;
+            previous != i || mouse.wheelDelta != 0 || (mouse.leftClicked && !state.hovered), now)) choice = i;
     }
     RenderContext ctx{};
     ctx.dc = dc; ctx.theme = &m_theme; ctx.model = &m_dialogModel;

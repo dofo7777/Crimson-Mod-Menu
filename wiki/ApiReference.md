@@ -1,23 +1,26 @@
 # Per-function API Reference
 
-Every public Crimson Mod Menu operation lives in one version 1 table. CrimsonModMenuApiV1 carries api_version, struct_size and 157 function slots, which is 1264 bytes on Windows x64. This page documents each slot once, in the order the members appear in the table, grouped into the areas listed in the [table of contents](#table-of-contents). Every section states the exact declared signature of the slot, the matching crimson:: helper, parameter limits, return and older-host behaviour, ownership rules, a short C example that calls the slot through the table, and the equivalent C++ snippet where a wrapper exists.
+Every public Crimson Mod Menu operation lives in one version 1 table. CrimsonModMenuApiV1 carries api_version, struct_size and 157 function slots, which is 1264 bytes on Windows x64. This page documents each slot once, in the order the members appear in the table, grouped into the areas listed in the [table of contents](#table-of-contents). Every section states the declared signature of the slot, the matching crimson:: helper, parameter limits, return and older-host behaviour, ownership rules, and short interface fragments where a wrapper exists.
+
+Complete workflow examples in this Wiki use three SDK forms with the fixed headings Latest C++ SDK (Recommended), Legacy 1.1.0 C++ SDK and C API. The three forms express the same operation and failure semantics through the same CrimsonModMenuApiV1 function table. They all use API version 1 and registration ABI version 1. Product version 2.2.5 is separate and does not change either version. Signature blocks and short per-slot fragments on this page are interface reference notation, while the linked workflow pages provide the complete initialization, state, configuration, callback, error handling and cleanup examples.
 
 ## How to read a section
 
 | Part of a section | What it tells you |
 | --- | --- |
-| Signature | The member exactly as declared in `CrimsonModMenuApiV1`, plus the `typedef` for slots typed through a named function pointer type |
-| C++ wrapper | The `crimson::` method or type that reaches the same slot, or "None" when only the table exposes it |
+| Signature | The member exactly as declared in CrimsonModMenuApiV1, plus the typedef for slots typed through a named function pointer type |
+| C++ wrapper | The crimson:: method or type that reaches the same slot, or "None" when only the table exposes it |
 | Purpose | What the host does with the call |
 | Parameters | Field meanings, valid ranges, and size or count caps |
 | Returns | Value meanings, and what an older host that lacks the slot does |
 | Ownership | Borrowed pointers, caller-owned buffers, handles and thread or callback scope |
-| C example | A compilable function that reaches the slot through `api->member` with a `CRIMSON_API_HAS` guard |
-| C++ example | The same work through the header-only SDK, where a wrapper exists |
+| C fragment | A short function that reaches the slot through api->member with a CRIMSON_API_HAS guard |
+| C++ fragment | The same work through the header-only SDK, where a wrapper exists |
 
-## Conventions used by every example
+## Conventions used by interface fragments and examples
 
 - api points at a version 1 table that was already negotiated with CrimsonModMenu_GetApi and zero-initialized before the query. See [Versions](Versions.md#capability-checks).
+- The mod author owns initialization, state management, configuration loading and saving, callback lifetime, error handling and cleanup. Check returned results and keep borrowed state alive for the full period described by each section.
 - mod_id is the string passed in CrimsonModRegistration.mod_id. Examples use "example_mod".
 - C examples compile as C11 or C17 after including the public header, crimson_mod_menu_api.h. They guard every optional member with CRIMSON_API_HAS, which checks the reported struct_size boundary and the pointer before the call. A slot beyond struct_size, or a null slot, is never called.
 - A member missing from an older host cannot be called at all. The section for each slot says what the slot itself returns, and the C++ SDK helper additionally reports false, 0 or an empty value when the member is absent.
@@ -30,157 +33,157 @@ Rows follow the section order below; the # column is the slot position in the ta
 
 | Area | # | Function | C++ wrapper | Purpose |
 | --- | --- | --- | --- | --- |
-| Mod registration and lifecycle | 1 | register_mod | `Mod::Register`, `App::Start` | Register a mod with its query and event callbacks |
-| Mod registration and lifecycle | 2 | unregister_mod | `Mod::Unregister`, `App::Stop` | Remove a mod and everything the host holds for it |
-| Mod registration and lifecycle | 54 | is_mod_enabled | `Mod::IsEnabled`, `App::IsEnabled` | Read the player's stored enable choice |
-| Mod registration and lifecycle | 55 | set_enabled_listener | `Mod::SetEnabledListener`, `App::OnEnabledChanged` | Listen for player enable or disable changes |
-| Mod registration and lifecycle | 125 | register_mod_owned | `Mod::RegisterOwned`, `App::Start` | Register a mod and receive an ownership handle |
-| Mod registration and lifecycle | 126 | unregister_mod_owned | `Mod::UnregisterOwned`, `App::Stop` | End one owned registration |
-| Settings and controls | 3 | set_binding_filter | `Mod::SetBindingFilter`, `ItemBuilder::BindingFilter` | Restrict what a keybind or gamepad bind can record |
-| Settings and controls | 21 | set_item_callbacks | `Mod::SetItemCallbacks`, `ItemBuilder::OnClick` | Attach a button or activation handler to one item key |
-| Settings and controls | 25 | set_tab_actions | `Mod::SetTabActions`, `TabBuilder::Action` | Publish up to four page actions for one tab |
-| Settings and controls | 26 | set_tab_managed | `Mod::SetTabManaged`, `TabBuilder::Managed` | Let the mod own saving for one tab |
-| Settings and controls | 27 | set_item_presentation | `Mod::SetItemPresentation`, `ItemBuilder::Presentation` | Reshape a row: action row, description below, icon slot |
-| Settings and controls | 28 | set_item_icon | `Mod::SetItemIcon`, `ItemBuilder::Icon` | Attach RGBA8 icon pixels to one row |
-| Settings and controls | 48 | set_item_tooltip | `Mod::SetItemTooltip`, `ItemBuilder::Tooltip` | Set the hover tooltip text of one row |
-| Settings and controls | 50 | set_item_radial | `Mod::SetItemRadial`, `ItemBuilder::Radial` | Place one control in the menu, the wheel, or both |
-| Settings and controls | 57 | set_item_radial_options | `Mod::SetItemRadialOptions`, `ItemBuilder::RadialToggle` | Configure wheel flags plus toggle or multi-state display |
-| Settings and controls | 58 | set_item_radial_state | `Mod::SetItemRadialState`, `App::UpdateRadialToggle` | Push live wheel state, highlight or label |
-| Settings and controls | 121 | set_mod_key_hints | `Mod::SetKeyHints`, `App::SetKeyHints` | Publish up to eight key hints for the third-level footer |
-| Settings and controls | 122 | set_item_function_icon | `Mod::SetItemFunctionIcon`, `App::SetItemFunctionIcon` | Use a built-in menu glyph on one row |
-| Values and layout | 4 | update_item | `Mod::UpdateItem`, `App::SetBool`, `App::UpdateTable` | Replace one loaded item descriptor |
-| Values and layout | 12 | update_tab_content | `Mod::SetTabContent` | Replace a loaded tab's sections and items |
-| Values and layout | 13 | set_section_visible | `Mod::SetSectionVisible`, `App::SetSectionVisible` | Show or hide one section of a loaded tab |
-| Values and layout | 20 | refresh | `Mod::Refresh`, `Client::RefreshMods`, `App::Refresh` | Invalidate cached mod, tab or item content |
-| Values and layout | 29 | set_table_cell_styles | `Mod::SetTableCellStyles`, `App::SetTableCellStyles` | Colour individual table cells |
-| Values and layout | 59 | scroll_tab | `Mod::ScrollTab`, `App::ScrollTab` | Position or follow the scroll of one tab |
-| Values and layout | 60 | get_tab_scroll | `Mod::GetTabScroll`, `App::GetTabScroll` | Read the last layout state of one tab |
-| Text editors | 5 | create_text_editor | `crimson::TextEditor` constructor | Create an editable text field backed by a handle |
-| Text editors | 6 | destroy_text_editor | `crimson::TextEditor` destructor, `Reset` | Release an editor handle |
-| Text editors | 7 | default_text_editor_style | `TextEditor::DefaultStyle` | Fill an editor style with host defaults |
-| Text editors | 8 | draw_text_editor | `TextEditor::Draw` with a render target | Retired stub; use draw_editor |
-| Text editors | 9 | get_text_editor_text | `TextEditor::GetText` | Copy the current editor text |
-| Text editors | 10 | set_text_editor_text | `TextEditor::SetText` | Replace the current editor text |
-| Text editors | 11 | focus_text_editor | `TextEditor::Focus` | Request keyboard focus for an editor |
-| Custom pages | 14 | open_custom_page | `Mod::OpenPage`, `App::OpenPage` | Open a third-level page drawn by the mod |
-| Custom pages | 15 | close_custom_page | `Mod::ClosePage`, `App::ClosePage` | Close the mod's open custom page |
-| Custom pages | 16 | get_visible_items | `Mod::GetVisibleItems`, `App::GetVisibleItems` | Read which rows are on screen and where |
-| Custom pages | 53 | open_custom_page_ex | `Mod::OpenPage` with options, `App::OpenControlsPage` | Open a page with flags and a struct size |
-| Custom pages | 127 | open_custom_page_owned | `App::OpenPage` with a retained token | Open a page and let the host hold one user-data reference |
-| Custom pages | 138 | set_tab_custom_page | `Mod::SetTabCustomPage`, `App::SetTabCustomPage` | Bind or clear a custom canvas on a settings tab |
-| Custom pages | 139 | set_mod_custom_page | `Mod::SetModCustomPage`, `App::SetModCustomPage` | Declare a third-level custom page as the mod entry view |
-| Custom pages | 140 | draw_control | `Mod::DrawControl`, `App::DrawControl` | Draw a registered control inside a custom page or row rectangle |
-| Custom pages | 141 | focus_control | `Mod::FocusControl`, `App::FocusControl` | Assign or clear shared host focus on an embedded control |
-| Custom pages | 142 | get_theme_palette | `Mod::GetThemePalette`, `App::GetThemePalette` | Copy the active theme palette colors |
-| Custom pages | 143 | draw_keyguide | `Mod::DrawKeyguide`, `App::DrawKeyguide` | Draw a keyguide icon or keyguide button inside a rectangle |
-| Custom pages | 144 | draw_scrollbar | `Mod::DrawScrollbar`, `App::DrawScrollbar` | Draw a settings scrollbar with drag and wheel support |
-| Custom pages | 145 | draw_tab_bar | `Mod::DrawTabBar`, `App::DrawTabBar` | Draw a tab bar with click and tab-switch support |
-| Custom pages | 146 | draw_section_header | `Mod::DrawSectionHeader`, `App::DrawSectionHeader` | Draw a section header (plain or collapsible) |
-| Custom pages | 147 | draw_panel_sheet | `Mod::DrawPanelSheet`, `App::DrawPanelSheet` | Draw a panel background sheet |
-| Custom pages | 148 | begin_scroll_area | `Mod::BeginScrollArea`, `App::BeginScrollArea` | Begin a clipped scroll container with scrollbar |
-| Custom pages | 149 | end_scroll_area | `Mod::EndScrollArea`, `App::EndScrollArea` | End a clipped scroll container |
-| Appearance | 151 | get_font_size_info | `Mod::GetFontSizeInfo`, `Mod::GetMinFontSize`, `Mod::ApplyMinFontSize` | Query active minimum font size and game minimum font size |
-| Overlays and drawing | 18 | draw_text_utf8 | `Client::Text`, `Client::DrawOverlayText` | Retired stub; use submit_draw_commands |
-| Overlays and drawing | 19 | draw_text_wide | `Client::Text`, `Client::DrawOverlayText` | Retired stub; use submit_draw_commands |
-| Overlays and drawing | 22 | set_overlay_layer | `Mod::SetOverlay` on an older host | Retired stub; use set_draw_layer |
-| Overlays and drawing | 31 | overlay_state | `Client::OverlayState` | Query whether a registered layer is enabled |
-| Overlays and drawing | 120 | get_overlay_backend | `Client::GetOverlayBackend` | Report the host's presentation backend |
+| Mod registration and lifecycle | 1 | register_mod | Mod::Register, App::Start | Register a mod with its query and event callbacks |
+| Mod registration and lifecycle | 2 | unregister_mod | Mod::Unregister, App::Stop | Remove a mod and everything the host holds for it |
+| Mod registration and lifecycle | 54 | is_mod_enabled | Mod::IsEnabled, App::IsEnabled | Read the player's stored enable choice |
+| Mod registration and lifecycle | 55 | set_enabled_listener | Mod::SetEnabledListener, App::OnEnabledChanged | Listen for player enable or disable changes |
+| Mod registration and lifecycle | 125 | register_mod_owned | Mod::RegisterOwned, App::Start | Register a mod and receive an ownership handle |
+| Mod registration and lifecycle | 126 | unregister_mod_owned | Mod::UnregisterOwned, App::Stop | End one owned registration |
+| Settings and controls | 3 | set_binding_filter | Mod::SetBindingFilter, ItemBuilder::BindingFilter | Restrict what a keybind or gamepad bind can record |
+| Settings and controls | 21 | set_item_callbacks | Mod::SetItemCallbacks, ItemBuilder::OnClick | Attach a button or activation handler to one item key |
+| Settings and controls | 25 | set_tab_actions | Mod::SetTabActions, TabBuilder::Action | Publish up to four page actions for one tab |
+| Settings and controls | 26 | set_tab_managed | Mod::SetTabManaged, TabBuilder::Managed | Let the mod own saving for one tab |
+| Settings and controls | 27 | set_item_presentation | Mod::SetItemPresentation, ItemBuilder::Presentation | Reshape a row: action row, description below, icon slot |
+| Settings and controls | 28 | set_item_icon | Mod::SetItemIcon, ItemBuilder::Icon | Attach RGBA8 icon pixels to one row |
+| Settings and controls | 48 | set_item_tooltip | Mod::SetItemTooltip, ItemBuilder::Tooltip | Set the hover tooltip text of one row |
+| Settings and controls | 50 | set_item_radial | Mod::SetItemRadial, ItemBuilder::Radial | Place one control in the menu, the wheel, or both |
+| Settings and controls | 57 | set_item_radial_options | Mod::SetItemRadialOptions, ItemBuilder::RadialToggle | Configure wheel flags plus toggle or multi-state display |
+| Settings and controls | 58 | set_item_radial_state | Mod::SetItemRadialState, App::UpdateRadialToggle | Push live wheel state, highlight or label |
+| Settings and controls | 121 | set_mod_key_hints | Mod::SetKeyHints, App::SetKeyHints | Publish up to eight key hints for the third-level footer |
+| Settings and controls | 122 | set_item_function_icon | Mod::SetItemFunctionIcon, App::SetItemFunctionIcon | Use a built-in menu glyph on one row |
+| Values and layout | 4 | update_item | Mod::UpdateItem, App::SetBool, App::UpdateTable | Replace one loaded item descriptor |
+| Values and layout | 12 | update_tab_content | Mod::SetTabContent | Replace a loaded tab's sections and items |
+| Values and layout | 13 | set_section_visible | Mod::SetSectionVisible, App::SetSectionVisible | Show or hide one section of a loaded tab |
+| Values and layout | 20 | refresh | Mod::Refresh, Client::RefreshMods, App::Refresh | Invalidate cached mod, tab or item content |
+| Values and layout | 29 | set_table_cell_styles | Mod::SetTableCellStyles, App::SetTableCellStyles | Colour individual table cells |
+| Values and layout | 59 | scroll_tab | Mod::ScrollTab, App::ScrollTab | Position or follow the scroll of one tab |
+| Values and layout | 60 | get_tab_scroll | Mod::GetTabScroll, App::GetTabScroll | Read the last layout state of one tab |
+| Text editors | 5 | create_text_editor | crimson::TextEditor constructor | Create an editable text field backed by a handle |
+| Text editors | 6 | destroy_text_editor | crimson::TextEditor destructor, Reset | Release an editor handle |
+| Text editors | 7 | default_text_editor_style | TextEditor::DefaultStyle | Fill an editor style with host defaults |
+| Text editors | 8 | draw_text_editor | TextEditor::Draw with a render target | Retired stub; use draw_editor |
+| Text editors | 9 | get_text_editor_text | TextEditor::GetText | Copy the current editor text |
+| Text editors | 10 | set_text_editor_text | TextEditor::SetText | Replace the current editor text |
+| Text editors | 11 | focus_text_editor | TextEditor::Focus | Request keyboard focus for an editor |
+| Custom pages | 14 | open_custom_page | Mod::OpenPage, App::OpenPage | Open a third-level page drawn by the mod |
+| Custom pages | 15 | close_custom_page | Mod::ClosePage, App::ClosePage | Close the mod's open custom page |
+| Custom pages | 16 | get_visible_items | Mod::GetVisibleItems, App::GetVisibleItems | Read which rows are on screen and where |
+| Custom pages | 53 | open_custom_page_ex | Mod::OpenPage with options, App::OpenControlsPage | Open a page with flags and a struct size |
+| Custom pages | 127 | open_custom_page_owned | App::OpenPage with a retained token | Open a page and let the host hold one user-data reference |
+| Custom pages | 138 | set_tab_custom_page | Mod::SetTabCustomPage, App::SetTabCustomPage | Bind or clear a custom canvas on a settings tab |
+| Custom pages | 139 | set_mod_custom_page | Mod::SetModCustomPage, App::SetModCustomPage | Declare a third-level custom page as the mod entry view |
+| Custom pages | 140 | draw_control | Mod::DrawControl, App::DrawControl | Draw a registered control inside a custom page or row rectangle |
+| Custom pages | 141 | focus_control | Mod::FocusControl, App::FocusControl | Assign or clear shared host focus on an embedded control |
+| Custom pages | 142 | get_theme_palette | Mod::GetThemePalette, App::GetThemePalette | Copy the active theme palette colors |
+| Custom pages | 143 | draw_keyguide | Mod::DrawKeyguide, App::DrawKeyguide | Draw a keyguide icon or keyguide button inside a rectangle |
+| Custom pages | 144 | draw_scrollbar | Mod::DrawScrollbar, App::DrawScrollbar | Draw a settings scrollbar with drag and wheel support |
+| Custom pages | 145 | draw_tab_bar | Mod::DrawTabBar, App::DrawTabBar | Draw a tab bar with click and tab-switch support |
+| Custom pages | 146 | draw_section_header | Mod::DrawSectionHeader, App::DrawSectionHeader | Draw a section header (plain or collapsible) |
+| Custom pages | 147 | draw_panel_sheet | Mod::DrawPanelSheet, App::DrawPanelSheet | Draw a panel background sheet |
+| Custom pages | 148 | begin_scroll_area | Mod::BeginScrollArea, App::BeginScrollArea | Begin a clipped scroll container with scrollbar |
+| Custom pages | 149 | end_scroll_area | Mod::EndScrollArea, App::EndScrollArea | End a clipped scroll container |
+| Appearance | 151 | get_font_size_info | Mod::GetFontSizeInfo, Mod::GetMinFontSize, Mod::ApplyMinFontSize | Query active minimum font size and game minimum font size |
+| Overlays and drawing | 18 | draw_text_utf8 | Client::Text, Client::DrawOverlayText | Retired stub; use submit_draw_commands |
+| Overlays and drawing | 19 | draw_text_wide | Client::Text, Client::DrawOverlayText | Retired stub; use submit_draw_commands |
+| Overlays and drawing | 22 | set_overlay_layer | Mod::SetOverlay on an older host | Retired stub; use set_draw_layer |
+| Overlays and drawing | 31 | overlay_state | Client::OverlayState | Query whether a registered layer is enabled |
+| Overlays and drawing | 120 | get_overlay_backend | Client::GetOverlayBackend | Report the host's presentation backend |
 | Overlays and drawing | 128 | set_overlay_layer_owned | None | Retired stub; pass the lifetime to set_draw_layer |
-| Overlays and drawing | 129 | submit_draw_commands | `Client::Submit`, `DrawList::Flush` | Draw a batch of primitive commands during a callback |
-| Overlays and drawing | 130 | draw_editor | `TextEditor::Draw` | Draw a text editor inside the current callback |
-| Overlays and drawing | 132 | set_draw_layer | `Client::SetLayer`, `App::SetOverlay` | Add, update or remove a drawing layer |
-| Overlays and drawing | 133 | measure_text | `Client::MeasureText` | Measure host text layout |
-| Overlays and drawing | 134 | create_image | `Client::CreateImage`, `ResidentImage` | Register a resident image uploaded once and reused across frames |
-| Overlays and drawing | 135 | destroy_image | `ResidentImage::Release`, destructor | Release a resident image registered by create_image |
+| Overlays and drawing | 129 | submit_draw_commands | Client::Submit, DrawList::Flush | Draw a batch of primitive commands during a callback |
+| Overlays and drawing | 130 | draw_editor | TextEditor::Draw | Draw a text editor inside the current callback |
+| Overlays and drawing | 132 | set_draw_layer | Client::SetLayer, App::SetOverlay | Add, update or remove a drawing layer |
+| Overlays and drawing | 133 | measure_text | Client::MeasureText | Measure host text layout |
+| Overlays and drawing | 134 | create_image | Client::CreateImage, ResidentImage | Register a resident image uploaded once and reused across frames |
+| Overlays and drawing | 135 | destroy_image | ResidentImage::Release, destructor | Release a resident image registered by create_image |
 | Overlays and drawing | 136 | get_output_color_info | Client.Api() | Read the output color space, HDR mode and paper white |
-| Overlays and drawing | 150 | update_image | `ResidentImage::Update`, `Client::UpdateImage` | Update an existing resident image's pixels in place |
-| Charts | 36 | set_item_chart | `Mod::SetItemChart`, `ItemBuilder::Chart` | Attach a chart to a LONG_TEXT row |
-| Charts | 37 | push_chart_sample | `Mod::PushChartSample`, `App::PushChartSample` | Append one sample to a chart series |
-| Toasts | 38 | show_toast | `Mod::ShowToast`, `App::Toast` | Show a notification that needs no input, replacing any active one |
-| Toasts | 39 | cancel_toast | `Mod::CancelToast`, `App::CancelToast` | Remove one of the mod's Toasts immediately |
-| Toasts | 46 | update_toast | `Mod::UpdateToast`, `App::UpdateToast` | Change text or timing of a live Toast |
-| Toasts | 47 | dismiss_toast | `Mod::DismissToast`, `App::DismissToast` | Request the exit animation of a live Toast |
-| Dialogs | 23 | show_dialog | `Mod::ShowDialog`, `Mod::ShowMessage`, `App::ShowDialog` | Show a yes and no dialog queue entry |
-| Dialogs | 24 | close_dialog | `Mod::CloseDialog`, `App::CloseDialog` | Close a dialog the mod owns |
-| Dialogs | 49 | show_knowledge_popup | `Mod::ShowKnowledgePopup`, `App::ShowKnowledgePopup` | Show the native knowledge panel with optional image |
-| Dialogs | 51 | show_input_dialog | `Mod::ShowInputDialog`, `App::ShowInputDialog` | Prompt for one line of UTF-8 text |
-| Dialogs | 52 | show_multiline_input_dialog | `Mod::ShowMultilineInputDialog` | Prompt for multiple lines of UTF-8 text |
-| Fonts | 32 | copy_game_font | `crimson::OwnedFont`, `Client::FontInfo` | Retired stub; use get_font_info |
-| Fonts | 33 | game_font_revision | `Client::GameFontRevision` (deprecated) | Retired stub; use get_font_info |
-| Fonts | 131 | get_font_info | `Client::FontInfo` | Copy the game font family and its revision |
-| Hotkeys | 40 | set_hotkey_listener | `Mod::SetHotkeyListener`, `App::OnHotkey` | Register, replace or remove one hotkey listener |
-| Hotkeys | 41 | set_hotkey_enabled | `Mod::SetHotkeyEnabled` | Pause or resume one listener |
-| Audio | 42 | audio_is_available | `Client::IsAudioAvailable` | Report whether UI playback is ready |
-| Audio | 43 | play_ui_sound | `Client::PlayUiSound` | Play a catalogue sound by enum |
-| Audio | 44 | play_ui_event | `Client::PlayUiSound` with a name | Play an embedded event by name |
+| Overlays and drawing | 150 | update_image | ResidentImage::Update, Client::UpdateImage | Update an existing resident image's pixels in place |
+| Charts | 36 | set_item_chart | Mod::SetItemChart, ItemBuilder::Chart | Attach a chart to a LONG_TEXT row |
+| Charts | 37 | push_chart_sample | Mod::PushChartSample, App::PushChartSample | Append one sample to a chart series |
+| Toasts | 38 | show_toast | Mod::ShowToast, App::Toast | Show a notification that needs no input, replacing any active one |
+| Toasts | 39 | cancel_toast | Mod::CancelToast, App::CancelToast | Remove one of the mod's Toasts immediately |
+| Toasts | 46 | update_toast | Mod::UpdateToast, App::UpdateToast | Change text or timing of a live Toast |
+| Toasts | 47 | dismiss_toast | Mod::DismissToast, App::DismissToast | Request the exit animation of a live Toast |
+| Dialogs | 23 | show_dialog | Mod::ShowDialog, Mod::ShowMessage, App::ShowDialog | Show a yes and no dialog queue entry |
+| Dialogs | 24 | close_dialog | Mod::CloseDialog, App::CloseDialog | Close a dialog the mod owns |
+| Dialogs | 49 | show_knowledge_popup | Mod::ShowKnowledgePopup, App::ShowKnowledgePopup | Show the native knowledge panel with optional image |
+| Dialogs | 51 | show_input_dialog | Mod::ShowInputDialog, App::ShowInputDialog | Prompt for one line of UTF-8 text |
+| Dialogs | 52 | show_multiline_input_dialog | Mod::ShowMultilineInputDialog | Prompt for multiple lines of UTF-8 text |
+| Fonts | 32 | copy_game_font | crimson::OwnedFont, Client::FontInfo | Retired stub; use get_font_info |
+| Fonts | 33 | game_font_revision | Client::GameFontRevision (deprecated) | Retired stub; use get_font_info |
+| Fonts | 131 | get_font_info | Client::FontInfo | Copy the game font family and its revision |
+| Hotkeys | 40 | set_hotkey_listener | Mod::SetHotkeyListener, App::OnHotkey | Register, replace or remove one hotkey listener |
+| Hotkeys | 41 | set_hotkey_enabled | Mod::SetHotkeyEnabled | Pause or resume one listener |
+| Audio | 42 | audio_is_available | Client::IsAudioAvailable | Report whether UI playback is ready |
+| Audio | 43 | play_ui_sound | Client::PlayUiSound | Play a catalogue sound by enum |
+| Audio | 44 | play_ui_event | Client::PlayUiSound with a name | Play an embedded event by name |
 | Audio | 45 | ui_sound_event_name | None | Map a catalogue index to its event name |
-| Host persistence | 34 | enable_host_persistence | `Mod::EnableHostPersistence`, `App::EnablePersistence` | Let the host store this mod's settings |
-| Host persistence | 35 | get_stored_value | `Mod::GetStoredValue`, `Mod::GetStoredBool` | Read one stored value at startup |
-| Host persistence | 56 | set_discard_callback | `Mod::SetDiscardCallback` | Restore mod state when the player discards edits |
-| Host persistence | 123 | report_save_failure | `App` reports this automatically | Tell the host a save write failed |
-| Logging | 61 | configure_mod_log | `Mod::ConfigureLog`, `App::EnableLogging` | Set retention, minimum level and flags |
-| Logging | 62 | log_mod_message | `Mod::Log`, `App::LogInfo` | Append one formatted entry |
-| Logging | 63 | flush_mod_log | `Mod::FlushLog` | Flush queued entries to disk |
-| Logging | 64 | copy_mod_log_path | `Mod::GetLogPath` | Copy the active log file path |
+| Host persistence | 34 | enable_host_persistence | Mod::EnableHostPersistence, App::EnablePersistence | Let the host store this mod's settings |
+| Host persistence | 35 | get_stored_value | Mod::GetStoredValue, Mod::GetStoredBool | Read one stored value at startup |
+| Host persistence | 56 | set_discard_callback | Mod::SetDiscardCallback | Restore mod state when the player discards edits |
+| Host persistence | 123 | report_save_failure | App reports this automatically | Tell the host a save write failed |
+| Logging | 61 | configure_mod_log | Mod::ConfigureLog, App::EnableLogging | Set retention, minimum level and flags |
+| Logging | 62 | log_mod_message | Mod::Log, App::LogInfo | Append one formatted entry |
+| Logging | 63 | flush_mod_log | Mod::FlushLog | Flush queued entries to disk |
+| Logging | 64 | copy_mod_log_path | Mod::GetLogPath | Copy the active log file path |
 | Logging | 110 | read_mod_log | None | Read the tail of one rotated log |
 | Logging | 111 | visit_mod_logs | None | Enumerate a mod's log files, newest first |
-| Scanning and memory | 65 | scan_module_info | `Client::ScanModuleInfo` | Query module bounds, sections and exception data |
-| Scanning and memory | 66 | scan_pattern | `Client::ScanPattern`, `Client::ScanUniqueCode` | Scan sections or ranges with a pattern |
-| Scanning and memory | 67 | scan_resolve | `Client::ScanResolve` | Resolve references, branches, bounds and captures |
-| Scanning and memory | 68 | scan_rtti_vtable | `Client::ScanRttiVtable` | Locate an MSVC RTTI vtable and slot |
-| Scanning and memory | 108 | memory_is_readable | `Client::IsMemoryReadable` | Check that a range is committed and readable |
-| Scanning and memory | 109 | memory_is_executable | `Client::IsMemoryExecutable` | Check that an address page is executable |
-| Scanning and memory | 114 | memory_query | `Client::QueryMemory` | Query one committed region's bounds and access |
-| Scanning and memory | 115 | memory_read | `Client::ReadMemory` | Copy committed memory without changing protection |
+| Scanning and memory | 65 | scan_module_info | Client::ScanModuleInfo | Query module bounds, sections and exception data |
+| Scanning and memory | 66 | scan_pattern | Client::ScanPattern, Client::ScanUniqueCode | Scan sections or ranges with a pattern |
+| Scanning and memory | 67 | scan_resolve | Client::ScanResolve | Resolve references, branches, bounds and captures |
+| Scanning and memory | 68 | scan_rtti_vtable | Client::ScanRttiVtable | Locate an MSVC RTTI vtable and slot |
+| Scanning and memory | 108 | memory_is_readable | Client::IsMemoryReadable | Check that a range is committed and readable |
+| Scanning and memory | 109 | memory_is_executable | Client::IsMemoryExecutable | Check that an address page is executable |
+| Scanning and memory | 114 | memory_query | Client::QueryMemory | Query one committed region's bounds and access |
+| Scanning and memory | 115 | memory_read | Client::ReadMemory | Copy committed memory without changing protection |
 | Scanning and memory | 118 | scan_imports | None | Enumerate a module's imported symbols |
-| Hooks | 69 | install_hook | `Mod::InstallHook`, `App::InstallHook`, `ScopedHook` | Install one inline or vtable-slot hook |
-| Hooks | 70 | install_hooks | `Mod::InstallHooks` | Install a batch transactionally |
-| Hooks | 71 | install_export_hook | `Mod::InstallExportHook`, `App::InstallExportHook` | Hook a resolved module export |
-| Hooks | 72 | install_rtti_vtable_hook | `Mod::InstallRttiVtableHook` | Resolve a vtable slot by RTTI and hook it |
-| Hooks | 73 | scan_and_install_hook | `Mod::ScanAndInstallHook`, `App::ScanAndHook` | Scan a pattern and hook the unique hit |
-| Hooks | 74 | enable_hook | `Mod::EnableHook`, `ScopedHook::Enable` | Enable one managed hook |
-| Hooks | 75 | disable_hook | `Mod::DisableHook`, `ScopedHook::Disable` | Disable one managed hook |
-| Hooks | 76 | set_hooks_enabled | `Mod::SetHooksEnabled` | Enable or disable several hooks at once |
-| Hooks | 77 | set_hook_priority | `Mod::SetHookPriority`, `ScopedHook::SetPriority` | Move a hook within its target chain |
-| Hooks | 78 | remove_hook | `Mod::RemoveHook`, `ScopedHook::Reset` | Remove one managed hook |
-| Hooks | 79 | remove_mod_hooks | `Mod::RemoveAllHooks` | Remove every hook owned by one mod |
-| Hooks | 80 | get_hook_info | `Client::GetHookInfo` | Read metadata for one hook handle |
-| Hooks | 81 | list_target_hooks | `Client::ListTargetHooks` | List the hooks chained on one target |
-| Hooks | 82 | inspect_target_detour | `Client::InspectTargetDetour` | Decode a pre-existing entry jump |
-| Hooks | 83 | list_mod_hooks | `Client::ListModHooks` | List hooks by mod, or all hooks |
-| Hooks | 84 | get_hook_diagnostics | `Client::GetHookDiagnostics` | Read process-wide hook counters and last error |
+| Hooks | 69 | install_hook | Mod::InstallHook, App::InstallHook, ScopedHook | Install one inline or vtable-slot hook |
+| Hooks | 70 | install_hooks | Mod::InstallHooks | Install a batch transactionally |
+| Hooks | 71 | install_export_hook | Mod::InstallExportHook, App::InstallExportHook | Hook a resolved module export |
+| Hooks | 72 | install_rtti_vtable_hook | Mod::InstallRttiVtableHook | Resolve a vtable slot by RTTI and hook it |
+| Hooks | 73 | scan_and_install_hook | Mod::ScanAndInstallHook, App::ScanAndHook | Scan a pattern and hook the unique hit |
+| Hooks | 74 | enable_hook | Mod::EnableHook, ScopedHook::Enable | Enable one managed hook |
+| Hooks | 75 | disable_hook | Mod::DisableHook, ScopedHook::Disable | Disable one managed hook |
+| Hooks | 76 | set_hooks_enabled | Mod::SetHooksEnabled | Enable or disable several hooks at once |
+| Hooks | 77 | set_hook_priority | Mod::SetHookPriority, ScopedHook::SetPriority | Move a hook within its target chain |
+| Hooks | 78 | remove_hook | Mod::RemoveHook, ScopedHook::Reset | Remove one managed hook |
+| Hooks | 79 | remove_mod_hooks | Mod::RemoveAllHooks | Remove every hook owned by one mod |
+| Hooks | 80 | get_hook_info | Client::GetHookInfo | Read metadata for one hook handle |
+| Hooks | 81 | list_target_hooks | Client::ListTargetHooks | List the hooks chained on one target |
+| Hooks | 82 | inspect_target_detour | Client::InspectTargetDetour | Decode a pre-existing entry jump |
+| Hooks | 83 | list_mod_hooks | Client::ListModHooks | List hooks by mod, or all hooks |
+| Hooks | 84 | get_hook_diagnostics | Client::GetHookDiagnostics | Read process-wide hook counters and last error |
 | Hooks | 116 | windows_hook_install | None | Install a Win32 message or low-level input hook |
 | Hooks | 117 | windows_hook_remove | None | Remove a hook created by windows_hook_install |
-| Hooks | 119 | prepare_hook_memory | `Client::PrepareHookMemory` | Reserve trampoline space near one module |
-| Host-managed files | 86 | get_mod_data_dir | `Mod::DataDir`, `App::DataDir` | Get the mod's data folder, created on demand |
-| Host-managed files | 87 | get_mod_file_path | `Mod::FilePath` | Resolve a relative path inside the data folder |
-| Host-managed files | 88 | file_open | `crimson::ManagedFile`, `Mod::ReadModFile` | Open a streaming file handle |
-| Host-managed files | 89 | file_read | `ManagedFile::Read` | Read one chunk from a handle |
-| Host-managed files | 90 | file_write | `ManagedFile::Write` | Write one chunk to a handle |
-| Host-managed files | 91 | file_seek | `ManagedFile::Seek` | Move the handle position |
-| Host-managed files | 92 | file_size | `ManagedFile::Size` | Report the handle's file size |
-| Host-managed files | 93 | file_flush | `ManagedFile::Flush`, `Mod::WriteModFile` | Force buffered bytes to disk |
-| Host-managed files | 94 | file_close | `ManagedFile::Close` | Release a file handle |
-| Host-managed files | 95 | file_replace | `Mod::WriteModFile` internally | Atomically swap a temporary file onto its name |
-| Host-managed files | 96 | file_delete | `Mod::RemoveModFile`, `App::RemoveModFile` | Delete one file in the data folder |
-| Host-managed files | 97 | file_exists | `Mod::FileExists`, `App::FileExists` | Report whether a relative path exists |
-| Host-managed files | 98 | file_import_legacy | `Mod::ImportLegacyFile` | Copy a legacy file into the data folder |
-| Host-managed files | 99 | file_copy | `Mod::CopyModFile` | Copy one file inside the data folder |
-| Host-managed files | 100 | ini_parse | `crimson::IniDocument` constructor | Parse INI bytes into a document handle |
-| Host-managed files | 101 | ini_release | `IniDocument::Reset`, destructor | Release a document handle |
-| Host-managed files | 102 | ini_get | `IniDocument::Get` | Read one value from a document |
+| Hooks | 119 | prepare_hook_memory | Client::PrepareHookMemory | Reserve trampoline space near one module |
+| Host-managed files | 86 | get_mod_data_dir | Mod::DataDir, App::DataDir | Get the mod's data folder, created on demand |
+| Host-managed files | 87 | get_mod_file_path | Mod::FilePath | Resolve a relative path inside the data folder |
+| Host-managed files | 88 | file_open | crimson::ManagedFile, Mod::ReadModFile | Open a streaming file handle |
+| Host-managed files | 89 | file_read | ManagedFile::Read | Read one chunk from a handle |
+| Host-managed files | 90 | file_write | ManagedFile::Write | Write one chunk to a handle |
+| Host-managed files | 91 | file_seek | ManagedFile::Seek | Move the handle position |
+| Host-managed files | 92 | file_size | ManagedFile::Size | Report the handle's file size |
+| Host-managed files | 93 | file_flush | ManagedFile::Flush, Mod::WriteModFile | Force buffered bytes to disk |
+| Host-managed files | 94 | file_close | ManagedFile::Close | Release a file handle |
+| Host-managed files | 95 | file_replace | Mod::WriteModFile internally | Atomically swap a temporary file onto its name |
+| Host-managed files | 96 | file_delete | Mod::RemoveModFile, App::RemoveModFile | Delete one file in the data folder |
+| Host-managed files | 97 | file_exists | Mod::FileExists, App::FileExists | Report whether a relative path exists |
+| Host-managed files | 98 | file_import_legacy | Mod::ImportLegacyFile | Copy a legacy file into the data folder |
+| Host-managed files | 99 | file_copy | Mod::CopyModFile | Copy one file inside the data folder |
+| Host-managed files | 100 | ini_parse | crimson::IniDocument constructor | Parse INI bytes into a document handle |
+| Host-managed files | 101 | ini_release | IniDocument::Reset, destructor | Release a document handle |
+| Host-managed files | 102 | ini_get | IniDocument::Get | Read one value from a document |
 | Host-managed files | 103 | ini_visit | None | Enumerate every key in a document |
-| Host-managed files | 104 | ini_set | `IniDocument::Set` | Set or update one key, preserving comments |
-| Host-managed files | 105 | ini_append | `IniDocument::Append` | Append raw INI text |
-| Host-managed files | 106 | ini_copy_text | `IniDocument::CopyText` | Serialize a document back to UTF-8 |
+| Host-managed files | 104 | ini_set | IniDocument::Set | Set or update one key, preserving comments |
+| Host-managed files | 105 | ini_append | IniDocument::Append | Append raw INI text |
+| Host-managed files | 106 | ini_copy_text | IniDocument::CopyText | Serialize a document back to UTF-8 |
 | Host-managed files | 107 | ini_update | None | Transactional comment-preserving file update |
-| Misc | 17 | is_menu_open | `Client::IsMenuOpen` | Report whether the menu is open |
-| Misc | 30 | copy_active_language | `Client::ActiveLanguage` | Copy the resolved language code |
+| Misc | 17 | is_menu_open | Client::IsMenuOpen | Report whether the menu is open |
+| Misc | 30 | copy_active_language | Client::ActiveLanguage | Copy the resolved language code |
 | Misc | 85 | get_overlay_frame_info | None | Retired slot that always returns 0 |
-| Misc | 112 | read_key_down | `Client::IsKeyDown` | Sample physical keyboard state |
-| Misc | 113 | read_gamepad | `Client::ReadGamepad` | Sample physical controller state |
+| Misc | 112 | read_key_down | Client::IsKeyDown | Sample physical keyboard state |
+| Misc | 113 | read_gamepad | Client::ReadGamepad | Sample physical controller state |
 | Misc | 124 | is_input_captured | None | Report whether the host is capturing game input |
-| Misc | 137 | get_frame_counter | `Client::GetFrameCounter` | Monotonically increasing presented-frame counter for frame-number timing |
+| Misc | 137 | get_frame_counter | Client::GetFrameCounter | Monotonically increasing presented-frame counter for frame-number timing |
 
 ## Table of contents
 
@@ -484,9 +487,9 @@ C++ wrapper: crimson::Mod::SetBindingFilter(tab, item, filter), ItemBuilder::Bin
 
 Purpose: Restricts what a KEYBIND or GAMEPAD_BIND control may record, by category bits and by explicit allow and deny lists.
 
-Parameters: CrimsonBindingFilter with struct_size set, a categories mask of CrimsonBindingCategory bits (CRIMSON_BIND_KEYBOARD is 0x3f, CRIMSON_BIND_ALL is 0xff), optional allow_codes and deny_codes arrays of Win32 virtual-key codes for keyboard and mouse or single XInput button bits and trigger bits 16 and 17 for gamepad, plus their counts. Deny entries win over allow entries, and an empty allow list means "anything the categories permit". A null filter removes an earlier restriction. Keyboard chords are filtered by their main key; Esc, Delete and Back stay reserved for capture. A null or empty tab_key makes the filter an item policy that applies across tabs, which is the form the sample mod uses.
+Parameters: CrimsonBindingFilter with struct_size set, a categories mask of CrimsonBindingCategory bits (CRIMSON_BIND_KEYBOARD is 0x3f, CRIMSON_BIND_ALL is 0xff), and optional allow_codes and deny_codes arrays with their counts. Keyboard and mouse arrays use Win32 virtual key codes. Gamepad arrays use individual bits from CRIMSON_GAMEPAD_BINDING_MASK, including trigger bits 16 and 17 and CRIMSON_GAMEPAD_TOUCHPAD at bit 18. Every member of a controller chord must pass the category, allow and deny checks. Deny entries win over allow entries, and an empty allow list means anything the categories permit. A null filter removes an earlier restriction. Keyboard chords are filtered by their main key; Esc, Delete and Back stay reserved for capture. A null or empty tab_key makes the filter an item policy that applies across tabs.
 
-Returns: 1 when the filter is stored, 0 for an invalid item or malformed filter. This slot sits inside the mandatory 200 byte prefix, so every version 1 host provides it; hosts older than the large-dropdown change still cap dropdown options at 256.
+Returns: 1 when the filter is stored or removed, and 0 for an invalid mod, tab or item identity, an unknown mod, a malformed descriptor, unsupported category bits, a count above 256, or a positive count with a null array. This slot sits inside the mandatory 200 byte prefix, so every version 1 host provides it.
 
 Ownership: both code lists are copied before the call returns, so local arrays are fine.
 
@@ -561,9 +564,9 @@ C++ wrapper: crimson::Mod::SetTabActions(tab, actions, count), TabBuilder::Actio
 
 Purpose: Publishes up to four page actions for one tab. Pressing an action calls the registration's on_button_clicked with the action key.
 
-Parameters: mod_id, tab_key, an array of CrimsonTabAction and a count of at most four. Each action has key, label, keyboard_vk, gamepad_button and an enabled flag; give at least one input. Labels are copied, so a count of 0 clears the list. An action only fires on_button_clicked, never a settings value change.
+Parameters: mod_id, tab_key, an array of CrimsonTabAction and a count of at most four. Each action has key, label, keyboard_vk, gamepad_button and an enabled flag; give at least one input. Labels are copied, so a count of 0 clears the list. A null array with a positive count is rejected. An action fires on_button_clicked. The controller shortcut accepts one face, shoulder, stick press, Start, Back or CRIMSON_GAMEPAD_TOUCHPAD button. Directions, triggers, multiple bits and reserved bits are rejected.
 
-Returns: 1 when stored, 0 for a null mod or tab, more than four entries, or an unknown mod. Older hosts without the slot have no page actions, so the wrapper returns false and the tab simply shows none.
+Returns: 1 when stored or cleared, and 0 for an invalid mod or tab identity, an unknown mod, more than four entries, a null array with a positive count, a malformed action, a duplicate key or binding, or a reserved input. A rejected call preserves the previous list. Older hosts without the slot have no page actions, so the wrapper returns false and the tab simply shows none.
 
 Ownership: the host copies the keys and labels before returning; the array may be local.
 
@@ -869,11 +872,11 @@ C++ wrapper: crimson::Mod::SetKeyHints(std::vector<KeyHint>), Mod::ClearKeyHints
 
 Purpose: Publishes the key hints the host draws in the footer of this mod's own third-level page, in publication order, followed by one native Back guide for the current input device.
 
-Parameters: mod_id, an array of CrimsonKeyHint and a count of at most CRIMSON_KEY_HINT_MAX_COUNT (8). Each hint has a stable unique key, a localized label of at most CRIMSON_KEY_HINT_MAX_LABEL_BYTES (256) bytes and at least one of keyboard_vk or gamepad_button. A repeated identifier or binding is rejected. A zero count or a null pointer clears every hint.
+Parameters: mod_id, an array of CrimsonKeyHint and a count of at most CRIMSON_KEY_HINT_MAX_COUNT (8). Each hint has a stable unique key, a localized label of 1 to CRIMSON_KEY_HINT_MAX_LABEL_BYTES (256) bytes and at least one of keyboard_vk or gamepad_button. Keyboard hints accept one virtual key code or up to four codes packed with CRIMSON_KEY_HINT_PACK_VK2, CRIMSON_KEY_HINT_PACK_VK3 or CRIMSON_KEY_HINT_PACK_VK4; the first packed byte must be nonzero. Gamepad hints can combine individual button bits from CRIMSON_GAMEPAD_BINDING_MASK, including CRIMSON_GAMEPAD_TOUCHPAD. Up to four supported icons appear in [binding order](Bindings.md#playstation-buttons), and unsupported bits are omitted from the drawing. A repeated identifier or binding is rejected. A zero count clears every hint. A null array with a positive count is rejected and preserves the previous list.
 
-Returns: 1 when published, 0 for a null mod, too many hints, a duplicate key or binding, oversized labels or an unknown mod. Hosts without the slot show only the native Back guide, and the wrapper reports false.
+Returns: 1 when published or cleared, and 0 for an invalid mod identity, an unknown mod, too many hints, a null array with a positive count, an invalid key or label, a missing input, a zero first keyboard byte, or a duplicate key or binding. A rejected call preserves the previous list. Hosts without the slot show only the native Back guide, and the wrapper reports false.
 
-Ownership: the labels and keys are copied before returning. The host also clears the hints when the mod unregisters or is disabled.
+Ownership: the labels and keys are copied before returning. Hints are omitted while the mod is disabled and are removed when the mod unregisters.
 
 Example (C):
 
@@ -1867,11 +1870,11 @@ uint32_t (*draw_keyguide)(float left, float top, float right, float bottom,
 
 C++ wrapper: crimson::Mod::DrawKeyguide(...) and crimson::App::DrawKeyguide(...)
 
-Purpose: Draws a standalone keyguide icon (when label is null or empty) or a full keyguide button with icon, label, hover highlight, and optional hold progress ring inside a custom page, custom tab, or custom row rectangle. Packed keyboard virtual keys and gamepad masks switch automatically with the active input device.
+Purpose: Draws a standalone keyguide icon (when label is null or empty) or a full keyguide button with icon, label, hover highlight, and optional hold progress ring inside a custom page, custom tab, or custom row rectangle. Packed keyboard virtual keys and gamepad masks switch automatically with the active input device. The gamepad_button mask displays up to four [controller icons](Pages.md) in binding order. Bit 18 selects the PlayStation touchpad icon independently of the Back symbol.
 
-Parameters: left, top, right, and bottom define the rectangle in virtual 1920 by 1080 coordinates; options is a CrimsonKeyguideDrawOptions pointer with struct_size initialized to sizeof(CrimsonKeyguideDrawOptions).
+Parameters: left, top, right and bottom define the rectangle in virtual 1920 by 1080 coordinates. options is a CrimsonKeyguideDrawOptions pointer with struct_size initialized to sizeof(CrimsonKeyguideDrawOptions). The label is borrowed for the call. keyboard_vk accepts one virtual key code or a packed key group. gamepad_button accepts supported bits from CRIMSON_GAMEPAD_BINDING_MASK, including CRIMSON_GAMEPAD_TOUCHPAD at bit 18. Up to four supported icons are drawn in binding order, and unsupported bits are omitted.
 
-Returns: a CrimsonControlDrawState bitmask combining CRIMSON_CONTROL_STATE_HOVERED, CRIMSON_CONTROL_STATE_FOCUSED, and CRIMSON_CONTROL_STATE_ACTIVATED. Returns 0 outside an active render callback, on invalid bounds, or when no valid key icon matches the active device.
+Returns: a CrimsonControlDrawState bitmask combining CRIMSON_CONTROL_STATE_HOVERED, CRIMSON_CONTROL_STATE_FOCUSED and CRIMSON_CONTROL_STATE_ACTIVATED. Returns 0 outside an active render callback, for a null or too-short descriptor, on invalid bounds, when no valid key icon matches the active device, or after visual-only drawing without an interactive hit region.
 
 Ownership: must be called synchronously on the render thread inside on_render. No caller pointers are retained after the call returns.
 
@@ -2264,7 +2267,7 @@ The Present value includes [UI Hook](Rendering.md). In that mode callbacks requi
 
 Parameters: none.
 
-Crimson Mod Menu 2.2.4 returns CRIMSON_OVERLAY_BACKEND_PRESENT (1) for UI Hook and CRIMSON_OVERLAY_BACKEND_UNKNOWN (0) before selection or after release. Older hosts may also return CRIMSON_OVERLAY_BACKEND_DIRECT_COMPOSITION (2). Hosts without the slot report UNKNOWN through the wrapper.
+Crimson Mod Menu 2.2.5 returns CRIMSON_OVERLAY_BACKEND_PRESENT (1) for UI Hook and CRIMSON_OVERLAY_BACKEND_UNKNOWN (0) before selection or after release. Older hosts may also return CRIMSON_OVERLAY_BACKEND_DIRECT_COMPOSITION (2). Hosts without the slot report UNKNOWN through the wrapper.
 
 Ownership: a plain enum copy; nothing is retained. Callable from any thread while the host is loaded.
 
@@ -2382,19 +2385,19 @@ See also: [Submitting commands](Overlays.md#submitting-commands), [C++ drawing b
 
 #### Text style parameters (CrimsonDrawTextParams)
 
-Text commands (CRIMSON_DRAW_TEXT_UTF8 / CRIMSON_DRAW_TEXT_WIDE) take an optional `text_style` pointer to a `CrimsonDrawTextParams`. The structure is versioned by its first field: **always set `struct_size` to `sizeof(CrimsonDrawTextParams)`** before filling the rest. The host guards every field read by `struct_size` and the field offset (the `CRIMSON_TEXT_PARAMS_HAS(params, member)` macro mirrors this check), so a shorter block simply lacks the tail fields.
+Text commands (CRIMSON_DRAW_TEXT_UTF8 / CRIMSON_DRAW_TEXT_WIDE) take an optional text_style pointer to a CrimsonDrawTextParams. The structure is versioned by its first field: **always set struct_size to sizeof(CrimsonDrawTextParams)** before filling the rest. The host guards every field read by struct_size and the field offset (the CRIMSON_TEXT_PARAMS_HAS(params, member) macro mirrors this check), so a shorter block simply lacks the tail fields.
 
-Earlier hosts and mods used a 40-byte layout with no `struct_size` and `font_size` at offset 0 (`CRIMSON_DRAW_TEXT_PARAMS_LEGACY_BYTES`). A current host still accepts those blocks: it probes the first 32-bit word and treats a value inside a plausible struct-size window as the versioned layout, anything else as the legacy layout (a legacy block's first word is the `font_size` float bit pattern, which no sane font size lands inside the window). Legacy callers keep their exact old behavior and the new tail fields read as zero, so old binaries keep working unchanged. The one rule for new code: fill `struct_size`, otherwise the host cannot tell your block apart from a legacy one and reads `font_size` from the wrong offset. The C++ wrapper does this for you: `crimson::TextStyle` fills `struct_size` in `Apply`, and `Client::Text(text, x, y, w, h, style)` takes a `TextStyle` directly.
+Earlier hosts and mods used a 40-byte layout with no struct_size and font_size at offset 0 (CRIMSON_DRAW_TEXT_PARAMS_LEGACY_BYTES). A current host still accepts those blocks: it probes the first 32-bit word and treats a value inside a plausible struct-size window as the versioned layout, anything else as the legacy layout (a legacy block's first word is the font_size float bit pattern, which no sane font size lands inside the window). Legacy callers keep their exact old behavior and the new tail fields read as zero, so old binaries keep working unchanged. The one rule for new code: fill struct_size, otherwise the host cannot tell your block apart from a legacy one and reads font_size from the wrong offset. The C++ wrapper does this for you: crimson::TextStyle fills struct_size in Apply, and Client::Text(text, x, y, w, h, style) takes a TextStyle directly.
 
-Fields, in order: `struct_size`, `font_size` (<=0 defaults to 18), `color` (NULL defaults to pure white), `shadowed` (1 enables the 2px #181818 native shadow; a null params pointer defaults the shadow to on), `text_alignment` (0 leading, 1 center, 2 trailing), `paragraph_alignment` (0 near, 1 center, 2 far), `custom_font_family` (NULL binds the extracted game font), then the tail fields below.
+Fields, in order: struct_size, font_size (<=0 defaults to 18), color (NULL defaults to pure white), shadowed (1 enables the 2px #181818 native shadow; a null params pointer defaults the shadow to on), text_alignment (0 leading, 1 center, 2 trailing), paragraph_alignment (0 near, 1 center, 2 far), custom_font_family (NULL binds the extracted game font), then the tail fields below.
 
-- `bold` (uint32_t): when non-zero, glyphs are rasterized with synthetic bold — the host expands the FreeType outline by about 1/24 em before rendering. Advances and reported metrics are unchanged, so layout and `measure_text` results are identical to non-bold text; bitmap-only faces without an outline stay as they are.
-- `stroke_width` (float): vector stroke width in logical pixels, scaled to device pixels by the active draw transform and rounded up to a whole-pixel dilation radius (minimum 1px, capped at 16 device pixels). When > 0, the text is stroked with `stroke_color` **in addition to** the fill — the stroke is emitted under the fill glyphs. <= 0 or a non-finite value disables the stroke. The stroke reuses the host's max-coverage dilation kernel (the same kernel the game's own 1px keyguide stroke uses), generalized to the requested radius.
-- `stroke_color` (CrimsonColorRGBA): the stroke color, read only when `stroke_width` > 0.
-- `reserved` (uint32_t): alignment padding that keeps `no_wrap` past the previous structure size; always leave it zero.
-- `no_wrap` (uint32_t): wrapping mode. 0 (the default) wraps text inside the given width, preserving the behavior every earlier host had; non-zero disables word wrapping (NoWrap) — text that exceeds the width stays on a single line and is clipped instead of folding onto multiple lines. Status labels, info cards and similar one-line readouts should set this to 1. `measure_text` honors the same mode, so measurement and drawing never disagree. Older hosts ignore the field behind the `struct_size` guard and keep wrapping.
+- bold (uint32_t): when non-zero, glyphs are rasterized with synthetic bold — the host expands the FreeType outline by about 1/24 em before rendering. Advances and reported metrics are unchanged, so layout and measure_text results are identical to non-bold text; bitmap-only faces without an outline stay as they are.
+- stroke_width (float): vector stroke width in logical pixels, scaled to device pixels by the active draw transform and rounded up to a whole-pixel dilation radius (minimum 1px, capped at 16 device pixels). When > 0, the text is stroked with stroke_color **in addition to** the fill — the stroke is emitted under the fill glyphs. <= 0 or a non-finite value disables the stroke. The stroke reuses the host's max-coverage dilation kernel (the same kernel the game's own 1px keyguide stroke uses), generalized to the requested radius.
+- stroke_color (CrimsonColorRGBA): the stroke color, read only when stroke_width > 0.
+- reserved (uint32_t): alignment padding that keeps no_wrap past the previous structure size; always leave it zero.
+- no_wrap (uint32_t): wrapping mode. 0 (the default) wraps text inside the given width, preserving the behavior every earlier host had; non-zero disables word wrapping (NoWrap) — text that exceeds the width stays on a single line and is clipped instead of folding onto multiple lines. Status labels, info cards and similar one-line readouts should set this to 1. measure_text honors the same mode, so measurement and drawing never disagree. Older hosts ignore the field behind the struct_size guard and keep wrapping.
 
-`measure_text` (slot 133) accepts the same block; bold and stroke do not change the reported layout metrics, while `no_wrap` changes them exactly as it changes drawing (a no-wrap measure reports the single-line width, which can exceed `max_width`). Example (C++):
+measure_text (slot 133) accepts the same block; bold and stroke do not change the reported layout metrics, while no_wrap changes them exactly as it changes drawing (a no-wrap measure reports the single-line width, which can exceed max_width). Example (C++):
 
 ```cpp
 crimson::TextStyle style;
@@ -3343,7 +3346,7 @@ C++ wrapper: crimson::Mod::SetHotkeyListener(id, listener), ListenHotkey(...), L
 
 Purpose: Registers, atomically replaces, or removes one hotkey listener. A standalone listener carries its own bindings; an item listener names a tab_key and item_key and follows that control's current binding.
 
-Parameters: CrimsonHotkeyListener with struct_size, bindings and binding_count (standalone form, at most 32 strings such as "Keyboard:Ctrl+F6" and "Gamepad:A", mixed freely, with keyboard preferred when no prefix is given), or tab_key plus item_key with no bindings (item form), on_triggered, user_data, flags (CRIMSON_HOTKEY_EXACT_GAMEPAD, 1, to match digital gamepad buttons exactly while unbound triggers are ignored) and enabled (0 pauses dispatch). A null listener removes the listener with that ID.
+Parameters: CrimsonHotkeyListener with struct_size, bindings and binding_count (standalone form, at most 32 strings such as "Keyboard:Ctrl+F6", "Gamepad:A" and "Gamepad:Touchpad,LeftShoulder", mixed freely, with keyboard preferred when no prefix is given), or tab_key plus item_key with no bindings (item form), on_triggered, user_data, flags and enabled. CRIMSON_HOTKEY_EXACT_GAMEPAD (1) matches digital gamepad buttons exactly while unbound triggers are ignored. CRIMSON_HOTKEY_OWN_PREVIEW (2) keeps this listener active on its own foreground preview. The flags can be combined, and enabled set to 0 pauses dispatch. A null listener removes the listener with that ID. An unsupported flag, an invalid descriptor or an invalid binding returns 0 and preserves the previous listener. See [preview input isolation](Hotkeys.md#trigger-behavior--callback-event).
 
 Returns: 1 when stored or removed, 0 when the descriptor is rejected, in which case the previous listener stays installed. Hosts without the slot report false from the wrapper, so keep a polling fallback if you support old hosts.
 
@@ -5912,13 +5915,15 @@ int (*read_gamepad)(uint32_t controller_index, CrimsonGamepadState* state);
 
 C++ wrapper: crimson::Client::ReadGamepad(controller_index, state)
 
-Purpose: Samples physical controller state past menu suppression, with XInput's native ranges so a mod can read triggers and sticks precisely.
+Purpose: Samples unfiltered physical controller state with XInput's native ranges so a mod can read digital buttons, triggers and sticks precisely.
 
-On Windows, slot 0 can report a native DualSense or DualSense Edge using the same button bits and axis ranges. Version 2.2.0 adds DualShock 4 support, with Share mapped to Back. This fallback is available when no XInput controller is present and the game window receives recent reports from the controller.
+On Windows, slot 0 reports a native DualSense, DualSense Edge or DualShock 4 when the game receives fresh input and XInput is absent. With XInput present, the native source takes the highest free slot. When all four slots are occupied, only XInput is available. A mapped controller may therefore also appear in a second slot. Use [hotkey listeners](Hotkeys.md#trigger-behavior--callback-event) for one event per shortcut.
 
-Parameters: a controller_index from 0 to 3, and a writable CrimsonGamepadState with struct_size set and reserved zero. The host fills packet, buttons (excluding triggers), left_trigger and right_trigger in 0 to 255, and left_x, left_y, right_x, right_y in the signed XInput range.
+Share and Create set Back. A physical touchpad click sets CRIMSON_GAMEPAD_TOUCHPAD (262144) independently and changes packet even when all other inputs remain unchanged. XInput alone cannot report this bit. The new mask fits the existing buttons field in API v1 and registration ABI v1. Older hosts may leave the bit clear.
 
-Returns: 1 when the controller is connected and the state was filled, 0 when it is unavailable or the host lacks the slot. Hosts without the slot report false from the wrapper.
+Parameters: a controller_index from 0 to 3, and a writable CrimsonGamepadState with struct_size exactly sizeof(CrimsonGamepadState) and reserved set to zero. The host fills packet, buttons (excluding triggers), left_trigger and right_trigger in 0 to 255, and left_x, left_y, right_x, right_y in the signed XInput range. CRIMSON_GAMEPAD_TOUCHPAD appears in buttons only when a native controller report provides the physical click.
+
+Returns: 1 when the controller is connected and the state was filled, and 0 when the descriptor or controller index is invalid, the controller is unavailable, or the host lacks the slot. A valid descriptor is cleared before sampling, so a failed read does not leave stale button state. Hosts without the slot report false from the wrapper.
 
 Ownership: the caller owns the structure; nothing is retained and no input events are generated.
 
@@ -6076,7 +6081,7 @@ Pass the owning mod_id and two finite float coordinates x and y, each from 0 thr
 | --- | --- |
 | [Reference](Reference.md) | The same 157 members in one flat table with return values |
 | [Versions](Versions.md#compatible-table-prefixes) | Byte offsets, size boundaries and capability checks |
-| [C++ Client and Helpers](Cpp.md) | Every `crimson::` wrapper in one place |
+| [C++ Client and Helpers](Cpp.md) | Every crimson:: wrapper in one place |
 | [Registration](Registration.md) | Identity, callbacks, ownership handles |
 | [Safety](Safety.md) | Lifetime, thread, ABI and unloading rules that apply to every slot |
 | [Examples](Examples.md) | Longer end-to-end integrations |

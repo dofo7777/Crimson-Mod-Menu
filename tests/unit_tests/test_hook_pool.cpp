@@ -1,4 +1,5 @@
 #include "overlay/hook/cmm_method_hook_pool.h"
+#include "overlay/hook/cmm_dxgi_bootstrap.h"
 #include <MinHook.h>
 #include <cstdio>
 #include <thread>
@@ -93,26 +94,40 @@ int RunChainedInlineDetourTest() {
         ~FreeStub() { if (ptr) VirtualFree(ptr, 0, MEM_RELEASE); }
     } freeStub{stub};
 
-    // 1. 模拟已有模组（ModA）在入口写入 14 字节 FF 25 00 00 00 00 <ChainInnerDetour>
-    // 1. Simulate an existing mod (ModA) writing a 14-byte FF 25 00 00 00 00 <ChainInnerDetour> at entry
-    stub[0] = 0xFF; stub[1] = 0x25;
-    std::memset(stub + 2, 0, 4);
-    const std::uintptr_t innerAddr = reinterpret_cast<std::uintptr_t>(&ChainInnerDetour);
-    std::memcpy(stub + 6, &innerAddr, sizeof(innerAddr));
-    FlushInstructionCache(GetCurrentProcess(), stub, 16);
-
-    // 2. 使用 MinHook（InstallFunctionHooks）在已有 14 字节跳板上链式安装中间钩子
-    // 2. Chain our middle hook onto the existing 14-byte detour via InstallFunctionHooks (MinHook)
+    // 首次启用前由测试夹具切换入口，验证回滚保留新入口，并通过重试接入现有调用链。
+    // Change the fixture entry just before enable, verify rollback preserves it, then join the chain on retry.
+    std::memset(stub, 0x90, 16);
     cmm::hook::FunctionHook midHook{};
     g_chainMidOriginal = nullptr;
-    POOL_CHECK(cmm::hook::InstallFunctionHooks({
-        {&midHook, stub, reinterpret_cast<void*>(&ChainMidDetour), reinterpret_cast<void**>(&g_chainMidOriginal)}
-    }));
+    cmm::hook::FunctionHookRequest request{
+        &midHook, stub, reinterpret_cast<void*>(&ChainMidDetour), reinterpret_cast<void**>(&g_chainMidOriginal)};
+    request.beforeEnableForTest = [](PVOID target) {
+        auto* entry = static_cast<std::uint8_t*>(target);
+        entry[0] = 0xFF; entry[1] = 0x25;
+        std::memset(entry + 2, 0, 4);
+        const auto innerAddr = reinterpret_cast<std::uintptr_t>(&ChainInnerDetour);
+        std::memcpy(entry + 6, &innerAddr, sizeof(innerAddr));
+        FlushInstructionCache(GetCurrentProcess(), entry, 16);
+    };
+    cmm::hook::DxgiBootstrapExport state{};
+    bool rolledBack = false;
+    state.Advance(100, [&](cmm::hook::HookInstallDiagnostic& detail) {
+        const bool installed = cmm::hook::InstallFunctionHooks({request}, &detail);
+        if (state.attempts == 1) {
+            rolledBack = !installed && detail.retryableEntryChange && !midHook.installed &&
+                         !g_chainMidOriginal && stub[0] == 0xFF && stub[1] == 0x25;
+            request.beforeEnableForTest = nullptr;
+        }
+        return installed;
+    });
+    POOL_CHECK(rolledBack && state.installed && state.chainedEntry && state.attempts == 2);
     POOL_CHECK(g_chainMidOriginal != nullptr);
 
     // 3. 解析 MinHook 写入入口的 E9 目标（即中继跳板），再模拟后来者（如 Steam Overlay）覆写前 14 字节（含 stub+6）为新钩子
     // 3. Resolve MinHook's E9 entry target (its relay), then simulate a later hooker (such as Steam Overlay) overwriting bytes 0..13 (including stub+6)
     POOL_CHECK(stub[0] == 0xE9);
+    std::array<std::uint8_t, 16> midEntry{};
+    std::memcpy(midEntry.data(), stub, midEntry.size());
     std::int32_t rel = 0;
     std::memcpy(&rel, stub + 1, sizeof(rel));
     g_chainOuterNext = reinterpret_cast<TestFn>(stub + 5 + rel);
@@ -129,11 +144,58 @@ int RunChainedInlineDetourTest() {
     const HRESULT chained = reinterpret_cast<TestFn>(stub)(7);
     POOL_CHECK(g_chainOuterCalls.load() == 1);
     POOL_CHECK(chained == 11008);
+
+    // 先撤销测试夹具的外层，再正常卸载中间层，避免释放后仍持有测试地址。
+    // Remove the fixture's outer layer before uninstalling the middle layer so the test address can be freed.
+    std::memcpy(stub, midEntry.data(), midEntry.size());
+    FlushInstructionCache(GetCurrentProcess(), stub, midEntry.size());
+    POOL_CHECK(cmm::hook::RemoveFunctionHooks({&midHook}));
+    POOL_CHECK(reinterpret_cast<TestFn>(stub)(7) == 8);
+    return 0;
+}
+
+int TestDxgiBootstrapRetry() {
+    using namespace cmm::hook;
+    std::array<DxgiBootstrapExport, 3> exports{};
+    const auto poll = [&](std::uint64_t tick) {
+        for (unsigned i = 0; i < exports.size(); ++i) {
+            exports[i].Advance(tick, [&](HookInstallDiagnostic& detail) {
+                detail.retryableEntryChange = i == 0 && exports[i].attempts <= 2;
+                return !detail.retryableEntryChange;
+            });
+        }
+        return FactoryProgress(exports);
+    };
+    const auto partial = poll(100);
+    POOL_CHECK(partial.installedMask == 0x6 && partial.nextAttempt == 350);
+    POOL_CHECK(partial.directFactory1 && poll(349).installedMask == 0x6);
+    POOL_CHECK(poll(350).installedMask == 0x7 && poll(5000).nextAttempt == DxgiBootstrapExport::kIdle);
+    POOL_CHECK(exports[0].attempts == 3 && exports[1].attempts == 1 && exports[2].attempts == 1);
+    exports[1].chainedEntry = true;
+    POOL_CHECK(!FactoryProgress(exports).directFactory1);
+    exports[1].chainedEntry = false;
+    exports[1].attempts = 2;
+    POOL_CHECK(!FactoryProgress(exports).directFactory1);
+
+    DxgiBootstrapExport persistent{};
+    for (auto tick : {100, 350, 1350, 5350, 20000}) {
+        persistent.Advance(tick, [](HookInstallDiagnostic& detail) {
+            detail.retryableEntryChange = true;
+            return false;
+        });
+    }
+    POOL_CHECK(persistent.attempts == 5 && persistent.nextAttempt == DxgiBootstrapExport::kIdle);
+    persistent = {};
+    for (auto tick : {100, 10000})
+        persistent.Advance(tick, [](HookInstallDiagnostic&) { return false; });
+    POOL_CHECK(persistent.attempts == 1 && !persistent.installed);
+    std::printf("[PASS] TestDxgiBootstrapRetry\n");
     return 0;
 }
 }
 
 int TestMethodHookPool() {
+    if (TestDxgiBootstrapRetry()) return 1;
     if (RunHookPoolTest()) return 1;
     if (RunChainedInlineDetourTest()) return 1;
     std::printf("[PASS] TestMethodHookPool\n");

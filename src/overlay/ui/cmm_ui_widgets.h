@@ -98,6 +98,9 @@ namespace Widgets {
     KeyguideInputState ReadKeyguideInput(const UiModel& model, const KeyguideButton& key,
         const std::vector<OverlayAction>& actions, const MouseState& mouse, bool selected=false, bool saveAlias=false);
     bool UpdateKeyguideHold(KeyguideButton& key, HoldGesture& hold, const KeyguideInputState& input, bool interrupted, ULONGLONG now);
+    // [GameHTML] keyguide.thtml:49-63 图标组与标签分开，键盘和手柄按统一顺序组装。
+    // [GameHTML] keyguide.thtml:49-63 keep icon groups separate from labels and share ordering across prompts.
+    bool SetKeyguideIcons(KeyguideButton& key, bool gamepad, std::uint32_t code);
     float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& keyguide);
     void LayoutKeyguideButton(const UiTheme& theme, KeyguideButton& key, const gfx::Rect& area);
     // [GameCSS] templatecommon.css:519,2972,2975,2978：内容命中区排除外边距，双按键使用 40px 高度及 25px 间距。

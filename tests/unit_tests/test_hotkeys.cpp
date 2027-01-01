@@ -93,6 +93,51 @@ int TestHotkeyListeners() {
     registry.DispatchHotkeys(sampled);
     auto sample = [&] { registry.DispatchHotkeys(input); };
     auto release = [&] { input.keys.fill(false); input.pads.fill(0); sample(); };
+    // 在打开预览时持续按住同一按键，松开再按才触发第二次。普通监听保持隔离。
+    // Holding the opening key across preview entry cannot fire again until release. Ordinary listeners stay blocked.
+    {
+        Events preview, regular;
+        const char* key[] = {"Keyboard:F12"};
+        CrimsonHotkeyListener listener{sizeof(listener), key, 1, nullptr, nullptr, &Record, &preview,
+                                       CRIMSON_HOTKEY_OWN_PREVIEW, 1};
+        HOTKEY_CHECK(mod.SetHotkeyListener("preview", &listener));
+        HOTKEY_CHECK(mod.ListenHotkey("ordinary", "F12", &Record, &regular));
+        release();
+        input.keys[VK_F12] = true;
+        sample();
+        HOTKEY_CHECK(preview.count == 1 && regular.count == 1);
+        CrimsonModCustomPageCallbacks callbacks{};
+        HOTKEY_CHECK(registry.OpenCustomPage("hotkey_test", "preview", &callbacks, nullptr, CRIMSON_PAGE_PREVIEW));
+        auto& overlay = cmm::Overlay::Instance();
+        overlay.Open();
+        input.menu_open = true;
+        sample();
+        HOTKEY_CHECK(preview.count == 1);
+        release();
+        input.keys[VK_F12] = true;
+        sample();
+        sample();
+        HOTKEY_CHECK(preview.count == 2 && regular.count == 1);
+        input.editing = true;
+        release();
+        input.keys[VK_F12] = true;
+        sample();
+        input.editing = false;
+        sample();
+        HOTKEY_CHECK(preview.count == 2);
+        HOTKEY_CHECK(registry.CloseCustomPage("hotkey_test"));
+        overlay.Close();
+        overlay.FinishClose();
+        input.menu_open = false;
+        sample();
+        HOTKEY_CHECK(preview.count == 2);
+        HOTKEY_CHECK(mod.SetHotkeyListener("preview", nullptr));
+        HOTKEY_CHECK(mod.SetHotkeyListener("ordinary", nullptr));
+        input.keys.fill(false);
+        input.foreground = false;
+        sample();
+        input.foreground = true;
+    }
     // 初始已按住不触发；释放后重新按下仅触发一次，重复绑定去重。
     // Initially held inputs do not fire; a fresh press fires once and duplicate bindings are deduplicated.
     input.keys[VK_LCONTROL] = input.keys[VK_F6] = true;
@@ -110,8 +155,8 @@ int TestHotkeyListeners() {
 
     CrimsonHotkeyListener invalid{sizeof(invalid), bindings, 3, nullptr, nullptr, &Record, &events, 0, 1};
     invalid.struct_size = 0; HOTKEY_CHECK(!mod.SetHotkeyListener("action", &invalid));
-    invalid.struct_size = sizeof(invalid); invalid.flags = CRIMSON_HOTKEY_EXACT_GAMEPAD | 2u; HOTKEY_CHECK(!mod.SetHotkeyListener("action", &invalid));
-    invalid.flags = 2; HOTKEY_CHECK(!mod.SetHotkeyListener("action", &invalid));
+    invalid.struct_size = sizeof(invalid); invalid.flags = CRIMSON_HOTKEY_EXACT_GAMEPAD | 4u; HOTKEY_CHECK(!mod.SetHotkeyListener("action", &invalid));
+    invalid.flags = 4; HOTKEY_CHECK(!mod.SetHotkeyListener("action", &invalid));
     invalid.flags = 0; invalid.binding_count = 33; HOTKEY_CHECK(!mod.SetHotkeyListener("action", &invalid));
     invalid.binding_count = 1; invalid.bindings = nullptr; HOTKEY_CHECK(!mod.SetHotkeyListener("action", &invalid));
     HOTKEY_CHECK(!mod.ListenHotkey("action", "Gamepad:Ctrl+A", &Record, &events));
@@ -165,6 +210,28 @@ int TestHotkeyListeners() {
     HOTKEY_CHECK(mod.ListenHotkeys("copy", nullptr, 0, &Record, &events));
     release(); input.keys[VK_F12] = true; sample(); HOTKEY_CHECK(events.count == 12);
     HOTKEY_CHECK(mod.RemoveHotkeyListener("copy"));
+    {
+        Events touch;
+        const char* keys[] = {"Gamepad:Touchpad,L1"};
+        CrimsonHotkeyListener listener{sizeof(listener), keys, 1, nullptr, nullptr, &Record, &touch,
+                                       CRIMSON_HOTKEY_EXACT_GAMEPAD, 1};
+        HOTKEY_CHECK(mod.SetHotkeyListener("touch", &listener));
+        input.requiredButtons[3] = CRIMSON_GAMEPAD_TOUCHPAD;
+        release();
+        input.pads[0] = XINPUT_GAMEPAD_LEFT_SHOULDER;
+        input.pads[3] = CRIMSON_GAMEPAD_TOUCHPAD;
+        sample();
+        input.pads[3] |= XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_BACK;
+        sample();
+        HOTKEY_CHECK(touch.count == 0);
+        input.pads[3] &= ~XINPUT_GAMEPAD_BACK;
+        sample();
+        sample();
+        HOTKEY_CHECK(touch.count == 1 && touch.device == 3 && touch.binding == "Gamepad:Touchpad,LeftShoulder");
+        input.requiredButtons[3] = 0;
+        release();
+        HOTKEY_CHECK(mod.RemoveHotkeyListener("touch"));
+    }
 
     // 单次按键回调发生异常时，不得阻塞下一次按键派发。
     // A fault on one press must not block dispatch on the next press.

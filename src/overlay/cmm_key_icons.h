@@ -327,10 +327,11 @@ inline KeyIconRect KeyIconRectForVK(unsigned vk) {
     }
 }
 
-// 手柄 XInput 掩码位 -> 图集子图（Keyguide00 图集）
-// Gamepad XInput mask bit -> atlas sub-rect (Keyguide00 atlas)
 inline KeyIconRect PadIconRectForBit(unsigned bit,
     GamepadIconStyle style = HostConfigStore::Instance().GetGamepadIconStyle()) {
+    // [GameXML] cd_icon_keyguide_00.xml:63 PS_Select；[GameCSS] templatecommon.css:484 .keyguide-ps5-select.cpp-checked 使用中央按键特效。
+    // [GameXML] cd_icon_keyguide_00.xml:63 PS_Select and [GameCSS] templatecommon.css:484 .keyguide-ps5-select.cpp-checked use the center press effect.
+    if (bit == 18) return {329, 165, 80, 80, true};
     // [GameCSS] cdcommon.css:262-296 .keyguide-ps5-*；[GameXML] cd_icon_keyguide_00.xml:50-75 GetRect：两种风格共用原生图集。
     // [GameCSS] cdcommon.css:262-296 .keyguide-ps5-*; [GameXML] cd_icon_keyguide_00.xml:50-75 GetRect: both styles share the native atlas.
     if (style == GamepadIconStyle::PlayStation) {
@@ -341,10 +342,12 @@ inline KeyIconRect PadIconRectForBit(unsigned bit,
             case 1: return {247, 83, 80, 80, true};
             case 2: return {411, 83, 80, 80, true};
             case 3: return {657, 83, 80, 80, true};
-            // [GameXML] cd_icon_keyguide_00.xml:62-63 PS_Start、PS_Select：选项与创建键。
-            // [GameXML] cd_icon_keyguide_00.xml:62-63 PS_Start, PS_Select: Options and Create buttons.
+            // [GameXML] cd_icon_keyguide_00.xml:62 PS_Start；[GameCSS] cdcommon.css:250 .keyguide-ps5-start 采用 40px 方框。
+            // [GameXML] cd_icon_keyguide_00.xml:62 PS_Start and [GameCSS] cdcommon.css:250 .keyguide-ps5-start use a 40px box.
             case 4: return {247, 165, 80, 80, true};
-            case 5: return {329, 165, 80, 80, true};
+            // [GameCSS] cdcommon.css:250-251 同规格按键。cd_icon_keyguide_00.dds 的创建键位于 (247,575)，图集有图案但 XML 未单独命名。
+            // [GameCSS] cdcommon.css:250-251 use equal key sizes. The Create glyph at (247,575) in cd_icon_keyguide_00.dds has no separate XML name.
+            case 5: return {247, 575, 80, 80, true};
             // [GameXML] cd_icon_keyguide_00.xml:58-61 PS_Buttonls、Buttonrs、Buttonlb、Buttonrb：摇杆按下与肩键。
             // [GameXML] cd_icon_keyguide_00.xml:58-61 PS_Buttonls, Buttonrs, Buttonlb, Buttonrb: stick presses and shoulders.
             case 6: return {165, 493, 80, 80, true};

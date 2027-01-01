@@ -1,12 +1,12 @@
 #include "api/cmm_draw_scope.h"
 #include "cmm_frame_work.h"
 #include "cmm_overlay.h"
+#include "rendering/cmm_gpu_draw.h"
 
 #include <algorithm>
 #include <chrono>
 #include <utility>
 #include "cmm_font_loader.h"
-#include "cmm_key_icons.h"
 #include "cmm_overlay_input.h"
 #include "cmm_overlay_assets.h"
 #include "cmm_overlay_renderer.h"
@@ -37,10 +37,13 @@ Overlay& Overlay::Instance() {
     return *s_instance;
 }
 
-bool Overlay::BlocksModHotkeys() const {
+bool Overlay::BlocksModHotkeys(bool ownPreview) const {
     const auto& input = OverlayInput::Instance();
-    return IsOpen() || IsClosing() || m_openRequested.load(std::memory_order_acquire) || IsRadialVisible() ||
-        input.IsMenuOpen() || input.IsTextEditing() || input.IsCapturingKeybind() || input.HasPendingMenuToggle() ||
+    const auto& controller = OverlayRenderer::Instance().Controller();
+    const bool preview = ownPreview && IsOpen() && !controller.MenuAboveCustomPage();
+    return (!preview && (IsOpen() || input.IsMenuOpen())) || IsClosing() ||
+        m_openRequested.load(std::memory_order_acquire) || IsRadialVisible() ||
+        input.IsTextEditing() || input.IsCapturingKeybind() || input.HasPendingMenuToggle() ||
         ModRegistry::Instance().GetActiveDialog() != nullptr || OverlayRenderer::Instance().Controller().HasDialogVisual();
 }
 
@@ -185,7 +188,8 @@ void Overlay::WorkerLoop() {
                 (void)GetEnvironmentSnapshot();
             }
             PollGameSession();
-            hook::DxgiPresentHookEngine::Instance().PollLateLoadedStreamline();
+            hook::DxgiPresentHookEngine::Instance().PollBootstrap(
+                moduleEvent && waitRes == WAIT_OBJECT_0 + moduleIndex);
             hook::DxgiPresentHookEngine::Instance().PollSwapChainHookIntegrity();
             hook::TickHookDiagnostics(BuildHookDiagnosticsContext());
             OverlayInput::Instance().PollLateLoadedInputHooks();
@@ -261,11 +265,20 @@ bool Overlay::Start(HMODULE selfModule) {
             m_gameWindow.store(gameHwnd, std::memory_order_release);
             OverlayInput::Instance().AttachToWindow(gameHwnd);
         }
+        // 页面关闭后可能没有下一次菜单绘制。每帧准备时也派发后台排队的退出。
+        // Closing the page may stop all menu draws. Drain queued exits during frame preparation as well.
+        ModRegistry::Instance().FlushCustomPageExits();
         const bool readyToOpen = gameHwnd && IsWindow(gameHwnd) &&
             hook::DxgiPresentHookEngine::Instance().IsSwapChainHooked() &&
             OverlayInput::Instance().GetAttachedWindow() == gameHwnd;
         if (readyToOpen && m_openRequested.exchange(false, std::memory_order_acq_rel) && !IsOpen()) Open();
-        if (m_previewClose.exchange(false) && IsOpen() && !ModRegistry::Instance().GetActiveCustomPage().active) Close();
+        // 预览页自行关闭并直通回游戏时直接结束菜单，避免进入淡出并渲染模组列表。
+        // When a preview page closes itself straight to the game, finish closing immediately without fading through the mod list.
+        if (m_previewClose.exchange(false, std::memory_order_acq_rel) &&
+            !ModRegistry::Instance().GetActiveCustomPage().active && (IsOpen() || IsClosing())) {
+            m_isOpen.store(false, std::memory_order_release);
+            FinishClose();
+        }
         const auto logDroppedOpen = [this, gameHwnd](const char* source) {
             const ULONGLONG tick = GetTickCount64();
             if (tick - m_lastDroppedOpenTick < 5000) return;
@@ -451,13 +464,31 @@ bool Overlay::Start(HMODULE selfModule) {
                 hostCfg.auto_opacity_enabled && (IsOpen() || IsClosing()));
         }
 
+        // 渲染回调前再次检查预览页直通退出请求，防止 PrepareDialogs 之后关闭页面仍闪出一帧模组列表。
+        // Re-check direct preview close before rendering so closing the page after PrepareDialogs never flashes a mod-list frame.
+        if (m_previewClose.exchange(false, std::memory_order_acq_rel) &&
+            !ModRegistry::Instance().GetActiveCustomPage().active && (IsOpen() || IsClosing())) {
+            m_isOpen.store(false, std::memory_order_release);
+            FinishClose();
+        }
+
         // 若菜单处于打开或关闭淡出状态，在最上层绘制模组菜单 UI
         // If the menu is open or fading out, render the Mod Menu UI on the topmost layer
         if (IsOpen() || IsClosing()) {
             const auto page = ModRegistry::Instance().GetActiveCustomPage();
             auto* canvas = page.active && page.excludeCapture ? dc->excludedTarget : dc;
             if (!canvas) return;
+            auto* batch = canvas->Batch();
+            const auto first = batch ? batch->Instances().size() : 0;
             const bool keep = OverlayRenderer::Instance().RenderFrame(canvas, vp, lang);
+            if (batch) {
+                const auto& instances = batch->Instances();
+                menuDrawSample = {true, canvas != dc, instances.size() - std::min(first, instances.size())};
+                for (auto i = first; i < instances.size(); ++i) {
+                    menuDrawSample.peakAlpha = std::max(menuDrawSample.peakAlpha, instances[i].color[3]);
+                    if (menuDrawSample.peakAlpha >= 1.0f) break;
+                }
+            }
             if (OverlayRenderer::Instance().Controller().ConsumeRadialReturnRequest()) {
                 Close();
                 OpenRadial();
@@ -490,11 +521,10 @@ bool Overlay::Start(HMODULE selfModule) {
             const auto& input = OverlayInput::Instance();
             const bool pad = input.GetActiveDevice() == InputDevice::Gamepad;
             const std::uint32_t padMask = input.GetRadialPadMask();
-            const auto icon = pad ? PadIconRectForBit(padMask ? std::countr_zero(padMask) : 9u)
-                                  : KeyIconRectForVK(input.GetRadialKeyCode());
             ui::KeyguideButton guide{};
-            guide.iconAtlas = pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01;
-            guide.iconSrc = {icon.x, icon.y, icon.x + icon.w, icon.y + icon.h};
+            // [GameHTML] keyguide.thtml:49-63 轮盘长按提示和底部提示共用完整的图标组。
+            // [GameHTML] keyguide.thtml:49-63 the radial hold prompt uses the same chord icons as the footer.
+            ui::Widgets::SetKeyguideIcons(guide, pad, pad ? padMask : input.GetRadialKeyCode());
             guide.label = ui::Utf8ToWide(I18nManager::Instance().GetText("cmm_radial_title", "Quick Menu"));
             guide.holdMs = 300;
             guide.holding = m_radialHoldPending;

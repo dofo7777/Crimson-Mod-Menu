@@ -4,12 +4,26 @@
 
 | Version dimension | Value | Meaning |
 | --- | --- | --- |
-| Product version | 2.2.4 | Crimson Mod Menu product identity covered by this edition |
+| Product version | 2.2.5 | Crimson Mod Menu product identity covered by this edition |
 | API version | 1 | The single function table obtained through CrimsonModMenu_GetApi |
 | Registration ABI version | 1 | Value supplied in CrimsonModRegistration.abi_version |
 | Function table | CrimsonModMenuApiV1 | 157 function slots covering public mod features (1264 bytes on Windows x64) |
 
 These dimensions are separate. A participating mod also has its own mod_version string. Settings, overlays, audio, hotkeys, fonts, charts, Toasts, radial menus, host persistence, managed logging, memory scanning, and multi-mod hooks all share the same unified version 1 table.
+
+Latest C++ SDK, Legacy 1.1.0 C++ SDK and C API are SDK shapes, not separate API versions. Their complete examples use the same CrimsonModMenuApiV1 function table, API version 1 and registration ABI version 1, with the same operation and failure semantics.
+
+## Input additions in 2.2.5
+
+Crimson Mod Menu 2.2.5 uses the same 157 function slots as 2.2.4. API v1 and registration ABI v1 are unchanged. A slot check confirms that a function exists. It cannot tell you which button bits or flags an older host accepts.
+
+| Public name | Value | Use |
+| --- | --- | --- |
+| CRIMSON_GAMEPAD_TOUCHPAD | 262144 (bit 18) | A physical click in [controller state](ApiReference.md#113-read_gamepad), [bindings](Bindings.md#playstation-buttons) and [key hints](Actions-and-Layout.md#key-hints). Share and Create still mean Back. |
+| CRIMSON_GAMEPAD_BINDING_MASK | 0x7F3FF | The supported bits for controller combinations, including both triggers and the touchpad. [Page actions](Actions-and-Layout.md#page-actions) accept a smaller set and only one button. |
+| CRIMSON_HOTKEY_OWN_PREVIEW | 2 | Allows a [hotkey listener](Hotkeys.md#trigger-behavior--callback-event) to fire on its owner's foreground preview. Combine it with CRIMSON_HOTKEY_EXACT_GAMEPAD for exact digital button matching. |
+
+Keep a standard shortcut available when native PlayStation input is unavailable. An older host can leave CRIMSON_GAMEPAD_TOUCHPAD clear or reject the Touchpad binding name, so check registration and capture results before relying on the new bit. If an older host rejects the preview flag, register the listener again without that flag and provide an on screen exit action.
 
 ## How Crimson Mod Menu maintains compatibility
 

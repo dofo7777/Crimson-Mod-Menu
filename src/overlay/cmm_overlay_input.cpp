@@ -145,6 +145,10 @@ using ClipCursorFn        = BOOL(WINAPI*)(const RECT*);
 using SetCursorFn         = HCURSOR(WINAPI*)(HCURSOR);
 using ShowCursorFn        = int(WINAPI*)(BOOL);
 using GetClipCursorFn     = BOOL(WINAPI*)(LPRECT);
+using ReadFileFn          = BOOL(WINAPI*)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+using GetOverlappedResultFn = BOOL(WINAPI*)(HANDLE, LPOVERLAPPED, LPDWORD, BOOL);
+using GetOverlappedResultExFn = BOOL(WINAPI*)(HANDLE, LPOVERLAPPED, LPDWORD, DWORD, BOOL);
+using HidDGetInputReportFn = BOOLEAN(NTAPI*)(HANDLE, PVOID, ULONG);
 
 // 保存游戏原始的 API 指针，供 Hook 透传调用
 // Saved original API pointers for transparent forwarding from the hooks
@@ -160,6 +164,10 @@ SetCursorFn         g_origSetCursor = nullptr;
 ShowCursorFn        g_origShowCursor = nullptr;
 GetClipCursorFn     g_origGetClipCursor = nullptr;
 XInputGetStateFn    g_origXInputGetState = nullptr;
+ReadFileFn          g_origReadFile = nullptr;
+GetOverlappedResultFn g_origGetOverlappedResult = nullptr;
+GetOverlappedResultExFn g_origGetOverlappedResultEx = nullptr;
+HidDGetInputReportFn g_origHidDGetInputReport = nullptr;
 
 // 菜单打开时冻结游戏读取到的鼠标屏幕坐标与裁剪矩形，避免游戏轮询感知状态变化而切出鼠标。
 // Freeze the cursor position and clip rect reported to the game while the menu is open so polling sees no state change.
@@ -169,7 +177,7 @@ bool g_hasFrozenCursorPos = false;
 std::atomic<HCURSOR> g_gameCursor{nullptr};
 std::atomic<bool> g_gameCursorDirty{false};
 std::atomic<bool> g_postCloseGameSetCursor{false};
-std::atomic<int> g_suppressedShowCount{0};
+std::atomic<unsigned> g_cursorSession{0};
 
 // 菜单打开时置位：所有 Hook 在此时吞掉、清零游戏收到的输入
 // Set while the menu is open: all hooks swallow/zero the input the game would receive
@@ -362,8 +370,11 @@ void FilterGamepadResult(XInputVisiblePackets& packets, DWORD user, DWORD result
     bool edited = false;
     if (result == ERROR_SUCCESS && state) {
         const auto physical = state->Gamepad;
-        if (g_suppressGameInput.load(std::memory_order_acquire) && !PreviewControls()) state->Gamepad = {};
-        else g_closePadGuard.Filter(user, state->Gamepad);
+        if (g_suppressGameInput.load(std::memory_order_acquire) && !PreviewControls()) {
+            state->Gamepad = {};
+            static std::atomic<bool> logged{};
+            if (!logged.exchange(true)) LogInfo("xinput_suppressed=1");
+        } else g_closePadGuard.Filter(user, state->Gamepad);
         edited = std::memcmp(&physical, &state->Gamepad, sizeof(physical)) != 0;
     }
     packets.Publish(user, result, state, edited);
@@ -383,7 +394,7 @@ DWORD WINAPI HookXInputGetStateInline(DWORD dwUserIndex, XINPUT_STATE* pState) {
     // Report "device not connected" when no original function exists
     if (!g_xinputTrampolines.CallSlot(Slot, Ex, dwUserIndex, pState, &res)) return ERROR_DEVICE_NOT_CONNECTED;
     const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
-    if (caller >= g_inputHostBegin && caller < g_inputHostEnd) return res;
+    if (g_nativeInputBypass || (caller >= g_inputHostBegin && caller < g_inputHostEnd)) return res;
     static XInputVisiblePackets packets;
     FilterGamepadResult(packets, dwUserIndex, res, pState);
     return res;
@@ -536,9 +547,20 @@ DWORD ReadXInputStateBypass(DWORD userIndex, XINPUT_STATE* outState, bool mainte
 
 std::mutex g_playStationMutex;
 HANDLE g_playStationDevice = nullptr;
-XINPUT_STATE g_playStationState{};
+// 原生点击独立保存，不占用 XInput 的保留位，也不拼接其他设备的按钮。
+// Store native clicks separately from reserved XInput bits and never merge buttons across devices.
+struct MenuPad {
+    XINPUT_STATE state{};
+    bool native = false;
+    bool touchpad = false;
+    unsigned Buttons() const { return crimson::PadButtons(state.Gamepad) | ExtraButtons(); }
+    unsigned ExtraButtons() const { return touchpad ? CRIMSON_GAMEPAD_TOUCHPAD : 0u; }
+};
+MenuPad g_playStationState{};
 ULONGLONG g_playStationTick = 0;
 HWND g_ownedGamepadRegistration = nullptr;
+
+PlayStationGuards g_rawPadGuards, g_directPadGuards;
 
 // 只接管尚未注册的手柄用途，已有游戏注册继续由游戏管理。
 // Register the gamepad usage only if the game has not already registered it.
@@ -563,6 +585,23 @@ void SetPlayStationWindow(HWND hwnd, bool attach) {
         }
         g_ownedGamepadRegistration = nullptr;
     }
+}
+
+void PublishPlayStationInput(HANDLE device, const XINPUT_GAMEPAD& pad, bool click) {
+    std::lock_guard lock(g_playStationMutex);
+    auto& sample = g_playStationState;
+    // 第二只手柄的空闲报告不能打断当前组合。
+    // Idle reports from a second controller must not interrupt an active chord.
+    if (device != g_playStationDevice && g_playStationTick && GetTickCount64() - g_playStationTick <= kPlayStationTimeoutMs &&
+        (sample.touchpad || crimson::PadButtons(sample.state.Gamepad))) return;
+    if (g_playStationDevice != device || sample.touchpad != click ||
+        std::memcmp(&sample.state.Gamepad, &pad, sizeof(pad)))
+        ++sample.state.dwPacketNumber;
+    g_playStationDevice = device;
+    sample.state.Gamepad = pad;
+    sample.native = true;
+    sample.touchpad = click;
+    g_playStationTick = GetTickCount64();
 }
 
 void ObservePlayStationInput(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -594,14 +633,21 @@ void ObservePlayStationInput(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
         info.dwType != RIM_TYPEHID) return;
     XINPUT_GAMEPAD pad{};
     const auto length = raw.data.hid.dwSizeHid;
-    const auto* report = data + offset + (raw.data.hid.dwCount - 1) * length;
-    if (!DecodePlayStationReport(info.hid.dwVendorId, info.hid.dwProductId, {report, length}, pad)) return;
-    std::lock_guard lock(g_playStationMutex);
-    if (g_playStationDevice != raw.header.hDevice || std::memcmp(&g_playStationState.Gamepad, &pad, sizeof(pad)))
-        ++g_playStationState.dwPacketNumber;
-    g_playStationDevice = raw.header.hDevice;
-    g_playStationState.Gamepad = pad;
-    g_playStationTick = GetTickCount64();
+    auto* report = data + offset + (raw.data.hid.dwCount - 1) * length;
+    bool click = false;
+    if (info.hid.dwVendorId == 0x054c && info.hid.dwProductId == 0x0ba0 &&
+        length == 64 && report[0] == 1 && (report[31] & 4)) {
+        std::lock_guard lock(g_playStationMutex);
+        if (g_playStationDevice == raw.header.hDevice) g_playStationTick = 0;
+        return;
+    }
+    if (!DecodePlayStationReport(info.hid.dwVendorId, info.hid.dwProductId, {report, length}, pad, &click)) return;
+    if (!PreviewControls())
+        g_rawPadGuards.Track(raw.header.hDevice, info.hid.dwProductId, {report, length}, g_suppressGameInput.load());
+    static std::atomic<bool> loggedRaw{false};
+    if (!loggedRaw.exchange(true))
+        LogInfo("ps_hid_raw=1; product=0x%04lx; report=%u; bytes=%lu", info.hid.dwProductId, unsigned(report[0]), length);
+    PublishPlayStationInput(raw.header.hDevice, pad, click);
 }
 
 }
@@ -609,6 +655,10 @@ void ObservePlayStationInput(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 // 关闭保护、菜单和热键共享一帧的原始手柄读数，公开查询仍独立采样。
 // Share raw pad samples across release guards, menu and hotkeys for one frame. Public queries sample independently.
 struct GamepadSamples {
+    MenuPad playStation{};
+    bool resolved = false;
+    DWORD nativeSlot = XUSER_MAX_COUNT;
+    DWORD mappedSlot = XUSER_MAX_COUNT;
     std::array<XINPUT_STATE, XUSER_MAX_COUNT> states{};
     std::array<DWORD, XUSER_MAX_COUNT> results{};
     std::array<bool, XUSER_MAX_COUNT> sampled{};
@@ -622,30 +672,47 @@ struct GamepadSamples {
         *state = states[index];
         return results[index];
     }
+
+    // 每帧只分配一次槽位。独立原生手柄沿用零号槽，映射共存时只使用最高的空闲槽。
+    // Assign slots once per frame. A lone native pad keeps slot zero. With XInput, use the highest free slot.
+    void Resolve() {
+        if (resolved) return;
+        resolved = true;
+        {
+            std::lock_guard lock(g_playStationMutex);
+            if (g_playStationTick && GetTickCount64() - g_playStationTick <= kPlayStationTimeoutMs)
+                playStation = g_playStationState;
+        }
+        for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i) {
+            XINPUT_STATE state{};
+            const auto result = Read(i, &state);
+            if (result == ERROR_SUCCESS && mappedSlot == XUSER_MAX_COUNT) mappedSlot = i;
+            if (result == ERROR_DEVICE_NOT_CONNECTED && playStation.native) nativeSlot = i;
+            if (!playStation.native && mappedSlot != XUSER_MAX_COUNT) break;
+        }
+        if (playStation.native && mappedSlot == XUSER_MAX_COUNT && results[0] == ERROR_DEVICE_NOT_CONNECTED)
+            nativeSlot = 0;
+    }
+
+    bool Get(DWORD index, MenuPad& pad) {
+        pad = {};
+        if (index >= XUSER_MAX_COUNT) return false;
+        if (Read(index, &pad.state) == ERROR_SUCCESS) return true;
+        Resolve();
+        if (index != nativeSlot) return false;
+        pad = playStation;
+        return true;
+    }
+
+    DWORD MenuSlot(bool continuingTouch) {
+        Resolve();
+        if (mappedSlot == XUSER_MAX_COUNT ||
+            (nativeSlot < XUSER_MAX_COUNT && (playStation.touchpad || continuingTouch))) return nativeSlot;
+        return mappedSlot;
+    }
 };
 
 namespace {
-DWORD SampleMenuGamepad(GamepadSamples& samples, DWORD index, XINPUT_STATE* state, bool* nativePlayStation) {
-    if (nativePlayStation) *nativePlayStation = false;
-    const auto result = samples.Read(index, state);
-    if (index != 0 || result != ERROR_DEVICE_NOT_CONNECTED) return result;
-    XINPUT_STATE native{};
-    {
-        std::lock_guard lock(g_playStationMutex);
-        if (!g_playStationTick || GetTickCount64() - g_playStationTick > 1500) return result;
-        native = g_playStationState;
-    }
-    // 若 Steam Input 已将手柄映射到其他槽，只使用映射结果，避免双发。
-    // Prefer a mapped controller in another slot too, so Steam Input cannot deliver the same action twice.
-    for (DWORD slot = 1; slot < XUSER_MAX_COUNT; ++slot) {
-        XINPUT_STATE mapped{};
-        if (samples.Read(slot, &mapped) == ERROR_SUCCESS) return result;
-    }
-    *state = native;
-    if (nativePlayStation) *nativePlayStation = true;
-    return ERROR_SUCCESS;
-}
-
 // 记录一个被改写的 IAT 槽：槽地址、Hook 入口、原始函数
 // One patched IAT slot: slot address, hook entry, original function
 struct IatPatchSlot {
@@ -662,23 +729,82 @@ std::vector<IatPatchSlot> g_iatSlots;
 // Backoff deadline after patch failures; successful slots are recorded in g_iatSlots, failed slots retry after backoff
 InputInstallRetry g_iatRetry;
 
+// 游戏导入可能先经过兼容层。只在最外层导入调用沿用该入口，内联调用与宿主采样仍走系统入口。
+// Preserve a compatibility wrapper only on outer game imports. Inline calls and host samples use the system entry.
+template<auto Hook>
+struct GameImport {
+    using Fn = decltype(Hook);
+    static inline std::atomic<Fn> downstream{nullptr};
+
+    static Fn Next(const NativeInputBypass& bypass, Fn system) {
+        if (!bypass.previous) {
+            if (auto next = downstream.load(std::memory_order_acquire)) return next;
+        }
+        return system;
+    }
+};
+
+// 仅按设备属性解析原始报告，保留调用方的错误码。诊断只区分读取路径和格式。
+// Identify raw reports by device attributes and preserve the caller's error code. Diagnostics distinguish paths and formats only.
+enum class RawPadMode { Single, Buffered, Release };
+
+template<RawPadMode mode>
+bool FilterRawGamepad(RAWINPUT* raw, std::size_t bytes) {
+    constexpr auto offset = offsetof(RAWINPUT, data.hid.bRawData);
+    if (!raw || bytes < offset || raw->header.dwType != RIM_TYPEHID) return false;
+    if constexpr (mode == RawPadMode::Release)
+        if (!g_rawPadGuards.Active() || PreviewControls()) return false;
+
+    const auto stride = raw->data.hid.dwSizeHid, count = raw->data.hid.dwCount;
+    std::span payload{reinterpret_cast<std::uint8_t*>(raw) + offset, bytes - offset};
+    if (!stride || !count || count > payload.size() / stride) return false;
+    const DWORD saved = GetLastError();
+    RID_DEVICE_INFO info{};
+    UINT size = info.cbSize = sizeof(info);
+    const HANDLE device = raw->header.hDevice;
+    const bool known = GetRawInputDeviceInfoW(device, RIDI_DEVICEINFO, &info, &size) != UINT(-1) &&
+        info.dwType == RIM_TYPEHID && IsPlayStationGamepadProduct(info.hid.dwVendorId, info.hid.dwProductId);
+    bool filtered = false;
+    if constexpr (mode == RawPadMode::Release) {
+        if (known) {
+            for (DWORD i = 0; i < count; ++i)
+                g_rawPadGuards.Track(device, info.hid.dwProductId, payload.subspan(i * stride, stride), false);
+            filtered = true;
+        }
+    } else {
+        if (known) {
+            g_rawPadGuards.Track(device, info.hid.dwProductId, payload.subspan((count - 1) * stride, stride), true);
+            filtered = NeutralizePlayStationPacket(info.hid.dwVendorId, info.hid.dwProductId, payload, stride, count);
+        }
+        static std::atomic<unsigned> logged{};
+        const unsigned bit = filtered ? 4u : known ? 2u : 1u;
+        if (!(logged.fetch_or(bit) & bit))
+            LogInfo("raw_hid_suppressed=1; source=%s; playstation=%d; neutral=%d; stride=%lu; count=%lu",
+                    mode == RawPadMode::Buffered ? "buffer" : "data", int(known), int(filtered), stride, count);
+    }
+    SetLastError(saved);
+    return filtered;
+}
+
 // GetRawInputData 的 IAT Hook：菜单打开时清零原始鼠标、键盘、HID 输入
 // IAT hook of GetRawInputData: zero raw mouse, keyboard and HID input while the menu is open
 UINT WINAPI HookGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData, PUINT pcbSize, UINT cbSizeHeader) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     NativeInputBypass bypass;
-    if (!g_origGetRawInputData) return static_cast<UINT>(-1);
-    const UINT res = g_origGetRawInputData(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
+    const auto next = GameImport<&HookGetRawInputData>::Next(bypass, g_origGetRawInputData);
+    if (!next) return static_cast<UINT>(-1);
+    const UINT res = next(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
     if (res != static_cast<UINT>(-1) && uiCommand == RID_INPUT && pData) {
         // 菜单打开时只放行游戏已见按下的释放；关闭后先过关闭键守卫，再记录游戏实际收到的按下。
         // While open, only releases of presses the game saw pass; after closing, the closing-key guards run first,
         // then the presses the game actually received are recorded.
         if (g_suppressGameInput.load(std::memory_order_acquire) &&
             (!PreviewControls() || res < sizeof(RAWINPUTHEADER) || static_cast<RAWINPUT*>(pData)->header.dwType == RIM_TYPEMOUSE)) {
-            g_heldGameInput.FilterSuppressedRaw(pData, res);
+            g_heldGameInput.FilterSuppressedRaw(pData, res, FilterRawGamepad<RawPadMode::Single>);
         } else {
             g_closeEscapeGuard.FilterRawPacket(pData, res, false, ReadPhysicalEscapeDown());
             g_closeToggleGuard.FilterRawPacket(pData, res, false, ReadPhysicalKeyDown(g_closeToggleGuard.Key()));
+            FilterRawGamepad<RawPadMode::Release>(static_cast<RAWINPUT*>(pData), res);
             g_heldGameInput.ObserveRaw(pData, res);
         }
     }
@@ -690,14 +816,15 @@ UINT WINAPI HookGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pDat
 UINT WINAPI HookGetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHeader) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     NativeInputBypass bypass;
-    if (!g_origGetRawInputBuffer) return static_cast<UINT>(-1);
+    const auto next = GameImport<&HookGetRawInputBuffer>::Next(bypass, g_origGetRawInputBuffer);
+    if (!next) return static_cast<UINT>(-1);
     const UINT capacity = pcbSize ? *pcbSize : 0;
-    const UINT res = g_origGetRawInputBuffer(pData, pcbSize, cbSizeHeader);
+    const UINT res = next(pData, pcbSize, cbSizeHeader);
     if (g_suppressGameInput.load(std::memory_order_acquire))
-        return g_heldGameInput.FilterSuppressedRawBuffer(pData, capacity, res, PreviewControls());
+        return g_heldGameInput.FilterSuppressedRawBuffer(pData, capacity, res, PreviewControls(), FilterRawGamepad<RawPadMode::Buffered>);
     UINT count = g_closeEscapeGuard.FilterRawBuffer(pData, capacity, res, false, ReadPhysicalEscapeDown());
     count = g_closeToggleGuard.FilterRawBuffer(pData, capacity, count, false, ReadPhysicalKeyDown(g_closeToggleGuard.Key()));
-    g_heldGameInput.ObserveRawBuffer(pData, capacity, count);
+    g_heldGameInput.ObserveRawBuffer(pData, capacity, count, FilterRawGamepad<RawPadMode::Release>);
     return count;
 }
 
@@ -706,10 +833,11 @@ UINT WINAPI HookGetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHea
 SHORT WINAPI HookGetAsyncKeyState(int vKey) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     NativeInputBypass bypass;
+    const auto next = GameImport<&HookGetAsyncKeyState>::Next(bypass, g_origGetAsyncKeyState);
     // 先读全局屏蔽再读守卫；关闭发布 false 前已 Arm，不能在两者之间漏掉一次查询。
     // Read global suppression before the guard; closure arms before publishing false, leaving no query gap between the two.
     const bool suppressAll = g_suppressGameInput.load(std::memory_order_acquire);
-    const SHORT state = g_origGetAsyncKeyState ? g_origGetAsyncKeyState(vKey) : ::GetAsyncKeyState(vKey);
+    const SHORT state = next ? next(vKey) : ::GetAsyncKeyState(vKey);
     const bool escape = vKey == VK_ESCAPE && g_closeEscapeGuard.SuppressState((state & 0x8000) != 0);
     const bool toggle = vKey != VK_ESCAPE && static_cast<UINT>(vKey) == g_closeToggleGuard.Key() &&
         g_closeToggleGuard.SuppressState((state & 0x8000) != 0);
@@ -722,11 +850,12 @@ SHORT WINAPI HookGetAsyncKeyState(int vKey) {
 SHORT WINAPI HookGetKeyState(int nVirtKey) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     NativeInputBypass bypass;
+    const auto next = GameImport<&HookGetKeyState>::Next(bypass, g_origGetKeyState);
     if (g_suppressGameInput.load(std::memory_order_acquire) && (nVirtKey <= VK_XBUTTON2 || !PreviewControls())) return 0;
     if (nVirtKey == VK_ESCAPE && g_closeEscapeGuard.SuppressState(ReadPhysicalEscapeDown())) return 0;
     if (nVirtKey != VK_ESCAPE && static_cast<UINT>(nVirtKey) == g_closeToggleGuard.Key() &&
         g_closeToggleGuard.SuppressState(ReadPhysicalKeyDown(static_cast<UINT>(nVirtKey)))) return 0;
-    return g_origGetKeyState ? g_origGetKeyState(nVirtKey) : ::GetKeyState(nVirtKey);
+    return next ? next(nVirtKey) : ::GetKeyState(nVirtKey);
 }
 
 // 整张键盘状态表与逐键查询使用同一个隔离状态，防止绕过关闭 Esc 的屏蔽。
@@ -734,7 +863,8 @@ SHORT WINAPI HookGetKeyState(int nVirtKey) {
 BOOL WINAPI HookGetKeyboardState(PBYTE keys) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     NativeInputBypass bypass;
-    const BOOL result = g_origGetKeyboardState ? g_origGetKeyboardState(keys) : ::GetKeyboardState(keys);
+    const auto next = GameImport<&HookGetKeyboardState>::Next(bypass, g_origGetKeyboardState);
+    const BOOL result = next ? next(keys) : ::GetKeyboardState(keys);
     if (result) {
         const bool suppress = g_suppressGameInput.load(std::memory_order_acquire);
         const bool mouseOnly = suppress && PreviewControls();
@@ -751,8 +881,9 @@ BOOL WINAPI HookGetKeyboardState(PBYTE keys) {
 BOOL WINAPI HookSetCursorPos(int X, int Y) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     NativeInputBypass bypass;
+    const auto next = GameImport<&HookSetCursorPos>::Next(bypass, g_origSetCursorPos);
     if (g_suppressGameInput.load(std::memory_order_acquire)) return TRUE;
-    return g_origSetCursorPos ? g_origSetCursorPos(X, Y) : ::SetCursorPos(X, Y);
+    return next ? next(X, Y) : ::SetCursorPos(X, Y);
 }
 
 // 菜单打开时冻结游戏通过 GetCursorPos 读取的坐标，不让游戏收到鼠标移动。
@@ -781,9 +912,10 @@ BOOL WINAPI HookGetCursorPos(LPPOINT lpPoint) {
 BOOL WINAPI HookClipCursor(const RECT* lpRect) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     NativeInputBypass bypass;
+    const auto next = GameImport<&HookClipCursor>::Next(bypass, g_origClipCursor);
     const bool suppressed = g_suppressGameInput.load(std::memory_order_acquire);
-    return g_cursorClip.OnGameClip(lpRect, suppressed, [](const RECT* rect) {
-        return g_origClipCursor ? g_origClipCursor(rect) : ::ClipCursor(rect);
+    return g_cursorClip.OnGameClip(lpRect, suppressed, [next](const RECT* rect) {
+        return next ? next(rect) : ::ClipCursor(rect);
     });
 }
 
@@ -791,9 +923,11 @@ BOOL WINAPI HookClipCursor(const RECT* lpRect) {
 // Report the game's own clip rect while the menu is open so it does not detect ClipCursor(nullptr) as focus loss and show its cursor
 BOOL WINAPI HookGetClipCursor(LPRECT lpRect) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
+    NativeInputBypass bypass;
+    const auto next = GameImport<&HookGetClipCursor>::Next(bypass, g_origGetClipCursor);
     if (g_suppressGameInput.load(std::memory_order_acquire) && lpRect && g_cursorClip.ReadClip(*lpRect))
         return TRUE;
-    return g_origGetClipCursor ? g_origGetClipCursor(lpRect) : ::GetClipCursor(lpRect);
+    return next ? next(lpRect) : ::GetClipCursor(lpRect);
 }
 
 // 菜单打开时屏蔽游戏重新设置系统/自定义硬件光标，仅记录其最近请求的光标句柄
@@ -801,37 +935,153 @@ BOOL WINAPI HookGetClipCursor(LPRECT lpRect) {
 HCURSOR WINAPI HookSetCursor(HCURSOR hCursor) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     NativeInputBypass bypass;
+    const auto next = GameImport<&HookSetCursor>::Next(bypass, g_origSetCursor);
     if (g_suppressGameInput.load(std::memory_order_acquire)) {
         g_gameCursorDirty.store(true, std::memory_order_release);
         return g_gameCursor.exchange(hCursor, std::memory_order_acq_rel);
     }
     g_postCloseGameSetCursor.store(true, std::memory_order_release);
-    const HCURSOR prev = g_origSetCursor ? g_origSetCursor(hCursor) : ::SetCursor(hCursor);
+    const HCURSOR prev = next ? next(hCursor) : ::SetCursor(hCursor);
     g_gameCursor.store(hCursor, std::memory_order_release);
     return prev;
 }
 
-// 菜单打开时拦截游戏的 ShowCursor，防止游戏在主循环中强制显示硬件光标，并累计净差值供关闭时补偿
-// Intercept the game's ShowCursor while the menu is open so it cannot force the hardware cursor visible, accumulating the net delta for close-time compensation
+// 菜单期间按线程模拟 ShowCursor 的返回值。游戏逐帧隐藏的请求不能在关闭时扣减窗口线程的真实计数。
+// Simulate ShowCursor per thread while open. Repeated hide requests must never debit the window thread on close.
 int WINAPI HookShowCursor(BOOL bShow) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     NativeInputBypass bypass;
+    const auto next = GameImport<&HookShowCursor>::Next(bypass, g_origShowCursor);
     if (g_suppressGameInput.load(std::memory_order_acquire)) {
-        return bShow ? g_suppressedShowCount.fetch_add(1, std::memory_order_acq_rel) + 1
-                     : g_suppressedShowCount.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        thread_local unsigned session = 0;
+        thread_local int count = 0;
+        const auto current = g_cursorSession.load(std::memory_order_acquire);
+        if (session != current) {
+            session = current;
+            count = 0;
+        }
+        if (bShow && count < (std::numeric_limits<int>::max)()) ++count;
+        if (!bShow && count > (std::numeric_limits<int>::min)()) --count;
+        return count;
     }
-    return g_origShowCursor ? g_origShowCursor(bShow) : ::ShowCursor(bShow);
+    return next ? next(bShow) : ::ShowCursor(bShow);
 }
 
 // IAT 版 XInputGetState Hook：成功读取后清零手柄状态
 // IAT-version XInputGetState hook: zero the gamepad state after a successful read
 DWORD WINAPI HookXInputGetState(DWORD dwUserIndex, XINPUT_STATE* pState) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
+    NativeInputBypass bypass;
     if (!g_origXInputGetState) return ERROR_DEVICE_NOT_CONNECTED;
     const DWORD res = g_origXInputGetState(dwUserIndex, pState);
+    if (bypass.previous) return res;
     static XInputVisiblePackets packets;
     FilterGamepadResult(packets, dwUserIndex, res, pState);
     return res;
+}
+
+// ===== 直连 HID 手柄输入屏蔽（拦截通过 ReadFile 与 HidD_GetInputReport 直读 PlayStation 手柄） =====
+// ===== Direct HID gamepad suppression (intercept direct PlayStation reads via ReadFile and HidD_GetInputReport) =====
+struct HidDeviceAttributes {
+    ULONG Size;
+    USHORT VendorID;
+    USHORT ProductID;
+    USHORT VersionNumber;
+};
+using HidDGetAttributesFn = BOOLEAN(NTAPI*)(HANDLE, HidDeviceAttributes*);
+HMODULE g_hidModule = nullptr;
+HidDGetAttributesFn g_hidAttributes = nullptr;
+
+struct PendingHidRead {
+    HANDLE handle = nullptr;
+    LPOVERLAPPED overlapped = nullptr;
+    std::uint8_t* buffer = nullptr;
+    DWORD capacity = 0;
+    DWORD vendor = 0;
+    DWORD product = 0;
+};
+
+std::mutex g_pendingHidMutex;
+std::array<PendingHidRead, 64> g_pendingHidReads{};
+std::size_t g_pendingHidCursor = 0;
+std::atomic<unsigned> g_pendingHidCount{0};
+
+// 兼容层可能无法返回文件类型。只允许字符设备或未知类型继续校验，始终要求索尼设备属性匹配。
+// A compatibility layer may lack a file type. Check only character or unknown handles and always verify Sony device attributes.
+bool QueryPlayStationHidDevice(HANDLE handle, DWORD& outVendor, DWORD& outProduct) noexcept {
+    if (!handle || handle == INVALID_HANDLE_VALUE || !g_hidAttributes) return false;
+    const auto type = GetFileType(handle);
+    if (type != FILE_TYPE_CHAR && type != FILE_TYPE_UNKNOWN) return false;
+    HidDeviceAttributes attrs{};
+    attrs.Size = sizeof(attrs);
+    if (!g_hidAttributes(handle, &attrs)) return false;
+    if (!cmm::IsPlayStationGamepadProduct(attrs.VendorID, attrs.ProductID)) return false;
+    outVendor = attrs.VendorID;
+    outProduct = attrs.ProductID;
+    static std::atomic<bool> s_logged{false};
+    if (!s_logged.exchange(true, std::memory_order_acq_rel)) {
+        cmm::LogInfo("ps_hid_device_detected=1; vendor=0x%04lx; product=0x%04lx; type=%lu", outVendor, outProduct, type);
+    }
+    return true;
+}
+
+// 只记录各读取路径首次成功与首次未识别的报告格式，不记录按键或设备路径。
+// Log the first accepted and rejected format per read path without recording buttons or device paths.
+void FilterPlayStationRead(HANDLE file, DWORD vendor, DWORD product, std::uint8_t* buffer, DWORD bytes, unsigned path) {
+    if (!buffer || !bytes || PreviewControls()) return;
+    const bool suppress = g_suppressGameInput.load();
+    g_directPadGuards.Track(file, product, {buffer, bytes}, suppress);
+    if (!suppress) return;
+    const bool filtered = NeutralizePlayStationReport(vendor, product, {buffer, bytes});
+    static std::atomic<unsigned> logged{0};
+    const unsigned bit = 1u << (2 * path + unsigned(filtered));
+    if (!(logged.fetch_or(bit) & bit)) {
+        constexpr const char* names[]{"read", "overlapped", "overlapped_ex", "input_report"};
+        LogInfo("ps_hid_filtered=%d; source=%s; report=%u; bytes=%lu", int(filtered), names[path], unsigned(buffer[0]), bytes);
+    }
+}
+
+void RecordPendingHidRead(HANDLE handle, LPOVERLAPPED overlapped, void* buffer, DWORD capacity,
+                          DWORD vendor, DWORD product) noexcept {
+    if (!overlapped || !buffer || !capacity) return;
+    std::lock_guard<std::mutex> lock(g_pendingHidMutex);
+    for (auto& slot : g_pendingHidReads) {
+        if (slot.overlapped == overlapped) {
+            slot = {handle, overlapped, static_cast<std::uint8_t*>(buffer), capacity, vendor, product};
+            return;
+        }
+    }
+    for (auto& slot : g_pendingHidReads) {
+        if (!slot.overlapped) {
+            ++g_pendingHidCount;
+            slot = {handle, overlapped, static_cast<std::uint8_t*>(buffer), capacity, vendor, product};
+            return;
+        }
+    }
+    g_pendingHidReads[g_pendingHidCursor] = {
+        handle, overlapped, static_cast<std::uint8_t*>(buffer), capacity, vendor, product};
+    g_pendingHidCursor = (g_pendingHidCursor + 1) % g_pendingHidReads.size();
+}
+
+bool TakePendingHidRead(HANDLE handle, LPOVERLAPPED overlapped, PendingHidRead& out) noexcept {
+    if (!overlapped || !g_pendingHidCount.load()) return false;
+    std::lock_guard<std::mutex> lock(g_pendingHidMutex);
+    for (auto& slot : g_pendingHidReads) {
+        if (slot.overlapped == overlapped && slot.handle == handle) {
+            --g_pendingHidCount;
+            out = slot;
+            slot = {};
+            return true;
+        }
+    }
+    return false;
+}
+
+void ClearPendingHidReads() noexcept {
+    std::lock_guard<std::mutex> lock(g_pendingHidMutex);
+    g_pendingHidReads = {};
+    g_pendingHidCursor = 0;
+    g_pendingHidCount = 0;
 }
 
 // 内联钩子覆盖其他 DLL 与动态解析入口；宿主直接调用系统 API 时绕过游戏输入过滤。
@@ -845,6 +1095,86 @@ struct NativeInputCall {
     NativeInputCall() { g_nativeHookCalls.fetch_add(1); }
     ~NativeInputCall() { g_nativeHookCalls.fetch_sub(1); }
 };
+
+BOOL WINAPI HookReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead,
+                         LPDWORD lpNumberOfBytesRead, LPOVERLAPPED lpOverlapped) {
+    NativeInputCall call;
+    NativeInputBypass bypass;
+    const auto next = GameImport<&HookReadFile>::Next(bypass, g_origReadFile);
+    if (!next) return FALSE;
+    // 其他完成机制可能已消费请求，重用时清除旧缓冲区记录。
+    // Another completion mechanism may have consumed the operation. Drop stale buffers on reuse.
+    if (lpOverlapped && g_pendingHidCount.load()) {
+        PendingHidRead stale{};
+        TakePendingHidRead(hFile, lpOverlapped, stale);
+    }
+    const BOOL ok = next(hFile, lpBuffer, nNumberOfBytesToRead, lpNumberOfBytesRead, lpOverlapped);
+    if (!lpBuffer || nNumberOfBytesToRead < 10 || !g_nativeHooksAccepting.load()) return ok;
+    const DWORD err = GetLastError();
+    DWORD vendor = 0, product = 0;
+    if (ok && (g_suppressGameInput.load(std::memory_order_acquire) || g_directPadGuards.Active())) {
+        // 重叠读取立即完成时允许省略字节数指针，实际长度保存在 InternalHigh。
+        // An immediately completed overlapped read may omit the byte-count pointer and report its length in InternalHigh.
+        const ULONG_PTR bytes = lpOverlapped ? lpOverlapped->InternalHigh : lpNumberOfBytesRead ? *lpNumberOfBytesRead : 0;
+        if (bytes >= 10 && bytes <= nNumberOfBytesToRead && QueryPlayStationHidDevice(hFile, vendor, product))
+            FilterPlayStationRead(hFile, vendor, product, static_cast<std::uint8_t*>(lpBuffer), static_cast<DWORD>(bytes), 0);
+    } else if (!ok && lpOverlapped && err == ERROR_IO_PENDING && QueryPlayStationHidDevice(hFile, vendor, product)) {
+        RecordPendingHidRead(hFile, lpOverlapped, lpBuffer, nNumberOfBytesToRead, vendor, product);
+    }
+    SetLastError(err);
+    return ok;
+}
+
+// 轮询未完成、超时和可提醒等待被打断时保留请求，终止错误只移除记录。
+// Retain incomplete polls, timeouts and interrupted alertable waits. Terminal errors only retire the record.
+void FinishHidRead(HANDLE file, LPOVERLAPPED operation, BOOL ok, LPDWORD transferred, unsigned path) {
+    const DWORD error = GetLastError();
+    if (!ok && (error == ERROR_IO_INCOMPLETE || error == WAIT_TIMEOUT || error == WAIT_IO_COMPLETION)) return;
+    PendingHidRead pending{};
+    if (TakePendingHidRead(file, operation, pending) && ok && transferred &&
+        *transferred <= pending.capacity && (g_suppressGameInput.load() || g_directPadGuards.Active())) {
+        FilterPlayStationRead(file, pending.vendor, pending.product, pending.buffer, *transferred, path);
+    }
+    SetLastError(error);
+}
+
+BOOL WINAPI HookGetOverlappedResult(HANDLE hFile, LPOVERLAPPED lpOverlapped,
+                                    LPDWORD lpNumberOfBytesTransferred, BOOL bWait) {
+    NativeInputCall call;
+    NativeInputBypass bypass;
+    const auto next = GameImport<&HookGetOverlappedResult>::Next(bypass, g_origGetOverlappedResult);
+    if (!next) return FALSE;
+    const BOOL ok = next(hFile, lpOverlapped, lpNumberOfBytesTransferred, bWait);
+    FinishHidRead(hFile, lpOverlapped, ok, lpNumberOfBytesTransferred, 1);
+    return ok;
+}
+
+BOOL WINAPI HookGetOverlappedResultEx(HANDLE hFile, LPOVERLAPPED lpOverlapped,
+                                      LPDWORD lpNumberOfBytesTransferred, DWORD dwMilliseconds, BOOL bAlertable) {
+    NativeInputCall call;
+    NativeInputBypass bypass;
+    const auto next = GameImport<&HookGetOverlappedResultEx>::Next(bypass, g_origGetOverlappedResultEx);
+    if (!next) return FALSE;
+    const BOOL ok = next(hFile, lpOverlapped, lpNumberOfBytesTransferred,
+                                                dwMilliseconds, bAlertable);
+    FinishHidRead(hFile, lpOverlapped, ok, lpNumberOfBytesTransferred, 2);
+    return ok;
+}
+
+BOOLEAN NTAPI HookHidDGetInputReport(HANDLE HidDeviceObject, PVOID ReportBuffer, ULONG ReportBufferLength) {
+    cmm::hook::ScopedRuntimeHookCall hookCall;
+    if (!g_origHidDGetInputReport) return FALSE;
+    const BOOLEAN ok = g_origHidDGetInputReport(HidDeviceObject, ReportBuffer, ReportBufferLength);
+    if (ok && (g_suppressGameInput.load() || g_directPadGuards.Active()) && ReportBuffer && ReportBufferLength > 0) {
+        const DWORD err = GetLastError();
+        DWORD vendor = 0, product = 0;
+        if (QueryPlayStationHidDevice(HidDeviceObject, vendor, product)) {
+            FilterPlayStationRead(HidDeviceObject, vendor, product, static_cast<std::uint8_t*>(ReportBuffer), ReportBufferLength, 3);
+        }
+        SetLastError(err);
+    }
+    return ok;
+}
 
 #ifdef CMM_UNIT_TESTS
 // 仅替换两个队列读取的原始样本，保留真实的调用方判断和输入过滤。
@@ -918,11 +1248,17 @@ using NativeClip = NativeInputHook<&HookClipCursor, BOOL, const RECT*>;
 using NativeSetCursor = NativeInputHook<&HookSetCursor, HCURSOR, HCURSOR>;
 using NativeShowCursor = NativeInputHook<&HookShowCursor, int, BOOL>;
 using NativeGetClip = NativeInputHook<&HookGetClipCursor, BOOL, LPRECT>;
+using NativeReadFile = NativeInputHook<&HookReadFile, BOOL, HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED>;
+using NativeOverlapped = NativeInputHook<&HookGetOverlappedResult, BOOL, HANDLE, LPOVERLAPPED, LPDWORD, BOOL>;
+using NativeOverlappedEx = NativeInputHook<&HookGetOverlappedResultEx, BOOL, HANDLE, LPOVERLAPPED, LPDWORD, DWORD, BOOL>;
+using NativeHidReport = NativeInputHook<&HookHidDGetInputReport, BOOLEAN, HANDLE, PVOID, ULONG>;
 
 std::vector<cmm::hook::FunctionHook*> NativeInputHooks() {
     return {&NativeRawData::hook, &NativeRawBuffer::hook, &NativeAsyncKey::hook, &NativeKey::hook,
             &NativeKeyboard::hook, &NativeCursor::hook, &NativeClip::hook,
-            &NativeSetCursor::hook, &NativeShowCursor::hook, &NativeGetClip::hook};
+            &NativeSetCursor::hook, &NativeShowCursor::hook, &NativeGetClip::hook,
+            &NativeReadFile::hook, &NativeOverlapped::hook, &NativeOverlappedEx::hook,
+            &NativeHidReport::hook};
 }
 void InstallNativeInputHooks() {
     std::lock_guard lock(g_nativeHookMutex);
@@ -944,7 +1280,7 @@ void InstallNativeInputHooks() {
     }
     const HMODULE user32 = GetModuleHandleW(L"user32.dll");
     if (!user32) return;
-    const std::vector<cmm::hook::FunctionHookRequest> requests{
+    std::vector<cmm::hook::FunctionHookRequest> requests{
         NativeRawData::Request(user32, "GetRawInputData", g_origGetRawInputData),
         NativeRawBuffer::Request(user32, "GetRawInputBuffer", g_origGetRawInputBuffer),
         NativeAsyncKey::Request(user32, "GetAsyncKeyState", g_origGetAsyncKeyState),
@@ -955,13 +1291,41 @@ void InstallNativeInputHooks() {
         NativeSetCursor::Request(user32, "SetCursor", g_origSetCursor),
         NativeShowCursor::Request(user32, "ShowCursor", g_origShowCursor),
         NativeGetClip::Request(user32, "GetClipCursor", g_origGetClipCursor)};
+    // 先安装基础输入钩子，避免可选的手柄入口失败时一起回滚键鼠和光标。
+    // Install core input separately so optional controller failures cannot roll back keyboard, mouse or cursor hooks.
     g_nativeHooksAccepting.store(true);
     if (!cmm::hook::InstallFunctionHooks(requests)) {
         const auto hooks = NativeInputHooks();
         const bool retained = std::any_of(hooks.begin(), hooks.end(), [](const auto* hook) { return hook->installed; });
         g_nativeHooksAccepting.store(retained);
         cmm::LogWarn("Native keyboard and mouse hook installation failed");
+        return;
     }
+    // 持有系统 HID 模块引用直到卸钩完成，避免加载顺序或中途卸载使属性查询失效。
+    // Keep the system HID module loaded until teardown so load order and unloads cannot invalidate attribute queries.
+    g_hidModule = LoadLibraryExW(L"hid.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!g_hidModule) {
+        LogWarn("ps_hid_hooks=0; error=%lu", GetLastError());
+        return;
+    }
+    g_hidAttributes = reinterpret_cast<HidDGetAttributesFn>(GetProcAddress(g_hidModule, "HidD_GetAttributes"));
+    requests.clear();
+    const HMODULE kernelMod = GetModuleHandleW(L"kernelbase.dll") ? GetModuleHandleW(L"kernelbase.dll")
+                                                                 : GetModuleHandleW(L"kernel32.dll");
+    if (kernelMod) {
+        if (GetProcAddress(kernelMod, "ReadFile"))
+            requests.push_back(NativeReadFile::Request(kernelMod, "ReadFile", g_origReadFile));
+        if (GetProcAddress(kernelMod, "GetOverlappedResult"))
+            requests.push_back(NativeOverlapped::Request(kernelMod, "GetOverlappedResult", g_origGetOverlappedResult));
+        if (GetProcAddress(kernelMod, "GetOverlappedResultEx"))
+            requests.push_back(NativeOverlappedEx::Request(kernelMod, "GetOverlappedResultEx", g_origGetOverlappedResultEx));
+    }
+    if (GetProcAddress(g_hidModule, "HidD_GetInputReport"))
+        requests.push_back(NativeHidReport::Request(g_hidModule, "HidD_GetInputReport", g_origHidDGetInputReport));
+    for (const auto& request : requests) cmm::hook::InstallFunctionHooks({request});
+    LogInfo("ps_hid_hooks=1; attributes=%d; read=%d; overlapped=%d; overlapped_ex=%d; input_report=%d",
+            int(g_hidAttributes != nullptr), int(NativeReadFile::hook.installed), int(NativeOverlapped::hook.installed),
+            int(NativeOverlappedEx::hook.installed), int(NativeHidReport::hook.installed));
 }
 void UninstallNativeInputHooks() {
     std::lock_guard lock(g_nativeHookMutex);
@@ -978,7 +1342,11 @@ void UninstallNativeInputHooks() {
         cmm::LogWarn("native_input_calls_not_drained=1; trampolines_retained=1");
         return;
     }
-    cmm::hook::RemoveFunctionHooks(hooks);
+    if (!cmm::hook::RemoveFunctionHooks(hooks)) return;
+    ClearPendingHidReads();
+    g_hidAttributes = nullptr;
+    g_origHidDGetInputReport = nullptr;
+    if (g_hidModule) FreeLibrary(std::exchange(g_hidModule, nullptr));
 }
 
 // 仅替换游戏 EXE 自己的 IAT 槽，使用 std::atomic_ref 原子替换并校验原值（对齐 CrimsonModMenu PatchManualRouteInputImport）
@@ -1027,11 +1395,12 @@ int OverlayInput::ReadGamepad(std::uint32_t index, CrimsonGamepadState* state) {
     state->struct_size = sizeof(*state);
     if (index >= XUSER_MAX_COUNT) return 0;
     NativeInputBypass bypass;
-    XINPUT_STATE physical{};
+    MenuPad sample{};
     GamepadSamples samples;
-    if (SampleMenuGamepad(samples, index, &physical, nullptr) != ERROR_SUCCESS) return 0;
+    if (!samples.Get(index, sample)) return 0;
+    const auto& physical = sample.state;
     state->packet = physical.dwPacketNumber;
-    state->buttons = physical.Gamepad.wButtons;
+    state->buttons = physical.Gamepad.wButtons | sample.ExtraButtons();
     state->left_trigger = physical.Gamepad.bLeftTrigger;
     state->right_trigger = physical.Gamepad.bRightTrigger;
     state->left_x = physical.Gamepad.sThumbLX;
@@ -1087,6 +1456,15 @@ bool OverlayInput::WriteClipboardUtf8(HWND owner, const std::string& utf8) {
     CloseClipboard();
     if (!copied) GlobalFree(memory);
     return copied;
+}
+
+static bool IsXInputStateOrdinal(const char* module, WORD ordinal) {
+    return ordinal == 2 && _stricmp(module, "xinput1_4.dll") == 0;
+}
+
+static bool IsGameFileInputModule(const char* module) {
+    return _stricmp(module, "kernel32.dll") == 0 || _stricmp(module, "kernelbase.dll") == 0 ||
+           _stricmp(module, "api-ms-win-core-io-l1-1-1.dll") == 0;
 }
 
 // 解析游戏 EXE 的 PE 导入表，把输入相关 API 的 IAT 槽换成我们的 Hook
@@ -1178,53 +1556,99 @@ void OverlayInput::InstallGameInputSuppression(bool retryOnly) {
             // thunk 数组以 0 结尾
             // The thunk array ends with a 0 entry
             if (names->u1.AddressOfData == 0) break;
-            // 按序号导入的不处理
-            // Skip ordinal-based imports
-            if (IMAGE_SNAP_BY_ORDINAL64(names->u1.Ordinal)) continue;
-            const std::uint64_t nameRva = names->u1.AddressOfData;
-            // Hint/Name 表至少要有 WORD + NUL 的空间
-            // The Hint/Name entry needs room for at least a WORD + NUL
-            if (!rvaInsideImage(nameRva, sizeof(WORD) + 1)) continue;
-            // 跳过 2 字节 Hint，取函数名字符串
-            // Skip the 2-byte Hint and take the function-name string
-            const char* fnName = boundedCString(nameRva + offsetof(IMAGE_IMPORT_BY_NAME, Name));
-            if (!fnName) continue;
+            const char* fnName = nullptr;
+            if (IMAGE_SNAP_BY_ORDINAL64(names->u1.Ordinal)) {
+                // 游戏按序号导入手柄状态。仅接受已核对的模块与序号，保留序号 3 的振动输出。
+                // The game imports controller state by ordinal. Match the verified DLL and ordinal only, preserving vibration on 3.
+                if (!IsXInputStateOrdinal(importedModuleName, IMAGE_ORDINAL64(names->u1.Ordinal))) continue;
+                fnName = "XInputGetState";
+            } else {
+                const std::uint64_t nameRva = names->u1.AddressOfData;
+                if (!rvaInsideImage(nameRva, sizeof(WORD) + 1)) continue;
+                fnName = boundedCString(nameRva + offsetof(IMAGE_IMPORT_BY_NAME, Name));
+                if (!fnName) continue;
+            }
             auto** slot = reinterpret_cast<void**>(&imports->u1.Function);
 
-            const auto patchImport = [&](void* hook, auto& original) {
+            const auto patchImport = [&]<auto Hook>(auto& original) {
+                const auto hook = reinterpret_cast<void*>(Hook);
                 const auto current = std::atomic_ref<void*>(*slot).load(std::memory_order_acquire);
                 if (!retryOnly && !original && current != hook) std::memcpy(&original, &current, sizeof(void*));
-                if (const char* reason = PatchIatSlot(slot, hook, reinterpret_cast<void*>(original))) {
-                    anyFailure = true;
-                    if (!retryOnly) LogWarn("input_iat_skipped api=%.64s reason=%s", fnName, reason);
+                auto expected = reinterpret_cast<void*>(original);
+                bool chained = false;
+                if constexpr (!std::is_same_v<decltype(Hook), XInputGetStateFn> && !std::is_same_v<decltype(Hook), GetCursorPosFn>) {
+                    // 仅首次接入已加载映像中的用户输入入口，重试时绝不覆盖后装模块或混用多个下游。
+                    // Chain only initial input imports in loaded images. Never displace later modules or mix downstream targets.
+                    const auto tracked = std::find_if(g_iatSlots.begin(), g_iatSlots.end(),
+                        [hook](const auto& entry) { return entry.hook == hook; });
+                    if (tracked != g_iatSlots.end()) {
+                        expected = tracked->original;
+                    } else if (!retryOnly && current && current != hook &&
+                               (_stricmp(importedModuleName, "user32.dll") == 0 || IsGameFileInputModule(importedModuleName))) {
+                        MEMORY_BASIC_INFORMATION region{};
+                        constexpr DWORD executable = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+                        if (current != expected && VirtualQuery(current, &region, sizeof(region)) &&
+                            region.Type == MEM_IMAGE && region.State == MEM_COMMIT && (region.Protect & executable) &&
+                            !(region.Protect & PAGE_GUARD) && reinterpret_cast<std::uintptr_t>(region.AllocationBase) != g_inputHostBegin) {
+                            expected = current;
+                            chained = true;
+                        }
+                        GameImport<Hook>::downstream.store(chained ? reinterpret_cast<decltype(Hook)>(current) : nullptr,
+                                                         std::memory_order_release);
+                    }
+                }
+                const auto reason = PatchIatSlot(slot, hook, expected);
+                anyFailure |= reason != nullptr;
+                if (!retryOnly && (reason || chained || IsGameFileInputModule(importedModuleName) ||
+                                   IMAGE_SNAP_BY_ORDINAL64(names->u1.Ordinal))) {
+                    // 只记录模块名，避免暴露安装目录和地址。
+                    // Record only module names to avoid exposing installation paths or addresses.
+                    wchar_t path[MAX_PATH]{};
+                    MEMORY_BASIC_INFORMATION region{};
+                    const wchar_t* owner = L"unknown";
+                    if (VirtualQuery(current, &region, sizeof(region)) && region.Type == MEM_IMAGE &&
+                        GetModuleFileNameW(static_cast<HMODULE>(region.AllocationBase), path, MAX_PATH)) {
+                        const auto leaf = std::wcsrchr(path, L'\\');
+                        owner = leaf ? leaf + 1 : path;
+                    }
+                    if (reason) LogWarn("input_iat_skipped api=%.64s reason=%s target=%ls", fnName, reason, owner);
+                    else LogInfo("input_iat_bound api=%.64s import=%.64s target=%ls chained=%d",
+                                 fnName, importedModuleName, owner, int(chained));
                 }
             };
             // 按函数名匹配要屏蔽的输入 API，逐个改写其 IAT 槽
             // Match input APIs by name and patch their IAT slots one by one
-            if (std::strcmp(fnName, "GetRawInputData") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookGetRawInputData), g_origGetRawInputData);
+            if (IsGameFileInputModule(importedModuleName)) {
+                if (std::strcmp(fnName, "ReadFile") == 0)
+                    patchImport.operator()<&HookReadFile>(g_origReadFile);
+                else if (std::strcmp(fnName, "GetOverlappedResult") == 0)
+                    patchImport.operator()<&HookGetOverlappedResult>(g_origGetOverlappedResult);
+                else if (std::strcmp(fnName, "GetOverlappedResultEx") == 0)
+                    patchImport.operator()<&HookGetOverlappedResultEx>(g_origGetOverlappedResultEx);
+            } else if (std::strcmp(fnName, "GetRawInputData") == 0) {
+                patchImport.operator()<&HookGetRawInputData>(g_origGetRawInputData);
             } else if (std::strcmp(fnName, "GetRawInputBuffer") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookGetRawInputBuffer), g_origGetRawInputBuffer);
+                patchImport.operator()<&HookGetRawInputBuffer>(g_origGetRawInputBuffer);
             } else if (std::strcmp(fnName, "GetAsyncKeyState") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookGetAsyncKeyState), g_origGetAsyncKeyState);
+                patchImport.operator()<&HookGetAsyncKeyState>(g_origGetAsyncKeyState);
             } else if (std::strcmp(fnName, "GetKeyState") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookGetKeyState), g_origGetKeyState);
+                patchImport.operator()<&HookGetKeyState>(g_origGetKeyState);
             } else if (std::strcmp(fnName, "GetKeyboardState") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookGetKeyboardState), g_origGetKeyboardState);
+                patchImport.operator()<&HookGetKeyboardState>(g_origGetKeyboardState);
             } else if (std::strcmp(fnName, "SetCursorPos") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookSetCursorPos), g_origSetCursorPos);
+                patchImport.operator()<&HookSetCursorPos>(g_origSetCursorPos);
             } else if (std::strcmp(fnName, "GetCursorPos") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookGetCursorPos), g_origGetCursorPos);
+                patchImport.operator()<&HookGetCursorPos>(g_origGetCursorPos);
             } else if (std::strcmp(fnName, "ClipCursor") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookClipCursor), g_origClipCursor);
+                patchImport.operator()<&HookClipCursor>(g_origClipCursor);
             } else if (std::strcmp(fnName, "SetCursor") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookSetCursor), g_origSetCursor);
+                patchImport.operator()<&HookSetCursor>(g_origSetCursor);
             } else if (std::strcmp(fnName, "ShowCursor") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookShowCursor), g_origShowCursor);
+                patchImport.operator()<&HookShowCursor>(g_origShowCursor);
             } else if (std::strcmp(fnName, "GetClipCursor") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookGetClipCursor), g_origGetClipCursor);
+                patchImport.operator()<&HookGetClipCursor>(g_origGetClipCursor);
             } else if (std::strcmp(fnName, "XInputGetState") == 0) {
-                patchImport(reinterpret_cast<void*>(&HookXInputGetState), g_origXInputGetState);
+                patchImport.operator()<&HookXInputGetState>(g_origXInputGetState);
             }
         }
     }
@@ -1246,7 +1670,10 @@ void OverlayInput::UninstallGameInputSuppression() {
     g_closeEscapeGuard.Reset();
     g_closeToggleGuard.Reset();
     g_closePadGuard.Reset();
+    g_rawPadGuards.Reset();
+    g_directPadGuards.Reset();
     g_heldGameInput.Reset();
+    ClearPendingHidReads();
     // 卸载时明确取消待补发的 Alt+F4 请求，避免旧窗口拦截的退出序列被补发到之后附加的新窗口
     // Cancel any pending Alt+F4 replay on uninstall so an old window's quit sequence is never replayed to a new window
     g_altF4Quit.Reset();
@@ -1393,6 +1820,7 @@ void OverlayInput::AttachToWindow(HWND gameHwnd) {
     // 先摘掉旧窗口
     // Detach the previous window first
     DetachFromWindow();
+    m_cursorRestorePending.store(false, std::memory_order_release);
 
     SubclassRecord* record = nullptr;
     {
@@ -1459,7 +1887,8 @@ OverlayInput::SubclassRecord* OverlayInput::FindSubclass(HWND hwnd) noexcept {
 // 摘除子类并卸载输入屏蔽
 // Remove the subclass and uninstall input suppression
 void OverlayInput::DetachFromWindow() {
-    const bool restoreUi = IsMenuOpen() || IsTextEditing();
+    m_pressedToggle.store(0);
+    const bool restoreUi = IsMenuOpen() || IsTextEditing() || m_cursorRestorePending.load();
     // 先撤下附加窗口再关闭菜单：关闭时不再投递异步恢复消息（摘除子类后它们会落到游戏 WndProc），改为下面同步执行
     // Unpublish the window before closing the menu: closing then posts no async restore messages (after unhooking they
     // would land in the game's WndProc); they run synchronously below instead
@@ -1572,7 +2001,7 @@ void OverlayInput::SetMenuOpen(bool open) {
             g_frozenCursorPos = pt;
             g_hasFrozenCursorPos = true;
         }
-        g_suppressedShowCount.store(0, std::memory_order_release);
+        g_cursorSession.fetch_add(1, std::memory_order_acq_rel);
         g_gameCursorDirty.store(false, std::memory_order_release);
         g_postCloseGameSetCursor.store(false, std::memory_order_release);
     }
@@ -1582,14 +2011,11 @@ void OverlayInput::SetMenuOpen(bool open) {
     }
     if (open) g_suppressGameInput.store(true, std::memory_order_release);
     const bool prev = m_menuOpen.exchange(open, std::memory_order_acq_rel);
-    // 关闭时先转移菜单期间被吞掉的 ShowCursor 净差值并清零后继标记，再解除屏蔽，避免异步恢复前被游戏刚写入的光标竞态覆盖
-    // On close, transfer the suppressed ShowCursor delta and clear post-close flags before releasing suppression to avoid races with asynchronous restore
+    // 解除屏蔽前发布恢复请求，防止关闭后的游戏光标被过期句柄覆盖。
+    // Publish the restore request before unblocking so a fresh game cursor supersedes any saved handle.
     if (!open && prev) {
-        const int suppressedDelta = g_suppressedShowCount.exchange(0, std::memory_order_acq_rel);
-        if (suppressedDelta != 0) {
-            m_pendingSuppressedShowDelta.fetch_add(suppressedDelta, std::memory_order_acq_rel);
-        }
         g_postCloseGameSetCursor.store(false, std::memory_order_release);
+        m_cursorRestorePending.store(true, std::memory_order_release);
     }
     // 菜单打开期间游戏收不到输入
     // The game receives no input while the menu is open
@@ -1625,8 +2051,6 @@ void OverlayInput::SetMenuOpen(bool open) {
 // 清空所有待处理的输入事件与瞬时状态
 // Clear all pending input events and transient state
 void OverlayInput::Reset() {
-    m_pressedToggle.store(0);
-    m_lastAcceptedToggle.store(0);
     std::lock_guard<std::mutex> lock(m_mutex);
     m_virtualGamepadActive = false;
     m_holdKeys.store(0);
@@ -1719,7 +2143,11 @@ OverlayAction OverlayInput::ConsumePendingAction() {
 bool OverlayInput::UsesSystemMenuCursor() const noexcept {
     HWND hwnd = m_attachedHwnd.load(std::memory_order_acquire);
     if (!hwnd || !IsWindow(hwnd)) return false;
-    return OverlayAssets::Instance().GetSystemMenuCursor() != nullptr;
+    // [GameCSS] gamecursorscreenwidget.css:1 z-index:100：系统光标实际可见时才跳过最上层的游戏光标。
+    // [GameCSS] gamecursorscreenwidget.css:1 z-index:100: skip the topmost game cursor only when the OS cursor is visible.
+    CURSORINFO info{sizeof(info)};
+    return GetCursorInfo(&info) && (info.flags & CURSOR_SHOWING) && info.hCursor &&
+        info.hCursor == OverlayAssets::Instance().GetSystemMenuCursor();
 }
 
 // 切换当前活跃输入设备；菜单打开且设备变化时立即通知窗口线程刷新系统光标显隐
@@ -2189,7 +2617,7 @@ void OverlayInput::FinishKeybindCapture(KeybindCaptureResult result) {
 // 录制键鼠绑定：切换到键鼠设备，按需读取修饰键；过滤器拒绝时继续录制，否则写入结果并结束录制
 // Capture a keyboard/mouse binding: switch to the keyboard/mouse device and read modifiers if asked; keep capturing when the filter rejects it, otherwise store the result and end capture
 void OverlayInput::CaptureKeyboardMouseBinding(UINT code, bool withModifiers) {
-    m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+    SetActiveDevice(InputDevice::KeyboardMouse);
     crimson::Binding b{};
     b.gamepad = false;
     b.code = code;
@@ -2402,6 +2830,13 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
         return 0;
     }
 
+    // 消息投递失败时在下一次客户区光标刷新或重新激活时补做恢复。
+    // Recover a missed post on the next client cursor refresh or activation.
+    if (!menuInputOpen && self.m_cursorRestorePending.load(std::memory_order_acquire) &&
+        ((msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT) || (msg == WM_ACTIVATEAPP && wParam))) {
+        self.RestoreCursorOnWindowThread(hwnd, original);
+        if (msg == WM_SETCURSOR) return TRUE;
+    }
     if (msg == kMsgRestoreCursor) {
         self.RestoreCursorOnWindowThread(hwnd, original);
         return 0;
@@ -2588,10 +3023,8 @@ void OverlayInput::SyncMenuCursorOnWindowThread() noexcept {
         }
         if (g_origSetCursor) g_origSetCursor(menuCursor); else ::SetCursor(menuCursor);
     } else {
-        while (m_menuShowCursorBoost > 0) {
-            if (g_origShowCursor) g_origShowCursor(FALSE); else ::ShowCursor(FALSE);
-            --m_menuShowCursorBoost;
-        }
+        // [GameCSS] gamecursorscreenwidget.css:1：手柄模式或 GPU 光标只隐藏句柄，不改变显示计数。
+        // [GameCSS] gamecursorscreenwidget.css:1: hide only the handle for gamepad or GPU cursor mode without changing the count.
         if (g_origSetCursor) g_origSetCursor(nullptr); else ::SetCursor(nullptr);
     }
 }
@@ -2604,45 +3037,31 @@ void OverlayInput::ReleaseMenuCapture(HWND hwnd) noexcept {
     if (GetCapture() == hwnd) ReleaseCapture();
 }
 
-// 恢复菜单打开前保存的光标（及菜单期间游戏更新的光标与 ShowCursor 净差值），并通知原 WndProc 刷新光标
-// Restore the pre-menu cursor (along with any updated game cursor and ShowCursor delta from while open), and notify the original WndProc to refresh it
+// 只撤销菜单在窗口线程增加的显示计数，让游戏窗口过程重新决定当前场景的光标。
+// Undo only the menu's own visibility increments and let the game window procedure choose the scene cursor.
 void OverlayInput::RestoreCursorOnWindowThread(HWND hwnd, WNDPROC original) {
-    // 若菜单已重新打开，则忽略尚未处理的恢复光标请求。
-    // Ignore a pending cursor restoration if the menu has already reopened.
-    if (IsMenuOpen()) return;
-    NativeInputBypass bypass;
+    if (IsMenuOpen() || g_suppressGameInput.load(std::memory_order_acquire) ||
+        !m_cursorRestorePending.exchange(false, std::memory_order_acq_rel)) return;
     ReleaseMenuCapture(hwnd);
-    while (m_menuShowCursorBoost > 0) {
-        if (g_origShowCursor) g_origShowCursor(FALSE); else ::ShowCursor(FALSE);
-        --m_menuShowCursorBoost;
-    }
-    const int suppressedDelta = m_pendingSuppressedShowDelta.exchange(0, std::memory_order_acq_rel);
-    if (suppressedDelta > 0) {
-        const int count = std::min(suppressedDelta, 16);
-        for (int i = 0; i < count; ++i) {
-            if (g_origShowCursor) g_origShowCursor(TRUE); else ::ShowCursor(TRUE);
-        }
-    } else if (suppressedDelta < 0) {
-        const int count = std::min(-suppressedDelta, 16);
-        for (int i = 0; i < count; ++i) {
+    {
+        NativeInputBypass bypass;
+        while (m_menuShowCursorBoost > 0) {
             if (g_origShowCursor) g_origShowCursor(FALSE); else ::ShowCursor(FALSE);
+            --m_menuShowCursorBoost;
         }
-    }
-    const bool updatedInMenu = g_gameCursorDirty.exchange(false, std::memory_order_acq_rel);
-    const HCURSOR latestGame = g_gameCursor.load(std::memory_order_acquire);
-    HCURSOR restore = (updatedInMenu && latestGame) ? latestGame : m_savedCursor;
-    if (!restore) restore = LoadCursorW(nullptr, IDC_ARROW);
-    m_savedCursor = nullptr;
-    m_menuCursorActive = false;
-    // 若游戏在解除屏蔽后、本恢复消息到达前已主动设置了最新光标，不再用旧句柄覆盖
-    // If the game already called SetCursor after suppression lifted and before this async restore ran, do not overwrite it with the stale handle
-    if (!g_postCloseGameSetCursor.load(std::memory_order_acquire)) {
-        if (g_origSetCursor) g_origSetCursor(restore); else ::SetCursor(restore);
-        if (original) {
-            CallWindowProcW(original, hwnd, WM_SETCURSOR,
-                            reinterpret_cast<WPARAM>(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        const bool updated = g_gameCursorDirty.exchange(false, std::memory_order_acq_rel);
+        const HCURSOR latest = g_gameCursor.load(std::memory_order_acquire);
+        if (m_menuCursorActive && !g_postCloseGameSetCursor.load(std::memory_order_acquire)) {
+            const HCURSOR restore = updated && latest ? latest : m_savedCursor;
+            if (g_origSetCursor) g_origSetCursor(restore); else ::SetCursor(restore);
         }
+        m_savedCursor = nullptr;
+        m_menuCursorActive = false;
     }
+    // 即使游戏已在关闭后设置过句柄，也要通知原窗口过程刷新客户区光标。
+    // Refresh the original client cursor even if the game set a handle after close.
+    if (original)
+        CallWindowProcW(original, hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
 }
 
 // Ctrl 快捷键优先读取窗口消息记录的修饰键状态；若消息漏记，则兜底读取物理键状态（排除 AltGr）。
@@ -3131,7 +3550,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     switch (msg) {
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
-            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+            SetActiveDevice(InputDevice::KeyboardMouse);
             // 还原输入法激活态下的 VK_PROCESSKEY，避免中文输入法开启时导航/快捷键失效
             // Resolve VK_PROCESSKEY when IME is active so navigation and hotkeys still work under CJK IME
             const UINT vk = ResolveProcessKeyVk(hwnd, static_cast<UINT>(wParam), lParam);
@@ -3221,7 +3640,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
 
         case WM_MOUSEMOVE: {
-            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+            SetActiveDevice(InputDevice::KeyboardMouse);
             const float mx = static_cast<float>(GET_X_LPARAM(lParam));
             const float my = static_cast<float>(GET_Y_LPARAM(lParam));
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -3251,7 +3670,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             // 左键按下（含双击）记录一次点击
             // Left button down (including double-click) records a click
-            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+            SetActiveDevice(InputDevice::KeyboardMouse);
             std::lock_guard<std::mutex> lock(m_mutex);
             m_mouseState.x = static_cast<float>(GET_X_LPARAM(lParam));
             m_mouseState.y = static_cast<float>(GET_Y_LPARAM(lParam));
@@ -3274,7 +3693,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
         case WM_LBUTTONUP: {
             ReleaseMenuCapture(hwnd);
-            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+            SetActiveDevice(InputDevice::KeyboardMouse);
             std::lock_guard<std::mutex> lock(m_mutex);
             m_mouseState.x = static_cast<float>(GET_X_LPARAM(lParam));
             m_mouseState.y = static_cast<float>(GET_Y_LPARAM(lParam));
@@ -3285,7 +3704,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
 
         case WM_RBUTTONDOWN: {
-            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+            SetActiveDevice(InputDevice::KeyboardMouse);
             std::lock_guard<std::mutex> lock(m_mutex);
             m_mouseState.x = static_cast<float>(GET_X_LPARAM(lParam));
             m_mouseState.y = static_cast<float>(GET_Y_LPARAM(lParam));
@@ -3298,7 +3717,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             // 对齐游戏 MainMenuMouseClose：鼠标侧键 XBUTTON1 返回/关闭
             // Aligned with the game's MainMenuMouseClose: mouse side button XBUTTON1 goes back/closes
             if (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) {
-                m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+                SetActiveDevice(InputDevice::KeyboardMouse);
                 PushAction(OverlayAction::BackOrClose);
                 return true;
             }
@@ -3306,7 +3725,7 @@ bool OverlayInput::HandleWin32Message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
 
         case WM_MOUSEWHEEL: {
-            m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+            SetActiveDevice(InputDevice::KeyboardMouse);
             // WHEEL_DELTA=120 表示滚轮一格
             // WHEEL_DELTA=120 means one wheel notch
             const short delta = GET_WHEEL_DELTA_WPARAM(wParam);
@@ -3343,7 +3762,7 @@ void OverlayInput::UpdateCursorFallback() {
         m_mouseState.y = my;
         m_mouseState.valid = true;
         m_mouseState.moved = true;
-        m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+        SetActiveDevice(InputDevice::KeyboardMouse);
     }
 }
 
@@ -3377,25 +3796,31 @@ void OverlayInput::PollLateLoadedInputHooks() {
 // Poll the gamepad every frame: translate input into menu actions while the menu is open, only watch the toggle combo while closed
 void OverlayInput::UpdateGamepad(GamepadSamples& samples) {
     if (m_virtualGamepadActive) return;
-    XINPUT_STATE state{};
-    DWORD dwResult = ERROR_DEVICE_NOT_CONNECTED;
-    // XInput 最多支持 4 个用户
-    // XInput supports up to 4 users
-    bool nativePlayStation = false;
-    for (DWORD i = 0; i < 4; ++i) {
-        bool viaPlayStation = false;
-        dwResult = SampleMenuGamepad(samples, i, &state, &viaPlayStation);
-        if (dwResult == ERROR_SUCCESS) { nativePlayStation = viaPlayStation; break; }
+    MenuPad sample{};
+    const DWORD slot = samples.MenuSlot(m_nativeTouchChord);
+    const bool connected = samples.Get(slot, sample);
+    // 切换输入源时丢弃上一手柄的组合，原生点击持续到整组按键释放。
+    // Discard the previous source's chord on a switch. Keep a native click active through the last button release.
+    if (slot != m_menuPadSlot || sample.native != m_menuPadNative) {
+        m_capturePadPeakMask = 0;
+        m_menuPadSlot = slot;
+        m_menuPadNative = sample.native;
     }
+    m_nativeTouchChord = sample.native && (sample.touchpad || (m_nativeTouchChord && sample.Buttons()));
+    const auto& state = sample.state;
     // 全局图标状态只在宿主自己的帧轮询路径按实际输入源更新一次；模组查询与热键快照不再产生副作用。
     // The global icon state updates once per host frame poll; mod queries and hotkey snapshots cause no side effects.
     // 也避免多线程读取时出现最后写入者获胜。
     // Last-writer-wins across threads is avoided as well.
-    HostConfigStore::Instance().SetNativePlayStationInput(nativePlayStation);
+    auto& config = HostConfigStore::Instance();
+    if (sample.native || !samples.playStation.native || sample.Buttons())
+        config.SetNativePlayStationInput(sample.native);
 
     // 没有可用手柄：清空历史状态
     // No gamepad available: reset history state
-    if (dwResult != ERROR_SUCCESS) {
+    if (!connected) {
+        m_capturePadPeakMask = 0;
+        m_capturePadArmed = false;
         m_holdPad.store(0);
         m_prevGamepadButtons = 0;
         m_prevLeftTrigger = 0;
@@ -3413,23 +3838,58 @@ void OverlayInput::UpdateGamepad(GamepadSamples& samples) {
     if (const HWND attached = GetAttachedWindow(); PreviewControls() || (attached && GetForegroundWindow() != attached)) {
         const std::uint32_t padMask = m_togglePadMask.load(std::memory_order_acquire);
         m_holdPad.store(0);
-        m_prevGamepadButtons = state.Gamepad.wButtons;
+        m_prevGamepadButtons = state.Gamepad.wButtons | sample.ExtraButtons();
         m_prevLeftTrigger = state.Gamepad.bLeftTrigger;
         m_prevRightTrigger = state.Gamepad.bRightTrigger;
-        m_prevToggleComboDown = padMask != 0u && (crimson::PadButtons(state.Gamepad) & padMask) == padMask;
+        m_prevToggleComboDown = padMask != 0u && (sample.Buttons() & padMask) == padMask;
         m_lastNavDir = 0;
         m_navHoldStartTick = 0;
         m_lastNavRepeatTick = 0;
         return;
     }
 
-    ProcessGamepadState(state);
+    ProcessGamepadState(state, sample.ExtraButtons());
 }
 
 #ifdef CMM_UNIT_TESTS
+// 用真实完成处理路径验证异步取消、超时与最终成功，无需物理设备。
+// Exercise cancellation, timeout and completion through the real completion path without a physical device.
+bool TestPendingPlayStationReads() {
+    if (!IsXInputStateOrdinal("XINPUT1_4.dll", 2) || IsXInputStateOrdinal("XINPUT1_4.dll", 3) ||
+        IsXInputStateOrdinal("unrelated.dll", 2) || !IsGameFileInputModule("KERNEL32.dll") ||
+        !IsGameFileInputModule("api-ms-win-core-io-l1-1-1.dll") || IsGameFileInputModule("unrelated.dll")) return false;
+    OVERLAPPED operation{};
+    HANDLE file = reinterpret_cast<HANDLE>(&operation);
+    std::array<std::uint8_t, 64> buffer{1};
+    DWORD bytes = static_cast<DWORD>(buffer.size());
+    const auto start = [&] { RecordPendingHidRead(file, &operation, buffer.data(), bytes, 0x054c, 0x09cc); };
+    start();
+    SetLastError(ERROR_OPERATION_ABORTED);
+    FinishHidRead(file, &operation, FALSE, nullptr, 1);
+    FinishHidRead(file, &operation, TRUE, &bytes, 1);
+    if (buffer[1] != 0 || GetLastError() != ERROR_OPERATION_ABORTED) return false;
+    start();
+    SetLastError(WAIT_TIMEOUT);
+    FinishHidRead(file, &operation, FALSE, nullptr, 2);
+    SetLastError(ERROR_IO_INCOMPLETE);
+    FinishHidRead(file, &operation, FALSE, nullptr, 1);
+    FinishHidRead(file, &operation, TRUE, &bytes, 2);
+    return buffer[1] == 0x80 && buffer[5] == 0x08 && GetLastError() == ERROR_IO_INCOMPLETE;
+}
+
 void OverlayInput::UpdateGamepadForTests() {
     GamepadSamples samples;
     UpdateGamepad(samples);
+}
+
+void OverlayInput::SetPlayStationForTests(const XINPUT_GAMEPAD* pad, bool click) {
+    if (pad) PublishPlayStationInput(reinterpret_cast<HANDLE>(1), *pad, click);
+    else {
+        std::lock_guard lock(g_playStationMutex);
+        g_playStationDevice = nullptr;
+        g_playStationTick = 0;
+        g_playStationState = {};
+    }
 }
 
 void OverlayInput::SetXInputReaderForTests(DWORD (WINAPI* reader)(DWORD, XINPUT_STATE*)) {
@@ -3445,26 +3905,26 @@ const OverlayInput::QueuedKeyState* OverlayInput::SetQueuedKeyStateForTests(cons
 }
 #endif
 
-void OverlayInput::SetVirtualGamepadState(const XINPUT_GAMEPAD& gamepad) {
-    const bool active = gamepad.wButtons || gamepad.bLeftTrigger || gamepad.bRightTrigger ||
+void OverlayInput::SetVirtualGamepadState(const XINPUT_GAMEPAD& gamepad, bool touchpad) {
+    const bool active = touchpad || gamepad.wButtons || gamepad.bLeftTrigger || gamepad.bRightTrigger ||
         gamepad.sThumbLX || gamepad.sThumbLY || gamepad.sThumbRX || gamepad.sThumbRY;
     if (!active && !m_virtualGamepadActive) return;
     m_virtualGamepadActive = active;
     XINPUT_STATE state{}; state.Gamepad = gamepad;
-    ProcessGamepadState(state);
+    ProcessGamepadState(state, touchpad ? CRIMSON_GAMEPAD_TOUCHPAD : 0u);
 }
 
-void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
-    const WORD buttons = state.Gamepad.wButtons;
+void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state, unsigned extraButtons) {
+    const unsigned buttons = state.Gamepad.wButtons | extraButtons;
     const HWND attached = GetAttachedWindow();
     m_holdPad.store(!attached || GetForegroundWindow() == attached ? buttons : 0);
     // 上升沿：本帧新按下的键
     // Rising edge: buttons newly pressed this frame
-    const WORD pressed = static_cast<WORD>(buttons & ~m_prevGamepadButtons);
+    const unsigned pressed = buttons & ~m_prevGamepadButtons;
     const ULONGLONG now = GetTickCount64();
 
     const std::uint32_t padMask = m_togglePadMask.load(std::memory_order_acquire);
-    const std::uint32_t curPadBits = crimson::PadButtons(state.Gamepad);
+    const std::uint32_t curPadBits = crimson::PadButtons(state.Gamepad) | extraButtons;
     // 组合键全部按下才算开关组合
     // The whole toggle combo must be held
     const bool toggleComboDown = (padMask != 0u) && ((curPadBits & padMask) == padMask);
@@ -3479,7 +3939,7 @@ void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
         (curPadBits & radialMask) == radialMask && foregroundPad;
     m_radialPadHeld.store(radialPadDown, std::memory_order_release);
     if (radialPadDown && !m_prevRadialPadDown && RadialEdgeAllowed()) {
-        m_activeDevice.store(InputDevice::Gamepad, std::memory_order_release);
+        SetActiveDevice(InputDevice::Gamepad);
         PushAction(OverlayAction::RadialTrigger);
     }
     m_prevRadialPadDown = radialPadDown;
@@ -3494,7 +3954,7 @@ void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
     }
     if (toggleComboDown && !m_prevToggleComboDown && (!attached || GetForegroundWindow() == attached) &&
         !m_capturingKeybind.load(std::memory_order_acquire)) {
-        m_activeDevice.store(InputDevice::Gamepad, std::memory_order_release);
+        SetActiveDevice(InputDevice::Gamepad);
         PushAction(OverlayAction::ToggleOpen);
         m_prevToggleComboDown = true;
         m_prevGamepadButtons = buttons;
@@ -3518,7 +3978,7 @@ void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
     if (pressed != 0 || state.Gamepad.bLeftTrigger > 120 || state.Gamepad.bRightTrigger > 120 ||
         std::abs(state.Gamepad.sThumbLX) > 12000 || std::abs(state.Gamepad.sThumbLY) > 12000 ||
         std::abs(state.Gamepad.sThumbRX) > 12000 || std::abs(state.Gamepad.sThumbRY) > 12000) {
-        m_activeDevice.store(InputDevice::Gamepad, std::memory_order_release);
+        SetActiveDevice(InputDevice::Gamepad);
     }
 
     if (m_capturingKeybind.load(std::memory_order_acquire)) {
@@ -3630,12 +4090,11 @@ void OverlayInput::ProcessGamepadState(const XINPUT_STATE& state) {
     const bool rtPressed = (state.Gamepad.bRightTrigger > 120) && (m_prevRightTrigger <= 120);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        for (unsigned bit = 0; bit < 16 && m_shortcutPressCount < m_shortcutPresses.size(); ++bit)
-            if (pressed & (1u << bit)) m_shortcutPresses[m_shortcutPressCount++] = {1u << bit, true};
-        if (ltPressed && m_shortcutPressCount < m_shortcutPresses.size())
-            m_shortcutPresses[m_shortcutPressCount++] = {1u << 16, true};
-        if (rtPressed && m_shortcutPressCount < m_shortcutPresses.size())
-            m_shortcutPresses[m_shortcutPressCount++] = {1u << 17, true};
+        const auto shortcuts = pressed | (ltPressed ? 1u << 16 : 0u) | (rtPressed ? 1u << 17 : 0u);
+        for (const auto& button : crimson::binding_detail::kButtons) {
+            if (m_shortcutPressCount == m_shortcutPresses.size()) break;
+            if (shortcuts & button.code) m_shortcutPresses[m_shortcutPressCount++] = {button.code, true};
+        }
     }
     if (pressed & XINPUT_GAMEPAD_B)              PushAction(OverlayAction::BackOrClose);
     // [GameHTML] itemquickslotview2.html:125-130 InteractionA2：轮盘的 A 激活控件，Start 单独保存；独立弹窗沿用自己的映射。
@@ -3803,7 +4262,7 @@ void OverlayInput::ProcessRadialKeyState(bool keyDown, bool foreground) {
     const bool held = keyDown && foreground;
     m_radialKeyHeld.store(held, std::memory_order_release);
     if (held && !m_prevRadialKeyDown && RadialEdgeAllowed()) {
-        m_activeDevice.store(InputDevice::KeyboardMouse, std::memory_order_release);
+        SetActiveDevice(InputDevice::KeyboardMouse);
         PushAction(OverlayAction::RadialTrigger);
     }
     m_prevRadialKeyDown = held;
@@ -3828,14 +4287,10 @@ bool OverlayInput::HandleToggleMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM f
     }
     if (IsCapturingKeybind() || !MatchesToggleKey(vk) || ToggleBindingTypesText()) return false;
     if (!repeat) {
-        // 部分消息源会在未设置 repeat 位的情况下连续发送第二次按下；松键立即复位，漏掉松键也不会阻塞后续按下
-        // A duplicate down can arrive without the repeat bit. Key-up rearms
-        // immediately, and a missing release cannot block later presses.
+        // 消息重复位可能缺失。菜单重置不代表松键，按键释放或失焦后才允许再次切换。
+        // A duplicate down can lack the repeat bit. Preserve the latch across menu resets until release or focus loss.
         const auto code = NormalizeBindingVk(vk);
-        const auto now = GetTickCount64();
-        if (m_pressedToggle.load() == code && now - m_lastAcceptedToggle.load() < 100) return true;
-        m_lastAcceptedToggle.store(now);
-        m_pressedToggle.store(code);
+        if (m_pressedToggle.exchange(code) == code) return true;
         SetActiveDevice(InputDevice::KeyboardMouse);
         PushAction(OverlayAction::ToggleOpen);
     }
@@ -3883,6 +4338,12 @@ void OverlayInput::UpdateFrame() {
     });
     const bool mainKeyDown = code != 0u && (readKey(static_cast<int>(code)) & 0x8000) != 0;
     const bool toggleKeyDown = mainKeyDown && mods == KeyBindingMods(toggleBinding);
+    // 键盘消息被别的窗口处理时，通过实际松开恢复待命。修饰键变化本身不算主键松开。
+    // Recover a missed key-up from the physical key state. Modifier changes alone do not rearm the main key.
+    if (!mainKeyDown && code) {
+        UINT held = code;
+        m_pressedToggle.compare_exchange_strong(held, 0);
+    }
 
     // 轮盘触发键读取未屏蔽的物理状态，轮盘打开后仍可检测松开。
     // The radial trigger reads unfiltered physical state so its release stays detectable while the radial captures input.
@@ -3914,9 +4375,11 @@ void OverlayInput::UpdateFrame() {
         snapshot.dialog = registry.GetActiveDialog() != nullptr;
         snapshot.read_key = &ReadPhysicalKeyDown;
         for (DWORD device = 0; device < 4; ++device) {
-            XINPUT_STATE state{};
-            snapshot.connected[device] = SampleMenuGamepad(samples, device, &state, nullptr) == ERROR_SUCCESS;
-            if (snapshot.connected[device]) snapshot.pads[device] = crimson::PadButtons(state.Gamepad);
+            MenuPad pad{};
+            snapshot.connected[device] = samples.Get(device, pad);
+            if (snapshot.connected[device]) snapshot.pads[device] = pad.Buttons();
+            if (pad.native && samples.mappedSlot < XUSER_MAX_COUNT)
+                snapshot.requiredButtons[device] = CRIMSON_GAMEPAD_TOUCHPAD;
         }
         registry.DispatchHotkeys(snapshot);
     }

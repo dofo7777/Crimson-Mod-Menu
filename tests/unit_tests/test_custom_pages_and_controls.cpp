@@ -14,6 +14,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <thread>
 
 #define CPC_EXPECT(cond)                                                                      \
     do {                                                                                      \
@@ -322,7 +323,12 @@ int TestCustomPagesAndControls() {
         CPC_EXPECT((state.lastSectionState & CRIMSON_CONTROL_STATE_FOCUSED) != 0u);
     }
 
-    CPC_EXPECT(cmm::ModRegistry::Instance().CloseCustomPage("cpc_mod"));
+    bool closed = false;
+    std::thread closer([&] { closed = cmm::ModRegistry::Instance().CloseCustomPage("cpc_mod"); });
+    closer.join();
+    CPC_EXPECT(closed && state.modPageExit == 0);
+    cmm::ModRegistry::Instance().FlushCustomPageExits();
+    cmm::ModRegistry::Instance().FlushCustomPageExits();
     CPC_EXPECT(state.modPageExit == 1);
     CPC_EXPECT(!controller.IsInDetail());
 

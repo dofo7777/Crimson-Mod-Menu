@@ -9,7 +9,7 @@ CrimsonModMenu.ini lives in Bin64\CrimsonModMenu\CrimsonModMenu, the folder of t
 | Localization | Language | Auto | Follow the game's language, with the Windows language as a fallback |
 | Input | ToggleKey | F5 | Keyboard shortcut used to toggle the menu |
 | Input | GamepadToggle | Back,LeftShoulder | Controller combination for opening and closing the menu |
-| Input | GamepadIconStyle | Xbox | Icon family: Auto, Xbox, or PlayStation |
+| Input | GamepadButtonStyle | Auto | Icon family selected from Auto, Xbox or PlayStation |
 | Input | ForceGamepadUI | false | Use gamepad presentation while working with keyboard or mouse |
 | Input | ForceVirtualKeyboard | false | Show the virtual keyboard during mouse text editing as well |
 | Input | VirtualGamepadOverlay | false | Show a clickable controller panel for simulated controller input |
@@ -42,7 +42,7 @@ The Show Mod Notifications toggle under General, Mod Notifications controls Noti
 | Use Ctrl and F6 | Input | ToggleKey | Ctrl+F6 |
 | Hold F7 for the radial quick menu | Radial | Key | F7 |
 | Turn off the radial quick menu | Radial | Enabled | false |
-| Use PlayStation button artwork | Input | GamepadIconStyle | PlayStation |
+| Use PlayStation button artwork | Input | GamepadButtonStyle | PlayStation |
 | Show the keyboard while using a mouse | Input | ForceVirtualKeyboard | true |
 | Save changes automatically | General | AutoSave | true |
 | Mute menu sounds | Audio | Volume | 0 |
@@ -56,7 +56,7 @@ Keyboard combinations use plus separated names, such as Ctrl+F6. Gamepad combina
 
 The menu toggle and the radial trigger must differ. When both use the same key or controller combination, the menu toggle takes priority and the radial trigger does nothing, so change Radial Key as well when moving the menu to F6.
 
-GamepadIconStyle changes the displayed button artwork. Auto uses PlayStation prompts for native PlayStation input and Xbox prompts for XInput, including controllers presented as Xbox devices by Steam Input. GamepadToggle continues to use the same controller names with every icon style.
+GamepadButtonStyle controls the displayed artwork. Auto follows the input source. Xbox and PlayStation select fixed prompts. The touchpad keeps its own icon with either choice. Back means Share on DualShock 4 and Create on DualSense or DualSense Edge. GamepadToggle accepts Touchpad,LeftShoulder for a physical click with L1 when native input is available. See [PlayStation buttons](Bindings.md#playstation-buttons) for names and capture instructions.
 
 ## Persistence responsibilities
 

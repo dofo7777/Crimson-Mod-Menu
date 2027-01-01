@@ -33,6 +33,11 @@ struct FunctionHookRequest {
     PVOID target = nullptr;
     PVOID replacement = nullptr;
     PVOID* original = nullptr;
+#ifdef CMM_UNIT_TESTS
+    // 在测试夹具内精确复现创建与启用之间的入口变化。
+    // Reproduce an entry change between creation and enable in a test fixture.
+    void (*beforeEnableForTest)(PVOID) = nullptr;
+#endif
 };
 
 // Hook 目标当前状态（用于幂等安装判断）
@@ -102,6 +107,10 @@ FunctionHookTargetState GetFunctionHookTargetState(const FunctionHook* hook, con
 struct HookInstallDiagnostic {
     const char* reason = "unknown";
     const char* status = "not_called";
+    bool chainedEntry = false;
+    // 仅单入口启用时发生竞争且事务已完整回滚，才允许调用方重新安装。
+    // A caller may retry only a single entry that raced during enable and rolled back completely.
+    bool retryableEntryChange = false;
 };
 bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests,
                           HookInstallDiagnostic* diagnostic = nullptr);

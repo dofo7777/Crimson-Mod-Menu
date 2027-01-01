@@ -3,9 +3,11 @@
 
 Crimson Mod Menu brings mod settings, host managed persistence, managed logging, multi mod safe hooking, memory scanning, radial shortcuts, custom pages, and game overlays into Crimson Desert through a versioned C API and header only C++ SDK.
 
-Version 2.2.4 draws the menu and registered overlays directly into the game's UI layer on Direct3D 12. See [Rendering and display](wiki/Rendering.md) and [Troubleshooting](wiki/Troubleshooting.md).
+Version 2.2.5 draws the menu and registered overlays directly into the game's UI layer on Direct3D 12. See [Rendering and display](wiki/Rendering.md) and [Troubleshooting](wiki/Troubleshooting.md).
 
 On Windows, DualShock 4, DualSense and DualSense Edge work over USB or Bluetooth without Steam Input. On DualShock 4, press L1 + Share to open the menu or R1 + Share to open the radial menu. On DualSense and DualSense Edge, use Create in place of Share.
+
+To use the touchpad instead, start [controller binding capture](wiki/Bindings.md#playstation-buttons), press the pad down together with L1, then release both. This requires a native controller report that exposes the click.
 
 ## SDK files to download and how to install
 

@@ -607,6 +607,19 @@ int TestReadableBindings() {
     }
     CMM_EXPECT(crimson::ParseBinding(crimson::SerializeBinding({true, 0x3f3ff}), binding, true));
     CMM_EXPECT(binding.gamepad && binding.code == 0x3f3ff);
+    CMM_EXPECT(crimson::ParseBinding("TouchpadClick,L1", binding, true));
+    CMM_EXPECT(crimson::SerializeBinding(binding) == "Touchpad,LeftShoulder");
+    cmm::BindingFilter touchFilter;
+    touchFilter.allow = {CRIMSON_GAMEPAD_TOUCHPAD, XINPUT_GAMEPAD_LEFT_SHOULDER};
+    CMM_EXPECT(touchFilter.Allows(true, binding.code));
+    touchFilter.deny = {CRIMSON_GAMEPAD_TOUCHPAD};
+    CMM_EXPECT(!touchFilter.Allows(true, binding.code));
+    CMM_EXPECT(!crimson::ParseBinding("Share,Back", binding, true));
+    CMM_EXPECT(!crimson::ParseBinding("Touchpad,TouchpadClick", binding, true));
+    for (const auto& alias : crimson::binding_detail::kButtonAliases) {
+        CMM_EXPECT(crimson::ParseBinding(alias.name, binding, true) && binding.code == alias.code);
+        CMM_EXPECT(crimson::ParseBinding(crimson::SerializeBinding(binding), binding, true) && binding.code == alias.code);
+    }
     CMM_EXPECT(crimson::SerializeBinding({}).empty());
     CMM_EXPECT(cmm::ui::FormatKeybindDisplay("Apps") == "Menu");
     CMM_EXPECT(cmm::ui::FormatKeybindDisplay("Pause") == "Pause");
@@ -715,6 +728,8 @@ int TestHostConfigPersistence() {
     // Load hand-edited INI values to verify case, whitespace, a single gamepad A, unbinding and invalid-format fallback.
     struct BindingConfigCase { const char* keyboard; const char* gamepad; const char* savedKeyboard; const char* savedGamepad; };
     const BindingConfigCase bindings[] = {
+        {"F5", " l1, touchpad ", "F5", "Touchpad,LeftShoulder"},
+        {"F5", " create, L1 ", "F5", "Back,LeftShoulder"},
         {" ctrl + a ", " b, a ", "Ctrl+A", "A,B"},
         {"A", "A", "A", "A"},
         {" ", " ", "", ""},
@@ -1104,6 +1119,60 @@ int TestOverlayInputAttachDuringShutdown() {
 // 测试覆盖层输入状态机：Win32 消息到 OverlayAction 的映射、文本编辑事件、键盘/手柄绑定录制互斥与鼠标状态
 // Tests the overlay input state machine: Win32 message to OverlayAction mapping, text-edit events, keyboard/gamepad capture mutual exclusion, and mouse state
 int TestOverlayInputStateMachine() {
+    // 用独立的报告偏移验证两代手柄，全面检查触摸板、系统键、计数器和蓝牙校验。
+    // Use independent report offsets for both generations to check clicks, system buttons, counters and Bluetooth checksums.
+    for (DWORD product : {0x05c4u, 0x09ccu, 0x0ba0u, 0x0ce6u, 0x0df2u}) {
+        for (unsigned size : {10u, 64u, 78u}) {
+            if (product == 0x0ba0 && size != 64) continue;
+            const bool ds4 = product < 0x0ce6, bt = size == 78;
+            const unsigned offset = bt ? (ds4 ? 3 : 2) : 1;
+            std::vector<std::uint8_t> report(size);
+            report[0] = bt ? (ds4 ? 0x11 : 0x31) : 1;
+            if (ds4 && bt) report[1] = 0xc0;
+            auto* data = report.data() + offset;
+            auto* buttons = data + (ds4 || size == 10 ? 4 : 7);
+            buttons[0] = 8;
+            buttons[1] = 0x11;
+            buttons[2] = 0xf5;
+            XINPUT_GAMEPAD pad{};
+            bool click = true;
+            CMM_EXPECT(cmm::DecodePlayStationReport(0x054c, product, report, pad, &click) && !click);
+            CMM_EXPECT(pad.wButtons == (XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_LEFT_SHOULDER));
+            buttons[1] = 1;
+            buttons[2] |= 2;
+            CMM_EXPECT(cmm::DecodePlayStationReport(0x054c, product, report, pad, &click) && click);
+            CMM_EXPECT(pad.wButtons == XINPUT_GAMEPAD_LEFT_SHOULDER);
+            cmm::PlayStationHeld held;
+            CMM_EXPECT(held.Filter(0x054c, product, report, true));
+            buttons[1] |= 2;
+            CMM_EXPECT(held.Filter(0x054c, product, report, false));
+            const unsigned metadata = ds4 || size == 10 ? 0xf4 : product == 0x0df2 ? 0 : 0xf0;
+            CMM_EXPECT(buttons[1] == 2 && buttons[2] == metadata);
+            CMM_EXPECT(held.Filter(0x054c, product, report, false) && !held.Active());
+            buttons[2] |= 2;
+            CMM_EXPECT(held.Filter(0x054c, product, report, false) && (buttons[2] & 2));
+            if (ds4 && size != 10) data[32] = 255;
+            CMM_EXPECT(cmm::NeutralizePlayStationReport(0x054c, product, report));
+            CMM_EXPECT(cmm::DecodePlayStationReport(0x054c, product, report, pad, &click) && !click && !pad.wButtons);
+            CMM_EXPECT(buttons[2] == metadata);
+            if (size == 10) continue;
+            if (ds4) {
+                CMM_EXPECT(data[34] == 128 && data[38 + (bt ? 27 : 18)] == 128);
+            } else {
+                CMM_EXPECT(data[32] == 128 && data[36] == 128);
+            }
+            if (bt) {
+                std::uint32_t crc = 0xffffffffu;
+                for (int i = -1; i < 74; ++i) {
+                    crc ^= i < 0 ? 0xa1 : report[i];
+                    for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+                }
+                std::uint32_t actual{};
+                std::memcpy(&actual, report.data() + 74, 4);
+                CMM_EXPECT(actual == ~crc);
+            }
+        }
+    }
     {
         std::array<std::uint8_t, 64> usb{};
         usb[0] = 1;
@@ -1161,6 +1230,46 @@ int TestOverlayInputStateMachine() {
         CMM_EXPECT(!cmm::DecodePlayStationReport(0x054c, 0x05c4, {}, state));
         bluetooth[1] = 0;
         CMM_EXPECT(!cmm::DecodePlayStationReport(0x054c, 0x05c4, bluetooth, state));
+
+        // 归中并清零 PlayStation HID 报告后，所有方向键、按键、扳机与摇杆都应恢复空闲状态
+        // Neutralizing a PlayStation HID report must restore idle buttons, D-pad, triggers and centered sticks
+        usb[31] = 0;
+        CMM_EXPECT(cmm::NeutralizePlayStationReport(0x054c, 0x09cc, usb));
+        CMM_EXPECT(cmm::DecodePlayStationReport(0x054c, 0x09cc, usb, state));
+        CMM_EXPECT(state.wButtons == 0 && state.bLeftTrigger == 0 && state.bRightTrigger == 0);
+        CMM_EXPECT(state.sThumbLX == 0 && state.sThumbLY == 0 && state.sThumbRX == 0 && state.sThumbRY == 0);
+
+        std::array<std::uint8_t, 64> dualSense{0x01, 0x00, 0xff, 0x10, 0xf0, 0x80, 0xc0, 0x00, 0x20, 0x03};
+        CMM_EXPECT(cmm::NeutralizePlayStationReport(0x054c, 0x0ce6, dualSense));
+        CMM_EXPECT(cmm::DecodePlayStationReport(0x054c, 0x0ce6, dualSense, state));
+        CMM_EXPECT(state.wButtons == 0 && state.bLeftTrigger == 0 && state.bRightTrigger == 0);
+        CMM_EXPECT(state.sThumbLX == 0 && state.sThumbLY == 0 && state.sThumbRX == 0 && state.sThumbRY == 0);
+        std::array<std::uint8_t, 128> batch{};
+        batch[0] = batch[64] = 1;
+        CMM_EXPECT(!cmm::NeutralizePlayStationPacket(0x054c, 0x09cc, batch, 0, 2));
+        CMM_EXPECT(!cmm::NeutralizePlayStationPacket(0x054c, 0x09cc, batch, 64, UINT32_MAX));
+        CMM_EXPECT(batch[1] == 0 && batch[65] == 0);
+        CMM_EXPECT(cmm::NeutralizePlayStationPacket(0x054c, 0x09cc, batch, 64, 2));
+        CMM_EXPECT(batch[1] == 128 && batch[65] == 128 && batch[5] == 8 && batch[69] == 8);
+    }
+    {
+        cmm::PlayStationGuards guards;
+        std::array<std::uint8_t, 64> held{1};
+        held[8] = 8;
+        held[9] = 0x11;
+        held[10] = 2;
+        const HANDLE first = reinterpret_cast<HANDLE>(1), other = reinterpret_cast<HANDLE>(2);
+        guards.Track(first, 0x0ce6, held, true);
+        auto fresh = held;
+        guards.Track(other, 0x0ce6, fresh, false);
+        CMM_EXPECT(fresh == held);
+        fresh[9] |= 2;
+        guards.Track(first, 0x0ce6, fresh, false);
+        CMM_EXPECT(fresh[9] == 2 && fresh[10] == 0);
+        guards.Track(first, 0x0ce6, fresh, false);
+        fresh = held;
+        guards.Track(first, 0x0ce6, fresh, false);
+        CMM_EXPECT(fresh == held);
     }
     auto& input = cmm::OverlayInput::Instance();
     input.SetToggleBindings("F5", "Back,LeftShoulder");
@@ -1194,6 +1303,8 @@ int TestOverlayInputStateMachine() {
         CMM_EXPECT(input.ConsumePendingAction() == OverlayAction::ToggleOpen);
         CMM_EXPECT(input.ConsumePendingAction() == OverlayAction::None);
         input.Reset();
+        input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, 1);
+        CMM_EXPECT(input.ConsumePendingAction() == OverlayAction::None);
         input.HandleWin32Message(nullptr, WM_KEYDOWN, VK_F5, (1LL << 30) | 1);
         CMM_EXPECT(input.ConsumePendingAction() == OverlayAction::None);
         input.HandleWin32Message(nullptr, WM_KEYUP, VK_F5, (3LL << 30) | 1);
@@ -1277,6 +1388,56 @@ int TestOverlayInputStateMachine() {
     // 验证键盘绑定与手柄绑定录制模式严格互斥
     // Verify keyboard and gamepad keybind capture modes are strictly mutually exclusive
     input.SetMenuOpen(true);
+    {
+        static bool mapped = false;
+        input.SetXInputReaderForTests([](DWORD index, XINPUT_STATE* state) -> DWORD {
+            *state = {};
+            if (!mapped || index != 0) return ERROR_DEVICE_NOT_CONNECTED;
+            state->Gamepad.wButtons = XINPUT_GAMEPAD_RIGHT_SHOULDER;
+            return ERROR_SUCCESS;
+        });
+        auto poll = [&](WORD buttons, bool click) {
+            XINPUT_GAMEPAD pad{};
+            pad.wButtons = buttons;
+            input.SetPlayStationForTests(&pad, click);
+            input.UpdateGamepadForTests();
+            return input.ConsumePendingActions();
+        };
+        input.ConsumePendingActions();
+        poll(0, false);
+        CrimsonGamepadState pad{sizeof(pad)};
+        CMM_EXPECT(input.ReadGamepad(0, &pad) && !pad.buttons);
+        const auto packet = pad.packet;
+        CMM_EXPECT(poll(0, true).empty());
+        CMM_EXPECT(input.ReadGamepad(0, &pad) && pad.buttons == CRIMSON_GAMEPAD_TOUCHPAD && packet != pad.packet);
+        poll(0, false);
+        input.StartKeybindCapture(cmm::KeybindCaptureMode::GamepadOnly);
+        poll(0, false);
+        Sleep(160);
+        mapped = true;
+        poll(0, false);
+        poll(XINPUT_GAMEPAD_LEFT_SHOULDER, true);
+        poll(XINPUT_GAMEPAD_LEFT_SHOULDER, false);
+        poll(0, false);
+        const auto result = input.ConsumeKeybindCaptureResult();
+        CMM_EXPECT(result.completed && result.bindingStr == "Touchpad,LeftShoulder");
+        input.SetToggleBindings("F5", result.bindingStr);
+        CMM_EXPECT(poll(0, true).empty());
+        CMM_EXPECT(poll(XINPUT_GAMEPAD_LEFT_SHOULDER, true) == std::vector{cmm::OverlayAction::ToggleOpen});
+        CMM_EXPECT(poll(XINPUT_GAMEPAD_LEFT_SHOULDER, true).empty());
+        CMM_EXPECT(input.ReadGamepad(0, &pad) && pad.buttons == XINPUT_GAMEPAD_RIGHT_SHOULDER);
+        CMM_EXPECT(input.ReadGamepad(3, &pad) && pad.buttons == (CRIMSON_GAMEPAD_TOUCHPAD | XINPUT_GAMEPAD_LEFT_SHOULDER));
+        mapped = false;
+        poll(0, false);
+        input.SetToggleBindings("F5", "Back,LeftShoulder");
+        CMM_EXPECT(poll(XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_LEFT_SHOULDER, false) == std::vector{cmm::OverlayAction::ToggleOpen});
+        poll(0, false);
+        input.SetPlayStationForTests(nullptr);
+        input.UpdateGamepadForTests();
+        CMM_EXPECT(!input.ReadGamepad(0, &pad) && !pad.buttons);
+        input.SetXInputReaderForTests(nullptr);
+        input.ConsumeShortcutPresses();
+    }
     input.StartKeybindCapture(cmm::KeybindCaptureMode::GamepadOnly);
     input.HandleWin32Message(nullptr, WM_KEYDOWN, 'K', 0);
     CMM_EXPECT(input.IsCapturingKeybind()); // 手柄模式应忽略普通键盘按键
@@ -3428,6 +3589,7 @@ int main(int argc, char** argv) {
     // paths such as the window watchdog stay covered
     SetEnvironmentVariableW(L"CMM_ALLOW_NON_GAME_PROCESS", L"1");
     if (std::getenv("CMM_TEST_MENU_INPUT_ONLY")) {
+        if (RunPreparedTest(TestNativeInputIsolation)) return 1;
         if (RunPreparedTest(TestCaptureLifecycle)) return 1;
         if (RunPreparedTest(TestCloseEscapeIsolation)) return 1;
         if (RunPreparedTest(TestHeldReleaseAndCloseGuards)) return 1;

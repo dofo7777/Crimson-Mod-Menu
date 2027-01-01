@@ -1753,11 +1753,26 @@ inline constexpr NamedCode kButtons[] = {
     {"DPadUp", XINPUT_GAMEPAD_DPAD_UP}, {"DPadDown", XINPUT_GAMEPAD_DPAD_DOWN},
     {"DPadLeft", XINPUT_GAMEPAD_DPAD_LEFT}, {"DPadRight", XINPUT_GAMEPAD_DPAD_RIGHT},
     {"Start", XINPUT_GAMEPAD_START}, {"Back", XINPUT_GAMEPAD_BACK},
+    {"Touchpad", CRIMSON_GAMEPAD_TOUCHPAD},
     {"LeftStick", XINPUT_GAMEPAD_LEFT_THUMB}, {"RightStick", XINPUT_GAMEPAD_RIGHT_THUMB},
     {"LeftShoulder", XINPUT_GAMEPAD_LEFT_SHOULDER}, {"RightShoulder", XINPUT_GAMEPAD_RIGHT_SHOULDER},
     {"A", XINPUT_GAMEPAD_A}, {"B", XINPUT_GAMEPAD_B},
     {"X", XINPUT_GAMEPAD_X}, {"Y", XINPUT_GAMEPAD_Y},
     {"LeftTrigger", 65536u}, {"RightTrigger", 131072u},
+};
+
+// 接受手柄外壳上的名称，写回配置时仍使用上表的标准名称，避免别名重复触发。
+// Accept controller legends on input and use the canonical table above for storage and duplicate detection.
+inline constexpr NamedCode kButtonAliases[] = {
+    {"Share", XINPUT_GAMEPAD_BACK}, {"Create", XINPUT_GAMEPAD_BACK}, {"View", XINPUT_GAMEPAD_BACK},
+    {"Options", XINPUT_GAMEPAD_START}, {"Menu", XINPUT_GAMEPAD_START},
+    {"Cross", XINPUT_GAMEPAD_A}, {"Circle", XINPUT_GAMEPAD_B},
+    {"Square", XINPUT_GAMEPAD_X}, {"Triangle", XINPUT_GAMEPAD_Y},
+    {"L1", XINPUT_GAMEPAD_LEFT_SHOULDER}, {"R1", XINPUT_GAMEPAD_RIGHT_SHOULDER},
+    {"L2", 65536u}, {"R2", 131072u}, {"L3", XINPUT_GAMEPAD_LEFT_THUMB}, {"R3", XINPUT_GAMEPAD_RIGHT_THUMB},
+    {"LB", XINPUT_GAMEPAD_LEFT_SHOULDER}, {"RB", XINPUT_GAMEPAD_RIGHT_SHOULDER},
+    {"LT", 65536u}, {"RT", 131072u}, {"LS", XINPUT_GAMEPAD_LEFT_THUMB}, {"RS", XINPUT_GAMEPAD_RIGHT_THUMB},
+    {"TouchpadClick", CRIMSON_GAMEPAD_TOUCHPAD}
 };
 
 inline std::string_view Trim(std::string_view text) {
@@ -1827,6 +1842,8 @@ inline bool ParseBinding(std::string_view text, Binding& out, bool gamepad = fal
         if (gamepad) {
             unsigned code = 0;
             for (const auto& button : kButtons) if (NameEquals(token, button.name)) { code = button.code; break; }
+            if (!code) for (const auto& alias : kButtonAliases)
+                if (NameEquals(token, alias.name)) { code = alias.code; break; }
             if (!code || (parsed.code & code)) return false;
             parsed.code |= code;
         } else if (separator != text.npos) {
@@ -1851,7 +1868,7 @@ inline std::string SerializeBinding(const Binding& b) {
     if (!b.code) return {};
     std::string text;
     if (b.gamepad) {
-        if (b.code & ~0x3f3ffu) return {};
+        if (b.code & ~CRIMSON_GAMEPAD_BINDING_MASK) return {};
         for (const auto& button : binding_detail::kButtons) {
             if (!(b.code & button.code)) continue;
             if (!text.empty()) text += ',';

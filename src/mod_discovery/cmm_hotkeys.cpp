@@ -59,7 +59,7 @@ bool ModRegistry::SetHotkeyListener(const std::string& mod_id, const std::string
     std::shared_ptr<HotkeyListenerState> next;
     if (config) {
         if (config->struct_size != sizeof(*config) || !config->on_triggered ||
-            (config->flags & ~CRIMSON_HOTKEY_EXACT_GAMEPAD) != 0 ||
+            (config->flags & ~(CRIMSON_HOTKEY_EXACT_GAMEPAD | CRIMSON_HOTKEY_OWN_PREVIEW)) != 0 ||
             config->binding_count > 32 || (config->binding_count && !config->bindings)) return false;
         next = std::make_shared<HotkeyListenerState>();
         next->mod_id = mod_id; next->listener_id = id;
@@ -207,32 +207,43 @@ void ModRegistry::DispatchHotkeys(HotkeyInputSnapshot input) {
             listeners.push_back(entry.second);
         }
     }
-    const auto blocked = [&] {
-        return !input.foreground || input.menu_open || input.editing || input.capturing || input.dialog ||
-            Overlay::Instance().BlocksModHotkeys();
+    // 预览仅放行当前所有者主动声明的监听器。打开、关闭共享同一份按下状态。
+    // Allow only opt-in listeners of the active preview owner. Opening and closing share one press state.
+    const auto blocked = [&](const HotkeyListenerState& listener) {
+        if (!input.foreground || input.editing || input.capturing || input.dialog) return true;
+        bool ownPreview = false;
+        if (input.menu_open && (listener.flags & CRIMSON_HOTKEY_OWN_PREVIEW) && Overlay::Instance().IsOpen()) {
+            std::lock_guard lock(m_mutex);
+            ownPreview = m_custom_page.active && (m_custom_page.flags & CRIMSON_PAGE_PREVIEW) &&
+                m_custom_page.mod_id == listener.mod_id;
+        }
+        return (input.menu_open && !ownPreview) || Overlay::Instance().BlocksModHotkeys(ownPreview);
     };
-    const auto disarm = [&] {
-        for (const auto& listener : listeners)
-            for (auto& binding : listener->bindings) binding.armed.fill(false);
+    const auto disarm = [](HotkeyListenerState& listener) {
+        for (auto& binding : listener.bindings) binding.armed.fill(false);
     };
-    if (blocked()) { disarm(); return; }
     for (const auto& listener : listeners) {
         if (!listener->active || !listener->enabled) continue;
+        if (blocked(*listener)) { disarm(*listener); continue; }
         ResolveHotkeyItem(*listener, serial);
         if (!listener->active || !listener->enabled) continue;
         for (auto& binding : listener->bindings) {
             for (unsigned device = 0; device < (binding.binding.gamepad ? 4u : 1u); ++device) {
                 // 回调可能立即打开弹窗或请求菜单，必须停止本帧剩余监听并要求关闭后重新按下。
                 // A callback can open a dialog or request the menu; stop remaining listeners this frame and require a fresh press after closing.
-                if (blocked()) { disarm(); return; }
+                if (blocked(*listener)) { disarm(*listener); break; }
                 if (!listener->active || !listener->enabled) break;
-                const bool connected = !binding.binding.gamepad || input.connected[device];
+                const auto required = input.requiredButtons[device];
+                const bool connected = !binding.binding.gamepad ||
+                    (input.connected[device] && (binding.binding.code & required) == required);
+                const auto buttons = input.pads[device];
                 // 精确模式只限制数字按钮；明确绑定的扳机仍须按住，未绑定扳机不影响原有组合。
                 // Exact mode restricts digital buttons; explicitly bound triggers must be held, while unbound triggers do not affect the chord.
+                constexpr unsigned digital = 0xffffu | CRIMSON_GAMEPAD_TOUCHPAD;
                 const bool exactButtons = (listener->flags & CRIMSON_HOTKEY_EXACT_GAMEPAD) == 0 ||
-                    (input.pads[device] & 0xffffu) == (binding.binding.code & 0xffffu);
+                    (buttons & digital) == (binding.binding.code & digital);
                 const bool down = binding.binding.gamepad ?
-                    exactButtons && (input.pads[device] & binding.binding.code) == binding.binding.code : MatchesKeyboard(binding.binding, input);
+                    exactButtons && (buttons & binding.binding.code) == binding.binding.code : MatchesKeyboard(binding.binding, input);
                 if (!connected) { binding.armed[device] = false; continue; }
                 if (!down) { binding.armed[device] = true; continue; }
                 if (!binding.armed[device]) continue;
@@ -244,7 +255,8 @@ void ModRegistry::DispatchHotkeys(HotkeyInputSnapshot input) {
             }
         }
     }
-    if (blocked()) disarm();
+    for (auto& listener : listeners)
+        if (blocked(*listener)) disarm(*listener);
 }
 
 bool ModRegistry::TriggerItemHotkey(const std::string& mod_id, const std::string& tab_key, const std::string& item_key) {

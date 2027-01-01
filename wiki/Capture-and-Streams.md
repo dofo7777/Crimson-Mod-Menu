@@ -52,7 +52,7 @@ CRIMSON_STREAM_FLAG_SHARED_HANDLE requests NT handles for the texture and fence.
 
 ## Preview pages and capture exclusion
 
-Use open_custom_page_ex with CRIMSON_PAGE_PREVIEW on an enabled, registered mod. This transparent fullscreen canvas uses the host cursor and the full logical viewport. The host omits the Back hint and ignores Back for page dismissal. Provide an exit action that calls close_custom_page. The menu toggle still closes the page. Opening from the game returns to the game. Opening from a menu returns to that menu.
+Use open_custom_page_ex with CRIMSON_PAGE_PREVIEW on an enabled, registered mod. This transparent fullscreen canvas uses the host cursor and the full logical viewport. The host omits the Back hint and sends CRIMSON_NAV_BACK to the page for the mod to handle. To reuse the opening shortcut, see [preview hotkey listeners](Hotkeys.md#trigger-behavior--callback-event). Provide an exit action that calls close_custom_page. The menu toggle still closes the page. Opening from the game returns to the game. Opening from a menu returns to that menu.
 
 Set capture exclusion before submitting the first frame. Call set_capture_exclusion with your mod ID, a registered command layer ID and 1 to show that layer only after all three capture points. Pass a null layer ID for the active preview page including its texture, controls and cursor. Zero restores inclusion. A page starts included on each open. Unknown targets, wrong owners and present callbacks return 0. Success returns 1. The change affects every Crimson Mod Menu screenshot and stream, including other subscribers. The desktop and external recording tools can still see excluded content. Send a separate clean or edited texture to an external consumer.
 

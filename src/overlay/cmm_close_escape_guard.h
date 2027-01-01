@@ -186,14 +186,16 @@ public:
 
     // 菜单打开期间：保留已按住键鼠的释放，清零其余原始输入；返回是否保留了记录。
     // While the menu is open: keep releases of held keys and buttons, zero all other raw input; returns whether anything was kept.
-    bool FilterSuppressedRaw(void* data, std::size_t bytes) {
+    using HidFilter = bool (*)(RAWINPUT*, std::size_t);
+    bool FilterSuppressedRaw(void* data, std::size_t bytes, HidFilter filter = nullptr) {
         std::lock_guard<std::mutex> lock(m_mutex);
-        return FilterSuppressedLocked(data, bytes);
+        return FilterSuppressedLocked(data, bytes, filter);
     }
 
     // 缓冲读取没有保留任何释放时仍返回 0，与原先整批丢弃一致。
     // A buffered read that keeps no release still returns 0, as the previous drop-everything behaviour did.
-    UINT FilterSuppressedRawBuffer(void* data, std::size_t bytes, UINT count, bool mouseOnly = false) {
+    UINT FilterSuppressedRawBuffer(void* data, std::size_t bytes, UINT count, bool mouseOnly = false,
+                                   HidFilter filter = nullptr) {
         if (!data || count == static_cast<UINT>(-1)) return count;
         std::lock_guard<std::mutex> lock(m_mutex);
         bool kept = false;
@@ -202,7 +204,7 @@ public:
                 ObserveRawLocked(raw, size);
                 kept = true;
             } else {
-                kept |= FilterSuppressedLocked(raw, size);
+                kept |= FilterSuppressedLocked(raw, size, filter);
             }
         });
         return kept ? count : 0;
@@ -215,10 +217,13 @@ public:
         ObserveRawLocked(data, bytes);
     }
 
-    void ObserveRawBuffer(void* data, std::size_t bytes, UINT count) {
+    void ObserveRawBuffer(void* data, std::size_t bytes, UINT count, HidFilter filter = nullptr) {
         if (!data || count == static_cast<UINT>(-1)) return;
         std::lock_guard<std::mutex> lock(m_mutex);
-        ForEachRecord(data, bytes, count, [&](RAWINPUT* raw, std::size_t size) { ObserveRawLocked(raw, size); });
+        ForEachRecord(data, bytes, count, [&](RAWINPUT* raw, std::size_t size) {
+            if (filter && raw->header.dwType == RIM_TYPEHID) filter(raw, size);
+            ObserveRawLocked(raw, size);
+        });
     }
 
     void Reset() {
@@ -336,7 +341,7 @@ private:
         return ups != 0;
     }
 
-    bool FilterSuppressedLocked(void* data, std::size_t bytes) {
+    bool FilterSuppressedLocked(void* data, std::size_t bytes, HidFilter filter) {
         if (!ValidRaw(data, bytes)) return false;
         auto* raw = static_cast<RAWINPUT*>(data);
         USHORT ups = 0;
@@ -349,6 +354,9 @@ private:
             std::memset(&raw->data.mouse, 0, sizeof(RAWMOUSE));
             raw->data.mouse.usButtonFlags = ups;
         } else if (raw->header.dwType == RIM_TYPEHID && bytes > offsetof(RAWINPUT, data.hid.bRawData)) {
+            // 全零会被部分手柄解释为方向键向上。已识别的设备保留有效的空闲报告。
+            // Some controllers interpret zero as D-pad up. Keep a valid idle report for recognized devices.
+            if (filter && filter(raw, bytes)) return true;
             std::memset(raw->data.hid.bRawData, 0, bytes - offsetof(RAWINPUT, data.hid.bRawData));
         }
         return kept;

@@ -1369,7 +1369,7 @@ bool ModRegistry::SetTabActions(const std::string& mod_id, const std::string& ta
         const auto vk = action.keyboard_vk, pad = action.gamepad_button;
         if (!action.key || !SafeIniName(action.key) || !action.label || !*action.label ||
             strnlen(action.label, 257) > 256 || (!vk && !pad) ||
-            vk > 255 || (pad && ((pad & (pad - 1)) || (pad & ~0xf3f0u))) ||
+            vk > 255 || (pad && ((pad & (pad - 1)) || (pad & ~(0xf3f0u | CRIMSON_GAMEPAD_TOUCHPAD)))) ||
             (vk && vk < VK_BACK) || vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU ||
             (vk >= VK_LSHIFT && vk <= VK_RMENU) || vk == VK_LWIN || vk == VK_RWIN ||
             (vk >= VK_LEFT && vk <= VK_DOWN) || vk == 'W' || vk == 'A' || vk == 'S' || vk == 'D' ||
@@ -2935,9 +2935,7 @@ ActiveCustomPage ModRegistry::GetActiveCustomPage() const {
     return m_custom_page;
 }
 
-// 保证自定义页面的 on_enter 只触发一次
-// Ensure the custom page's on_enter fires exactly once
-void ModRegistry::EnsureCustomPageEntered() {
+void ModRegistry::FlushCustomPageExits() {
     // 后台请求只改变页面状态；退出与进入回调在渲染线程依次执行。
     // Background requests only change page state; exit and enter callbacks run sequentially on the render thread.
     std::vector<ActiveCustomPage> exits;
@@ -2949,6 +2947,12 @@ void ModRegistry::EnsureCustomPageEntered() {
     for (const auto& page : exits) {
         if (page.callbacks.on_exit) InvokeRegistered(page.callbacksGate, page.mod_id, "custom_page.on_exit", SafeInvokeCustomPageExit, page.callbacks.on_exit, page.page_id.c_str(), page.user_data);
     }
+}
+
+// 首次进入前先派发上一页的退出，避免后台切页时交错回调。
+// Deliver exits before entering the next page, including switches requested by a worker.
+void ModRegistry::EnsureCustomPageEntered() {
+    FlushCustomPageExits();
     ActiveCustomPage cp;
     bool need_enter = false;
     {

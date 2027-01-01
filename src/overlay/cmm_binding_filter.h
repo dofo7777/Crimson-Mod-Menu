@@ -1,6 +1,7 @@
 #pragma once
 #include "crimson_mod_menu_api.h"
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <vector>
 
@@ -27,8 +28,9 @@ struct BindingFilter {
                 std::find(deny.begin(),deny.end(),value)==deny.end();
         };
         if (!gamepad) return code<=255 && one(code);
-        if (code & ~0x3f3ffu) return false;
-        for (std::uint32_t bit=1;bit<=0x20000;bit<<=1) if ((code&bit) && !one(bit)) return false;
+        if (code & ~CRIMSON_GAMEPAD_BINDING_MASK) return false;
+        for (; code; code &= code - 1)
+            if (!one(1u << std::countr_zero(code))) return false;
         return true;
     }
     static bool Copy(const CrimsonBindingFilter& input,BindingFilter& out) {

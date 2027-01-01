@@ -2,59 +2,63 @@
 
 Mods can put frequently used page actions in the bottom keyguide bar, give tabs custom save flows, attach icons to ordinary rows, and display standalone buttons as wide rows with a description underneath. These operations share CrimsonModMenuApiV1 with every other feature.
 
+All examples on this page use API version 1 and registration ABI version 1. The Latest C++ SDK, Legacy 1.1.0 C++ SDK and C API forms are different SDK shapes for the same CrimsonModMenuApiV1 function table. They are not different API versions. Product version 2.2.5 does not change either version.
+
+The examples assume that the mod has negotiated the table and completed registration before calling these operations. The mod owns its state, configuration loading and saving, callback lifetime and error handling. Check every returned result, keep callback state alive until the host releases it, and clear published hints, actions, icons and presentation overrides during page exit or before unregistration.
+
 ## Page actions
 
-set_tab_actions accepts mod_id, tab_key, actions, and count. Register the mod first. Each call replaces the tab's complete action list, up to four actions, and count zero clears it.
+set_tab_actions accepts mod_id, tab_key, actions and count. Register the mod first. Each successful call replaces the tab's complete action list, up to four actions. A count of zero clears the list. A null array with a positive count returns 0 and preserves the previous list.
 
 | CrimsonTabAction field | Meaning |
 | --- | --- |
 | key | Stable action identity, delivered as item_key to on_button_clicked |
 | label | Localized short action label, up to 256 UTF 8 bytes |
 | keyboard_vk | One Windows virtual key code, or zero to omit the keyboard binding |
-| gamepad_button | One XInput digital button bit, or zero to omit the gamepad binding |
-| enabled | Zero hides and disables the action; nonzero enables it |
+| gamepad_button | One face button, shoulder button, stick press, Start, Back or CRIMSON_GAMEPAD_TOUCHPAD. Use zero to omit the gamepad binding. Directions, triggers, combinations and reserved bits are rejected. |
+| enabled | Zero hides and disables the action. A nonzero value enables it. |
 
-Each entry needs at least one unique binding. Directional arrows, W, A, S, D, gamepad directions, and F5 are reserved. A custom Back action must bind both Escape and gamepad B together. Registering an enabled action on Space, gamepad A, or gamepad Start transfers saving ownership for that tab from the menu to your mod.
+Each entry needs at least one unique binding. Directional arrows, W, A, S, D, gamepad directions and F5 are reserved. Modifier keys and other reserved keyboard inputs are rejected. A custom Back action must bind both Escape and gamepad B together. Registering an enabled action on Space, gamepad A or gamepad Start transfers saving ownership for that tab from the menu to your mod.
 
 <!-- sdk-tabs:start -->
 
 #### Latest C++ SDK (Recommended)
 
 ```cpp
-// Attach custom keyguide actions (up to 4) directly on a TabBuilder.
-void AddTabBarActions(crimson::App& app) {
-    app.Tab("Locations", "Locations")
-       .Action("RefreshList", "Refresh", VK_F6, XINPUT_GAMEPAD_X, [&app]() {
-           app.Refresh("Locations");
-       })
-       .Action("DeleteLoc", "Delete", VK_DELETE, XINPUT_GAMEPAD_Y, [&app]() {
-           app.Toast("Deleted selection.");
-       });
+// Publish two general page actions and report registration failure.
+bool AddTabBarActions(crimson::App& app) {
+    const CrimsonTabAction actions[] = {
+        { "refresh", "Refresh", VK_F6, XINPUT_GAMEPAD_X, 1 },
+        { "reset", "Reset", VK_DELETE, XINPUT_GAMEPAD_Y, 1 },
+    };
+    return app.Mod().SetTabActions("General", actions, 2);
 }
 ```
 
 #### Legacy 1.1.0 C++ SDK
 
 ```cpp
-void AddTabBarActionsLegacy(const crimson::Mod& mod) {
+// Publish the same actions through the legacy Mod wrapper.
+bool AddTabBarActionsLegacy(crimson::Mod& mod) {
     const CrimsonTabAction actions[] = {
-        { "RefreshList", "Refresh", VK_F6, XINPUT_GAMEPAD_X, 1 },
-        { "DeleteLoc", "Delete", VK_DELETE, XINPUT_GAMEPAD_Y, 1 },
+        { "refresh", "Refresh", VK_F6, XINPUT_GAMEPAD_X, 1 },
+        { "reset", "Reset", VK_DELETE, XINPUT_GAMEPAD_Y, 1 },
     };
-    mod.SetTabActions("Locations", actions, 2);
+    return mod.SetTabActions("General", actions, 2);
 }
 ```
 
 #### C API
 
 ```c
-void AddTabBarActionsC(const CrimsonModMenuApiV1* api) {
-    if (!api || !CRIMSON_API_HAS(*api, set_tab_actions)) return;
+/* Publish the same actions through the shared version 1 table. */
+int AddTabBarActionsC(const CrimsonModMenuApiV1* api) {
     const CrimsonTabAction actions[] = {
-        { "RefreshList", "Refresh", VK_F6, XINPUT_GAMEPAD_X, 1 },
-        { "DeleteLoc", "Delete", VK_DELETE, XINPUT_GAMEPAD_Y, 1 },
+        { "refresh", "Refresh", VK_F6, XINPUT_GAMEPAD_X, 1 },
+        { "reset", "Reset", VK_DELETE, XINPUT_GAMEPAD_Y, 1 },
     };
-    api->set_tab_actions("example_mod", "Locations", actions, 2);
+    if (!api || !CRIMSON_API_HAS(*api, set_tab_actions)) return 0;
+    return api->set_tab_actions("example_mod", "General", actions, 2);
 }
 ```
 
@@ -62,87 +66,76 @@ void AddTabBarActionsC(const CrimsonModMenuApiV1* api) {
 
 ## Key hints
 
-set_mod_key_hints publishes the keys your mod listens to and lets the host draw them with its own keyguide buttons, so a mod never imitates the bar with custom text. Register the mod first. Each call replaces the mod's complete list, at most CRIMSON_KEY_HINT_MAX_COUNT entries, which is 8, and a zero count or a null pointer clears it.
+Register the mod before calling set_mod_key_hints. Each successful call replaces the complete list of up to CRIMSON_KEY_HINT_MAX_COUNT (8) hints. Pass a count of zero with a null or valid array to clear the list. A null array with a positive count returns 0 and preserves the previous list.
 
 | CrimsonKeyHint field | Meaning |
 | --- | --- |
 | key | Stable hint identity, unique within the list |
 | label | Localized action label, 1 to CRIMSON_KEY_HINT_MAX_LABEL_BYTES (256) UTF 8 bytes |
-| keyboard_vk | One Windows virtual key code up to 255, or zero to omit the keyboard binding |
-| gamepad_button | One XInput digital button bit, or zero to omit the gamepad binding |
+| keyboard_vk | One Windows virtual key code or up to four codes packed with CRIMSON_KEY_HINT_PACK_VK2, CRIMSON_KEY_HINT_PACK_VK3 or CRIMSON_KEY_HINT_PACK_VK4. The first packed byte must be nonzero. Use zero to omit the keyboard hint. |
+| gamepad_button | One or more bits from CRIMSON_GAMEPAD_BINDING_MASK, including triggers and CRIMSON_GAMEPAD_TOUCHPAD. Use zero to omit the gamepad hint. |
 
-Each entry needs at least one input, and a repeated key or a repeated binding in the same list is rejected. Strings are copied, so the caller's buffers can be freed immediately, and the list survives until it is replaced or the mod unregisters. A rejected call returns 0 and leaves the previous list untouched. Entries of a disabled mod are never drawn.
+The footer shows up to four supported icons per hint in [binding order](Bindings.md#playstation-buttons). Unsupported bits are omitted from the drawing. A hint with no supported icon for the current device is skipped. [Preview pages](Capture-and-Streams.md#preview-pages-and-capture-exclusion) draw their own prompts.
 
-Your mod's hints appear in the footer of its third-level page in the order you publish them. The menu's Back guide stays at the right end, including when the footer wraps. It shows Esc on keyboard and the Back button on the current gamepad. Leave Back out of your hint list because the menu supplies it. Publish the list from the page enter callback and clear it from the page exit callback.
+Each entry needs at least one input. A repeated key or a repeated binding in the same list is rejected. Strings are copied, so the caller's buffers can be freed immediately, and the list survives until it is replaced or the mod unregisters. A rejected call returns 0 and leaves the previous list untouched. Entries of a disabled mod are never drawn.
 
-Hints are display only and bind nothing, so list exactly the inputs your page really reacts to. A third-level page receives navigation actions and mouse events rather than raw keyboard keys, so keys such as R or the paging keys reach a hotkey or a settings row, not the page.
+Your mod's hints appear in the footer of its third level page in the order you publish them. The menu's Back guide stays at the right end, including when the footer wraps. It shows Esc on keyboard and the Back button on the current gamepad. Leave Back out of your hint list because the menu supplies it. Publish the list from the page enter callback and clear it from the page exit callback.
+
+Hints are display only and bind nothing, so list exactly the inputs your page really reacts to. A third level page receives page actions and mouse events rather than raw keyboard keys, so other keys reach a hotkey or a settings row instead of the page.
 
 <!-- sdk-tabs:start -->
 
 #### Latest C++ SDK (Recommended)
 
 ```cpp
-// Publish the hints the page reacts to when it opens and clear them when it closes.
-void PublishPageHints(crimson::App& app) {
-    app.SetKeyHints({
-        {"prev", "Previous", VK_LEFT, XINPUT_GAMEPAD_DPAD_LEFT},
-        {"next", "Next", VK_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT},
-        {"focus", "Select", VK_UP, XINPUT_GAMEPAD_DPAD_UP},
-        {"take", "Confirm", VK_RETURN, XINPUT_GAMEPAD_A},
+// Publish display hints on page entry and clear them on page exit.
+bool PublishPageHints(crimson::App& app) {
+    return app.SetKeyHints({
+        { "refresh", "Refresh", VK_F6, XINPUT_GAMEPAD_X },
+        { "apply", "Apply", CRIMSON_KEY_HINT_PACK_VK2('Q', 'E'),
+          CRIMSON_GAMEPAD_TOUCHPAD | XINPUT_GAMEPAD_LEFT_SHOULDER },
+        { "reset", "Reset", VK_DELETE, XINPUT_GAMEPAD_Y },
     });
 }
 
-void ClearPageHints(crimson::App& app) {
-    app.ClearKeyHints();
+bool ClearPageHints(crimson::App& app) {
+    return app.ClearKeyHints();
 }
 ```
 
 #### Legacy 1.1.0 C++ SDK
 
 ```cpp
-// A 1.1.0 integration publishes the hints from its own Mod object and clears them on page exit.
-static crimson::Client client;
-static crimson::Mod mod(client, "example.pages");
-
-bool RegisterMod() {
-    return client.Connect() && mod.Register();
+// Publish the same hints through the legacy Mod wrapper.
+bool PublishPageHintsLegacy(crimson::Mod& mod) {
+    const std::vector<crimson::KeyHint> hints = {
+        { "refresh", "Refresh", VK_F6, XINPUT_GAMEPAD_X },
+        { "apply", "Apply", CRIMSON_KEY_HINT_PACK_VK2('Q', 'E'),
+          CRIMSON_GAMEPAD_TOUCHPAD | XINPUT_GAMEPAD_LEFT_SHOULDER },
+        { "reset", "Reset", VK_DELETE, XINPUT_GAMEPAD_Y },
+    };
+    return mod.SetKeyHints(hints);
 }
 
-bool PublishPageHints() {
-    return mod.SetKeyHints({
-        {"prev", "Previous", VK_LEFT, XINPUT_GAMEPAD_DPAD_LEFT},
-        {"next", "Next", VK_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT},
-        {"focus", "Select", VK_UP, XINPUT_GAMEPAD_DPAD_UP},
-        {"take", "Confirm", VK_RETURN, XINPUT_GAMEPAD_A},
-    });
-}
-
-bool ClearPageHints() {
+bool ClearPageHintsLegacy(crimson::Mod& mod) {
     return mod.ClearKeyHints();
-}
-
-bool UnregisterMod() {
-    mod.ClearKeyHints();
-    return mod.Unregister();
 }
 ```
 
 #### C API
 
 ```c
-void PublishPageHints(const CrimsonModMenuApiV1* api, const char* mod_id, int page_open) {
-    if (!api || !CRIMSON_API_HAS(*api, set_mod_key_hints)) return;
-    if (!page_open) {
-        api->set_mod_key_hints(mod_id, NULL, 0);
-        return;
-    }
+/* Publish the same hints, or clear them when page_open is zero. */
+int PublishPageHintsC(const CrimsonModMenuApiV1* api, const char* mod_id, int page_open) {
     const CrimsonKeyHint hints[] = {
-        { "prev", "Previous", VK_LEFT, XINPUT_GAMEPAD_DPAD_LEFT },
-        { "next", "Next", VK_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT },
-        { "focus", "Select", VK_UP, XINPUT_GAMEPAD_DPAD_UP },
-        { "take", "Confirm", VK_RETURN, XINPUT_GAMEPAD_A },
+        { "refresh", "Refresh", VK_F6, XINPUT_GAMEPAD_X },
+        { "apply", "Apply", CRIMSON_KEY_HINT_PACK_VK2('Q', 'E'),
+          CRIMSON_GAMEPAD_TOUCHPAD | XINPUT_GAMEPAD_LEFT_SHOULDER },
+        { "reset", "Reset", VK_DELETE, XINPUT_GAMEPAD_Y },
     };
-    api->set_mod_key_hints(mod_id, hints, 4);
+    if (!api || !CRIMSON_API_HAS(*api, set_mod_key_hints)) return 0;
+    if (!page_open) return api->set_mod_key_hints(mod_id, NULL, 0);
+    return api->set_mod_key_hints(mod_id, hints, 3);
 }
 ```
 
@@ -150,37 +143,35 @@ void PublishPageHints(const CrimsonModMenuApiV1* api, const char* mod_id, int pa
 
 ## Tabs managed by the mod
 
-set_tab_managed declares that the mod owns a tab's editing, persistence, and confirmation flow. Values still reach change callbacks normally, while host auto-save, unsaved markers, default Save or Reset guides, host export, and Discard skip the tab. Use this for search filters, browsers, or custom editors.
+set_tab_managed declares that the mod owns a tab's editing, persistence and confirmation flow. Values still reach change callbacks normally, while host auto-save, unsaved markers, default Save or Reset guides, host export and Discard skip the tab. Use this for search filters, browsers or custom editors.
 
 <!-- sdk-tabs:start -->
 
 #### Latest C++ SDK (Recommended)
 
 ```cpp
-// Mark a live search or browser tab as managed by the mod so host Save/Discard skip it.
-void ConfigureBrowserTab(crimson::App& app, crimson::Setting<std::string>& searchQuery) {
-    app.Tab("Browser", "Preset Browser")
-       .Managed(true)
-       .Section("Search", "Search")
-       .Text("Query", "Filter presets", searchQuery, 64);
+// Mark a general tab as managed and report rejection.
+bool ConfigureManagedTab(crimson::App& app) {
+    return app.Mod().SetTabManaged("General", true);
 }
 ```
 
 #### Legacy 1.1.0 C++ SDK
 
 ```cpp
-void ConfigureBrowserTabLegacy(crimson::Mod& mod) {
-    mod.SetTabManaged("Browser", true);
+// Mark the same tab through the legacy Mod wrapper.
+bool ConfigureManagedTabLegacy(crimson::Mod& mod) {
+    return mod.SetTabManaged("General", true);
 }
 ```
 
 #### C API
 
 ```c
-void ConfigureBrowserTabC(const CrimsonModMenuApiV1* api) {
-    if (api && CRIMSON_API_HAS(*api, set_tab_managed)) {
-        api->set_tab_managed("example_mod", "Browser", 1);
-    }
+/* Mark the same tab through the shared version 1 table. */
+int ConfigureManagedTabC(const CrimsonModMenuApiV1* api) {
+    if (!api || !CRIMSON_API_HAS(*api, set_tab_managed)) return 0;
+    return api->set_tab_managed("example_mod", "General", 1);
 }
 ```
 
@@ -188,7 +179,7 @@ void ConfigureBrowserTabC(const CrimsonModMenuApiV1* api) {
 
 ## Wide action rows & descriptions
 
-set_item_presentation changes how a setting row lays out its title, action area, and description.
+set_item_presentation changes how a setting row lays out its title, action area and description.
 
 | Flag | Value | Result |
 | --- | --- | --- |
@@ -196,27 +187,28 @@ set_item_presentation changes how a setting row lays out its title, action area,
 | CRIMSON_PRESENTATION_ACTION_ROW | 1 | A BUTTON uses the full row width with no separate right side button |
 | CRIMSON_PRESENTATION_DESCRIPTION_BELOW | 2 | Displays the item's description beneath its title |
 
-Combine flags 1 and 2 for directory or list entries carrying a name plus context underneath.
+Combine flags 1 and 2 for list entries carrying a name plus context underneath.
 
 <!-- sdk-tabs:start -->
 
 #### Latest C++ SDK (Recommended)
 
 ```cpp
-// Render a button as a full-width list entry with wrapped subtitle underneath.
-void AddWideLocationEntry(crimson::App::SectionBuilder& sec) {
-    sec.Button("Loc0", "Harbor Overlook", "Teleport", [] { /* teleport */ })
-       .Description("Region: Coastline   Distance: 420 m")
-       .Presentation(CRIMSON_PRESENTATION_ACTION_ROW | CRIMSON_PRESENTATION_DESCRIPTION_BELOW);
+// Apply the wide row presentation and report rejection.
+bool ApplyWideRowStyle(crimson::App& app) {
+    return app.Mod().SetItemPresentation(
+        "General", "example_row",
+        CRIMSON_PRESENTATION_ACTION_ROW | CRIMSON_PRESENTATION_DESCRIPTION_BELOW);
 }
 ```
 
 #### Legacy 1.1.0 C++ SDK
 
 ```cpp
-void ApplyWideRowStyleLegacy(const crimson::Mod& mod) {
-    mod.SetItemPresentation(
-        "Locations", "Loc0",
+// Apply the same presentation through the legacy Mod wrapper.
+bool ApplyWideRowStyleLegacy(crimson::Mod& mod) {
+    return mod.SetItemPresentation(
+        "General", "example_row",
         CRIMSON_PRESENTATION_ACTION_ROW | CRIMSON_PRESENTATION_DESCRIPTION_BELOW);
 }
 ```
@@ -224,12 +216,12 @@ void ApplyWideRowStyleLegacy(const crimson::Mod& mod) {
 #### C API
 
 ```c
-void ApplyWideRowStyleC(const CrimsonModMenuApiV1* api) {
-    if (api && CRIMSON_API_HAS(*api, set_item_presentation)) {
-        api->set_item_presentation(
-            "example_mod", "Locations", "Loc0",
-            CRIMSON_PRESENTATION_ACTION_ROW | CRIMSON_PRESENTATION_DESCRIPTION_BELOW);
-    }
+/* Apply the same presentation through the shared version 1 table. */
+int ApplyWideRowStyleC(const CrimsonModMenuApiV1* api) {
+    if (!api || !CRIMSON_API_HAS(*api, set_item_presentation)) return 0;
+    return api->set_item_presentation(
+        "example_mod", "General", "example_row",
+        CRIMSON_PRESENTATION_ACTION_ROW | CRIMSON_PRESENTATION_DESCRIPTION_BELOW);
 }
 ```
 
@@ -237,7 +229,7 @@ void ApplyWideRowStyleC(const CrimsonModMenuApiV1* api) {
 
 ## Leading row icons
 
-set_item_icon attaches an RGBA8 icon (1 through 256 pixels per side) to an ordinary row by mod_id, tab_key, and item_key. Pass a null descriptor to clear it. Each mod may retain up to 4,096 icon identities and 32 MiB of decoded pixel storage.
+set_item_icon attaches an RGBA8 icon (1 through 256 pixels per side) to an ordinary row by mod_id, tab_key and item_key. Pass a null descriptor to clear it. Each mod may retain up to 4,096 icon identities and 32 MiB of decoded pixel storage.
 
 | CrimsonItemIcon field | Required value |
 | --- | --- |
@@ -252,17 +244,9 @@ set_item_icon attaches an RGBA8 icon (1 through 256 pixels per side) to an ordin
 #### Latest C++ SDK (Recommended)
 
 ```cpp
-// Attach an RGBA8 icon inline; empty vector clears any prior icon on Start.
-void AddIconRow(crimson::App::SectionBuilder& sec, std::vector<uint8_t> rgba, uint32_t w, uint32_t h) {
-    sec.Button("Loc0", "Harbor Overlook", "Open", [] {})
-       .Icon(w, h, std::move(rgba));
-}
-```
-
-#### Legacy 1.1.0 C++ SDK
-
-```cpp
-void AttachRowIconLegacy(const crimson::Mod& mod, const uint8_t* rgba, uint32_t w, uint32_t h) {
+// Validate the caller's pixels, attach the icon and report rejection.
+bool AttachRowIcon(crimson::App& app, const uint8_t* rgba, uint32_t w, uint32_t h) {
+    if (!rgba || !w || !h || w > 256 || h > 256) return false;
     CrimsonItemIcon icon{};
     icon.struct_size = sizeof(icon);
     icon.width = w;
@@ -270,17 +254,42 @@ void AttachRowIconLegacy(const crimson::Mod& mod, const uint8_t* rgba, uint32_t 
     icon.stride_bytes = w * 4u;
     icon.pixels_rgba8 = rgba;
     icon.byte_count = static_cast<uint64_t>(w) * h * 4u;
-    mod.SetItemIcon("Locations", "Loc0", &icon);
+    return app.Mod().SetItemIcon("General", "example_row", &icon);
+}
+```
+
+#### Legacy 1.1.0 C++ SDK
+
+```cpp
+// Attach the same icon through the legacy Mod wrapper.
+bool AttachRowIconLegacy(crimson::Mod& mod, const uint8_t* rgba, uint32_t w, uint32_t h) {
+    if (!rgba || !w || !h || w > 256 || h > 256) return false;
+    CrimsonItemIcon icon{};
+    icon.struct_size = sizeof(icon);
+    icon.width = w;
+    icon.height = h;
+    icon.stride_bytes = w * 4u;
+    icon.pixels_rgba8 = rgba;
+    icon.byte_count = static_cast<uint64_t>(w) * h * 4u;
+    return mod.SetItemIcon("General", "example_row", &icon);
 }
 ```
 
 #### C API
 
 ```c
-void AttachRowIconC(const CrimsonModMenuApiV1* api, const uint8_t* rgba, uint32_t w, uint32_t h) {
-    if (!api || !CRIMSON_API_HAS(*api, set_item_icon)) return;
-    CrimsonItemIcon icon = { sizeof(icon), w, h, w * 4u, rgba, (uint64_t)w * h * 4u };
-    api->set_item_icon("example_mod", "Locations", "Loc0", &icon);
+/* Attach the same icon through the shared version 1 table. */
+int AttachRowIconC(const CrimsonModMenuApiV1* api, const uint8_t* rgba, uint32_t w, uint32_t h) {
+    CrimsonItemIcon icon;
+    if (!api || !CRIMSON_API_HAS(*api, set_item_icon)) return 0;
+    if (!rgba || !w || !h || w > 256 || h > 256) return 0;
+    icon.struct_size = sizeof(icon);
+    icon.width = w;
+    icon.height = h;
+    icon.stride_bytes = w * 4u;
+    icon.pixels_rgba8 = rgba;
+    icon.byte_count = (uint64_t)w * h * 4u;
+    return api->set_item_icon("example_mod", "General", "example_row", &icon);
 }
 ```
 
@@ -288,4 +297,4 @@ void AttachRowIconC(const CrimsonModMenuApiV1* api, const uint8_t* rgba, uint32_
 
 ## Integration responsibilities
 
-Keep callbacks short, queue file or network work to background workers, use stable item keys across languages, and clear obsolete dynamic icon or presentation keys when regenerating lists.
+Initialize the API table and registration before publishing layout state. Keep settings and callback state valid while the host can reference them. Load and save configuration through the mod's chosen persistence flow, and handle rejected calls without destroying the previous valid state. Keep callbacks short, queue file or network work to background workers, use stable item keys across languages, and clear obsolete dynamic icon, hint, action or presentation keys when regenerating lists. Remove published state before unregistration and release caller-owned buffers only after the host has copied them.

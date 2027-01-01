@@ -17,7 +17,7 @@
 
 ## The menu does not appear
 
-Crimson Mod Menu 2.2.4 uses [UI Hook](Rendering.md) automatically. Check that the game is running on Direct3D 12 and the ASI loader has loaded the correct version. If the menu still fails to appear, include the session log, game version and active graphics tools in your report.
+Crimson Mod Menu 2.2.5 uses [UI Hook](Rendering.md) automatically. Check that the game is running on Direct3D 12 and the ASI loader has loaded the correct version. If the menu still fails to appear, include the session log, game version and active graphics tools in your report.
 
 ## Frame rate on Wine and Proton
 

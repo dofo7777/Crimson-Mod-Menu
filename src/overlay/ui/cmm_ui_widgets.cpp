@@ -16,7 +16,7 @@
 #include "../hook/cmm_dxgi_hook.h"
 #include "../../bridge/cmm_i18n.h"
 #include "../../api/cmm_draw_scope.h"
-#include "crimson_mod_menu.hpp"
+#include "cmm_ui_gamepad.h"
 #include "crimson_mod_menu_version.h"
 #include "core/cmm_config.h"
 #include "core/cmm_game_session.h"
@@ -249,14 +249,14 @@ void DrawKeyguidePressEffect(const RenderContext& ctx, const gfx::Rect& iconRect
     const float fade = 1.0f - t;
 
     // [GameCSS] cdcommon.css:286,301,303,306,352,414 方键 40×40、宽键 50×30、小键 32×32。
-    // [GameCSS] cdcommon.css:286,301,303,306,352,414 define 40×40 regular, 50×30 wide and 32×32 small key boxes.
-    // [GameCSS] gamecommon.css:119,123 .ui-view-max-size-21-9 与 .reference-size 只通过视口变换缩放一次。
-    // [GameCSS] gamecommon.css:119,123 .ui-view-max-size-21-9 and .reference-size apply the viewport transform once.
+    // [GameCSS] cdcommon.css:286,301,303,306,352,414 define 40x40 regular, 50x30 wide and 32x32 small key boxes.
+    // [GameCSS] templatecommon.css:479-492：pafx_ui_button_click_* 均为 128×128 正方形贴图（含外边距且宽键已预压扁），pafx_circle_01a_ksh 为 512×512 圆环；按最长边取正方形基准并补偿贴图内边距，避免宽键二次压扁及缩放过小。
+    // [GameCSS] templatecommon.css:479-492: pafx_ui_button_click_* are 128x128 square textures (with outer padding and pre-widened Space shape) and pafx_circle_01a_ksh is a 512x512 ring; use a square base from max(iconW, iconH) and compensate texture padding so wide keys are not double-squashed or undersized.
+    const float baseSize = std::max(iconW, iconH) * (spriteId == SpriteId::KeyguidePress_Circle ? 1.35f : 1.65f);
     const float cx = (iconRect.left + iconRect.right) * 0.5f;
     const float cy = (iconRect.top + iconRect.bottom) * 0.5f;
-    const float halfW = iconW * 0.5f * scale;
-    const float halfH = iconH * 0.5f * scale;
-    const gfx::Rect destRect = gfx::MakeRect(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
+    const float half = baseSize * 0.5f * scale;
+    const gfx::Rect destRect = gfx::MakeRect(cx - half, cy - half, cx + half, cy + half);
     OverlayAssets::Instance().DrawAtlasRegion(ctx.dc, info.atlas, AtlasSourceRect(info), destRect, fade);
 }
 
@@ -288,7 +288,9 @@ void DrawKeybindIcons(const RenderContext& ctx, const std::string& rawBinding,
     if (crimson::ParseBinding(rawBinding, b, gamepad)) {
         auto rectOf = [](const KeyIconRect& r) { return gfx::MakeRect(r.x, r.y, r.x + r.w, r.y + r.h); };
         if (b.gamepad) {
-            for (unsigned bit = 0; bit < 18; ++bit) {
+            // [GameCSS] cdcommon.css:251 .keyguide-ps5-select 显示实体按下的图标。
+            // [GameCSS] cdcommon.css:251 .keyguide-ps5-select displays the physical touchpad click.
+            for (const unsigned bit : kPadIconOrder) {
                 if (b.code & (1u << bit)) {
                     const KeyIconRect r = PadIconRectForBit(bit);
                     if (r.valid) icons.push_back({ AtlasId::Keyguide00, rectOf(r) });
@@ -1572,7 +1574,9 @@ void RenderSelectionDots(const RenderContext& ctx, float centerX, float dotY, st
 // Renders the full-screen dark backdrop (aligned with game two-layer stack: MainMenuDimmedView #222325 noise + SettingsView #171717 veil, preserving fine grain & subtle bleed-through)
 void RenderBackdrop(const RenderContext& ctx, float renderW, float renderH) {
     const auto page = ModRegistry::Instance().GetActiveCustomPage();
-    if (page.active && (page.flags & CRIMSON_PAGE_TRANSPARENT)) return;
+    if (page.active && (page.flags & CRIMSON_PAGE_TRANSPARENT) &&
+        !(ctx.model && ctx.model->menuAboveCustomPage))
+        return;
     const gfx::Rect full = gfx::MakeRect(0.0f, 0.0f, renderW, renderH);
     auto& assets = OverlayAssets::Instance();
     const auto config = HostConfigStore::Instance().GetSnapshot();
@@ -1989,13 +1993,50 @@ bool UpdateKeyguideHold(KeyguideButton& key, HoldGesture& hold, const KeyguideIn
     return completed;
 }
 
-float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& kg) {
-    const auto icon = Layout::ComputeBottomKeyguideIconMetrics(kg.iconAtlas == AtlasId::Keyguide01, kg.iconSrc);
-    float iconsWidth = icon.width + 2 * icon.margin;
+// [GameHTML] keyguide.thtml:49-63 与 [GameCSS] cdcommon.css:250-251：提示组保留按键顺序和独立触摸板图标。
+// [GameHTML] keyguide.thtml:49-63 and [GameCSS] cdcommon.css:250-251 preserve chord order and a separate touchpad icon.
+bool SetKeyguideIcons(KeyguideButton& key, bool gamepad, std::uint32_t code) {
+    key.iconAtlas = gamepad ? AtlasId::Keyguide00 : AtlasId::Keyguide01;
+    key.iconSrc = {};
+    key.extraIcons.clear();
+    bool primary = false;
+    const auto add = [&](const KeyIconRect& icon) {
+        if (!icon.valid) return;
+        const auto rect = gfx::MakeRect(icon.x, icon.y, icon.x + icon.w, icon.y + icon.h);
+        if (!primary) {
+            key.iconSrc = rect;
+            primary = true;
+        } else if (key.extraIcons.size() < 3) {
+            key.extraIcons.push_back({key.iconAtlas, rect});
+        }
+    };
+    if (gamepad) {
+        const auto style = HostConfigStore::Instance().GetGamepadIconStyle();
+        for (const auto bit : kPadIconOrder)
+            if (code & (1u << bit)) add(PadIconRectForBit(bit, style));
+    } else {
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            const auto vk = (code >> shift) & 0xffu;
+            if (vk) add(KeyIconRectForVK(vk));
+        }
+    }
+    return primary;
+}
+
+// [GameCSS] cdcommon.css:303,369,371 每个附加键各自计入宽度和两侧边距。
+// [GameCSS] cdcommon.css:303,369,371 include width and both margins for each extra key.
+static float ExtraIconWidth(const KeyguideButton& kg) {
+    float width = 0;
     for (const auto& extra : kg.extraIcons) {
         const auto m = Layout::ComputeBottomKeyguideIconMetrics(extra.atlas == AtlasId::Keyguide01, extra.src);
-        iconsWidth += m.width + 2 * m.margin;
+        width += m.width + 2 * m.margin;
     }
+    return width;
+}
+
+float MeasureKeyguideButton(const UiTheme& theme, const KeyguideButton& kg) {
+    const auto icon = Layout::ComputeBottomKeyguideIconMetrics(kg.iconAtlas == AtlasId::Keyguide01, kg.iconSrc);
+    const float iconsWidth = icon.width + 2 * icon.margin + ExtraIconWidth(kg);
     return iconsWidth + theme.MeasureTextWidth(kg.label, theme.FormatKeyguide(), 400) +
         2 * Layout::kKeyguideLabelMargin + Layout::kKeyguideGroupRightMargin;
 }
@@ -2033,16 +2074,54 @@ void LayoutKeyguidePair(const UiTheme& theme, KeyguideButton& first, KeyguideBut
     LayoutKeyguideButton(theme,second,{left+firstWidth+25,area.top,left+firstWidth+25+secondWidth,area.bottom});
 }
 
-// [GameHTML] keyguide.thtml:50 .keyguide-hover：鼠标移动退出方向键焦点，导航或激活操作恢复方向键焦点。
-// [GameHTML] keyguide.thtml:50 .keyguide-hover: pointer motion leaves navigation focus; navigation or activation restores it.
+// [GameHTML] keyguide.thtml:12,40-50 .keyguide-hover 与进度层共用一个目标，按键按下时先确定目标，短按也能切换焦点。
+// [GameHTML] keyguide.thtml:12,40-50 .keyguide-hover and progress share one target. Resolve key presses before timing even a short tap.
 void UpdateModalKeyguideFocus(ModalActionBar& bar, const std::vector<OverlayAction>& actions, const MouseState& mouse) {
-    if (mouse.valid && (mouse.moved || mouse.leftClicked)) bar.keyboardFocus=false;
-    for (auto action:actions) if (action==OverlayAction::NavLeft || action==OverlayAction::NavRight ||
-        action==OverlayAction::Activate || action==OverlayAction::SaveSettings || action==OverlayAction::ResetDefault)
-        bar.keyboardFocus=true;
+    const int count = static_cast<int>(bar.keyguides.size());
+    if (!count) return;
+    bool keyboard = false;
+    for (auto action : actions) {
+        if (action == OverlayAction::BackOrClose) {
+            bar.selectedButton = count - 1;
+            keyboard = true;
+            break;
+        }
+        if (action == OverlayAction::NavLeft || action == OverlayAction::NavRight) {
+            bar.selectedButton = (bar.selectedButton + (action == OverlayAction::NavLeft ? count - 1 : 1)) % count;
+            keyboard = true;
+        } else if (action == OverlayAction::Activate) {
+            keyboard = true;
+        } else if (action == OverlayAction::SaveSettings || action == OverlayAction::ResetDefault) {
+            for (int i = 0; i < count; ++i) {
+                if (bar.keyguides[i].action == action) {
+                    bar.selectedButton = i;
+                    keyboard = true;
+                    break;
+                }
+            }
+            if (action == OverlayAction::SaveSettings) keyboard = true;
+        }
+    }
+    if (keyboard) {
+        bar.keyboardFocus = true;
+    } else if (mouse.valid && (mouse.moved || mouse.leftClicked)) {
+        bar.keyboardFocus = false;
+        for (int i = 0; i < count; ++i)
+            if (HitTestKeyguide(bar.keyguides[i], mouse.x, mouse.y)) bar.selectedButton = i;
+    }
+    // [GameHTML] keyguide.thtml:40-46 ResetProgressElementVisible：退场快照也不能保留旧按钮的长按状态。
+    // [GameHTML] keyguide.thtml:40-46 ResetProgressElementVisible: clear the old hold in both live state and exit snapshots.
+    for (int i = 0; i < count; ++i) {
+        if (i == bar.selectedButton) continue;
+        bar.holds[i] = {};
+        bar.keyguides[i].holding = false;
+        bar.keyguides[i].holdProgress = 0;
+    }
 }
 
 int ModalKeyguideHighlightIndex(const ModalActionBar& bar, const MouseState& mouse) {
+    if (bar.selectedButton >= 0 && static_cast<std::size_t>(bar.selectedButton) < bar.keyguides.size() &&
+        bar.keyguides[bar.selectedButton].holding) return bar.selectedButton;
     if (!bar.keyboardFocus && mouse.valid) for (std::size_t i=0;i<bar.keyguides.size();++i)
         if (HitTestKeyguide(bar.keyguides[i],mouse.x,mouse.y)) return static_cast<int>(i);
     return bar.keyboardFocus ? bar.selectedButton : -1;
@@ -2080,7 +2159,7 @@ static gfx::Rect KeyguideIconRect(const KeyguideButton& kg) {
     // [GameCSS] cdcommon.css:369,371 宽键四边 margin:2px；templatecommon.css:519 的组右 margin:10px 不属于可见内容。
     // [GameCSS] cdcommon.css:369,371 give wide keys 2px margins; the group right margin of 10px in templatecommon.css:519 is outside visual content.
     const float iconLeft = kg.iconOnRight
-        ? (kg.bounds.right - Layout::kKeyguideGroupRightMargin - icon.margin - icon.width)
+        ? (kg.bounds.right - Layout::kKeyguideGroupRightMargin - ExtraIconWidth(kg) - icon.margin - icon.width)
         : (kg.bounds.left + icon.margin);
     return gfx::MakeRect(iconLeft, cy - icon.height * 0.5f,
                                           iconLeft + icon.width, cy + icon.height * 0.5f);
@@ -2133,15 +2212,13 @@ void RenderKeyguideButton(const RenderContext& ctx, const KeyguideButton& kg, bo
     // [GameCSS] cdcommon.css:303,369,371: draw the explicit 40x40 or 50x30 target box without recomputing the atlas aspect ratio or rounding before scaling.
     OverlayAssets::Instance().DrawKeyIconRegion(ctx.dc, kg.iconAtlas, kg.iconSrc, iconRect, 1.0f);
     float iconsRight = iconRect.right + icon.margin;
-    if (!kg.iconOnRight) {
-        for (const auto& extra : kg.extraIcons) {
-            const auto em = Layout::ComputeBottomKeyguideIconMetrics(extra.atlas == AtlasId::Keyguide01, extra.src);
-            const float exLeft = iconsRight + em.margin;
-            const gfx::Rect exRect = gfx::MakeRect(exLeft, cy - em.height * 0.5f,
-                                                   exLeft + em.width, cy + em.height * 0.5f);
-            OverlayAssets::Instance().DrawKeyIconRegion(ctx.dc, extra.atlas, extra.src, exRect, 1.0f);
-            iconsRight = exRect.right + em.margin;
-        }
+    for (const auto& extra : kg.extraIcons) {
+        const auto em = Layout::ComputeBottomKeyguideIconMetrics(extra.atlas == AtlasId::Keyguide01, extra.src);
+        const float exLeft = iconsRight + em.margin;
+        const gfx::Rect exRect = gfx::MakeRect(exLeft, cy - em.height * 0.5f,
+                                               exLeft + em.width, cy + em.height * 0.5f);
+        OverlayAssets::Instance().DrawKeyIconRegion(ctx.dc, extra.atlas, extra.src, exRect, 1.0f);
+        iconsRight = exRect.right + em.margin;
     }
     // [GameCSS] templatecommon.css:556 .keyguide-label 左右 margin 各 5px；纵向仍沿用当前文字居中，基线不作猜测。
     // [GameCSS] templatecommon.css:556 .keyguide-label has 5px side margins; retain current vertical text centering without guessing a baseline.

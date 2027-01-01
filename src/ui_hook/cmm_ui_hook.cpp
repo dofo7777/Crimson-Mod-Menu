@@ -149,9 +149,24 @@ struct RecorderCursor {
 struct Packet {
     std::uintptr_t recorder;
     unsigned offset, index, instances;
-    ULONGLONG tick;
+    unsigned endCount;
+    std::uint64_t generation{};
 };
 std::array<Packet, 4096> packets{};
+struct RecorderState {
+    RecorderCursor cursor{};
+    std::uint64_t generation{};
+};
+std::array<RecorderState, 128> recorders{};
+std::uint64_t recorderGeneration{};
+RecorderState& RecorderFor(std::uintptr_t owner) noexcept {
+    const auto first = ((owner >> 5) ^ (owner >> 16)) % recorders.size();
+    for (size_t i = 0; i < recorders.size(); ++i) {
+        auto& state = recorders[(first + i) % recorders.size()];
+        if (!state.cursor.recorder || state.cursor.recorder == owner) return state;
+    }
+    return recorders[first];
+}
 std::mutex packetMutex;
 
 template<class T> T Field(std::uintptr_t address, unsigned offset) noexcept {
@@ -199,7 +214,7 @@ Packet LocatePacket(RecorderCursor begin, RecorderCursor end, unsigned instances
             const auto offset = Field<unsigned>(header, 4);
             if (offset > used - 20 || !UiArgs(bytes + offset, instances)) continue;
             if (packet.recorder) return {};
-            packet = {owner, offset, i, instances, GetTickCount64()};
+            packet = {owner, offset, i, instances, end.count};
         }
         return packet;
     } __except (EXCEPTION_EXECUTE_HANDLER) { ++unreadable; return {}; }
@@ -210,6 +225,22 @@ Packet& PacketSlot(std::uintptr_t recorder, unsigned offset) noexcept {
     return packets[key % packets.size()];
 }
 
+// 录制器回卷时清除上一批尚未回放的标记。缓慢的回放不使有效指令失效。
+// A recorder rewind invalidates unplayed marks from the prior batch. Slow replay alone never invalidates a draw.
+void TrackPacket(RecorderCursor before, RecorderCursor after, Packet packet) noexcept {
+    std::lock_guard lock(packetMutex);
+    const auto owner = before.recorder;
+    auto& state = RecorderFor(owner);
+    if (state.cursor.recorder != owner || before.count < state.cursor.count ||
+        after.recorder != owner || after.count < before.count)
+        state.generation = ++recorderGeneration;
+    state.cursor = {owner, after.recorder == owner ? after.count : 0};
+    if (packet.recorder) {
+        packet.generation = state.generation;
+        PacketSlot(owner, packet.offset) = packet;
+    }
+}
+
 // 3BA8179 和 3BA872B 都传入录制器、执行上下文以及当前参数地址。回放线程重新核对表项。
 // Both 3BA8179 and 3BA872B pass the recorder, execution context and current arguments. Recheck on replay.
 bool CheckPacket(const Packet& packet, std::uintptr_t args) noexcept {
@@ -217,7 +248,7 @@ bool CheckPacket(const Packet& packet, std::uintptr_t args) noexcept {
         const auto owner = packet.recorder;
         const auto headers = Field<std::uintptr_t>(owner, 0xB48);
         const auto count = Field<unsigned>(owner, 0xB14);
-        if (!headers || packet.index >= count || count > Field<unsigned>(owner, 0xB50)) return false;
+        if (!headers || packet.index >= count || packet.endCount > count || count > Field<unsigned>(owner, 0xB50)) return false;
         const auto header = headers + std::uintptr_t(packet.index) * 8;
         return Field<unsigned short>(header, 0) == 0x77 && Field<unsigned>(header, 4) == packet.offset &&
                UiArgs(args, packet.instances);
@@ -248,8 +279,10 @@ bool ConsumePacket(void* recorder, const void* data) noexcept {
         if (slot.recorder != owner || slot.offset != offset) return false;
         packet = slot;
         slot = {};
+        const auto& state = RecorderFor(owner);
+        if (state.cursor.recorder != owner || state.generation != packet.generation) return false;
     }
-    if (GetTickCount64() - packet.tick > 500 || !CheckPacket(packet, args)) {
+    if (!CheckPacket(packet, args)) {
         ++replayExpired;
         return false;
     }
@@ -314,10 +347,10 @@ void Render(void* self, void* context, int first, int last) {
     scopes.fetch_add(1, std::memory_order_relaxed);
     if (!before.recorder) return NoteAttachment(context);
     ++deferredScopes;
-    const auto packet = LocatePacket(before, Cursor(context), unsigned(last) - unsigned(first));
+    const auto after = Cursor(context);
+    const auto packet = LocatePacket(before, after, unsigned(last) - unsigned(first));
+    TrackPacket(before, after, packet);
     if (!packet.recorder) { ++noPacket; return; }
-    std::lock_guard lock(packetMutex);
-    PacketSlot(packet.recorder, packet.offset) = packet;
     ++marked;
 }
 
@@ -712,6 +745,7 @@ void ResetTargets() noexcept {
     {
         std::lock_guard lock(packetMutex);
         packets.fill({});
+        recorders.fill({});
     }
     std::lock_guard lock(metadata);
     colors.fill({});
@@ -771,6 +805,17 @@ void Start(bool enabled, Submit submit, Finish finish, BeforeExecute beforeExecu
     if (enabled && !entry) LogWarn("native_ui_unavailable=ui_signature_mismatch");
 }
 #ifdef CMM_UNIT_TESTS
+bool TestRecorderRewind() noexcept {
+    constexpr std::uintptr_t owner = 0x4000;
+    TrackPacket({owner, 1}, {owner, 4}, {owner, 24, 2, 1, 4});
+    TrackPacket({owner, 4}, {owner, 6}, {owner, 48, 5, 2, 6});
+    const auto generation = RecorderFor(owner).generation;
+    const bool held = PacketSlot(owner, 24).generation == generation && PacketSlot(owner, 48).generation == generation;
+    TrackPacket({owner, 0}, {owner, 2}, {});
+    const bool invalidated = RecorderFor(owner).generation != generation;
+    ResetTargets();
+    return held && invalidated;
+}
 void StartFixture(void* renderer, void* playback, Submit submit, Finish finish) noexcept {
     Start(false, submit, finish);
     entry = renderer;

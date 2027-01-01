@@ -307,6 +307,8 @@ int OpenTransparentPageC(const CrimsonModMenuApiV1* api,
 
 <!-- sdk-tabs:end -->
 
+When a worker closes a page that has entered, on_exit is delivered on the rendering thread. The callback can arrive even when no menu is visible. A replacement page delivers the previous page's exit callback before its first entry callback. Closing a page before its first entry does not trigger on_exit. Keep callback state alive until on_exit and every outstanding render callback have finished.
+
 Initialize page state before calling OpenPage, keep callback state alive through on_exit and unregister, restore borrowed rendering state before returning from on_render, and stop producers before releasing state.
 
 open_custom_page_owned adds host managed page state lifetime. It accepts CrimsonCustomPageOptions together with a CrimsonCallbackLifetime holding thread safe retain and release functions. The host takes one reference while the page is accepted and returns it after on_exit ran and every render snapshot or queued callback that still refers to the page finished. A page replaced by a later open releases its state after its own on_exit completes, and a page closed by the player releases it once the close finished. Both callbacks run exactly once per accepted page, so reference counted state never leaks and never outlives its exit callback.
@@ -955,7 +957,7 @@ if (state & CRIMSON_CONTROL_STATE_ACTIVATED) { /* clicked */ }
 
 <!-- sdk-tabs:end -->
 
-Supported special keyboard, mouse, and gamepad icons in draw_keyguide and set_mod_key_hints:
+Both draw_keyguide and set_mod_key_hints display up to four icons. Gamepad combinations follow the [saved button order](Bindings.md#playstation-buttons). CRIMSON_KEYGUIDE_DRAW_ICON_RIGHT places the entire group after the label. The hold ring and press effect use the first icon. A mask with no supported icon returns zero from draw_keyguide.
 
 | Category | Codes or macros | Rendered icon |
 | --- | --- | --- |
@@ -966,58 +968,57 @@ Supported special keyboard, mouse, and gamepad icons in draw_keyguide and set_mo
 | Wide modifier & navigation keys | 0x08 (Backspace), 0x09 (Tab), 0x0D (Enter), 0x10 (Shift), 0x11 (Ctrl), 0x12 (Alt), 0x14 (CapsLock), 0x1B (Esc), 0x20 (Space), 0x21 (PgUp), 0x22 (PgDn), 0x23 (End), 0x24 (Home), 0x2D (Ins), 0x2E (Del) | Wide game keycap icons |
 | Letters, digits, F1–F12, numpad & OEM | 'A'–'Z', '0'–'9', VK_F1–VK_F12, VK_NUMPAD0–VK_NUMPAD9, OEM punctuation | Standard game keycap icons |
 | Gamepad D-Pad & face buttons | Bits 0–3 (D-Pad Up, Down, Left, Right), Bits 12–15 (A, B, X, Y or Cross, Circle, Square, Triangle) | Xbox or PlayStation icons based on host icon style |
-| Gamepad shoulders, triggers, sticks & menu | Bits 4–5 (Start, Select), Bits 6–7 (LS, RS), Bits 8–9 (LB, RB), Bits 16–17 (LT, RT or L2, R2) | Xbox or PlayStation icons based on host icon style |
+| Gamepad shoulders, triggers, sticks & menu | Bits 4–5 (Start, Back), Bits 6–7 (LS, RS), Bits 8–9 (LB, RB), Bits 16–17 (LT, RT or L2, R2) | Back uses View on Xbox and the Share or Create symbol on PlayStation |
+| Native PlayStation touchpad click | CRIMSON_GAMEPAD_TOUCHPAD, bit 18 (262144) | Touchpad icon in both styles. Combine it with other bits for a chord |
+
+The example below uses API version 1 and registration ABI version 1. All three SDK forms draw the same Apply prompt through the same CrimsonModMenuApiV1 function table, with a packed keyboard pair and a physical touchpad plus L1 chord. Check the returned state and keep the render callback and its state alive for the full drawing operation.
 
 <!-- sdk-tabs:start -->
 
 #### Latest C++ SDK (Recommended)
 
 ```cpp
-// A & D horizontal steering pair + D-Pad Left & Right on gamepad
-CrimsonKeyguideDrawOptions moveHoriz{};
-moveHoriz.struct_size = sizeof(moveHoriz);
-moveHoriz.label = "Adjust";
-moveHoriz.keyboard_vk = CRIMSON_KEY_HINT_PACK_VK2('A', 'D');
-moveHoriz.gamepad_button = 0x000Cu; // D-Pad Left (bit 2) | D-Pad Right (bit 3)
-app.DrawKeyguide(x, y, x + 260.0f, y + 40.0f, moveHoriz);
-
-// Full 4-arrow cluster + Mouse Move icon
-CrimsonKeyguideDrawOptions arrows{};
-arrows.struct_size = sizeof(arrows);
-arrows.label = "Pan";
-arrows.keyboard_vk = CRIMSON_KEY_HINT_VK_ARROWS;
-arrows.gamepad_button = 0x000Fu; // D-Pad Up | Down | Left | Right
-app.DrawKeyguide(x, y + 48.0f, x + 320.0f, y + 88.0f, arrows);
-
-// Mouse Left + LT & RT triggers
-CrimsonKeyguideDrawOptions triggers{};
-triggers.struct_size = sizeof(triggers);
-triggers.label = "Zoom";
-triggers.keyboard_vk = VK_LBUTTON;
-triggers.gamepad_button = (1u << 16) | (1u << 17); // LT + RT (L2 + R2 on PlayStation)
-app.DrawKeyguide(x, y + 96.0f, x + 280.0f, y + 136.0f, triggers);
+// Draw one Apply prompt with two keyboard icons and two controller icons.
+uint32_t DrawApplyKeyguide(crimson::App& app, float x, float y) {
+    CrimsonKeyguideDrawOptions options{};
+    options.struct_size = sizeof(options);
+    options.label = "Apply";
+    options.keyboard_vk = CRIMSON_KEY_HINT_PACK_VK2('Q', 'E');
+    options.gamepad_button = CRIMSON_GAMEPAD_TOUCHPAD | XINPUT_GAMEPAD_LEFT_SHOULDER;
+    options.flags = CRIMSON_KEYGUIDE_DRAW_ICON_RIGHT;
+    return app.DrawKeyguide(x, y, x + 260.0f, y + 40.0f, options);
+}
 ```
 
 #### Legacy 1.1.0 C++ SDK
 
 ```cpp
-CrimsonKeyguideDrawOptions moveHoriz{};
-moveHoriz.struct_size = sizeof(moveHoriz);
-moveHoriz.label = "Adjust";
-moveHoriz.keyboard_vk = CRIMSON_KEY_HINT_PACK_VK2('A', 'D');
-moveHoriz.gamepad_button = 0x000Cu;
-mod.DrawKeyguide(x, y, x + 260.0f, y + 40.0f, moveHoriz);
+// Draw the same prompt through the legacy Mod wrapper.
+uint32_t DrawApplyKeyguideLegacy(crimson::Mod& mod, float x, float y) {
+    CrimsonKeyguideDrawOptions options{};
+    options.struct_size = sizeof(options);
+    options.label = "Apply";
+    options.keyboard_vk = CRIMSON_KEY_HINT_PACK_VK2('Q', 'E');
+    options.gamepad_button = CRIMSON_GAMEPAD_TOUCHPAD | XINPUT_GAMEPAD_LEFT_SHOULDER;
+    options.flags = CRIMSON_KEYGUIDE_DRAW_ICON_RIGHT;
+    return mod.DrawKeyguide(x, y, x + 260.0f, y + 40.0f, options);
+}
 ```
 
 #### C API
 
 ```c
-CrimsonKeyguideDrawOptions moveHoriz = {0};
-moveHoriz.struct_size = sizeof(moveHoriz);
-moveHoriz.label = "Adjust";
-moveHoriz.keyboard_vk = CRIMSON_KEY_HINT_PACK_VK2('A', 'D');
-moveHoriz.gamepad_button = 0x000Cu;
-api->draw_keyguide(x, y, x + 260.0f, y + 40.0f, &moveHoriz);
+/* Draw the same prompt through the shared version 1 table. */
+uint32_t DrawApplyKeyguideC(const CrimsonModMenuApiV1* api, float x, float y) {
+    CrimsonKeyguideDrawOptions options = {0};
+    if (!api || !CRIMSON_API_HAS(*api, draw_keyguide)) return 0;
+    options.struct_size = sizeof(options);
+    options.label = "Apply";
+    options.keyboard_vk = CRIMSON_KEY_HINT_PACK_VK2('Q', 'E');
+    options.gamepad_button = CRIMSON_GAMEPAD_TOUCHPAD | XINPUT_GAMEPAD_LEFT_SHOULDER;
+    options.flags = CRIMSON_KEYGUIDE_DRAW_ICON_RIGHT;
+    return api->draw_keyguide(x, y, x + 260.0f, y + 40.0f, &options);
+}
 ```
 
 <!-- sdk-tabs:end -->
@@ -1077,7 +1078,7 @@ if (api->begin_scroll_area(x, y, x + 760.0f, y + 360.0f, &sb, &scrollOffset)) {
 
 ### Tab bar (draw_tab_bar)
 
-Draws a game tab bar with hover glow, active underline, and mouse click or PrevTab & NextTab switching.
+Draws a game tab bar with hover glow, active underline, and mouse click or PrevTab & NextTab switching. When the labels need more space than the available width, the bar divides that width evenly among all tabs. Use short localized labels.
 
 <!-- sdk-tabs:start -->
 

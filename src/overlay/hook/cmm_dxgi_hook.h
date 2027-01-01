@@ -50,9 +50,9 @@ public:
     // Remove all hooks and release captured state
     bool Stop();
 
-    // 后台线程周期检查后加载的 sl.interposer.dll
-    // Periodically checks (from the background thread) for a late-loaded sl.interposer.dll
-    void PollLateLoadedStreamline();
+    // 工作线程收到模块事件时立即检查新模块，已有入口仍遵守各自的重试时间。
+    // Check new modules promptly on a worker notification while respecting each existing entry's retry time.
+    void PollBootstrap(bool moduleLoaded);
     // 后台线程周期校验交换链钩子：槽位目标变化时给新目标增量补装内联钩子，入口被移除或覆盖时只记录诊断，不与第三方抢钩
     // Periodically verifies swap-chain hooks from the background thread: additively reinstalls inline hooks on new slot targets, and only logs diagnostics when entries were removed or overlaid, never fighting third-party hooks
     void PollSwapChainHookIntegrity();

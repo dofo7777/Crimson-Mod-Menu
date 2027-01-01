@@ -1,10 +1,10 @@
 // 覆盖层 UI 数据模型：UTF-8/宽字符与光标工具、按控件类型格式化显示值，以及两级导航（模组列表 -> 模组详情）的页签/行重建
 // Overlay UI model: UTF-8/wide-string and cursor helpers, per-control value formatting, and two-level navigation (mod list -> mod detail) tab/row rebuild
 #include "cmm_ui_model.h"
+#include "cmm_ui_gamepad.h"
 #include "cmm_ui_theme.h"
 #include "../../bridge/cmm_i18n.h"
 #include "../../core/cmm_config.h"
-#include "crimson_mod_menu.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -232,21 +232,21 @@ std::string FormatKeybindDisplay(const std::string& raw, bool gamepad) {
     // 手柄：按位枚举键名
     // Gamepad: enumerate button names by bit
     if (b.gamepad) {
-        // 下标对应手柄位：0-3 方向键，4-5 Menu/View，6-7 摇杆，8-9 肩键，12-15 A/B/X/Y，16-17 LT/RT
-        // Index matches pad bits: 0-3 d-pad, 4-5 Menu/View, 6-7 sticks, 8-9 shoulders, 12-15 A/B/X/Y, 16-17 LT/RT
+        // [GameCSS] cdcommon.css:251 .keyguide-ps5-select 对应位 18，即使手动切换图标风格也保留触摸板含义。
+        // [GameCSS] cdcommon.css:251 .keyguide-ps5-select maps to bit 18. Keep the touchpad label across manual style changes.
         static constexpr const char* kPadNames[] = {
             "↑", "↓", "←", "→", "Menu", "View", "LS", "RS",
-            "LB", "RB", nullptr, nullptr, "A", "B", "X", "Y", "LT", "RT"
+            "LB", "RB", nullptr, nullptr, "A", "B", "X", "Y", "LT", "RT", "Touchpad"
         };
         // [GameCSS] cdcommon.css:262-296 .keyguide-ps5-*：文本回退与所选的原生 PlayStation 图标一致。
         // [GameCSS] cdcommon.css:262-296 .keyguide-ps5-*: fallback labels match the selected native PlayStation icons.
         static constexpr const char* kPsNames[] = {
             "↑", "↓", "←", "→", "Options", "Create", "L3", "R3",
-            "L1", "R1", nullptr, nullptr, "×", "○", "□", "△", "L2", "R2"
+            "L1", "R1", nullptr, nullptr, "×", "○", "□", "△", "L2", "R2", "Touchpad"
         };
         const auto& names = HostConfigStore::Instance().GetGamepadIconStyle() == GamepadIconStyle::PlayStation
             ? kPsNames : kPadNames;
-        for (unsigned i = 0; i < std::size(kPadNames); ++i) {
+        for (const unsigned i : kPadIconOrder) {
             if (names[i] && (b.code & (1u << i))) {
                 if (!label.empty()) label += " + ";
                 label += names[i];

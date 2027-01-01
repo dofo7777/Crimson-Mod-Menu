@@ -358,7 +358,9 @@ int TestGamepadIconStyles() {
     struct Expected { unsigned bit; float x, y; };
     // [GameXML] cd_icon_keyguide_00.xml:50-75 GetRect：独立基准覆盖方向键、双摇杆按下、肩键、面键、扳机。
     // [GameXML] cd_icon_keyguide_00.xml:50-75 GetRect: independent baselines cover directions, stick presses, shoulders, face buttons and triggers.
-    const Expected ps[] = {{0,821,83},{1,247,83},{2,411,83},{3,657,83},{4,247,165},{5,329,165},
+    // [GameCSS] cdcommon.css:250-251 与 cd_icon_keyguide_00.dds 中的创建键和触摸板是两个不同的裁片。
+    // [GameCSS] cdcommon.css:250-251 and cd_icon_keyguide_00.dds distinguish Create and touchpad crops.
+    const Expected ps[] = {{0,821,83},{1,247,83},{2,411,83},{3,657,83},{4,247,165},{5,247,575},
         {6,165,493},{7,657,165},{8,165,247},{9,411,165},{12,83,657},{13,83,821},{14,247,657},
         {15,247,821},{16,165,821},{17,247,411}};
     for (const auto& item : ps) {
@@ -368,6 +370,26 @@ int TestGamepadIconStyles() {
         STYLE_CHECK(xbox.valid && (xbox.x != icon.x || xbox.y != icon.y));
     }
     STYLE_CHECK(!PadIconRectForBit(10, GamepadIconStyle::PlayStation).valid);
+    for (const auto style : {GamepadIconStyle::PlayStation, GamepadIconStyle::Xbox}) {
+        const auto touch = PadIconRectForBit(18, style);
+        STYLE_CHECK(touch.valid && touch.x == 329 && touch.y == 165 && touch.w == 80 && touch.h == 80);
+        store.UpdateGamepadIconStyle(style);
+        STYLE_CHECK(FormatKeybindDisplay("Touchpad,L1", true) ==
+            (style == GamepadIconStyle::PlayStation ? "Touchpad + L1" : "Touchpad + LB"));
+        // [GameCSS] cdcommon.css:251、templatecommon.css:484,519 右侧组合需保留肩键位置和触摸板特效。
+        // [GameCSS] cdcommon.css:251 and templatecommon.css:484,519 reserve shoulder space and the touchpad effect for right aligned chords.
+        KeyguideButton chord;
+        chord.iconOnRight = true;
+        chord.bounds = {0, 0, 200, 40};
+        STYLE_CHECK(Widgets::SetKeyguideIcons(chord, true, CRIMSON_GAMEPAD_TOUCHPAD | XINPUT_GAMEPAD_LEFT_SHOULDER));
+        STYLE_CHECK(chord.iconSrc.left == touch.x && chord.iconSrc.top == touch.y && chord.extraIcons.size() == 1);
+        STYLE_CHECK(chord.extraIcons[0].src.left == PadIconRectForBit(8, style).x);
+        KeyguidePress press;
+        Widgets::CaptureKeyguidePress(press, chord, 1);
+        STYLE_CHECK(press.sprite == SpriteId::KeyguidePress_Center && press.icon.left == 110 && press.icon.right == 150);
+        STYLE_CHECK(!Widgets::SetKeyguideIcons(chord, true, 1u << 10) && chord.extraIcons.empty());
+        STYLE_CHECK(Widgets::SetKeyguideIcons(chord, true, CRIMSON_GAMEPAD_BINDING_MASK) && chord.extraIcons.size() == 3);
+    }
     STYLE_CHECK(!PadIconRectForBit(32, GamepadIconStyle::Xbox).valid);
     const auto keyboardBefore = KeyIconRectForVK(VK_RETURN);
     UiController controller;
@@ -604,6 +626,38 @@ int TestNativeKeyguideAndTabs() {
     mouse.leftClicked=false;actions={OverlayAction::BackOrClose};
     NativeInputTestAccess::Process(controller,actions,mouse,8400);
     NATIVE_CHECK(modal.pendingChoice==2 && !modal.holds[1].running);
+    NATIVE_CHECK(!modal.keyguides[1].holding && Widgets::ModalKeyguideHighlightIndex(modal,mouse)==2);
+
+    // [GameHTML] keyguide.thtml:40-50：手指快速点按 R 或从空格切到 R 时，仅放弃按钮可显示悬停与长按进度。
+    // [GameHTML] keyguide.thtml:40-50: a quick R tap or a switch from Space to R targets only Discard for hover and progress.
+    input.Reset();
+    input.SetMenuOpen(true);
+    mouse={};mouse.valid=true;mouse.x=30;mouse.y=20;mouse.moved=true;
+    auto keyboardFrame = [&](ULONGLONG tick) {
+        actions=input.ConsumePendingActions();
+        NativeInputTestAccess::Process(controller,actions,mouse,tick);
+    };
+    keyboardFrame(8500);
+    NATIVE_CHECK(Widgets::ModalKeyguideHighlightIndex(modal,mouse)==0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,'R',0);
+    input.HandleWin32Message(nullptr,WM_KEYUP,'R',0);
+    keyboardFrame(8510);
+    NATIVE_CHECK(Widgets::ModalKeyguideHighlightIndex(modal,mouse)==1 && !modal.holds[1].running && modal.pendingChoice<0);
+    mouse.moved=false;
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_SPACE,0);
+    keyboardFrame(8600);
+    NATIVE_CHECK(modal.keyguides[0].holding && Widgets::ModalKeyguideHighlightIndex(modal,mouse)==0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,'R',0);
+    keyboardFrame(8800);
+    keyboardFrame(9150);
+    NATIVE_CHECK(!modal.holds[0].running && !modal.keyguides[0].holding && modal.keyguides[0].holdProgress==0);
+    NATIVE_CHECK(modal.keyguides[1].holding && Widgets::ModalKeyguideHighlightIndex(modal,mouse)==1 && modal.pendingChoice<0);
+    input.HandleWin32Message(nullptr,WM_KEYDOWN,VK_ESCAPE,0);
+    keyboardFrame(9200);
+    NATIVE_CHECK(!modal.keyguides[1].holding && modal.pendingChoice==2 && Widgets::ModalKeyguideHighlightIndex(modal,mouse)==2);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_ESCAPE,0);
+    input.HandleWin32Message(nullptr,WM_KEYUP,'R',0);
+    input.HandleWin32Message(nullptr,WM_KEYUP,VK_SPACE,0);
     model.savePrompt={};input.Reset();
 
     CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -955,8 +1009,8 @@ int TestNativeKeyguideAndTabs() {
                 Widgets::RenderKeyguidePress(ctx, press);
                 NATIVE_CHECK(record.Instances().size() == 1);
                 const auto& bounds = record.Instances().front().bounds;
-                NATIVE_CHECK(std::fabs(bounds[2] - bounds[0] - 40 * 1.076172f * vp.scale) < 0.01f);
-                NATIVE_CHECK(std::fabs(bounds[3] - bounds[1] - 40 * 1.076172f * vp.scale) < 0.01f);
+                NATIVE_CHECK(std::fabs(bounds[2] - bounds[0] - 40 * 1.65f * 1.076172f * vp.scale) < 0.05f);
+                NATIVE_CHECK(std::fabs(bounds[3] - bounds[1] - 40 * 1.65f * 1.076172f * vp.scale) < 0.05f);
             }
             target->SetTransform(gfx::Matrix{});
             ctx.frameTick = 1080;

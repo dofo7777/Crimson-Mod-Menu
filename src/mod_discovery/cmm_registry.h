@@ -895,6 +895,7 @@ public:
     // 若页面已激活但尚未进入，则调用其 on_enter
     // Call on_enter if the page is active but not yet entered
     void EnsureCustomPageEntered();
+    void FlushCustomPageExits();
     // 渲染当前激活页面
     // Render the currently active page
     void RenderCustomPage(const CrimsonCustomRenderContext& ctx, void* drawingTarget = nullptr);

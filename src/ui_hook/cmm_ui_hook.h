@@ -111,6 +111,7 @@ void PollDiagnostics() noexcept;
 unsigned ObserveTag(ID3D12CommandList* list, ID3D12Resource* resource) noexcept;
 
 #ifdef CMM_UNIT_TESTS
+bool TestRecorderRewind() noexcept;
 void StartFixture(void* renderer, void* playback, Submit submit, Finish finish) noexcept;
 #endif
 

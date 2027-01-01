@@ -2,7 +2,9 @@
 
 Crimson Mod Menu brings mod settings, host-managed persistence, managed logging, multi-mod safe hooks, memory scanning, custom pages, and game overlays into Crimson Desert through a menu styled to match the game. Players manage compatible mods in one place, while mod authors build on a unified versioned API.
 
-This Wiki describes product version 2.2.4, API version 1, and registration ABI version 1. The [Versions and Compatibility](Versions.md) page explains how these versions relate and how Crimson Mod Menu preserves backward compatibility.
+This Wiki describes product version 2.2.5, API version 1, and registration ABI version 1. The [Versions and Compatibility](Versions.md) page explains how these versions relate and how Crimson Mod Menu preserves backward compatibility.
+
+See [input additions in 2.2.5](Versions.md#input-additions-in-225) for touchpad bindings, controller button masks and preview hotkeys.
 
 The host, the public API headers, the C++ SDK, this Wiki and its usage examples are available under the MIT License; the repository LICENSE holds the complete terms. Mods keep their own license. The project authors are dofo7777, Daebak, Ahplla, Ratrider.
 
@@ -14,7 +16,7 @@ The default menu shortcut is F5. On an Xbox style controller, hold LB and press 
 
 On Windows, DualShock 4, DualSense and DualSense Edge can control the menu over USB or Bluetooth with Steam Input disabled. On DualShock 4, press L1 + Share for the menu or R1 + Share for the radial menu. On DualSense and DualSense Edge, use L1 + Create or R1 + Create.
 
-If Windows provides an XInput controller, including one emulated by Steam Input, Crimson Mod Menu uses that input first. Select Auto to follow the controller input or choose PlayStation for fixed PlayStation prompts.
+Crimson Mod Menu prefers XInput for standard buttons. A [touchpad click](Bindings.md#playstation-buttons) can be bound separately when the game also receives native PlayStation reports. Select Auto to follow the input source or choose PlayStation for fixed PlayStation prompts.
 
 ## Getting the SDK from GitHub & choosing an API style
 
@@ -81,7 +83,7 @@ Build complete native-style settings pages, keybindings, hotkeys, quick wheel en
 | 12 | [Settings](Settings.md) | Tabs, sections, item definitions, values, and persistence |
 | 13 | [Controls](Controls.md) | All 25 control types and their constraints |
 | 14 | [Actions and Layout](Actions-and-Layout.md) | Page shortcuts, leading row icons, wide action rows, and descriptions |
-| 15 | [Bindings](Bindings.md) | Keyboard and gamepad values, capture, and filtering |
+| 15 | [Bindings](Bindings.md) | Keyboard and gamepad values, PlayStation button names, touchpad capture & filtering |
 | 16 | [Hotkey Listeners](Hotkeys.md) | Automatic keyboard and controller callbacks, live rebinding, and cleanup |
 | 17 | [Radial Quick Menu](Radial-Menu.md) | Opting controls into the quick wheel with toggle or multi-state feedback |
 | 18 | [Tooltips](Tooltips.md) | Short hover and focus hints on setting rows, limits, and languages |
@@ -96,7 +98,7 @@ Extend beyond standard settings with live updates, custom pages, overlays, typog
 | # | Page | What it covers |
 | --- | --- | --- |
 | 22 | [Updates](Updates.md) | Refresh scopes, content replacement, scroll control, and visibility |
-| 23 | [Custom Pages and Rows](Pages.md) | Custom pages, custom rows, input events, and visible items |
+| 23 | [Custom Pages and Rows](Pages.md) | Custom pages, custom rows, [tab bars](Pages.md#tab-bar-draw_tab_bar), input events, and visible items |
 | 24 | [Rendering](Rendering.md), [Screenshots & GPU Frame Streams](Capture-and-Streams.md), [Preview pages & capture exclusion](Capture-and-Streams.md#preview-pages-and-capture-exclusion), [Preview input](Capture-and-Streams.md#preview-input), [Overlays](Overlays.md), [Drawing API](Drawing-API.md), [Output color information](ApiReference.md#136-get_output_color_info) and [Managed files](Managed-Files.md) | Drawing reference, screenshot & video stream capture, callback timing, resource lifetime, supported effects and per mod file hosting |
 | 25 | [Text and Editors](Text.md) | Text drawing, interactive editors, styling, and edit results |
 | 26 | [Fonts](Fonts.md) | Font selection and game font operations |

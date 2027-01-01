@@ -208,10 +208,15 @@ typedef enum CrimsonBindingCategory {
     CRIMSON_BIND_ALL = 0xff
 } CrimsonBindingCategory;
 
+// 原生 PlayStation 触摸板的实体按下，与 Share 和 Create 对应的 Back 独立。
+// A physical PlayStation touchpad click, separate from Back on Share and Create.
+#define CRIMSON_GAMEPAD_TOUCHPAD (1u << 18)
+#define CRIMSON_GAMEPAD_BINDING_MASK (0x3f3ffu | CRIMSON_GAMEPAD_TOUCHPAD)
+
 // 绑定过滤保留设置项 ABI 布局；列表由宿主复制，黑名单优先，空白名单表示不限制。
 // Binding filters preserve the setting ABI layout; lists are copied, deny wins, and an empty allow list is unrestricted.
-// 键鼠列表使用 Win32 VK；手柄列表使用单个 XInput 位或扳机 bit16/17，组合键的每个成员必须允许。
-// Keyboard/mouse lists use Win32 VK; gamepad lists use individual XInput bits or trigger bits 16/17, and every chord member must pass.
+// 键鼠列表使用 Win32 VK。手柄逐位验证 XInput 按键、扳机位 16 和 17 及触摸板位 18。
+// Use Win32 VK for keyboard and mouse. Each XInput button, trigger bit 16 or 17 and touchpad bit 18 must pass individually.
 // 键盘组合按主键筛选；Esc 取消、Delete/Back 清除仍为录制保留操作。
 // Keyboard combinations filter their main key; Esc cancel and Delete/Back clear remain reserved capture operations.
 typedef struct CrimsonBindingFilter {
@@ -1475,6 +1480,9 @@ typedef int (*CrimsonModMenuCancelToastFn)(const char* mod_id, CrimsonToastHandl
 // 精确匹配手柄数字按钮；扳机只检查绑定要求，未绑定的扳机不影响触发。
 // Match digital gamepad buttons exactly; triggers are required only when bound and otherwise ignored.
 #define CRIMSON_HOTKEY_EXACT_GAMEPAD 1u
+// 监听器在所属模组的前台预览页面继续使用同一个按键边沿。
+// Keep the same press edge active on the listener owner's foreground preview page.
+#define CRIMSON_HOTKEY_OWN_PREVIEW 2u
 
 
 // 事件字符串仅在回调期间有效；手柄编号为 0 至 3，键鼠使用 KEYBOARD_INDEX。
@@ -1844,6 +1852,8 @@ typedef struct CrimsonHookDiagnostics {
 typedef struct CrimsonGamepadState {
     uint32_t struct_size;
     uint32_t packet;
+    // 数字按钮包含原生手柄的 CRIMSON_GAMEPAD_TOUCHPAD，扳机单独返回。
+    // Digital buttons include CRIMSON_GAMEPAD_TOUCHPAD for native controllers. Triggers are separate.
     uint32_t buttons;
     uint8_t left_trigger;
     uint8_t right_trigger;
@@ -2537,8 +2547,8 @@ typedef struct CrimsonKeyguideDrawOptions {
     // 键盘虚拟键码（支持 CRIMSON_KEY_HINT_PACK_VK2..4 打包多键）
     // Keyboard virtual-key code (supports CRIMSON_KEY_HINT_PACK_VK2..4 packed multi-keys)
     uint32_t    keyboard_vk;
-    // 手柄按钮掩码（支持 XInput 位及扳机 bit 16/17）
-    // Gamepad button mask (supports XInput bits and trigger bits 16/17)
+    // 手柄按钮掩码支持 XInput 按键、扳机位 16 和 17 及触摸板位 18。
+    // Gamepad masks support XInput buttons, trigger bits 16 and 17 and touchpad bit 18.
     uint32_t    gamepad_button;
     // CrimsonKeyguideDrawFlags 组合标志位
     // Bitmask of CrimsonKeyguideDrawFlags

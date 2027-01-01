@@ -454,6 +454,7 @@ FunctionHookTargetState GetFunctionHookTargetState(const FunctionHook* hook,
 // Batch-install function hooks: validate requests -> initialize MinHook -> CreateHook one by one -> QueueEnable + ApplyQueued; any failure rolls the whole batch back
 bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests,
                           HookInstallDiagnostic* diagnostic) {
+    if (diagnostic) *diagnostic = {};
     const auto failure = [diagnostic](const char* reason, MH_STATUS status) {
         if (diagnostic) *diagnostic = {reason, MH_StatusToString(status)};
     };
@@ -521,6 +522,7 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests,
         // 入口已有跳转：记录链式信息（trampoline 已创建）
         // Entry already detoured: log chaining info (trampoline created)
         if (chainsExistingEntry) {
+            if (diagnostic) diagnostic->chainedEntry = true;
             const std::string destinationModule =
                 HookModuleNameString(existingDetour.destination);
             LogInfo("preexisting_entry_transfer=1; request_index=%u; "
@@ -584,8 +586,15 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests,
     // 应用队列，使 Hook 正式生效
     // Apply the queue so the hooks take effect
     if (result == MH_OK) {
+#ifdef CMM_UNIT_TESTS
+        for (const auto& request : requests)
+            if (request.beforeEnableForTest) request.beforeEnableForTest(request.target);
+#endif
         result = MH_ApplyQueued();
-        if (result != MH_OK) failure("apply_queued", result);
+        if (result != MH_OK) {
+            failure("apply_queued", result);
+            if (requests.size() == 1) failedRequestIndex = 0;
+        }
     }
 
     // Enable 阶段失败：先入队禁用、再移除，尽量整体回滚
@@ -613,6 +622,11 @@ bool InstallFunctionHooks(const std::vector<FunctionHookRequest>& requests,
                                        static_cast<int>(index), &request,
                                        removeResult);
             }
+        }
+        if (diagnostic && requests.size() == 1 &&
+            result == MH_ERROR_HOOK_PATCH_MODIFIED && queueDisableResult == MH_OK &&
+            applyDisableResult == MH_OK && retainedHookCount == 0) {
+            diagnostic->retryableEntryChange = true;
         }
         LogFunctionHookFailure(
             "enable",

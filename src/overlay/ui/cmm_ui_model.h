@@ -404,7 +404,8 @@ enum class VirtualPadButtonId : std::uint8_t {
     RightStickUp,
     RightStickDown,
     RightStickLeft,
-    RightStickRight
+    RightStickRight,
+    Touchpad
 };
 
 // 虚拟手柄测试面板单个按钮
@@ -741,6 +742,9 @@ struct UiModel {
     // mod 自行打开的页面按返回直接回游戏时，淡出期间保留页面、淡出结束再关闭，避免闪烁模组列表。
     // Set when backing out of a mod-raised page straight to the game: the page stays up during the
     // fade-out and is closed when the fade completes, so the mod list never renders in between.
+    // 置位时宿主菜单绘制在模组第三层页面之上，按 F5 在两者之间切换顺序而不关闭第三层页面。
+    // When set, the host menu renders above the active third-level page so F5 toggles order without closing it.
+    bool                            menuAboveCustomPage = false;
     bool                            returnToGameFade = false;
     ULONGLONG                       closeAnimStartTick = 0;
     // 淡入淡出进度按真实帧间隔推进，避免卡顿后动画持续追赶。

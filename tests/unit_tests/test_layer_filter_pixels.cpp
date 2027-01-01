@@ -795,6 +795,7 @@ int CheckNativeUiSameListHandoffPixels(Target12& gpu) {
     fixture.batch = &batch;
     g_handoffFixture = &fixture;
 
+    CMM_EXPECT_FILTER(native_ui::TestRecorderRewind());
     native_ui::StartFixture(reinterpret_cast<void*>(&FixtureUiRender),
                             reinterpret_cast<void*>(&FixtureUiPlayback),
                             &OnHandoffSubmit, &OnHandoffFinish);

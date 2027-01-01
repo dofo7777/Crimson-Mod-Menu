@@ -4,6 +4,7 @@
 #include "../cmm_frame_work.h"
 #include "../../core/cmm_config.h"
 #include "cmm_dxgi_hook.h"
+#include "cmm_dxgi_bootstrap.h"
 #include "cmm_function_hooks.h"
 #include "cmm_method_hook_pool.h"
 #include "../../core/cmm_log.h"
@@ -440,11 +441,13 @@ std::atomic<std::uint32_t> g_dxgiExportHookStatusMask{0};
 std::atomic<std::uint32_t> g_dxgiFactoryMethodHookStatusMask{0};
 std::atomic<std::uint32_t> g_dxgiSwapChainHookStatusMask{0};
 std::atomic<HRESULT> g_dxgiFactoryProbeResult{E_NOINTERFACE};
-std::atomic<ULONGLONG> g_factoryRetryAfterTick{0};
-// 上次检查的 libxess_fg.dll 模块句柄与重试时间
-// Last inspected libxess_fg.dll module handle and retry timestamp
-std::atomic<HMODULE> g_xefgHookAttemptModule{nullptr};
-std::atomic<ULONGLONG> g_xefgRetryAfterTick{0};
+// 工作线程只读取最近的到期时间，导出状态和探测时间由引导锁保护。
+// The worker reads only the nearest deadline. The bootstrap mutex guards export state and probe timing.
+std::atomic<ULONGLONG> g_nextBootstrapTick{0};
+std::array<DxgiBootstrapExport, 3> g_factoryExports{};
+DxgiBootstrapExport g_xefgTagExport{};
+ULONGLONG g_nativeProbeAfter = 0;
+std::atomic<bool> g_xefgLoaded{false};
 
 // 加载器回调只比较模块名并通过 ntdll 唤醒工作线程；实际安装在加载器锁外执行。
 // The loader callback only compares the module name and wakes the worker through ntdll; installation runs outside the loader lock.
@@ -525,9 +528,6 @@ std::atomic<int> g_presentColorSpaceHintValid{0};
 // CreateSwapChain 嵌套深度：帧生成层在游戏 CreateSwapChain 内创建的底层真交换链由内层路径跳过捕获
 // CreateSwapChain nesting depth: underlying real swap chains created inside an outer CreateSwapChain by frame-generation layers are skipped from capture
 thread_local int g_createSwapChainDepth = 0;
-// 启动时间戳：用于延迟后的只读原生工厂回退探测，避免在 OptiScaler 或 Streamline 初始化之前抢先改写工厂虚表
-// Startup timestamp: gates the delayed factory fallback probe so we never patch factory vtables ahead of OptiScaler or Streamline
-std::atomic<ULONGLONG> g_engineStartTick{0};
 
 // ===== 函数指针与 FunctionHook 槽 =====
 // ===== Function pointer typedefs and FunctionHook slots =====
@@ -765,6 +765,7 @@ void InsertAfterGameUi(ID3D12GraphicsCommandList* list, std::span<const native_u
         // Stay on the native list. Use its completed output only when this same
         // recording already released the exact current image after the UI pass.
         auto state = choice->state;
+        bool inlineOutput = false;
         if (const auto* t = choice->handoff; t && t->cursor) {
             Microsoft::WRL::ComPtr<ID3D12Resource> image;
             if (target.chain && (!target.perBuffer ||
@@ -786,6 +787,7 @@ void InsertAfterGameUi(ID3D12GraphicsCommandList* list, std::span<const native_u
                             SUCCEEDED(image->GetDevice(IID_PPV_ARGS(&owner))) &&
                             SameCanonicalComIdentity(owner.Get(), device.Get())) {
                             selected = std::move(image);
+                            inlineOutput = true;
                             desc = imageDesc;
                             viewFormat = view;
                             state = D3D12_RESOURCE_STATE_PRESENT;
@@ -831,7 +833,23 @@ void InsertAfterGameUi(ID3D12GraphicsCommandList* list, std::span<const native_u
         }
         g_activeBackend.store(backend, std::memory_order_release);
         RetireIdleBackends(backend);
+        menuDrawSample = {};
         const bool submitted = backend->RenderAndSubmit(target, g_selfModule, g_renderCb);
+        // 比较菜单批次与本帧选中的颜色附件。只记录交接证据，不能据此断言显示器已呈现。
+        // Correlate the menu batch with this frame's selected attachment. Handoff evidence does not prove display.
+        if (menuDrawSample.rendered) {
+            static ULONGLONG nextSample = 0;
+            const auto now = GetTickCount64();
+            if (now >= nextSample) {
+                nextSample = now + 2000;
+                LogInfo("native_ui_menu instances=%zu peak_alpha=%.3f excluded=%d recorded=%d "
+                        "target=%s state=0x%x format=%u size=%llux%u releases=%u chain=%d per_buffer=%d",
+                        menuDrawSample.instances, menuDrawSample.peakAlpha, int(menuDrawSample.excluded),
+                        int(submitted && backend->PendingUiList() == list), inlineOutput ? "inline_output" : "ui_color",
+                        unsigned(state), unsigned(viewFormat), desc.Width, desc.Height,
+                        choice->handoff ? choice->handoff->cursor : 0u, int(target.chain != nullptr), int(target.perBuffer));
+            }
+        }
         if (submitted && !backend->IsGpuSubmitFailed()) {
             if (nativeOnlyFrame) {
                 static std::atomic<bool> logged{};
@@ -1432,12 +1450,35 @@ HRESULT WINAPI CreateDxgiFactory2ExportHook(UINT flags, REFIID iid, void** facto
     return result;
 }
 
-// 仅为已知的窗口开始替换，原调用成功后才发布新上下文。
-// 安装已加载的 dxgi.dll（及 sl.interposer.dll）的 CreateDXGIFactory* 导出钩子；不在启动期主动调用 CreateDXGIFactory1 或 Streamline 导出，避免抢在 OptiScaler 与 Streamline 初始化前改写工厂虚表
-// Install CreateDXGIFactory* export hooks on loaded dxgi.dll (and sl.interposer.dll); do not probe CreateDXGIFactory1 or Streamline exports at startup so we never patch factory vtables ahead of OptiScaler or Streamline
-bool InstallDxgiFactoryExportHooks(bool allowDelayedNativeProbe = false) {
+void AdvanceExport(DxgiBootstrapExport& state, ULONGLONG now, HMODULE module,
+                   const char* name, FunctionHook& hook, void* replacement, PVOID* original) {
+    if (now < state.nextAttempt) return;
+    const auto target = reinterpret_cast<void*>(GetProcAddress(module, name));
+    if (!target) {
+        state.nextAttempt = DxgiBootstrapExport::kIdle;
+        LogInfo("bootstrap_export=%s; result=unavailable", name);
+        return;
+    }
+    state.Advance(now, [&](HookInstallDiagnostic& detail) {
+        return InstallFunctionHooks({{&hook, target, replacement, original}}, &detail);
+    });
+    if (!state.installed) {
+        const bool retry = state.nextAttempt != DxgiBootstrapExport::kIdle;
+        LogWarn("bootstrap_export=%s; attempt=%u; result=%s; retry_ms=%llu",
+                name, state.attempts, retry ? "pending" : "stopped",
+                retry ? state.nextAttempt - now : 0ull);
+    } else if (state.attempts > 1) {
+        LogInfo("bootstrap_export=%s; attempt=%u; result=recovered; chained=%d",
+                name, state.attempts, state.chainedEntry ? 1 : 0);
+    }
+}
+
+// 导出安装与延迟探测分别调度，已捕获工厂不会取消其他入口的重试。
+// Schedule export installs separately from delayed probes so capturing a factory cannot cancel retries.
+bool InstallDxgiFactoryExportHooks() {
     std::lock_guard bootstrapLock(g_bootstrapMutex);
     if (!IsRuntimeHooksActive()) return false;
+    const ULONGLONG now = GetTickCount64();
     if (!g_dxgiRetained) {
         g_dxgiRetained = dxgi::RetainDxgi(true);
         const bool application = g_dxgiRetained != nullptr;
@@ -1447,92 +1488,71 @@ bool InstallDxgiFactoryExportHooks(bool allowDelayedNativeProbe = false) {
             FunctionEntryDetour detour{};
             g_nativeProbeAllowed = !application && entry &&
                 !DecodeFunctionEntryDetour(reinterpret_cast<const std::uint8_t*>(entry), &detour);
+            g_nativeProbeAfter = now + 2000;
             LogInfo("dxgi_source=%s; delayed_native_probe=%d",
                     application ? "application" : "system", g_nativeProbeAllowed ? 1 : 0);
         }
     }
+
     const HMODULE dxgi = g_dxgiRetained;
+    if (dxgi) {
+        AdvanceExport(g_factoryExports[0], now, dxgi, "CreateDXGIFactory",
+            g_createDxgiFactoryExportHook,
+            FunctionToPointer(&CreateDxgiFactoryExportHook<g_originalCreateDxgiFactory>),
+            reinterpret_cast<PVOID*>(&g_originalCreateDxgiFactory));
+        AdvanceExport(g_factoryExports[1], now, dxgi, "CreateDXGIFactory1",
+            g_createDxgiFactory1ExportHook,
+            FunctionToPointer(&CreateDxgiFactoryExportHook<g_originalCreateDxgiFactory1>),
+            reinterpret_cast<PVOID*>(&g_originalCreateDxgiFactory1));
+        AdvanceExport(g_factoryExports[2], now, dxgi, "CreateDXGIFactory2",
+            g_createDxgiFactory2ExportHook,
+            FunctionToPointer(&CreateDxgiFactory2ExportHook<g_originalCreateDxgiFactory2>),
+            reinterpret_cast<PVOID*>(&g_originalCreateDxgiFactory2));
+    }
+    const auto progress = FactoryProgress(g_factoryExports);
+    g_dxgiExportHookStatusMask.store(progress.installedMask, std::memory_order_release);
+    ULONGLONG next = dxgi ? progress.nextAttempt : now + 2000;
 
-    const FARPROC create0 = dxgi ? GetProcAddress(dxgi, "CreateDXGIFactory") : nullptr;
-    const FARPROC create1 = dxgi ? GetProcAddress(dxgi, "CreateDXGIFactory1") : nullptr;
-    const FARPROC create2 = dxgi ? GetProcAddress(dxgi, "CreateDXGIFactory2") : nullptr;
-
-// 导出函数安装：已安装则跳过，否则经 MinHook 安装并保存原函数指针
-// Export install: skip if already installed, otherwise install via MinHook and save the original pointer
-    const auto install = [](FunctionHook* hook, FARPROC target,
-                            void* replacement, PVOID* original) {
-        if (!target) return false;
-        const auto state = GetFunctionHookTargetState(hook, reinterpret_cast<void*>(target));
-        if (state != FunctionHookTargetState::NotInstalled)
-            return state == FunctionHookTargetState::Matching;
-        return InstallFunctionHooks(
-            {{hook, reinterpret_cast<void*>(target), replacement, original}});
-    };
-
-    const bool create0Installed = install(
-        &g_createDxgiFactoryExportHook, create0,
-        FunctionToPointer(&CreateDxgiFactoryExportHook<g_originalCreateDxgiFactory>),
-        reinterpret_cast<PVOID*>(&g_originalCreateDxgiFactory));
-    const bool create1Installed = install(
-        &g_createDxgiFactory1ExportHook, create1,
-        FunctionToPointer(&CreateDxgiFactoryExportHook<g_originalCreateDxgiFactory1>),
-        reinterpret_cast<PVOID*>(&g_originalCreateDxgiFactory1));
-    const bool create2Installed = install(
-        &g_createDxgiFactory2ExportHook, create2,
-        FunctionToPointer(&CreateDxgiFactory2ExportHook<g_originalCreateDxgiFactory2>),
-        reinterpret_cast<PVOID*>(&g_originalCreateDxgiFactory2));
-
-// dxgi.dll 导出掩码：bit0=CreateDXGIFactory, bit1=CreateDXGIFactory1, bit2=CreateDXGIFactory2
-// dxgi.dll export mask: bit0=CreateDXGIFactory, bit1=CreateDXGIFactory1, bit2=CreateDXGIFactory2
-    std::uint32_t exportMask = 0;
-    if (create0Installed) exportMask |= 0x01u;
-    if (create1Installed) exportMask |= 0x02u;
-    if (create2Installed) exportMask |= 0x04u;
-    g_dxgiExportHookStatusMask.store(exportMask, std::memory_order_release);
-
-    // 仅在延迟回退阶段且工厂方法仍未被游戏调用捕获时，直接经保存的原函数探测原生 DXGI 工厂（绝不重入外部代理或提前调用 Streamline）
-    // Only during the delayed fallback when the game has not yet triggered our export hooks, probe via the saved original DXGI function (never re-entering proxy hooks or calling Streamline early)
-    if (allowDelayedNativeProbe && g_nativeProbeAllowed && create1Installed &&
+    // 模块加载后入口仍可能变化。仅允许首次直接接入系统入口时主动创建探测工厂。
+    // The entry may change after module load. Probe only a system entry installed directly on the first try.
+    if (g_nativeProbeAllowed && progress.directFactory1 && g_originalCreateDxgiFactory1 &&
         g_dxgiFactoryMethodHookStatusMask.load(std::memory_order_acquire) == 0 &&
-        g_dxgiSwapChainHookStatusMask.load(std::memory_order_acquire) == 0 &&
-        g_originalCreateDxgiFactory1) {
-        IDXGIFactory2* probeFactory = nullptr;
-        const HRESULT probeResult = g_originalCreateDxgiFactory1(
-            __uuidof(IDXGIFactory2), reinterpret_cast<void**>(&probeFactory));
-        g_dxgiFactoryProbeResult.store(probeResult, std::memory_order_release);
-        if (SUCCEEDED(probeResult) && probeFactory) {
-            InstallReturnedFactoryHooks(probeFactory);
-            probeFactory->Release();
+        g_dxgiSwapChainHookStatusMask.load(std::memory_order_acquire) == 0) {
+        if (now >= g_nativeProbeAfter) {
+            IDXGIFactory2* probeFactory = nullptr;
+            const HRESULT probeResult = g_originalCreateDxgiFactory1(
+                __uuidof(IDXGIFactory2), reinterpret_cast<void**>(&probeFactory));
+            g_dxgiFactoryProbeResult.store(probeResult, std::memory_order_release);
+            if (SUCCEEDED(probeResult) && probeFactory) {
+                InstallReturnedFactoryHooks(probeFactory);
+                probeFactory->Release();
+            }
+            g_nativeProbeAfter = now + 2000;
         }
+        next = (std::min)(next, g_nativeProbeAfter);
     }
 
-    // 仅挂钩 libxess_fg.dll 的资源标记接口，用于识别并排除纯场景无 HUD 纹理。
-    // Hook only libxess_fg.dll resource tagging so HUD-less scene-only textures can be excluded.
-    HMODULE xefg = nullptr;
-    if (GetModuleHandleExW(0, L"libxess_fg.dll", &xefg) && xefg) {
-        if (g_xefgRetained && g_xefgRetained != xefg) {
-            FreeLibrary(g_xefgRetained);
-            g_xefgRetained = nullptr;
-        }
-        if (!g_xefgRetained) g_xefgRetained = xefg;
-        else FreeLibrary(xefg);
-        const HMODULE prevAttempt = g_xefgHookAttemptModule.load(std::memory_order_acquire);
-        if (prevAttempt != xefg) {
-            g_xefgHookAttemptModule.store(xefg, std::memory_order_release);
-            const auto tag = GetProcAddress(xefg, "xefgSwapChainD3D12TagFrameResource");
-            const bool tagReady = install(&g_xefgTagHook, tag, FunctionToPointer(&TraceXeResource),
-                                          reinterpret_cast<PVOID*>(&g_originalTag));
-            LogInfo("xe_trace_start tag=%d", tagReady);
-        }
+    // 保留 XeSS 模块直到停止，仅接入资源标记接口以排除无 HUD 的场景纹理。
+    // Retain XeSS until shutdown and use only its resource tag to exclude HUD-less scene textures.
+    HMODULE xe = nullptr;
+    if (!g_xefgRetained && GetModuleHandleExW(0, L"libxess_fg.dll", &xe)) {
+        g_xefgRetained = xe;
+        g_xefgLoaded.store(true, std::memory_order_release);
+    }
+    if (g_xefgRetained) {
+        AdvanceExport(g_xefgTagExport, now, g_xefgRetained, "xefgSwapChainD3D12TagFrameResource",
+                      g_xefgTagHook, FunctionToPointer(&TraceXeResource),
+                      reinterpret_cast<PVOID*>(&g_originalTag));
+        if (xe) LogInfo("xe_trace_start tag=%d", g_xefgTagExport.installed);
+        next = (std::min)(next, g_xefgTagExport.nextAttempt);
     }
 
+    g_nextBootstrapTick.store(next, std::memory_order_release);
+    const auto factoryMask = g_dxgiFactoryMethodHookStatusMask.load(std::memory_order_acquire);
     if (dxgi) LogInfo("DXGI bootstrap hooks installed (dxgi_mask=0x%x, factory_method_mask=0x%x)",
-            exportMask, g_dxgiFactoryMethodHookStatusMask.load(std::memory_order_acquire));
-
-    // dxgi.dll 尚未加载时也允许后台线程等待加载器通知后再安装导出钩子
-    // Allow startup to succeed even before dxgi.dll loads so the worker installs export hooks upon loader notification
-    return dxgi == nullptr || exportMask != 0 ||
-        g_dxgiFactoryMethodHookStatusMask.load(std::memory_order_acquire) != 0;
+                      progress.installedMask, factoryMask);
+    return !dxgi || progress.nextAttempt != DxgiBootstrapExport::kIdle ||
+           progress.installedMask != 0 || factoryMask != 0;
 }
 
 } // namespace
@@ -1600,10 +1620,9 @@ bool DxgiPresentHookEngine::Start(HMODULE selfModule,
     g_firstCaptureLogged.store(false, std::memory_order_release);
     g_dxgiFactoryMethodHookStatusMask.store(0, std::memory_order_release);
     g_dxgiSwapChainHookStatusMask.store(0, std::memory_order_release);
-    g_factoryRetryAfterTick.store(0, std::memory_order_release);
+    g_nextBootstrapTick.store(0, std::memory_order_release);
     g_swapChainIntegrityPollTick.store(0, std::memory_order_release);
     g_swapChainRebindLogTick.store(0, std::memory_order_release);
-    g_engineStartTick.store(GetTickCount64(), std::memory_order_release);
     {
         std::lock_guard lock(g_gameSwapChainHookMutex);
         g_chainHooks = {};
@@ -1632,11 +1651,11 @@ bool DxgiPresentHookEngine::Start(HMODULE selfModule,
     return true;
 }
 
-// 轮询晚加载的 Streamline：导出或 factory 方法尚缺时，在同一模块句柄上按冷却时间补装
-// Poll for late-loaded Streamline: retry missing exports or factory methods on the same module handle after a cooldown
+// 模块加载事件可在下一轮定时检查前唤醒工作线程。
+// Module notifications can wake the worker before its next scheduled check.
 HANDLE DxgiPresentHookEngine::ModuleNotificationEvent() const noexcept { return g_moduleWake; }
 
-void DxgiPresentHookEngine::PollLateLoadedStreamline() {
+void DxgiPresentHookEngine::PollBootstrap(bool moduleLoaded) {
     FlushUiTrace();
     native_ui::PollDiagnostics();
     if (native_ui::Active()) {
@@ -1668,25 +1687,15 @@ void DxgiPresentHookEngine::PollLateLoadedStreamline() {
         }
     }
     if (!IsRuntimeHooksActive()) return;
-    const std::uint32_t dxgiExports = g_dxgiExportHookStatusMask.load(
-        std::memory_order_acquire);
-    const HMODULE xe = GetModuleHandleW(L"libxess_fg.dll");
-    if (xe && xe != g_xefgHookAttemptModule.load(std::memory_order_acquire)) {
-        (void)InstallDxgiFactoryExportHooks(false);
-        return;
-    }
-    const ULONGLONG now = GetTickCount64();
-    if (now < g_factoryRetryAfterTick.load(std::memory_order_acquire)) return;
-    g_factoryRetryAfterTick.store(now + 2000, std::memory_order_release);
-    const std::uint32_t factory = g_dxgiFactoryMethodHookStatusMask.load(
-        std::memory_order_acquire);
-    const bool delayedProbeReady =
-        now - g_engineStartTick.load(std::memory_order_acquire) >= 2000;
-    if (dxgiExports == 0 ||
-        (delayedProbeReady && factory == 0 &&
-         g_dxgiSwapChainHookStatusMask.load(std::memory_order_acquire) == 0)) {
-        (void)InstallDxgiFactoryExportHooks(delayedProbeReady);
-    }
+    // 若本轮忙碌，保留唤醒请求至下次轮询。没有加载器事件时仍能发现晚加载的 XeSS。
+    // Preserve the wake request across busy rounds. Still detect late XeSS when loader events are unavailable.
+    if (moduleLoaded || (!g_xefgLoaded.load(std::memory_order_acquire) &&
+                         GetModuleHandleW(L"libxess_fg.dll")))
+        g_nextBootstrapTick.store(0, std::memory_order_release);
+    if (GetTickCount64() < g_nextBootstrapTick.load(std::memory_order_acquire)) return;
+    if (g_resizeInProgress.load(std::memory_order_acquire) != 0 ||
+        GetActiveRuntimeHookCallCount() != 0) return;
+    (void)InstallDxgiFactoryExportHooks();
 }
 
 // 后台线程周期校验交换链钩子完整性：帧生成代理替换虚表或改写槽位后，给新目标增量补装内联钩子
@@ -1806,7 +1815,6 @@ bool DxgiPresentHookEngine::Stop() {
     if (GetRuntimeHooksTeardownState() == kRuntimeHooksTornDown) return true;
 
     g_dxgiSwapChainHookStatusMask.store(0, std::memory_order_release);
-    g_factoryRetryAfterTick.store(0, std::memory_order_release);
     SetRuntimeHooksTeardownState(kRuntimeHooksTeardownStarted);
     StopModuleNotifications();
     std::lock_guard bootstrapLock(g_bootstrapMutex);
@@ -1891,8 +1899,10 @@ bool DxgiPresentHookEngine::Stop() {
     }
 
     g_dxgiExportHookStatusMask.store(0, std::memory_order_release);
-    g_xefgHookAttemptModule.store(nullptr, std::memory_order_release);
-    g_xefgRetryAfterTick.store(0, std::memory_order_release);
+    g_xefgLoaded.store(false, std::memory_order_release);
+    g_factoryExports = {};
+    g_xefgTagExport = {};
+    g_nextBootstrapTick.store(0, std::memory_order_release);
     g_dxgiFactoryMethodHookStatusMask.store(0, std::memory_order_release);
     g_colorUpdatePending.store(false, std::memory_order_release);
     g_presentColorSpaceHintIdentity = 0;

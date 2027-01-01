@@ -195,7 +195,11 @@ int TestExternalTextEditorRendering() {
     EDIT_EXPECT(model.virtualKeyboard.rowCount == 4);
     cmm::HostConfigStore::Instance().UpdateVirtualGamepadOverlay(true);
     EDIT_EXPECT(render());
-    EDIT_EXPECT(model.virtualGamepad.buttons.size() == 24);
+    const auto savedStyle = cmm::HostConfigStore::Instance().GetSnapshot().gamepad_icon_style;
+    cmm::HostConfigStore::Instance().UpdateGamepadIconStyle(cmm::GamepadIconStyle::Xbox);
+    EDIT_EXPECT(render() && model.virtualGamepad.buttons.size() == 24);
+    cmm::HostConfigStore::Instance().UpdateGamepadIconStyle(cmm::GamepadIconStyle::PlayStation);
+    EDIT_EXPECT(render() && model.virtualGamepad.buttons.size() == 25);
     EDIT_EXPECT(model.virtualGamepad.panelBounds.bottom < model.virtualKeyboard.panelBounds.top);
     for (std::size_t i = 0; i < model.virtualGamepad.buttons.size(); ++i) {
         const auto& a = model.virtualGamepad.buttons[i];
@@ -217,6 +221,9 @@ int TestExternalTextEditorRendering() {
         }
         return false;
     };
+    EDIT_EXPECT(clickPad(cmm::ui::VirtualPadButtonId::Touchpad));
+    cmm::HostConfigStore::Instance().UpdateGamepadIconStyle(savedStyle);
+    EDIT_EXPECT(render());
     EDIT_EXPECT(clickPad(cmm::ui::VirtualPadButtonId::RB));
     EDIT_EXPECT(model.virtualKeyboard.symbolsOn && input.GetActiveDevice() == cmm::InputDevice::Gamepad);
     EDIT_EXPECT(clickPad(cmm::ui::VirtualPadButtonId::LB));

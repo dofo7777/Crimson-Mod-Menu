@@ -37,7 +37,7 @@ public:
     bool IsClosing() const noexcept { return m_isClosing.load(std::memory_order_acquire); }
     // 热键与宿主交互界面共享隔离边界，包含待打开请求和退出淡出。
     // Hotkeys share the host interaction isolation boundary, including pending opens and exit fades.
-    bool BlocksModHotkeys() const;
+    bool BlocksModHotkeys(bool ownPreview = false) const;
     // 打开菜单
     // Open the menu
     void Open();

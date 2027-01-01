@@ -4,6 +4,10 @@ The host can watch keyboard, mouse button, and gamepad bindings and call a mod a
 
 A listener can use one or more binding strings, or follow the live value of a keyboard or controller setting. Mods can replace, pause, resume, and remove listeners at runtime.
 
+All examples on this page use API version 1 and registration ABI version 1. The Latest C++ SDK, Legacy 1.1.0 C++ SDK and C API forms are different SDK shapes for the same CrimsonModMenuApiV1 function table. They are not different API versions. Product version 2.2.5 does not change either version.
+
+The examples assume that the mod has negotiated the table and completed registration. The mod owns its state, configuration loading and saving, callback lifetime and error handling. Check registration results, keep callback state alive while the listener exists, and remove the listener before unregistration.
+
 ## Connect & prerequisites
 
 Connect once through the C++ Client or crimson::App. HasHotkeys reports whether the negotiated table provides hotkey operations. Register the mod before adding listeners.
@@ -19,6 +23,7 @@ Connect once through the C++ Client or crimson::App. HasHotkeys reports whether 
 | A | Keyboard letter A |
 | Gamepad:A | Controller face button A |
 | Gamepad:Back,LeftShoulder | View together with LB on one controller |
+| Gamepad:Touchpad,LeftShoulder | Physical touchpad click and L1 on one native PlayStation controller |
 | Gamepad:LeftTrigger,RightTrigger | Both triggers on one controller |
 
 Names and device prefixes are case insensitive. Keyboard chords use plus signs and controller chords use commas. Unprefixed strings try keyboard interpretation first, then controller interpretation; prefix Gamepad: for ambiguous names such as A, B, X, and Y.
@@ -92,54 +97,96 @@ Standalone listeners watch up to 32 explicit alternative bindings (up to 256 byt
 | tab_key, item_key | Tab and item identity for setting listeners; null or empty for standalone |
 | on_triggered | Required CrimsonHotkeyCallbackFn |
 | user_data | Borrowed mod state passed to the callback |
-| flags | Reserved; set to 0 |
+| flags | Use 0 for standard input, CRIMSON_HOTKEY_EXACT_GAMEPAD for exact digital buttons, CRIMSON_HOTKEY_OWN_PREVIEW for the owner's foreground preview, or combine both flags |
 | enabled | 1 to listen, 0 to pause |
+
+The following example registers one physical touchpad and L1 chord. CRIMSON_HOTKEY_EXACT_GAMEPAD requires the digital buttons to match exactly, and CRIMSON_HOTKEY_OWN_PREVIEW allows the listener to remain active on its owner's foreground preview. The callback runs on the presentation thread, so external readers must synchronize access to the counter.
 
 <!-- sdk-tabs:start -->
 
 #### Latest C++ SDK (Recommended)
 
 ```cpp
-// Register a standalone controller chord listener and pause or resume it by ID.
-void SetupStandaloneHotkeys(crimson::App& app, bool paused) {
-    app.OnHotkey("pad_shortcut", "Gamepad:LeftShoulder,A", [&app](const CrimsonHotkeyEvent& ev) {
-        app.Toast("Gamepad shortcut pressed.");
-        (void)ev;
-    });
+// Register the chord with explicit flags and remove it during cleanup.
+static void OnStandaloneHotkey(const CrimsonHotkeyEvent* event, void* user) {
+    (void)event;
+    auto* counter = static_cast<unsigned*>(user);
+    if (counter) ++(*counter);
+}
 
-    app.Mod().SetHotkeyEnabled("pad_shortcut", !paused);
+bool SetupStandaloneHotkeys(crimson::App& app, unsigned* counter, bool paused) {
+    const char* bindings[] = { "Gamepad:Touchpad,LeftShoulder" };
+    CrimsonHotkeyListener listener{};
+    listener.struct_size = sizeof(listener);
+    listener.bindings = bindings;
+    listener.binding_count = 1;
+    listener.on_triggered = &OnStandaloneHotkey;
+    listener.user_data = counter;
+    listener.flags = CRIMSON_HOTKEY_EXACT_GAMEPAD | CRIMSON_HOTKEY_OWN_PREVIEW;
+    listener.enabled = paused ? 0 : 1;
+    return app.Mod().SetHotkeyListener("pad_shortcut", &listener);
+}
+
+bool RemoveStandaloneHotkeys(crimson::App& app) {
+    return app.Mod().RemoveHotkeyListener("pad_shortcut");
 }
 ```
 
 #### Legacy 1.1.0 C++ SDK
 
 ```cpp
-static void OnStandaloneLegacy(const CrimsonHotkeyEvent*, void*) {}
+// Register the same chord through the legacy Mod wrapper.
+static void OnStandaloneHotkeyLegacy(const CrimsonHotkeyEvent* event, void* user) {
+    (void)event;
+    auto* counter = static_cast<unsigned*>(user);
+    if (counter) ++(*counter);
+}
 
-void SetupStandaloneHotkeysLegacy(crimson::Mod& mod, bool paused) {
-    const char* bindings[] = { "Ctrl+F6", "Gamepad:LeftShoulder,A" };
-    mod.ListenHotkeys("pad_shortcut", bindings, 2, &OnStandaloneLegacy, nullptr);
-    mod.SetHotkeyEnabled("pad_shortcut", !paused);
+bool SetupStandaloneHotkeysLegacy(crimson::Mod& mod, unsigned* counter, bool paused) {
+    const char* bindings[] = { "Gamepad:Touchpad,LeftShoulder" };
+    CrimsonHotkeyListener listener{};
+    listener.struct_size = sizeof(listener);
+    listener.bindings = bindings;
+    listener.binding_count = 1;
+    listener.on_triggered = &OnStandaloneHotkeyLegacy;
+    listener.user_data = counter;
+    listener.flags = CRIMSON_HOTKEY_EXACT_GAMEPAD | CRIMSON_HOTKEY_OWN_PREVIEW;
+    listener.enabled = paused ? 0 : 1;
+    return mod.SetHotkeyListener("pad_shortcut", &listener);
+}
+
+bool RemoveStandaloneHotkeysLegacy(crimson::Mod& mod) {
+    return mod.RemoveHotkeyListener("pad_shortcut");
 }
 ```
 
 #### C API
 
 ```c
-static void OnStandaloneC(const CrimsonHotkeyEvent* ev, void* user) {
-    (void)ev; (void)user;
+/* Register the same chord through the shared version 1 table. */
+static void OnStandaloneHotkeyC(const CrimsonHotkeyEvent* event, void* user) {
+    unsigned* counter = (unsigned*)user;
+    (void)event;
+    if (counter) ++(*counter);
 }
 
-void SetupStandaloneHotkeysC(const CrimsonModMenuApiV1* api, int paused) {
-    if (!api || !CRIMSON_API_HAS(*api, set_hotkey_listener)) return;
-    const char* bindings[] = { "Ctrl+F6", "Gamepad:LeftShoulder,A" };
-    CrimsonHotkeyListener hk = {0};
-    hk.struct_size = sizeof(hk);
-    hk.bindings = bindings;
-    hk.binding_count = 2;
-    hk.on_triggered = OnStandaloneC;
-    hk.enabled = paused ? 0 : 1;
-    api->set_hotkey_listener("example_mod", "pad_shortcut", &hk);
+int SetupStandaloneHotkeysC(const CrimsonModMenuApiV1* api, unsigned* counter, int paused) {
+    const char* bindings[] = { "Gamepad:Touchpad,LeftShoulder" };
+    CrimsonHotkeyListener listener = {0};
+    if (!api || !CRIMSON_API_HAS(*api, set_hotkey_listener)) return 0;
+    listener.struct_size = sizeof(listener);
+    listener.bindings = bindings;
+    listener.binding_count = 1;
+    listener.on_triggered = &OnStandaloneHotkeyC;
+    listener.user_data = counter;
+    listener.flags = CRIMSON_HOTKEY_EXACT_GAMEPAD | CRIMSON_HOTKEY_OWN_PREVIEW;
+    listener.enabled = paused ? 0 : 1;
+    return api->set_hotkey_listener("example_mod", "pad_shortcut", &listener);
+}
+
+int RemoveStandaloneHotkeysC(const CrimsonModMenuApiV1* api) {
+    if (!api || !CRIMSON_API_HAS(*api, set_hotkey_listener)) return 0;
+    return api->set_hotkey_listener("example_mod", "pad_shortcut", NULL);
 }
 ```
 
@@ -147,7 +194,11 @@ void SetupStandaloneHotkeysC(const CrimsonModMenuApiV1* api, int paused) {
 
 ## Trigger behavior & callback event
 
+The host evaluates [touchpad combinations](Bindings.md#playstation-buttons) using one native PlayStation report, even when XInput is also available. These events report the same index as read_gamepad. With XInput present, the native controller takes the highest free slot and only handles bindings that require the touchpad. Standard bindings continue through XInput to avoid duplicate events. When all four XInput slots are occupied, the native controller has no free slot. Exact gamepad matching includes the click in the digital buttons of a native sample.
+
 The host samples physical input during game presentation while the game window is foreground and no host overlay (menu, custom page, dialog, file browser, or binding capture) is active. Each binding fires once on press transition without key repeat.
+
+A listener with CRIMSON_HOTKEY_OWN_PREVIEW (2) also works while its own CRIMSON_PAGE_PREVIEW page is in front. Keep the same listener registered when opening the page. Holding the opening key does not trigger a second callback on entry. Release and press it again to close. Text input, binding capture, dialogs, the radial menu, a host menu above the page and other owners' pages still block the listener. If an older host rejects this flag, registration returns 0 and the previous listener remains installed. Retry without the flag for gameplay on that host, and keep an on screen exit action available.
 
 | Event field | Meaning |
 | --- | --- |

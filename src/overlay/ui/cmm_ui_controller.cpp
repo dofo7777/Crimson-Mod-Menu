@@ -17,6 +17,7 @@
 #include "../../core/cmm_browser_launcher.h"
 #include "../../integrations/ini_bridge/runtime.h"
 #include "crimson_mod_menu.hpp"
+#include <bit>
 #include "../../mod_discovery/cmm_numeric_step.h"
 #include "audio/cmm_ui_audio.h"
 
@@ -308,6 +309,7 @@ void UiController::NotifyOpened() {
     if (!m_model.isClosing) m_model.fadeProgress = 0.0f;
     m_model.fadeLastTick = 0;
     m_model.isClosing = false;
+    m_model.menuAboveCustomPage = false;
     m_model.closeAnimStartTick = 0;
     m_model.animModalPrevMask = 0;
     m_model.isDraggingSlider = false;
@@ -1769,10 +1771,17 @@ void UiController::BuildVirtualGamepadLayout(const ViewportMetrics& vp) {
         gp.buttons.push_back({id, bit, {left+x, top+y, left+x+width, top+y+height}});
         return gp.buttons.back();
     };
-    const VirtualPadButtonId topIds[] = {VirtualPadButtonId::LT, VirtualPadButtonId::LB, VirtualPadButtonId::View,
-        VirtualPadButtonId::LS, VirtualPadButtonId::RS, VirtualPadButtonId::Start, VirtualPadButtonId::RB, VirtualPadButtonId::RT};
-    const unsigned topBits[] = {16, 8, 5, 6, 7, 4, 9, 17};
-    for (int i = 0; i < 8; ++i) add(topIds[i], topBits[i], 12.0f+i*60.0f, 12, 52, 40);
+    // [GameCSS] cdcommon.css:250-251 .keyguide-ps5-select 使用 40px 图标，测试面板在同一行均分空间。
+    // [GameCSS] cdcommon.css:250-251 .keyguide-ps5-select uses a 40px box. Share the test panel row evenly.
+    using Id = VirtualPadButtonId;
+    const bool ps = HostConfigStore::Instance().GetGamepadIconStyle() == GamepadIconStyle::PlayStation;
+    const float step = (panelW - 16.0f) / (ps ? 9.0f : 8.0f);
+    const std::pair<Id, unsigned> topKeys[] = {{Id::LT,16}, {Id::LB,8}, {Id::View,5}, {Id::LS,6},
+        {Id::Touchpad,18}, {Id::RS,7}, {Id::Start,4}, {Id::RB,9}, {Id::RT,17}};
+    for (const auto& [id, bit] : topKeys) {
+        if (!ps && id == Id::Touchpad) continue;
+        add(id, bit, 12.0f + gp.buttons.size() * step, 12, step - 8.0f, 40);
+    }
     auto cross = [&](float x, const VirtualPadButtonId* ids, const unsigned* bits, int stick) {
         const float offsets[4][2] = {{36,0},{36,72},{0,36},{72,36}};
         for (int i = 0; i < 4; ++i) {
@@ -1802,6 +1811,7 @@ bool UiController::HandleVirtualGamepadClick(const MouseState& mouse, std::vecto
     auto& input = OverlayInput::Instance();
     const bool inside = gp.active && mouse.valid && PointInRect(mouse.x, mouse.y, gp.panelBounds);
     XINPUT_GAMEPAD state{};
+    bool touchpad = false;
     if (inside && (mouse.leftDown || mouse.leftClicked)) {
         for (const auto& button : gp.buttons) {
             if (!PointInRect(mouse.x, mouse.y, button.bounds)) continue;
@@ -1810,12 +1820,13 @@ bool UiController::HandleVirtualGamepadClick(const MouseState& mouse, std::vecto
             if (!(state.sThumbLX || state.sThumbLY || state.sThumbRX || state.sThumbRY)) {
                 if (button.padIconBit == 16) state.bLeftTrigger = 255;
                 else if (button.padIconBit == 17) state.bRightTrigger = 255;
+                else if (button.padIconBit == 18) touchpad = true;
                 else state.wButtons = static_cast<WORD>(1u << button.padIconBit);
             }
             break;
         }
     }
-    input.SetVirtualGamepadState(state);
+    input.SetVirtualGamepadState(state, touchpad);
     if (inside && (mouse.leftDown || mouse.leftClicked || mouse.leftReleased)) input.SetActiveDevice(InputDevice::Gamepad);
     auto generated = input.ConsumePendingActions();
     actions.insert(actions.end(), generated.begin(), generated.end());
@@ -2562,6 +2573,7 @@ void UiController::ActivateRow(DisplayRow& row, bool dispatchCustomInput) {
         m_model.savedListIndex = m_model.selectedRowIndex;
         if (const auto modPage = ModRegistry::Instance().GetModCustomPage(row.mod_id)) {
             if (ModRegistry::Instance().OpenCustomPageFromBinding(row.mod_id, *modPage, false)) {
+                m_model.menuAboveCustomPage = false;
                 return;
             }
         }
@@ -2942,7 +2954,8 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
     // [GameHTML] settingsview.html:261 #SettingContainer 的跟随滚动；先测量新增正文，再应用模组请求及用户位置。
     // [GameHTML] settingsview.html:261 #SettingContainer follow scrolling: measure new content before applying mod requests and user position.
     const bool tabScrollVisible = m_model.inDetail && !m_model.isClosing && !m_model.search.active &&
-        m_model.activeTabIndex < m_model.tabs.size() && !ModRegistry::Instance().GetActiveCustomPage().UsesCustomCanvas();
+        m_model.activeTabIndex < m_model.tabs.size() &&
+        (!ModRegistry::Instance().GetActiveCustomPage().UsesCustomCanvas() || m_model.menuAboveCustomPage);
     ModRegistry::Instance().ResolveTabScroll(tabScrollVisible ? m_model.activeModId : std::string{},
         tabScrollVisible ? m_model.tabs[m_model.activeTabIndex].tab_key : std::string{}, listHeight, maxScroll,
         m_model.tabScrollIdentity, m_model.scrollOffset, m_model.targetScrollOffset);
@@ -3360,7 +3373,8 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             m_model.keyguides.push_back({ kSel.first, kSel.second, m_model.fileBrowser.editingFileName ? lblSave : lblConfirm, OverlayAction::Activate, {} });
             m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
         }
-    } else if (const auto page = ModRegistry::Instance().GetActiveCustomPage(); page.UsesCustomCanvas()) {
+    } else if (const auto page = ModRegistry::Instance().GetActiveCustomPage();
+               page.UsesCustomCanvas() && !m_model.menuAboveCustomPage) {
         // [GameHTML] subsettingsview.html:128-140 预览页面在捕获后绘制自己的提示栏。
         // [GameHTML] subsettingsview.html:128-140 preview pages supply their own footer after capture.
         if (page.flags & CRIMSON_PAGE_PREVIEW) return;
@@ -3371,38 +3385,7 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             if (!code || ShortcutDefaultAction(code, pad) == OverlayAction::BackOrClose) continue;
             KeyguideButton guide{};
             guide.label = Utf8ToWide(hint.label);
-            bool hasPrimary = false;
-            if (pad) {
-                // 遍历 0..17 位以完整支持 LT(16) 与 RT(17)，并允许同提示展示多个手柄按键图标
-                // Scan bits 0..17 to cover LT(16) and RT(17) and allow multiple gamepad icons per hint
-                for (unsigned bit = 0; bit < 18; ++bit) {
-                    if (!(code & (1u << bit))) continue;
-                    const auto icon = makeKey(0, bit);
-                    if (!hasPrimary) {
-                        guide.iconAtlas = icon.first;
-                        guide.iconSrc = icon.second;
-                        hasPrimary = true;
-                    } else if (guide.extraIcons.size() < 3) {
-                        guide.extraIcons.push_back({ icon.first, icon.second });
-                    }
-                }
-            } else {
-                // 支持在 keyboard_vk 中按字节打包最多 4 个虚拟键码（如 Q & E 或方向键）
-                // Support up to 4 packed virtual-key codes per byte in keyboard_vk (e.g. Q & E or arrow keys)
-                for (unsigned shift = 0; shift < 32; shift += 8) {
-                    const unsigned vk = (hint.keyboard_vk >> shift) & 0xFFu;
-                    if (!vk) continue;
-                    const auto icon = makeKey(vk, 0);
-                    if (!hasPrimary) {
-                        guide.iconAtlas = icon.first;
-                        guide.iconSrc = icon.second;
-                        hasPrimary = true;
-                    } else if (guide.extraIcons.size() < 3) {
-                        guide.extraIcons.push_back({ icon.first, icon.second });
-                    }
-                }
-            }
-            if (hasPrimary) m_model.keyguides.push_back(std::move(guide));
+            if (Widgets::SetKeyguideIcons(guide, pad, code)) m_model.keyguides.push_back(std::move(guide));
         }
         const auto kBck = makeKey(VK_ESCAPE, 13);
         m_model.keyguides.push_back({ kBck.first, kBck.second, lblBack, OverlayAction::BackOrClose, {} });
@@ -3571,8 +3554,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             const auto standard = ShortcutDefaultAction(code, pad);
             if (m_model.hostControlsPage && standard == OverlayAction::BackOrClose) continue;
             if (standard != OverlayAction::None) std::erase_if(m_model.keyguides, [&](const auto& guide) { return guide.action == standard; });
-            unsigned bit = 0;
-            if (pad) while (bit < 18 && !(code & (1u << bit))) ++bit;
+            // [GameCSS] cdcommon.css:251 .keyguide-ps5-select 也可用作页签操作的提示。
+            // [GameCSS] cdcommon.css:251 .keyguide-ps5-select can also label a tab action.
+            const unsigned bit = pad ? std::countr_zero(code) : 0;
             const auto icon = makeKey(action.keyboard_vk, bit);
             KeyguideButton guide{icon.first, icon.second, Utf8ToWide(action.label), OverlayAction::None, {}};
             guide.tab_action = action.key;
@@ -3714,30 +3698,29 @@ void UiController::ProcessHoldInputs(std::vector<OverlayAction>& actions, MouseS
         bar.pendingChoice=-1;
         m_model.saveHold.Cancel();m_model.resetHold.Cancel();
         if (!count) return;
-        Widgets::UpdateModalKeyguideFocus(bar,actions,mouse);
-        const int previous=bar.selectedButton;
-        bool interrupted=mouse.wheelDelta!=0;
-        for (auto action:actions) {
-            if (action==OverlayAction::NavLeft || action==OverlayAction::NavRight) {
-                bar.selectedButton=(bar.selectedButton+(action==OverlayAction::NavLeft ? count-1 : 1))%count;
-                interrupted=true;
-            } else if (action==OverlayAction::BackOrClose || action==OverlayAction::ToggleOpen) bar.pendingChoice=count-1;
+        // [GameHTML] keyguide.thtml:40-50：快捷键先切换悬停目标，只有目标按钮能继续计时。
+        // [GameHTML] keyguide.thtml:40-50: resolve shortcut focus before advancing only the targeted hold.
+        const int previous = bar.selectedButton;
+        bool interrupted = mouse.wheelDelta != 0;
+        bool cancel = false;
+        for (auto action : actions) {
+            if (action == OverlayAction::BackOrClose || action == OverlayAction::ToggleOpen) cancel = true;
+            if (action == OverlayAction::NavLeft || action == OverlayAction::NavRight) interrupted = true;
         }
-        if (bar.pendingChoice>=0) {
-            for (auto& hold:bar.holds) hold={};
+        if (cancel) {
+            Widgets::UpdateModalKeyguideFocus(bar, {OverlayAction::BackOrClose}, mouse);
+            bar.pendingChoice = bar.selectedButton;
             return;
         }
-        if (mouse.valid && (mouse.moved || mouse.leftClicked)) for (int i=0;i<count;++i)
-            if (PointInRect(mouse.x,mouse.y,bar.buttonBounds[i])) bar.selectedButton=i;
-        interrupted=interrupted || previous!=bar.selectedButton;
-        for (int i=0;i<count;++i) {
-            auto& key=bar.keyguides[i];auto& hold=bar.holds[i];
-            const auto state=Widgets::ReadKeyguideInput(m_model,key,actions,mouse,i==bar.selectedButton,!m_model.savePrompt.active);
-            if (Widgets::UpdateKeyguideHold(key,hold,state,interrupted || (mouse.leftClicked && !state.hovered),now)) {
-                bar.pendingChoice=i;
-                if (!(state.hovered && (mouse.leftClicked || mouse.leftDown)))
-                    Widgets::CaptureKeyguidePress(m_guidePress, key, now);
-            }
+        Widgets::UpdateModalKeyguideFocus(bar, actions, mouse);
+        const int i = bar.selectedButton;
+        auto& key = bar.keyguides[i];
+        const auto state = Widgets::ReadKeyguideInput(m_model, key, actions, mouse, true, !m_model.savePrompt.active);
+        interrupted = interrupted || previous != i || (mouse.leftClicked && !state.hovered);
+        if (Widgets::UpdateKeyguideHold(key, bar.holds[i], state, interrupted, now)) {
+            bar.pendingChoice = i;
+            if (!(state.hovered && (mouse.leftClicked || mouse.leftDown)))
+                Widgets::CaptureKeyguidePress(m_guidePress, key, now);
         }
         return;
     }
@@ -4215,20 +4198,25 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
     // Prioritize save-prompt modal inputs (blocks all underlying interactions; supports L/R focus, Activate, and direct button hotkeys)
     // 第三层完全自绘页面输入转发：处理返回/关闭或将输入事件派发给 Mod
     // Forward inputs to the third-level custom page: handle Back/close or dispatch input events to the mod
-    if (const auto page = ModRegistry::Instance().GetActiveCustomPage(); page.UsesCustomCanvas()) {
+    if (const auto page = ModRegistry::Instance().GetActiveCustomPage();
+        page.UsesCustomCanvas() && !m_model.menuAboveCustomPage) {
         for (OverlayAction act : actions) {
             if (act == OverlayAction::BackOrClose) {
                 if (page.flags & CRIMSON_PAGE_PREVIEW) continue;
                 return CloseCustomPageForBack();
             }
             if (act == OverlayAction::ToggleOpen) {
-                // 收到菜单开关动作时，关闭自绘页面并请求关闭主菜单
-                // On menu toggle action, close custom page and request closing the main menu
-                ModRegistry::Instance().CloseCustomPage();
-                return false;
+                // 第三层页面激活时按 F5 不关闭页面，而是将宿主菜单切到上层显示。
+                // Pressing F5 while a third-level page is active raises the host menu above it instead of closing the page.
+                m_model.menuAboveCustomPage = true;
+                return true;
             }
         }
-        if (ProcessEmbeddedControlInputs(actions, mouse, langCode)) {
+        // 预览页按住右键或无焦点控件时跳过嵌入式控件输入，避免 WASD 与鼠标误改控件。
+        // Skip embedded control inputs while holding RMB on a preview page so WASD and mouse do not alter controls.
+        const bool flyingPreviewCamera = (page.flags & CRIMSON_PAGE_PREVIEW) != 0 &&
+                                         (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+        if (!flyingPreviewCamera && ProcessEmbeddedControlInputs(actions, mouse, langCode)) {
             return true;
         }
         for (OverlayAction act : actions) {
@@ -4240,6 +4228,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                 case OverlayAction::NavLeft: ev.action = CRIMSON_NAV_LEFT; break;
                 case OverlayAction::NavRight: ev.action = CRIMSON_NAV_RIGHT; break;
                 case OverlayAction::Activate: ev.action = CRIMSON_NAV_ACTIVATE; break;
+                case OverlayAction::BackOrClose: ev.action = CRIMSON_NAV_BACK; break;
                 case OverlayAction::ResetDefault: ev.action = CRIMSON_NAV_RESET; break;
                 case OverlayAction::SaveSettings: ev.action = CRIMSON_NAV_SAVE; break;
                 case OverlayAction::PrevTab: ev.action = CRIMSON_NAV_PREV_TAB; break;
@@ -4382,6 +4371,13 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
         if (DispatchFocusedCustomRowAction(act)) continue;
         switch (act) {
             case OverlayAction::ToggleOpen:
+                if (m_model.menuAboveCustomPage &&
+                    ModRegistry::Instance().GetActiveCustomPage().UsesCustomCanvas()) {
+                    // 宿主菜单覆盖在第三层页面之上时，再按 F5 仅收起宿主菜单回到第三层页面。
+                    // When the host menu sits above a third-level page, pressing F5 again hides only the host menu.
+                    m_model.menuAboveCustomPage = false;
+                    return true;
+                }
                 return RequestCloseMenu();
 
             case OverlayAction::BackOrClose:
@@ -4393,6 +4389,11 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                 }
                 if (m_model.inDetail) {
                     ReturnToModList();
+                    return true;
+                }
+                if (m_model.menuAboveCustomPage &&
+                    ModRegistry::Instance().GetActiveCustomPage().UsesCustomCanvas()) {
+                    m_model.menuAboveCustomPage = false;
                     return true;
                 }
                 if (m_model.radialSelection) { m_radialReturnRequested = true; return true; }
@@ -4543,6 +4544,11 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
                     return false;
                 }
                 if (kg.action == OverlayAction::ToggleOpen) {
+                    if (m_model.menuAboveCustomPage &&
+                        ModRegistry::Instance().GetActiveCustomPage().UsesCustomCanvas()) {
+                        m_model.menuAboveCustomPage = false;
+                        return true;
+                    }
                     return RequestCloseMenu();
                 }
                 if (kg.action == OverlayAction::ResetDefault) {
@@ -5063,7 +5069,8 @@ bool UiController::RenderFrame(gfx::Surface* dc, ViewportMetrics vp,
     bool modalFading = false;
     for (const auto& exit : m_modalExits) modalFading = modalFading || exit.model != nullptr;
     UpdateRowTooltip(vp, dev, virtualMouse, hadActions,
-        inputBlocked || closeRequested || modalFading || ModRegistry::Instance().GetActiveCustomPage().UsesCustomCanvas(), nowTick);
+        inputBlocked || closeRequested || modalFading ||
+        (ModRegistry::Instance().GetActiveCustomPage().UsesCustomCanvas() && !m_model.menuAboveCustomPage), nowTick);
 
     RenderContext ctx{};
     ctx.dc = dc;
@@ -5185,41 +5192,57 @@ bool UiController::RenderFrame(gfx::Surface* dc, ViewportMetrics vp,
     UiController* prevRenderCtrl = t_activeRenderController;
     t_activeRenderController = this;
     RenderContextGuard renderGuard{m_activeRenderContext, t_activeRenderController, prevRenderCtrl, m_embeddedControls, dc};
-    if (const auto activeCustomPage = ModRegistry::Instance().GetActiveCustomPage(); activeCustomPage.UsesCustomCanvas()) {
+    const auto activeCustomPage = ModRegistry::Instance().GetActiveCustomPage();
+    if (!activeCustomPage.UsesCustomCanvas()) m_model.menuAboveCustomPage = false;
+    if (activeCustomPage.UsesCustomCanvas()) {
         SyncCustomTabLifecycle(std::nullopt, {}, {});
-        if ((activeCustomPage.flags & CRIMSON_PAGE_NO_TABBAR) && !(activeCustomPage.flags & CRIMSON_PAGE_FULLSCREEN)) {
+        if ((activeCustomPage.flags & CRIMSON_PAGE_NO_TABBAR) && !(activeCustomPage.flags & CRIMSON_PAGE_FULLSCREEN) &&
+            !m_model.menuAboveCustomPage) {
             Widgets::RenderChromeAndTabbar(baseContext);
         }
-        // 第三层页面处于激活状态：仅渲染自绘页面与底部按键提示（NO_TABBAR 时附带基础框架）
-        // Third-level page is active: render custom page and bottom keyguide (plus base frame when CRIMSON_PAGE_NO_TABBAR is set)
+        // 第三层页面处于激活状态：先渲染自绘页面；若按下 F5 呼出宿主菜单，则继续在上方绘制宿主菜单。
+        // Third-level page is active: render it first; when F5 raises the host menu, render the host menu above it.
         Widgets::RenderCustomPage(baseContext);
-        if (!(activeCustomPage.flags & CRIMSON_PAGE_PREVIEW)) Widgets::RenderKeyguideBar(footerContext);
-    } else if (m_model.fileBrowser.active) {
-        SyncCustomTabLifecycle(std::nullopt, {}, {});
-        // 全屏原生风格文件浏览器页面：直接替换设置列表，保持与游戏设置页一致的全屏两栏视觉
-        // Full-screen native file browser page: replaces the settings list with matching full-screen two-column layout
-        renderWithFade(getModalAlpha(5), [&] { Widgets::RenderFileBrowserModal(baseContext); });
-        // [GameHTML] settingsview.html:196 #KeyMapKeyGuide：底栏显示非重复的导航与搜索操作。
-        // [GameHTML] settingsview.html:196 #KeyMapKeyGuide: the footer displays navigation and search actions without duplicates.
-        Widgets::RenderKeyguideBar(footerContext);
-    } else if (const auto customTab = ActiveCustomTabBinding()) {
-        const std::string tabKey = m_model.tabs[m_model.activeTabIndex].tab_key;
-        SyncCustomTabLifecycle(customTab, m_model.activeModId, tabKey);
-        Widgets::RenderChromeAndTabbar(baseContext);
-        const float tabListAlpha = 0.35f + 0.65f * (1.0f - (1.0f - tabInProgress) * (1.0f - tabInProgress));
-        renderWithFade(tabListAlpha, [&] {
-            Widgets::RenderCustomTab(baseContext, *customTab);
-        });
-        Widgets::RenderKeyguideBar(footerContext);
-    } else {
-        SyncCustomTabLifecycle(std::nullopt, {}, {});
-        Widgets::RenderChromeAndTabbar(baseContext);
-        const float tabListAlpha = 0.35f + 0.65f * (1.0f - (1.0f - tabInProgress) * (1.0f - tabInProgress));
-        renderWithFade(tabListAlpha, [&] {
-            Widgets::RenderSettingList(baseContext);
-            Widgets::RenderDetailsPanel(baseContext);
-        });
-        Widgets::RenderKeyguideBar(footerContext);
+        if (!m_model.menuAboveCustomPage && !(activeCustomPage.flags & CRIMSON_PAGE_PREVIEW)) {
+            Widgets::RenderKeyguideBar(footerContext);
+        }
+    }
+    if (!activeCustomPage.UsesCustomCanvas() || m_model.menuAboveCustomPage) {
+        if (activeCustomPage.UsesCustomCanvas() && m_model.menuAboveCustomPage) {
+            // 第三层页面之上呼出宿主菜单时补绘暗色遮罩背景，避免菜单文字直接浮在模组画面上。
+            // Draw the host backdrop above the third-level page when F5 raises the host menu so menu text stays legible.
+            dc->SetTransform(gfx::Matrix{});
+            Widgets::RenderBackdrop(ctx, vp.renderW, vp.renderH);
+            dc->SetTransform(gfx::Matrix::Scale(vp.scale, vp.scale) *
+                             gfx::Matrix::Translation(vp.originX, vp.originY));
+        }
+        if (m_model.fileBrowser.active) {
+            SyncCustomTabLifecycle(std::nullopt, {}, {});
+            // 全屏原生风格文件浏览器页面：直接替换设置列表，保持与游戏设置页一致的全屏两栏视觉
+            // Full-screen native file browser page: replaces the settings list with matching full-screen two-column layout
+            renderWithFade(getModalAlpha(5), [&] { Widgets::RenderFileBrowserModal(baseContext); });
+            // [GameHTML] settingsview.html:196 #KeyMapKeyGuide：底栏显示非重复的导航与搜索操作。
+            // [GameHTML] settingsview.html:196 #KeyMapKeyGuide: the footer displays navigation and search actions without duplicates.
+            Widgets::RenderKeyguideBar(footerContext);
+        } else if (const auto customTab = ActiveCustomTabBinding()) {
+            const std::string tabKey = m_model.tabs[m_model.activeTabIndex].tab_key;
+            SyncCustomTabLifecycle(customTab, m_model.activeModId, tabKey);
+            Widgets::RenderChromeAndTabbar(baseContext);
+            const float tabListAlpha = 0.35f + 0.65f * (1.0f - (1.0f - tabInProgress) * (1.0f - tabInProgress));
+            renderWithFade(tabListAlpha, [&] {
+                Widgets::RenderCustomTab(baseContext, *customTab);
+            });
+            Widgets::RenderKeyguideBar(footerContext);
+        } else {
+            SyncCustomTabLifecycle(std::nullopt, {}, {});
+            Widgets::RenderChromeAndTabbar(baseContext);
+            const float tabListAlpha = 0.35f + 0.65f * (1.0f - (1.0f - tabInProgress) * (1.0f - tabInProgress));
+            renderWithFade(tabListAlpha, [&] {
+                Widgets::RenderSettingList(baseContext);
+                Widgets::RenderDetailsPanel(baseContext);
+            });
+            Widgets::RenderKeyguideBar(footerContext);
+        }
     }
     // 提示位于页面与底栏之上、所有弹窗之下；弹窗打开时状态机已将其隐藏。
     // Tooltips sit above the page and footer and below every modal; the state machine hides them while a modal is open.
@@ -5714,14 +5737,23 @@ std::uint32_t UiController::DrawEmbeddedTabBar(float left, float top, float righ
     hitBounds.reserve(options->tab_count);
 
     std::uint32_t tabState = state;
-    bool anyHovered = false;
+    // [GameHTML] tabbar.thtml:13 #SubMenuTabbarWrap 窄面板放不下自然宽度时均分，保留每个页签的点击区域。
+    // [GameHTML] tabbar.thtml:13 #SubMenuTabbarWrap share a narrow bar evenly to keep every tab reachable.
+    const float equalWidth = barW / static_cast<float>(options->tab_count);
+    const float minTabW = std::min(160.0f, equalWidth);
+    float requiredWidth = 0.0f;
+    std::vector<float> widths;
+    widths.reserve(options->tab_count);
     for (std::uint32_t i = 0; i < options->tab_count; ++i) {
         const char* titleUtf8 = options->titles[i] ? options->titles[i] : "";
         const std::wstring wTitle = Utf8ToWide(titleUtf8);
         const float textW = m_activeRenderContext->theme->MeasureTextWidth(wTitle, m_activeRenderContext->theme->FormatTab(), Layout::kTabMaxWidth);
-        const float minTabW = std::min(160.0f, barW / static_cast<float>(options->tab_count));
-        const float tabW = std::clamp(std::max(minTabW, textW + 28.0f), minTabW, std::min(barW, Layout::kTabMaxWidth));
-        if (curX + tabW > right - padGuideW + 1.0f && i > 0u) break;
+        widths.push_back(std::clamp(textW + 28.0f, minTabW, Layout::kTabMaxWidth));
+        requiredWidth += widths.back();
+    }
+    bool anyHovered = false;
+    for (std::uint32_t i = 0; i < options->tab_count; ++i) {
+        const float tabW = requiredWidth > barW ? equalWidth : widths[i];
         const gfx::Rect tb = gfx::MakeRect(curX, tabTop, curX + tabW, tabBottom);
         // 命中与悬停区域覆盖调用方传入的完整垂直范围（含底部指示线），避免鼠标移到底线区域时悬停或点击失效
         // Cover the caller's full vertical span (including the bottom border) for hover and click hit-testing so moving onto the underline stays responsive
@@ -5896,12 +5928,6 @@ std::uint32_t UiController::DrawEmbeddedKeyguide(float left, float top, float ri
     const std::uint32_t code = pad ? options->gamepad_button : options->keyboard_vk;
     if (code == 0u) return 0u;
 
-    auto resolveKey = [&](unsigned vk, unsigned padBit) -> std::pair<AtlasId, gfx::Rect> {
-        const KeyIconRect r = pad ? PadIconRectForBit(padBit) : KeyIconRectForVK(vk);
-        if (!r.valid) return {AtlasId::Keyguide01, {0, 0, 0, 0}};
-        return {pad ? AtlasId::Keyguide00 : AtlasId::Keyguide01, gfx::MakeRect(r.x, r.y, r.x + r.w, r.y + r.h)};
-    };
-
     KeyguideButton kg{};
     if (options->label && *options->label) {
         kg.label = Utf8ToWide(options->label);
@@ -5912,36 +5938,7 @@ std::uint32_t UiController::DrawEmbeddedKeyguide(float left, float top, float ri
     kg.holding = hold > 0.0f;
     kg.holdProgress = std::clamp(hold, 0.0f, 1.0f);
 
-    bool hasPrimary = false;
-    if (pad) {
-        for (unsigned bit = 0; bit < 18; ++bit) {
-            if (!(code & (1u << bit))) continue;
-            const auto icon = resolveKey(0, bit);
-            if (icon.second.right <= icon.second.left) continue;
-            if (!hasPrimary) {
-                kg.iconAtlas = icon.first;
-                kg.iconSrc = icon.second;
-                hasPrimary = true;
-            } else if (kg.extraIcons.size() < 3) {
-                kg.extraIcons.push_back({icon.first, icon.second});
-            }
-        }
-    } else {
-        for (unsigned shift = 0; shift < 32; shift += 8) {
-            const unsigned vk = (code >> shift) & 0xFFu;
-            if (!vk) continue;
-            const auto icon = resolveKey(vk, 0);
-            if (icon.second.right <= icon.second.left) continue;
-            if (!hasPrimary) {
-                kg.iconAtlas = icon.first;
-                kg.iconSrc = icon.second;
-                hasPrimary = true;
-            } else if (kg.extraIcons.size() < 3) {
-                kg.extraIcons.push_back({icon.first, icon.second});
-            }
-        }
-    }
-    if (!hasPrimary) return 0u;
+    if (!Widgets::SetKeyguideIcons(kg, pad, code)) return 0u;
 
     const gfx::Rect area = gfx::MakeRect(left, top, right, bottom);
     Widgets::LayoutKeyguideButton(*m_activeRenderContext->theme, kg, area);

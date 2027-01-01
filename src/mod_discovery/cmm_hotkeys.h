@@ -14,6 +14,9 @@ struct HotkeyInputSnapshot {
     std::array<bool, 256> keys{};
     std::array<unsigned, 4> pads{};
     std::array<bool, 4> connected{};
+    // 映射设备共存时，附加输入源仅处理映射接口无法表达的绑定。
+    // Auxiliary sources handle only bindings unavailable through a concurrent mapped controller.
+    std::array<unsigned, 4> requiredButtons{};
     bool foreground = false;
     bool menu_open = false;
     bool editing = false;

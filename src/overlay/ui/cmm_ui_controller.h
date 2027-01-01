@@ -44,6 +44,7 @@ public:
     void SetDialogBlocking(bool blocking);
     void RenderToasts(gfx::Surface* dc, const ViewportMetrics& vp, const std::string& language, uint64_t now);
     void RenderDialog(gfx::Surface* dc, const ViewportMetrics& vp, const std::string& language);
+    bool MenuAboveCustomPage() const noexcept { return m_model.menuAboveCustomPage; }
     bool HasDialogVisual() const noexcept { return m_dialogModel.confirmModal.active || m_dialogModel.multilineModal.active; }
     // 轮盘快捷菜单：状态由叠加层在 Present 线程驱动，菜单关闭时也可独立显示。
     // Radial quick menu: driven by the overlay on the Present thread and shown independently of the full menu.
