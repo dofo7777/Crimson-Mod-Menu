@@ -34,6 +34,8 @@ namespace {
 
 // 自定义 WM_APP 消息：跨线程安全同步 IME 开关、候选窗位置、光标恢复与 TSF 卸载
 // Custom WM_APP messages: cross-thread-safe IME state sync, candidate-window position sync, cursor restore and TSF detach
+constexpr UINT kMsgPreviewClick = WM_APP + 0x43D;
+std::atomic<UINT_PTR> nextClick{}, queuedClick{};
 constexpr UINT kMsgSyncImeState  = WM_APP + 0x431;
 constexpr UINT kMsgSyncImePos    = WM_APP + 0x432;
 constexpr UINT kMsgRestoreCursor = WM_APP + 0x433;
@@ -208,6 +210,24 @@ bool ReadPhysicalEscapeDown() {
     return ReadPhysicalKeyDown(VK_ESCAPE);
 }
 
+// 预览只保留鼠标时，文本编辑与绑定捕获仍拥有所有输入。
+// A mouse-only preview still yields all input to text editing and binding capture.
+bool PreviewControls() {
+    if (!cmm::ModRegistry::Instance().PreviewGameControls()) return false;
+    auto& input = cmm::OverlayInput::Instance();
+    return !input.IsTextEditing() && !input.IsCapturingKeybind();
+}
+
+bool ForwardPreviewInput(UINT msg, LPARAM param) {
+    if (!PreviewControls()) return false;
+    if (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) return true;
+    if (msg != WM_INPUT) return false;
+    RAWINPUTHEADER header{};
+    UINT bytes = sizeof(header);
+    return ::GetRawInputData(reinterpret_cast<HRAWINPUT>(param), RID_HEADER, &header, &bytes, sizeof(header)) ==
+        sizeof(header) && header.dwType != RIM_TYPEMOUSE;
+}
+
 // 菜单打开时判断消息是否为需交给游戏的释放；WM_INPUT 先只读预览，游戏读取时再由 IAT Hook 清零其余内容。
 // While the menu is open, decide whether a message is a release the game must get; WM_INPUT is only peeked here,
 // and the IAT hook zeroes everything else when the game reads it.
@@ -342,7 +362,7 @@ void FilterGamepadResult(XInputVisiblePackets& packets, DWORD user, DWORD result
     bool edited = false;
     if (result == ERROR_SUCCESS && state) {
         const auto physical = state->Gamepad;
-        if (g_suppressGameInput.load(std::memory_order_acquire)) state->Gamepad = {};
+        if (g_suppressGameInput.load(std::memory_order_acquire) && !PreviewControls()) state->Gamepad = {};
         else g_closePadGuard.Filter(user, state->Gamepad);
         edited = std::memcmp(&physical, &state->Gamepad, sizeof(physical)) != 0;
     }
@@ -653,7 +673,8 @@ UINT WINAPI HookGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pDat
         // 菜单打开时只放行游戏已见按下的释放；关闭后先过关闭键守卫，再记录游戏实际收到的按下。
         // While open, only releases of presses the game saw pass; after closing, the closing-key guards run first,
         // then the presses the game actually received are recorded.
-        if (g_suppressGameInput.load(std::memory_order_acquire)) {
+        if (g_suppressGameInput.load(std::memory_order_acquire) &&
+            (!PreviewControls() || res < sizeof(RAWINPUTHEADER) || static_cast<RAWINPUT*>(pData)->header.dwType == RIM_TYPEMOUSE)) {
             g_heldGameInput.FilterSuppressedRaw(pData, res);
         } else {
             g_closeEscapeGuard.FilterRawPacket(pData, res, false, ReadPhysicalEscapeDown());
@@ -673,7 +694,7 @@ UINT WINAPI HookGetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHea
     const UINT capacity = pcbSize ? *pcbSize : 0;
     const UINT res = g_origGetRawInputBuffer(pData, pcbSize, cbSizeHeader);
     if (g_suppressGameInput.load(std::memory_order_acquire))
-        return g_heldGameInput.FilterSuppressedRawBuffer(pData, capacity, res);
+        return g_heldGameInput.FilterSuppressedRawBuffer(pData, capacity, res, PreviewControls());
     UINT count = g_closeEscapeGuard.FilterRawBuffer(pData, capacity, res, false, ReadPhysicalEscapeDown());
     count = g_closeToggleGuard.FilterRawBuffer(pData, capacity, count, false, ReadPhysicalKeyDown(g_closeToggleGuard.Key()));
     g_heldGameInput.ObserveRawBuffer(pData, capacity, count);
@@ -692,7 +713,7 @@ SHORT WINAPI HookGetAsyncKeyState(int vKey) {
     const bool escape = vKey == VK_ESCAPE && g_closeEscapeGuard.SuppressState((state & 0x8000) != 0);
     const bool toggle = vKey != VK_ESCAPE && static_cast<UINT>(vKey) == g_closeToggleGuard.Key() &&
         g_closeToggleGuard.SuppressState((state & 0x8000) != 0);
-    if (suppressAll) return 0;
+    if (suppressAll && (vKey <= VK_XBUTTON2 || !PreviewControls())) return 0;
     return escape || toggle ? 0 : state;
 }
 
@@ -701,7 +722,7 @@ SHORT WINAPI HookGetAsyncKeyState(int vKey) {
 SHORT WINAPI HookGetKeyState(int nVirtKey) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     NativeInputBypass bypass;
-    if (g_suppressGameInput.load(std::memory_order_acquire)) return 0;
+    if (g_suppressGameInput.load(std::memory_order_acquire) && (nVirtKey <= VK_XBUTTON2 || !PreviewControls())) return 0;
     if (nVirtKey == VK_ESCAPE && g_closeEscapeGuard.SuppressState(ReadPhysicalEscapeDown())) return 0;
     if (nVirtKey != VK_ESCAPE && static_cast<UINT>(nVirtKey) == g_closeToggleGuard.Key() &&
         g_closeToggleGuard.SuppressState(ReadPhysicalKeyDown(static_cast<UINT>(nVirtKey)))) return 0;
@@ -715,7 +736,10 @@ BOOL WINAPI HookGetKeyboardState(PBYTE keys) {
     NativeInputBypass bypass;
     const BOOL result = g_origGetKeyboardState ? g_origGetKeyboardState(keys) : ::GetKeyboardState(keys);
     if (result) {
-        g_closeEscapeGuard.FilterKeyboardState(keys, g_suppressGameInput.load(std::memory_order_acquire),
+        const bool suppress = g_suppressGameInput.load(std::memory_order_acquire);
+        const bool mouseOnly = suppress && PreviewControls();
+        if (mouseOnly) std::fill_n(keys, VK_XBUTTON2 + 1, BYTE{});
+        g_closeEscapeGuard.FilterKeyboardState(keys, suppress && !mouseOnly,
                                                ReadPhysicalEscapeDown());
         g_closeToggleGuard.FilterKeyboardState(keys, false, ReadPhysicalKeyDown(g_closeToggleGuard.Key()));
     }
@@ -2216,6 +2240,19 @@ static void ObserveToggleRelease(std::atomic<UINT>& heldKey, UINT msg, WPARAM wP
     }
 }
 
+bool OverlayInput::ForwardPreviewClick(float x, float y) {
+    const auto window = GetAttachedWindow();
+    RECT client{};
+    if (!window || !IsMenuOpen() || IsTextEditing() || GetForegroundWindow() != window ||
+        !(x >= 0 && x <= 1 && y >= 0 && y <= 1) || !GetClientRect(window, &client) ||
+        client.right <= 0 || client.bottom <= 0) return false;
+    const auto token = ++nextClick;
+    const LPARAM point = MAKELPARAM(int(x * (client.right - 1) + .5f), int(y * (client.bottom - 1) + .5f));
+    queuedClick.store(token);
+    if (PostMessageW(window, kMsgPreviewClick, token, point)) return true;
+    queuedClick.store(0);
+    return false;
+}
 LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     cmm::hook::ScopedRuntimeHookCall hookCall;
     auto& self = OverlayInput::Instance();
@@ -2224,6 +2261,20 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     // Detached window (or one we could not unhook because another subclass sits above us): forward every message unchanged
     SubclassRecord* const record = self.FindSubclass(hwnd);
     const WNDPROC original = record ? record->original.load(std::memory_order_acquire) : nullptr;
+    // 仅窗口线程向原过程发送成对消息，不模拟系统输入，也不改变全局光标位置。
+    // Deliver a balanced pair to the original procedure on its window thread without injecting system input.
+    if (msg == kMsgPreviewClick) {
+        UINT_PTR token = wParam;
+        if (!token || !queuedClick.compare_exchange_strong(token, 0) || !original ||
+            hwnd != self.GetAttachedWindow() || GetForegroundWindow() != hwnd || !self.IsMenuOpen() ||
+            self.IsTextEditing() || record->passThrough.load()) return 0;
+        const auto page = ModRegistry::Instance().GetActiveCustomPage();
+        if (!page.active || !(page.flags & CRIMSON_PAGE_PREVIEW)) return 0;
+        CallWindowProcW(original, hwnd, WM_MOUSEMOVE, 0, lParam);
+        CallWindowProcW(original, hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lParam);
+        CallWindowProcW(original, hwnd, WM_LBUTTONUP, 0, lParam);
+        return 0;
+    }
     if (msg == kMsgDetachTsf || msg == WM_NCDESTROY) {
         TsfImeManager::Instance().DetachOnWindowThread();
         self.m_tsfDetached.store(true, std::memory_order_release);
@@ -2411,7 +2462,7 @@ LRESULT CALLBACK OverlayInput::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPara
     // 菜单打开前游戏已收到按下的键鼠，其释放（窗口消息或原始输入）照常交给游戏，避免关闭后卡键。
     // Releases of keys and buttons the game saw pressed before the menu opened (window message or raw input) still reach
     // the game, so nothing stays stuck after closing.
-    if (menuInputOpen && !ForwardsHeldRelease(msg, wParam, lParam)) {
+    if (menuInputOpen && !ForwardPreviewInput(msg, lParam) && !ForwardsHeldRelease(msg, wParam, lParam)) {
         if (msg == WM_SETCURSOR) {
             // 仅在客户区内接管光标；非客户区（边框缩放、标题栏拖拽等）交给原 WndProc 与系统处理
             // Only take over the cursor inside the client area; let the original WndProc and OS handle non-client areas (border resize, titlebar drag, etc.)
@@ -3359,7 +3410,7 @@ void OverlayInput::UpdateGamepad(GamepadSamples& samples) {
 
     // 游戏窗口不在前台时手柄不驱动菜单：只同步历史状态，回到前台时仍按住的键不会被当成新按下
     // The gamepad never drives the menu while the game window is not foreground: only sync history, so buttons still held on refocus are not new presses
-    if (const HWND attached = GetAttachedWindow(); attached && GetForegroundWindow() != attached) {
+    if (const HWND attached = GetAttachedWindow(); PreviewControls() || (attached && GetForegroundWindow() != attached)) {
         const std::uint32_t padMask = m_togglePadMask.load(std::memory_order_acquire);
         m_holdPad.store(0);
         m_prevGamepadButtons = state.Gamepad.wButtons;

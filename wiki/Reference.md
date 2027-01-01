@@ -159,6 +159,7 @@ On Windows x64, the current v1 table is 1104 bytes and contains api_version, str
 | set_page_texture | int | mod_id, texture, release_fence, value | [Publish a page texture](Capture-and-Streams.md#preview-pages-and-capture-exclusion) |
 | set_capture_exclusion | int | mod_id, layer_id, excluded | [Exclude owned content](Capture-and-Streams.md#preview-pages-and-capture-exclusion) |
 | draw_to_texture_d3d11 | int | mod_id, texture, commands, count | [Draw on a private texture](Capture-and-Streams.md#drawing-on-a-private-texture) |
+| forward_preview_click | int | mod_id, x, y | [Forward one preview click](Capture-and-Streams.md#preview-input) |
 
 Use CRIMSON_API_HAS to check an operation against the returned table size before calling it. [Versions](Versions.md) explains shorter version 1 tables and ownership.
 

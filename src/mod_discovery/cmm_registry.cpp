@@ -984,6 +984,7 @@ bool ModRegistry::UnregisterMod(const std::string& mod_id, std::uint64_t owner) 
     RemoveToastsLocked(&mod_id);
     if (m_custom_page.active && m_custom_page.mod_id == mod_id) {
         retired_pages.push_back(std::move(m_custom_page));
+        m_gameControls = false;
         m_custom_page = {};
     }
     if (m_visible_items_mod_id == mod_id) {
@@ -1999,7 +2000,7 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
                                    std::size_t item_index,
                                    int delta_direction,
                                    OwnedSettingValue* out_new_value,
-                                   const char* expected_mod, const char* expected_tab, const char* expected_item) {
+                                   const char* expected_mod, const char* expected_tab, const char* expected_item, bool embedded) {
     std::string mod_id, tab_key, item_key;
     OwnedSettingValue updated;
     CrimsonControlType ctrlType = CRIMSON_CONTROL_TOGGLE;
@@ -2025,7 +2026,11 @@ bool ModRegistry::InteractWithItem(std::size_t mod_index,
         if (section_index >= tab.sections.size()) return false;
         auto& sec = tab.sections[section_index];
         if (item_index >= sec.items.size()) return false;
-        if (expected_item && (sec.hidden || sec.items[item_index].hidden || sec.items[item_index].key != expected_item)) return false;
+        // 隐藏仅影响标准列表。嵌入控件仍校验页面所有者、分区、稳定键及只读状态。
+        // Hidden rows stay out of the list. Embedded controls still require owner, section, key and write access.
+        const bool onCanvas = embedded && mod.enabled && m_custom_page.UsesCustomCanvas() && m_custom_page.mod_id == mod_id;
+        if (expected_item && (sec.hidden || (sec.items[item_index].hidden && !onCanvas) ||
+                              sec.items[item_index].key != expected_item)) return false;
 
         auto& item = sec.items[item_index];
         // 只读项与长文本控件不参与左右交互
@@ -2187,7 +2192,7 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
                                   std::size_t section_index,
                                   std::size_t item_index,
                                   const std::string& new_text,
-                                  const char* expected_mod, const char* expected_tab, const char* expected_item) {
+                                  const char* expected_mod, const char* expected_tab, const char* expected_item, bool embedded) {
     std::string mod_id;
     std::string tab_key, item_key;
     OwnedSettingValue updated;
@@ -2208,7 +2213,11 @@ bool ModRegistry::SetItemTextValue(std::size_t mod_index,
         if (section_index >= tab.sections.size()) return false;
         auto& sec = tab.sections[section_index];
         if (item_index >= sec.items.size()) return false;
-        if (expected_item && (sec.hidden || sec.items[item_index].hidden || sec.items[item_index].key != expected_item)) return false;
+        // 隐藏仅影响标准列表。嵌入控件仍校验页面所有者、分区、稳定键及只读状态。
+        // Hidden rows stay out of the list. Embedded controls still require owner, section, key and write access.
+        const bool onCanvas = embedded && mod.enabled && m_custom_page.UsesCustomCanvas() && m_custom_page.mod_id == mod_id;
+        if (expected_item && (sec.hidden || (sec.items[item_index].hidden && !onCanvas) ||
+                              sec.items[item_index].key != expected_item)) return false;
 
         auto& item = sec.items[item_index];
         if (item.read_only) return false;
@@ -2838,7 +2847,10 @@ bool ModRegistry::DispatchCustomRowInput(const std::string& mod_id, const std::s
 // Open a third-level custom page; if another page is active, fire its on_exit first
 bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& page_id, const CrimsonModCustomPageCallbacks* callbacks,
                                  void* user_data, std::uint32_t flags, std::shared_ptr<void> callback_data) {
-    constexpr std::uint32_t kCanvasPageFlagMask = CRIMSON_PAGE_TRANSPARENT | CRIMSON_PAGE_NO_TABBAR | CRIMSON_PAGE_FULLSCREEN | CRIMSON_PAGE_PREVIEW;
+    constexpr auto previewFlags = CRIMSON_PAGE_GAME_CONTROLS | CRIMSON_PAGE_RETURN_TO_GAME;
+    if ((flags & previewFlags) && !(flags & CRIMSON_PAGE_PREVIEW)) return false;
+    constexpr std::uint32_t kCanvasPageFlagMask = CRIMSON_PAGE_TRANSPARENT | CRIMSON_PAGE_NO_TABBAR |
+        CRIMSON_PAGE_FULLSCREEN | CRIMSON_PAGE_PREVIEW | previewFlags;
     if (flags & CRIMSON_PAGE_PREVIEW) flags |= CRIMSON_PAGE_TRANSPARENT | CRIMSON_PAGE_FULLSCREEN;
     const bool hostControls = (flags == CRIMSON_PAGE_HOST_CONTROLS);
     if (mod_id.empty() || page_id.empty() || !callbacks ||
@@ -2860,7 +2872,8 @@ bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& p
         // Whether the menu is open at page-open time decides the back destination: open means the user
         // navigated from the list (back returns to the list); closed means the mod raised the page itself
         // (back returns straight to the game). Switching pages inherits the previous page's destination.
-        const bool returnToGame = prev.active ? prev.return_to_game : !Overlay::Instance().IsOpen();
+        const bool returnToGame = (flags & CRIMSON_PAGE_RETURN_TO_GAME) ||
+            (prev.active ? prev.return_to_game : !Overlay::Instance().IsOpen());
         if (prev.entered && m_custom_page_thread != GetCurrentThreadId()) {
             m_pending_page_exits.push_back(prev);
             prev = {};
@@ -2869,6 +2882,7 @@ bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& p
         m_custom_page.excludeCapture = false;
         m_custom_page.active = true;
         m_custom_page.flags = flags;
+        m_gameControls = (flags & CRIMSON_PAGE_GAME_CONTROLS) != 0;
         m_custom_page.mod_id = mod_id;
         m_custom_page.page_id = page_id;
         m_custom_page.callbacks = *callbacks;
@@ -2904,6 +2918,7 @@ bool ModRegistry::CloseCustomPage(const std::string& mod_id) {
             m_pending_page_exits.push_back(prev);
             prev = {};
         }
+        m_gameControls = false;
         m_custom_page = {};
         ++m_revision;
     }
@@ -2964,10 +2979,25 @@ void ModRegistry::RenderCustomPage(const CrimsonCustomRenderContext& ctx, void* 
 
 // 把输入事件分发给当前自定义页面，返回事件是否被消费
 // Dispatch an input event to the active custom page; returns whether it was consumed
+// 每次真实按下仅在所属页面回调期间允许转交一次。
+    // Allow a single forward only during the owning page's physical mouse-down callback.
+static thread_local const std::string* previewClickOwner = nullptr;
+bool ModRegistry::ConsumePreviewClick(const char* mod) {
+    if (!mod || !previewClickOwner || *previewClickOwner != mod) return false;
+    previewClickOwner = nullptr;
+    return true;
+}
+
 bool ModRegistry::DispatchCustomPageInput(const CrimsonCustomInputEvent& ev) {
     EnsureCustomPageEntered();
     ActiveCustomPage cp = GetActiveCustomPage();
     if (!cp.active || !cp.callbacks.on_input) return false;
+    struct RestoreOwner {
+        const std::string* saved;
+        ~RestoreOwner() { previewClickOwner = saved; }
+    } restore{previewClickOwner};
+    previewClickOwner = (cp.flags & CRIMSON_PAGE_PREVIEW) && ev.kind == CRIMSON_INPUT_MOUSE_DOWN &&
+        ev.mouse_button == 1 ? &cp.mod_id : nullptr;
     return InvokeRegistered(cp.callbacksGate, cp.mod_id, "custom_page.on_input", SafeInvokeCustomPageInput, cp.callbacks.on_input, cp.page_id.c_str(), &ev, cp.user_data) != 0;
 }
 
@@ -3070,6 +3100,7 @@ bool ModRegistry::OpenCustomPageFromBinding(const std::string& mod_id, const Reg
         m_custom_page.excludeCapture = false;
         m_custom_page.active = true;
         m_custom_page.flags = binding.flags;
+        m_gameControls = false;
         m_custom_page.mod_id = mod_id;
         m_custom_page.page_id = binding.page_id;
         m_custom_page.callbacks = binding.callbacks;

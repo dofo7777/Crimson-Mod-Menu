@@ -1,6 +1,6 @@
 # Custom Pages and Rows
 
-For a fullscreen editor with a GPU texture, see [preview pages and capture exclusion](Capture-and-Streams.md#preview-pages-and-capture-exclusion).
+For a fullscreen editor with a GPU texture, see [preview pages and capture exclusion](Capture-and-Streams.md#preview-pages-and-capture-exclusion) and [preview input](Capture-and-Streams.md#preview-input).
 
 Custom pages provide a complete interactive view. Custom rows place mod drawing inside a settings list. Both receive CrimsonCustomRenderContext and use the host's virtual 1920 by 1080 coordinate system.
 

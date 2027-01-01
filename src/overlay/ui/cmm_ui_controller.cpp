@@ -99,7 +99,7 @@ std::string RowTabKey(const UiModel& model, const DisplayRow& row) {
 bool InteractRow(const UiModel& model, const DisplayRow& row, int direction) {
     const auto tab = RowTabKey(model, row);
     return ModRegistry::Instance().InteractWithItem(row.mod_index, row.tab_index, row.sec_index, row.item_index, direction, nullptr,
-                                                    row.mod_id.c_str(), tab.c_str(), row.item.key.c_str());
+                                                    row.mod_id.c_str(), tab.c_str(), row.item.key.c_str(), row.embedded);
 }
 
 bool NotifyRowActivated(const UiModel& model, const DisplayRow& row) {
@@ -111,7 +111,7 @@ bool NotifyRowActivated(const UiModel& model, const DisplayRow& row) {
 bool SetRowText(const UiModel& model, const DisplayRow& row, const std::string& text) {
     const auto tab = RowTabKey(model, row);
     return ModRegistry::Instance().SetItemTextValue(row.mod_index, row.tab_index, row.sec_index, row.item_index, text,
-                                                    row.mod_id.c_str(), tab.c_str(), row.item.key.c_str());
+                                                    row.mod_id.c_str(), tab.c_str(), row.item.key.c_str(), row.embedded);
 }
 
 // 延迟操作（确认弹窗、文件浏览器）按稳定键重新定位目标；目标消失或控件类型改变时返回 false。
@@ -5492,6 +5492,7 @@ DisplayRow BuildEmbeddedDisplayRow(const std::string& modId, const std::string& 
                                    float left, float top, float right, float bottom,
                                    std::uint32_t drawFlags, float labelRatio) {
     DisplayRow row{};
+    row.embedded = true;
     row.kind = MapControlTypeToRowKind(item.control_type);
     row.mod_id = modId;
     row.tab_key = tabKey;

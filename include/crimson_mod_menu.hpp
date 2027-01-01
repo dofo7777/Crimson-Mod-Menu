@@ -2128,8 +2128,9 @@ inline bool LoadApi(CrimsonModMenuApiV1& out, HMODULE host = detail::HostModule(
     CMM_REQUIRE_ADVERTISED(set_page_texture);
     CMM_REQUIRE_ADVERTISED(set_capture_exclusion);
     CMM_REQUIRE_ADVERTISED(draw_to_texture_d3d11);
+    CMM_REQUIRE_ADVERTISED(forward_preview_click);
 #undef CMM_REQUIRE_ADVERTISED
-    static_assert(offsetof(CrimsonModMenuApiV1, draw_to_texture_d3d11) + sizeof(api.draw_to_texture_d3d11) == sizeof(api),
+    static_assert(offsetof(CrimsonModMenuApiV1, forward_preview_click) + sizeof(api.forward_preview_click) == sizeof(api),
                   "Update LoadApi validation when extending CrimsonModMenuApiV1");
     std::memset(reinterpret_cast<unsigned char*>(&api)+api.struct_size,0,sizeof(api)-api.struct_size);
     out = api;

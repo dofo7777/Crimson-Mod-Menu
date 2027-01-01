@@ -1,7 +1,7 @@
 // 文件用途：验证 Mod 自绘入口页、自绘 Tab 页与嵌入式 draw_control/focus_control/get_theme_palette 的兼容与交互行为
 // File purpose: verifies mod-level custom page entry, tab-level custom canvas, and embedded draw_control/focus_control/get_theme_palette behavior
 
-#include "crimson_mod_menu_api.h"
+#include "crimson_mod_menu.hpp"
 #include "bridge/cmm_i18n.h"
 #include "core/cmm_config.h"
 #include "mod_discovery/cmm_registry.h"
@@ -303,6 +303,22 @@ int TestCustomPagesAndControls() {
         CPC_EXPECT((state.lastToggleState & CRIMSON_CONTROL_STATE_FOCUSED) != 0u);
         CPC_EXPECT((state.lastKeyguideButtonState & CRIMSON_CONTROL_STATE_FOCUSED) != 0u);
         CPC_EXPECT(state.lastPanelSheetOk == 1);
+        CPC_EXPECT(CRIMSON_API_HAS(api, forward_preview_click));
+        CPC_EXPECT(!api.forward_preview_click("cpc_mod", .5f, .5f));
+        // 嵌入项可从常规列表隐藏，保留相同的稳定键校验。
+        // An embedded item may be hidden from the ordinary list without losing stable key checks.
+        cmm::RegisteredItem hiddenItem;
+        size_t mi=0, ti=0, si=0, ii=0;
+        auto& registry = cmm::ModRegistry::Instance();
+        CPC_EXPECT(registry.FindRegisteredItem("cpc_mod", "tab_std", "TestToggle", hiddenItem, &mi,&ti,&si,&ii));
+        auto hiddenToggle = crimson::Toggle("TestToggle", "Test Toggle", false);
+        hiddenToggle.hidden = 1;
+        CPC_EXPECT(registry.UpdateItem("cpc_mod", "tab_std", "TestToggle", hiddenToggle));
+        CPC_EXPECT(!registry.InteractWithItem(mi,ti,si,ii,1,nullptr,"cpc_mod","tab_std","TestToggle"));
+        CPC_EXPECT(registry.InteractWithItem(mi,ti,si,ii,1,nullptr,"cpc_mod","tab_std","TestToggle",true));
+        CPC_EXPECT(state.toggleValue);
+        hiddenToggle.hidden = 0;
+        CPC_EXPECT(registry.UpdateItem("cpc_mod", "tab_std", "TestToggle", hiddenToggle));
         CPC_EXPECT((state.lastSectionState & CRIMSON_CONTROL_STATE_FOCUSED) != 0u);
     }
 

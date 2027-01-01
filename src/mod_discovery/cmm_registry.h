@@ -9,6 +9,7 @@
 #include "cmm_tab_scroll.h"
 #include "../overlay/cmm_binding_filter.h"
 
+#include <atomic>
 #include <cstdint>
 #include <condition_variable>
 #include <deque>
@@ -728,6 +729,7 @@ public:
     // 获取全局单例
     // Get the global singleton
     static ModRegistry& Instance();
+    bool PreviewGameControls() const noexcept { return m_gameControls.load(std::memory_order_acquire); }
 
     // 清空所有已注册模组与叠加层
     // Clear all registered mods and overlay layers
@@ -816,7 +818,7 @@ public:
                           std::size_t item_index,
                           int delta_direction,
                           OwnedSettingValue* out_new_value = nullptr,
-                          const char* expected_mod = nullptr, const char* expected_tab = nullptr, const char* expected_item = nullptr);
+                          const char* expected_mod = nullptr, const char* expected_tab = nullptr, const char* expected_item = nullptr, bool embedded = false);
 
     // 触发设置项激活事件（F、Enter 或点击设置项）
     // Fire a setting-item activation event (F, Enter or clicking the item)
@@ -833,7 +835,7 @@ public:
                           std::size_t section_index,
                           std::size_t item_index,
                           const std::string& new_text,
-                          const char* expected_mod = nullptr, const char* expected_tab = nullptr, const char* expected_item = nullptr);
+                          const char* expected_mod = nullptr, const char* expected_tab = nullptr, const char* expected_item = nullptr, bool embedded = false);
 
     // 恢复默认（tab_index < 0 时恢复全部页签）
     // Reset to defaults (tab_index < 0 resets all tabs)
@@ -898,6 +900,7 @@ public:
     void RenderCustomPage(const CrimsonCustomRenderContext& ctx, void* drawingTarget = nullptr);
     // 向当前激活页面分发输入
     // Dispatch input to the currently active page
+    static bool ConsumePreviewClick(const char* mod);
     bool DispatchCustomPageInput(const CrimsonCustomInputEvent& ev);
     // 为指定页签绑定或解除自绘页面（options 为空时解除）
     // Bind or unbind a custom page for a settings tab (pass nullptr to unbind)
@@ -1063,6 +1066,7 @@ private:
     std::uint64_t                       m_revision = 1;
     // 当前激活的自定义页面
     // Currently active custom page
+    std::atomic<bool>                   m_gameControls{false};
     ActiveCustomPage                    m_custom_page;
     // 模组入口与页签级自绘页面绑定（按 mod_id 索引，跨刷新与语言切换保留）
     // Mod-entry and tab-level custom page bindings (indexed by mod_id, preserved across refreshes and language changes)

@@ -335,16 +335,6 @@ void OverlayAssets::PrewarmWebpResources(HMODULE module) {
 bool OverlayAssets::LoadResources(gfx::Surface* dc, HMODULE module) {
     if (!dc) return false;
 
-    // 若当前渲染目标下的资源已加载过，直接返回避免重复解码
-    // If resources are already loaded on the same render target, return immediately to avoid re-decoding
-    if (m_initialized && m_loadedDc == dc) {
-        return true;
-    }
-
-    // 渲染目标切换时先释放旧资源
-    // Release previous resources when switching render targets
-    ReleaseResources();
-
     HMODULE mod = module;
     // 未显式传入模块时，解析出包含本代码的模块
     // When no module is passed, resolve the module containing this code
@@ -356,6 +346,10 @@ bool OverlayAssets::LoadResources(gfx::Surface* dc, HMODULE module) {
         );
     }
 
+    // 图像和画刷是宿主的 CPU 对象，常规批次和排除批次各自按稳定标识登记同一份资源。
+    // Images and brushes are host CPU objects. Both batches register the same assets by stable identity.
+    if (m_initialized && m_resourceModule == mod) return true;
+    ReleaseResources();
     m_resourceModule = mod;
 
     // 图集资源 ID 顺序必须与 AtlasId 枚举一致（下方 static_assert 校验）。
@@ -689,20 +683,14 @@ bool OverlayAssets::LoadResources(gfx::Surface* dc, HMODULE module) {
     // [GameHTML] keyguide.thtml:54 fillmode=clockwise：扇区改为按度数懒缓存的 CPU 覆盖率位图，帧内不再分配任何资源。
     // [GameHTML] keyguide.thtml:54 fillmode=clockwise: sectors become lazily cached CPU coverage bitmaps, so frames allocate nothing.
 
-    // 任一图集解码失败都不标记为已初始化并返回 false：开头的快路径（m_initialized && m_loadedDc == dc）
+    // 任一图集解码失败都不标记为已初始化并返回 false：开头的快路径（m_initialized && m_resourceModule == mod）
     // 会直接返回 true，暂时性资源失败因此永远不会重试。已成功的部分资源保留供绘制使用，
     // 下一次 LoadResources 调用会先 ReleaseResources 再完整重试。
     // Any atlas decode failure leaves the load uninitialized and returns false: the fast path at the top
-    // (m_initialized && m_loadedDc == dc) would return true immediately, so a transient resource failure would
+    // (m_initialized && m_resourceModule == mod) would return true immediately, so a transient resource failure would
     // never be retried. Successfully loaded parts stay available for drawing, and the next LoadResources call
     // releases them and retries in full.
-    if (atlasFailures != 0) {
-        m_loadedDc = dc;
-        return false;
-    }
-    // 标记初始化完成并记录当前渲染目标
-    // Mark initialization as complete and record current render target
-    m_loadedDc = dc;
+    if (atlasFailures != 0) return false;
     m_initialized = true;
     return true;
 }
@@ -847,7 +835,6 @@ void OverlayAssets::ReleaseResources() {
         SafeRelease(&bmp);
     }
     m_resourceModule = nullptr;
-    m_loadedDc = nullptr;
     m_initialized = false;
 }
 

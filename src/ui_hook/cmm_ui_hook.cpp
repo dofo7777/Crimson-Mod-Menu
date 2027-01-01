@@ -330,11 +330,10 @@ const void* NextRelay(const std::uint8_t* address) noexcept {
     }
 }
 
-// 只有真正的 ExecuteCommandLists 方法可以使用现有 MinHook 链式接管路径；将先前的跳转保留为 original 调用，绝不安装到其他模块或中间中继上
-// Only the actual ExecuteCommandLists method can use the existing MinHook
-// chaining path. Preserve the previous transfer as the original call. Never
-// install on the other module or on the intermediate relay.
-bool CanChainExecute(void* target, const FunctionEntryDetour& redirect) noexcept {
+// 允许兼容的 D3D12 方法复用现有 MinHook 链式接管路径；将先前的 5 字节相对跳转保留为 original 调用，绝不安装到本模块或未知中继上
+// Allow compatible D3D12 methods to use the existing MinHook chaining path.
+// Preserve a valid 5-byte rel32_jump to another module as the original call, and never install onto self or an unknown relay.
+bool CanChainMethod(void* target, const FunctionEntryDetour& redirect) noexcept {
     if (redirect.overwrittenBytes != 5 || !redirect.encoding ||
         std::strcmp(redirect.encoding, "rel32_jump") != 0) return false;
     const auto moduleOf = [](const void* address) {
@@ -383,7 +382,7 @@ struct Methods {
             bool ready = false;
             if (!IsCommittedExecutableDetourTarget(target)) detail.reason = "invalid_executable_target";
             else if (DecodeFunctionEntryDetour(static_cast<const std::uint8_t*>(target), &redirect)) {
-                if (std::strcmp(name, "execute") == 0 && CanChainExecute(target, redirect)) {
+                if (CanChainMethod(target, redirect)) {
                     ready = Pool::Install(target, &detail);
                     if (ready) detail.reason = "installed_chained";
                 } else detail.reason = "preexisting_redirect";
@@ -628,9 +627,11 @@ bool InstallMethods() {
     resolveMethods.Install<ResolvePool>("resolve");
     regionMethods.Install<RegionPool>("region");
     copyMethods.Install<CopyPool>("copy");
-    return closeMethods.Install<ClosePool>("close") &&
-           resetMethods.Install<ResetPool>("reset") && barrierMethods.Install<BarrierPool>("barrier") &&
-           executeMethods.Install<ExecutePool>("execute");
+    const bool closeOk = closeMethods.Install<ClosePool>("close");
+    const bool resetOk = resetMethods.Install<ResetPool>("reset");
+    const bool barrierOk = barrierMethods.Install<BarrierPool>("barrier");
+    const bool executeOk = executeMethods.Install<ExecutePool>("execute");
+    return closeOk && resetOk && barrierOk && executeOk;
 }
 
 bool AttachRenderer() {

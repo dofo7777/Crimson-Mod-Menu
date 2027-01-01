@@ -2072,6 +2072,12 @@ const CrimsonModMenuApiV1 kApiV1 = {
             return ok ? 1 : 0;
         });
     },
+    [](const char* mod, float x, float y) -> int {
+        return cmm::api::Guarded("ForwardPreviewClick", 0, [&] {
+            if (!mod || !cmm::ModRegistry::ConsumePreviewClick(mod)) return 0;
+            return cmm::OverlayInput::Instance().ForwardPreviewClick(x,y) ? 1 : 0;
+        });
+    },
 };
 }
 

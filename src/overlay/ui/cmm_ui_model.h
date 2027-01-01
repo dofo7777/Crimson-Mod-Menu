@@ -123,6 +123,7 @@ namespace RowIconLayout {
 // 单行显示数据（含命中区，坐标基于 1920x1080 设计坐标系）
 // One display row (including hit-test rects, in 1920x1080 design coordinates)
 struct DisplayRow {
+    bool embedded = false;
     RowKind        kind = RowKind::Button;
     std::string    mod_id;
     std::size_t    mod_index = 0;

@@ -418,11 +418,11 @@ void UiTheme::CreateTextFormats(const std::string& langCode) {
 }
 
 
-// 确保渲染资源就绪：渲染目标变化时重建画刷，语言/字体变化时重建文本格式
-// Ensure render resources are ready: recreate brushes when the render target changes, text formats when language/font changes
+// 共享设备无关的画刷，语言或字体变化时重建文本格式
+// Share device-independent brushes and rebuild text formats for font or language changes.
 void UiTheme::EnsureResources(gfx::Surface* dc, HMODULE selfModule, const std::string& langCode) {
-    // 语言或游戏字体修订变化时重建格式；绘制目标变化时重建画刷与图集。
-    // Rebuild formats when the language or game-font revision changes; rebuild brushes and atlases when the target changes.
+    // 语言或游戏字体修订变化时重建格式；切换绘制目标时保留图集标识。
+    // Rebuild formats when the language or game-font revision changes; preserve atlas identities when switching batches.
     const auto revision = FontLoader::Instance().GameFontRevision();
     const int minFontSize = GetEffectiveMinFontSize();
     if (dc && (m_dc != dc || !m_goldBrush)) {
@@ -431,7 +431,7 @@ void UiTheme::EnsureResources(gfx::Surface* dc, HMODULE selfModule, const std::s
         // Per-primitive antialiasing for shapes; text is always composited from grayscale coverage.
         dc->SetAntialiasMode(false);
         OverlayAssets::Instance().LoadResources(dc, selfModule);
-        CreateBrushes(dc);
+        if (!m_goldBrush) CreateBrushes(dc);
     }
     if (m_lastLangCode != langCode || m_fontRevision != revision || m_minFontSize != minFontSize || !m_formatItem) {
         m_fontRevision = revision;

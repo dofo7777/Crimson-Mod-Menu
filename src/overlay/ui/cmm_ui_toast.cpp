@@ -8,12 +8,12 @@ namespace cmm::ui {
 void UiController::RenderToasts(gfx::Surface* dc, const ViewportMetrics& vp,
                               const std::string& language, uint64_t now) {
     if (!dc) return;
+    const auto frame=ModRegistry::Instance().GetToastFrame(now);
+    if (!frame.request || frame.request->cancelled.load(std::memory_order_acquire)) return;
     (void)FontLoader::Instance().IsReady();
     m_theme.EnsureResources(dc,m_selfModule,language);
     if (!m_theme.FormatToastShort() || !m_theme.FormatToastPanel() || !m_theme.FormatToastTitle() ||
         !m_theme.FormatToastEventTitle() || !m_theme.FormatToastEventBody()) return;
-    const auto frame=ModRegistry::Instance().GetToastFrame(now);
-    if (!frame.request || frame.request->cancelled.load(std::memory_order_acquire)) return;
     const auto& request=*frame.request;
     // 模组提前关闭时冻结当前原生阶段，并按其配置时长淡出；这是扩展中断规则，不是游戏序列轨道。
     // Early mod dismissal freezes the native phase and fades for the configured duration; this is an extension interruption rule, not a game sequence track.

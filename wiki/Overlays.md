@@ -8,7 +8,7 @@ The examples cover three integration styles: crimson::App for new work, crimson:
 
 ## Which backend draws my layer?
 
-Crimson Mod Menu 2.2.3 draws the menu and all registered layers through UI Hook on Direct3D 12. Existing mods keep the same registration and callbacks. The public backend value remains CRIMSON_OVERLAY_BACKEND_PRESENT for compatibility. See [Rendering](Rendering.md#drawing-command-support) for supported commands and limitations.
+Crimson Mod Menu 2.2.4 draws the menu and all registered layers through UI Hook on Direct3D 12. Existing mods keep the same registration and callbacks. The public backend value remains CRIMSON_OVERLAY_BACKEND_PRESENT for compatibility. See [Rendering](Rendering.md#drawing-command-support) for supported commands and limitations.
 
 | Result | Meaning |
 | --- | --- |

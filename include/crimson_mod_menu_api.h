@@ -1022,7 +1022,13 @@ typedef enum CrimsonCustomPageFlags {
     CRIMSON_PAGE_FULLSCREEN = 1u << 3,
     // 取景页保留宿主光标，隐藏返回提示并忽略返回键。菜单开关键仍可退出。
     // Preview pages keep the host cursor, hide the Back prompt and ignore Back. The menu toggle still exits.
-    CRIMSON_PAGE_PREVIEW = 1u << 4
+    CRIMSON_PAGE_PREVIEW = 1u << 4,
+    // 仅预览页可将键盘与手柄交给游戏，同时保留鼠标。
+    // Only previews can return keyboard and controller input to the game while keeping the mouse.
+    CRIMSON_PAGE_GAME_CONTROLS = 1u << 5,
+    // 关闭预览时直接返回游戏，即使页面从菜单打开。
+    // Close the preview to gameplay even if it opened from the menu.
+    CRIMSON_PAGE_RETURN_TO_GAME = 1u << 6
 } CrimsonCustomPageFlags;
 typedef struct CrimsonCustomPageOptions {
     uint32_t struct_size;
@@ -3134,6 +3140,9 @@ typedef struct CrimsonModMenuApiV1 {
     // 在模组独占的 D3D11 渲染目标上执行绘图命令。传入空目标和空命令释放当前线程缓存。
     // Draw on a mod-owned D3D11 render target. Pass a null target and no commands to release this thread's cache.
     int (*draw_to_texture_d3d11)(const char* mod_id, void* texture, const CrimsonDrawCommand* commands, uint32_t count);
+    // 在预览页的鼠标按下回调内转交一次左键点击，坐标为游戏客户区归一化位置。
+    // Forward one left click from a preview mouse-down callback using normalized game client coordinates.
+    int (*forward_preview_click)(const char* mod_id, float x, float y);
 } CrimsonModMenuApiV1;
 #undef CRIMSON_RETIRED_DRAW
 

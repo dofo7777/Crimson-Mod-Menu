@@ -288,6 +288,17 @@ int TestHeldReleaseAndCloseGuards() {
     append(Keyboard('S', true));
     append(Mouse(0, 4));
     ESC_EXPECT(held.FilterSuppressedRawBuffer(buffer.data(), used, 2) == 0);
+    // 角色操作模式保留键盘，丢弃同一批中的鼠标移动和按下。
+    // Character control preserves keyboard packets while filtering mouse movement and presses in the same batch.
+    used = 0;
+    const auto walk = append(Keyboard('W'));
+    const auto click = append(Mouse(RI_MOUSE_LEFT_BUTTON_DOWN, 7));
+    ESC_EXPECT(held.FilterSuppressedRawBuffer(buffer.data(), used, 2, true) == 2);
+    ESC_EXPECT(reinterpret_cast<RAWINPUT*>(buffer.data() + walk)->data.keyboard.VKey == 'W');
+    ESC_EXPECT(reinterpret_cast<RAWINPUT*>(buffer.data() + click)->data.mouse.usButtonFlags == 0);
+    ESC_EXPECT(reinterpret_cast<RAWINPUT*>(buffer.data() + click)->data.mouse.lLastX == 0);
+    auto walkUp = Keyboard('W', true);
+    ESC_EXPECT(held.FilterSuppressedRaw(&walkUp, walkUp.header.dwSize));
     // 关闭后的缓冲读取记录按下与释放。
     // Buffered reads after closing record presses and releases.
     used = 0;

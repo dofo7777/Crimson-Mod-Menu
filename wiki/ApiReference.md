@@ -1,6 +1,6 @@
 # Per-function API Reference
 
-Every public Crimson Mod Menu operation lives in one version 1 table. CrimsonModMenuApiV1 carries api_version, struct_size and 156 function slots, which is 1256 bytes on Windows x64. This page documents each slot once, in the order the members appear in the table, grouped into the areas listed in the [table of contents](#table-of-contents). Every section states the exact declared signature of the slot, the matching crimson:: helper, parameter limits, return and older-host behaviour, ownership rules, a short C example that calls the slot through the table, and the equivalent C++ snippet where a wrapper exists.
+Every public Crimson Mod Menu operation lives in one version 1 table. CrimsonModMenuApiV1 carries api_version, struct_size and 157 function slots, which is 1264 bytes on Windows x64. This page documents each slot once, in the order the members appear in the table, grouped into the areas listed in the [table of contents](#table-of-contents). Every section states the exact declared signature of the slot, the matching crimson:: helper, parameter limits, return and older-host behaviour, ownership rules, a short C example that calls the slot through the table, and the equivalent C++ snippet where a wrapper exists.
 
 ## How to read a section
 
@@ -2264,7 +2264,7 @@ The Present value includes [UI Hook](Rendering.md). In that mode callbacks requi
 
 Parameters: none.
 
-Crimson Mod Menu 2.2.3 returns CRIMSON_OVERLAY_BACKEND_PRESENT (1) for UI Hook and CRIMSON_OVERLAY_BACKEND_UNKNOWN (0) before selection or after release. Older hosts may also return CRIMSON_OVERLAY_BACKEND_DIRECT_COMPOSITION (2). Hosts without the slot report UNKNOWN through the wrapper.
+Crimson Mod Menu 2.2.4 returns CRIMSON_OVERLAY_BACKEND_PRESENT (1) for UI Hook and CRIMSON_OVERLAY_BACKEND_UNKNOWN (0) before selection or after release. Older hosts may also return CRIMSON_OVERLAY_BACKEND_DIRECT_COMPOSITION (2). Hosts without the slot report UNKNOWN through the wrapper.
 
 Ownership: a plain enum copy; nothing is retained. Callable from any thread while the host is loaded.
 
@@ -6066,11 +6066,15 @@ Pass mod_id, layer_id and an integer. A nonzero value draws the named command la
 
 Pass mod_id, an owned D3D11 texture, commands and count. Returns 1 after recording or 0 if the owner, target, context or commands are invalid. Null target and commands with zero count release the worker cache. See [formats, worker lifetime and examples](Capture-and-Streams.md#drawing-on-a-private-texture).
 
+### 157. forward_preview_click
+
+Pass the owning mod_id and two finite float coordinates x and y, each from 0 through 1 in the game client. The int result is 1 when a click was queued. A zero result indicates invalid coordinates, a missing foreground game window, text editing, a mismatched owner or no eligible left press in the current callback. Check the slot before use. See [Preview input](Capture-and-Streams.md#preview-input).
+
 ## Related pages
 
 | Page | What it adds to this reference |
 | --- | --- |
-| [Reference](Reference.md) | The same 156 members in one flat table with return values |
+| [Reference](Reference.md) | The same 157 members in one flat table with return values |
 | [Versions](Versions.md#compatible-table-prefixes) | Byte offsets, size boundaries and capability checks |
 | [C++ Client and Helpers](Cpp.md) | Every `crimson::` wrapper in one place |
 | [Registration](Registration.md) | Identity, callbacks, ownership handles |

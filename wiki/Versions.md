@@ -4,10 +4,10 @@
 
 | Version dimension | Value | Meaning |
 | --- | --- | --- |
-| Product version | 2.2.3 | Crimson Mod Menu product identity covered by this edition |
+| Product version | 2.2.4 | Crimson Mod Menu product identity covered by this edition |
 | API version | 1 | The single function table obtained through CrimsonModMenu_GetApi |
 | Registration ABI version | 1 | Value supplied in CrimsonModRegistration.abi_version |
-| Function table | CrimsonModMenuApiV1 | 156 function slots covering public mod features (1256 bytes on Windows x64) |
+| Function table | CrimsonModMenuApiV1 | 157 function slots covering public mod features (1264 bytes on Windows x64) |
 
 These dimensions are separate. A participating mod also has its own mod_version string. Settings, overlays, audio, hotkeys, fonts, charts, Toasts, radial menus, host persistence, managed logging, memory scanning, and multi-mod hooks all share the same unified version 1 table.
 
@@ -38,7 +38,7 @@ Crimson Mod Menu handles shared runtime infrastructure cleanly so you can focus 
 
 The entry point accepts uint32_t api_version, void* out_api and uint32_t out_size, and returns int. Resolve it using CrimsonModMenuGetApiFn. Zero the destination before requesting CRIMSON_MOD_MENU_API_VERSION_1 and sizeof(CrimsonModMenuApiV1).
 
-Success returns 1. api_version is 1 and struct_size reports the number of bytes copied. On Windows x64, the full current table is 1256 bytes. The original 24 operations occupy a 200 byte prefix, which remains accepted. Shorter tables contain complete members from the start of the same table. Capacity from 200 to 1255 bytes must end on an eight byte member boundary. A capacity of at least 1256 bytes receives the current complete table, leaving any additional tail space unchanged.
+Success returns 1. api_version is 1 and struct_size reports the number of bytes copied. On Windows x64, the full current table is 1264 bytes. The original 24 operations occupy a 200 byte prefix, which remains accepted. Shorter tables contain complete members from the start of the same table. Capacity from 200 to 1263 bytes must end on an eight byte member boundary. A capacity of at least 1264 bytes receives the current complete table, leaving any additional tail space unchanged.
 
 An unsupported version, null destination, capacity below 200 bytes or incomplete member boundary returns 0 and leaves the destination unchanged. Use the result only after successful negotiation and validation. Keep all returned pointers valid by keeping the host loaded.
 
@@ -175,7 +175,7 @@ Each page on the wiki labels its samples with the same three SDK headings. This 
 | Direct2D render target in a render context | Reserved and always null on 1.8.0 | [Render callback](Overlays.md#render-callback), [Older text drawing calls](Text.md#retired-drawing-compatibility) |
 | Text drawing through draw_text_utf8, draw_text_wide, draw_text_editor | A compiled binary that calls the retired slots | [Older text drawing calls](Text.md#retired-drawing-compatibility), [Compatibility](Overlays.md#compatibility) |
 | Game font read through copy_game_font and game_font_revision | A compiled binary or an OwnedFont integration on an older host | [Fonts](Fonts.md#host-text-font-changes-and-fallback), [Borrowed and owned fonts](Fonts.md#font-information-lifetime) |
-| Version 1 table prefix of 200 to 1256 bytes | A mod that must run on a host returning a shorter table | [Compatible table prefixes](#compatible-table-prefixes) |
+| Version 1 table prefix of 200 to 1264 bytes | A mod that must run on a host returning a shorter table | [Compatible table prefixes](#compatible-table-prefixes) |
 | Named binary exports | A client that resolved exports instead of the negotiated table | [Entry points](Reference.md#entry-points) |
 
 ## Capability checks

@@ -264,6 +264,8 @@ Api MakeTable() {
         api.set_capture_exclusion = Stub(api.set_capture_exclusion);
     if constexpr (requires { api.draw_to_texture_d3d11; })
         api.draw_to_texture_d3d11 = Stub(api.draw_to_texture_d3d11);
+    if constexpr (requires { api.forward_preview_click; })
+        api.forward_preview_click = Stub(api.forward_preview_click);
     return api;
 }
 #if defined(_MSC_VER)

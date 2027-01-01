@@ -385,6 +385,7 @@ public:
     // 重置全部输入状态
     // Reset all input state
     void Reset();
+    bool ForwardPreviewClick(float x, float y);
     HWND GetAttachedWindow() const noexcept { return m_attachedHwnd.load(std::memory_order_acquire); }
 
     // 设置菜单开关的自定义绑定（键盘串 + 手柄掩码）

@@ -307,9 +307,6 @@ private:
     // 图集内容版本：单调计数，每次 LoadResources 真正重解码图集时递增。
     // Atlas content revision: a monotonic counter bumped whenever LoadResources actually re-decodes atlases.
     std::uint64_t m_atlasRevision = 0;
-    // 记录已加载的渲染目标指针
-    // Render target pointer for the currently loaded resources
-    gfx::Surface*  m_loadedDc = nullptr;
     // 是否已完成资源加载
     // Whether resources have been loaded
     bool m_initialized = false;

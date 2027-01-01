@@ -193,11 +193,18 @@ public:
 
     // 缓冲读取没有保留任何释放时仍返回 0，与原先整批丢弃一致。
     // A buffered read that keeps no release still returns 0, as the previous drop-everything behaviour did.
-    UINT FilterSuppressedRawBuffer(void* data, std::size_t bytes, UINT count) {
+    UINT FilterSuppressedRawBuffer(void* data, std::size_t bytes, UINT count, bool mouseOnly = false) {
         if (!data || count == static_cast<UINT>(-1)) return count;
         std::lock_guard<std::mutex> lock(m_mutex);
         bool kept = false;
-        ForEachRecord(data, bytes, count, [&](RAWINPUT* raw, std::size_t size) { kept |= FilterSuppressedLocked(raw, size); });
+        ForEachRecord(data, bytes, count, [&](RAWINPUT* raw, std::size_t size) {
+            if (mouseOnly && raw->header.dwType != RIM_TYPEMOUSE) {
+                ObserveRawLocked(raw, size);
+                kept = true;
+            } else {
+                kept |= FilterSuppressedLocked(raw, size);
+            }
+        });
         return kept ? count : 0;
     }
 
