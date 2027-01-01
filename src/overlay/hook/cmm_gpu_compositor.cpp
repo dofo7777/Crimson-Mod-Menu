@@ -6,6 +6,7 @@
 // Crimson Mod Menu - GPU 合成后端实现：D3D12 UI Hook 的原生命令列表合成与绘制路径
 // Crimson Mod Menu - GPU compositing backend implementation: native D3D12 command-list compositing and drawing path for UI Hook
 #include "cmm_gpu_backend.h"
+#include "cmm_frame_capture.h"
 #include "../cmm_overlay_renderer.h"
 #include "../../bridge/cmm_i18n.h"
 #include "../../core/cmm_diagnostics.h"
@@ -412,6 +413,7 @@ void GpuBackend::ReleaseGpuResourcesInternal(bool waitForGpu) {
     m_discardedRecording = false;
     m_nativeDraw12 = {};
     m_hdrDraw12 = {};
+    for (auto& excluded : m_excludedDraw) excluded = {};
     m_nativeHudAttempted = false;
     m_boundChainIdentity = 0;
     m_boundColorSpace.store(-1, std::memory_order_release);
@@ -428,6 +430,7 @@ void GpuBackend::ReleaseGpuResourcesInternal(bool waitForGpu) {
         SafeRelease(&m_cmdLists[i]);
         SafeRelease(&m_allocators[i]);
         m_slotFenceValues[i] = 0;
+        m_previews[i].reset();
     }
     SafeRelease(&m_sceneTex);
     // 叠加层纹理不再由共享链提供，每次绑定都按当前尺寸重建
@@ -1226,6 +1229,8 @@ std::size_t GpuBackend::AvailableSlot(bool queueChanged) noexcept {
         m_gpuSubmitFailed.store(true, std::memory_order_release);
         return kFrameSlots;
     }
+    for (std::size_t i = 0; i < kFrameSlots; ++i)
+        if (completed >= m_slotFenceValues[i]) m_previews[i].reset();
     if (queueChanged && completed < m_nextFenceValue) {
         ++m_audit.deferredQueueSwitches;
         return kFrameSlots;
@@ -1284,6 +1289,7 @@ bool GpuBackend::FinishUiList(ID3D12CommandList* list, ID3D12CommandQueue* queue
     }
     ++m_audit.frames;
     if (m_inlineDrawn) ++m_audit.drawnFrames; else ++m_audit.emptyFrames;
+    FrameCaptureService::Instance().OnListExecuted(list, queue);
     PollGameFrameBrightness();
     return m_inlineDrawn;
 }
@@ -1311,8 +1317,14 @@ bool GpuBackend::SubmitD3D12(const PresentTarget& present,
 
     // 无绘制实例、无需清屏且未请求游戏帧拷贝时，直接跳过 GPU 提交（避免 HDR PQ 下对代理交换链后台缓冲做无意义的拷贝与回写）
     // Skip GPU submission when there are no draw instances, no clear request, and no game-frame copy demand (avoids pointless HDR PQ back-buffer copy/composite on proxy swap chains)
-    if (!clearTarget && nativeBatch.Instances().empty() &&
-        !m_copyGameFrame && !nativeBatch.GameFrameRequested()) {
+    const bool wantUiCapture = present.uiList != nullptr &&
+                               (FrameCaptureService::Instance().HasPendingDemand(CRIMSON_CAPTURE_SOURCE_GAME_UI) ||
+                                FrameCaptureService::Instance().HasPendingDemand(CRIMSON_CAPTURE_SOURCE_ALL_UI));
+    const auto page = ModRegistry::Instance().GetActiveCustomPage();
+    auto preview = present.uiList && page.active ? page.texture : nullptr;
+    const bool late = &nativeBatch == &m_overlayBatch && !m_excludedBatch.Instances().empty();
+    if (!preview && !late && !clearTarget && nativeBatch.Instances().empty() && !m_copyGameFrame &&
+        !nativeBatch.GameFrameRequested() && !wantUiCapture) {
         ++m_audit.frames;
         ++m_audit.emptyFrames;
         return true;
@@ -1334,6 +1346,7 @@ bool GpuBackend::SubmitD3D12(const PresentTarget& present,
         if (!IsD3D12GpuIdle()) return false;
         m_nativeDraw12 = {};
         m_hdrDraw12 = {};
+        for (auto& excluded : m_excludedDraw) excluded = {};
         const bool copyRequested = m_copyGameFrame;
         ReleaseGameFrameTexture();
         m_copyGameFrame = copyRequested;
@@ -1516,6 +1529,39 @@ bool GpuBackend::SubmitD3D12(const PresentTarget& present,
         gameFrame.width = m_gameFrameSource.width;
         gameFrame.height = m_gameFrameSource.height;
     }
+    // 若有已请求的 GAME_UI 截图或帧流，在绘制 Crimson Mod Menu 与模组叠加层之前从当前目标拷贝
+    // When GAME_UI screenshot or frame stream demand is active, copy before drawing Crimson Mod Menu and mod overlays
+    if (present.uiList && FrameCaptureService::Instance().HasPendingDemand(CRIMSON_CAPTURE_SOURCE_GAME_UI)) {
+        LARGE_INTEGER qpc{};
+        QueryPerformanceCounter(&qpc);
+        FrameCaptureService::Instance().RecordCapture(
+            m_d3d12Device, list, bb, D3D12_RESOURCE_STATE_RENDER_TARGET, CRIMSON_CAPTURE_SOURCE_GAME_UI,
+            static_cast<std::uint32_t>(mode), m_sdrWhiteNits, static_cast<std::uint64_t>(m_audit.frames + 1),
+            static_cast<std::uint64_t>(qpc.QuadPart));
+    }
+    auto copyPage = [&]() {
+        auto* image = preview->texture.Get();
+        const auto src = image->GetDesc();
+        const auto dst = bb->GetDesc();
+        Microsoft::WRL::ComPtr<ID3D12Device> owner;
+        if (image != bb && src.Width == dst.Width && src.Height == dst.Height && src.Format == dst.Format &&
+            dst.MipLevels == 1 && dst.DepthOrArraySize == 1 && dst.SampleDesc.Count == 1 &&
+            SUCCEEDED(image->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == m_d3d12Device) {
+            barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyResource(bb, image);
+            // HDR 合成从场景副本取底图，普通预览也要同步该副本，避免后绘的控件覆盖预览。
+            // HDR composition reads the scene copy. Keep it in sync for an included preview under page controls.
+            if (hdrPq && !page.excludeCapture) {
+                barrier(m_sceneTex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+                list->CopyResource(m_sceneTex, image);
+                barrier(m_sceneTex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            }
+            barrier(bb, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            m_previews[slot] = std::move(preview);
+        }
+    };
+    if (preview && !page.excludeCapture)
+        copyPage();
     const bool recorded = draw->Record(list, static_cast<unsigned>(slot), target, m_width, m_height,
                                        nativeBatch, white, gameFrame);
     if (!recorded) {
@@ -1526,7 +1572,7 @@ bool GpuBackend::SubmitD3D12(const PresentTarget& present,
         }
         if (hdrPq) barrier(m_overlayTex, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
-    if (hdrPq && recorded) {
+    auto composite = [&]() {
         barrier(m_overlayTex, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         const D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(m_width), static_cast<float>(m_height), 0.0f, 1.0f };
         const D3D12_RECT scissor{ 0, 0, static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
@@ -1551,15 +1597,53 @@ bool GpuBackend::SubmitD3D12(const PresentTarget& present,
         // 无顶点缓冲的全屏三角形（3 个实例化顶点由 VS 的 SV_VertexID 生成）
         // Fullscreen triangle without a vertex buffer (the 3 vertices are generated from SV_VertexID in the VS)
         list->DrawInstanced(3, 1, 0, 0);
+    };
+    if (hdrPq && recorded)
+        composite();
+    // 若有已请求的 ALL_UI 截图或帧流，在恢复资源状态前从当前已合成的目标拷贝
+    // When ALL_UI screenshot or frame stream demand is active, copy from the composed target before restoring state
+    if (present.uiList && FrameCaptureService::Instance().HasPendingDemand(CRIMSON_CAPTURE_SOURCE_ALL_UI)) {
+        LARGE_INTEGER qpc{};
+        QueryPerformanceCounter(&qpc);
+        FrameCaptureService::Instance().RecordCapture(
+            m_d3d12Device, list, bb, D3D12_RESOURCE_STATE_RENDER_TARGET, CRIMSON_CAPTURE_SOURCE_ALL_UI,
+            static_cast<std::uint32_t>(mode), m_sdrWhiteNits, static_cast<std::uint64_t>(m_audit.frames + 1),
+            static_cast<std::uint64_t>(qpc.QuadPart));
+    }
+    // 排除层使用独立批次和帧槽缓冲，屏幕可见且不进入任何捕获源。
+    // Excluded layers use separate batch buffers and appear on screen after every capture source.
+    if (preview && page.excludeCapture)
+        copyPage();
+    bool lateDrawn = false;
+    if (late && m_excludedBatch.AcceptedAll()) {
+        auto& excluded = m_excludedDraw[hdrPq ? 1 : 0];
+        if (excluded.Ready() ||
+            excluded.Initialize(m_d3d12Device, hdrPq ? DXGI_FORMAT_B8G8R8A8_UNORM : m_format, kFrameSlots)) {
+            if (hdrPq) {
+                barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                barrier(m_sceneTex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+                list->CopyResource(m_sceneTex, bb);
+                barrier(m_sceneTex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                barrier(bb, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                barrier(m_overlayTex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_RENDER_TARGET);
+                constexpr float empty[4]{};
+                list->ClearRenderTargetView(target, empty, 0, nullptr);
+            }
+            lateDrawn = excluded.Record(list, static_cast<unsigned>(slot), target, m_width, m_height,
+                                        m_excludedBatch, white, gameFrame);
+            if (hdrPq)
+                composite();
+        }
     }
     barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, initial);
     // 此处已经是游戏列表末尾。只恢复资源状态，原始 Close 和提交都归游戏所有。
     // At the end of the game list restore resource states only. The game owns Close and execution.
     if (present.uiList) {
         m_inlineSlot = slot;
-        m_inlineDrawn = recorded && hasInstances;
+        m_inlineDrawn = (recorded && hasInstances) || lateDrawn || m_previews[slot] != nullptr;
         m_inlineList.store(list, std::memory_order_release);
-        return recorded;
+        return recorded || m_inlineDrawn;
     }
     if (FAILED(list->Close())) {
         m_gpuSubmitFailed.store(true, std::memory_order_release);
@@ -1758,7 +1842,13 @@ bool GpuBackend::RenderAndSubmit(
     const float width = static_cast<float>(m_width);
     const float height = static_cast<float>(m_height);
     m_overlaySurface.Attach(&m_overlayBatch, fonts.get(), m_width, m_height);
+    m_excludedBatch.Begin(fonts->Font(0));
+    m_excludedBatch.SetFonts(fonts.get());
+    m_excludedSurface.Attach(&m_excludedBatch, fonts.get(), m_width, m_height);
+    m_overlaySurface.excludedTarget = &m_excludedSurface;
     renderCb(&m_overlaySurface, width, height);
+    m_overlaySurface.excludedTarget = nullptr;
+    m_excludedSurface.Detach();
     m_overlaySurface.Detach();
 
     if (!m_overlayBatch.AcceptedAll()) {
@@ -1766,7 +1856,7 @@ bool GpuBackend::RenderAndSubmit(
                  m_overlayBatch.Instances().size());
         return false;
     }
-    m_copyGameFrame = (m_overlayBatch.GameFrameRequested() ||
+    m_copyGameFrame = (m_overlayBatch.GameFrameRequested() || m_excludedBatch.GameFrameRequested() ||
                        m_autoOpacityDemand.load(std::memory_order_acquire)) &&
                       EnsureGameFrameTexture();
 

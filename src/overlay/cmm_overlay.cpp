@@ -12,6 +12,7 @@
 #include "cmm_overlay_renderer.h"
 #include "ui/cmm_ui_hud.h"
 #include "hook/cmm_dxgi_hook.h"
+#include "hook/cmm_frame_capture.h"
 #include "hook/cmm_hook_diagnostics.h"
 #include "hook/cmm_function_hooks.h"
 #include <MinHook.h>
@@ -264,6 +265,7 @@ bool Overlay::Start(HMODULE selfModule) {
             hook::DxgiPresentHookEngine::Instance().IsSwapChainHooked() &&
             OverlayInput::Instance().GetAttachedWindow() == gameHwnd;
         if (readyToOpen && m_openRequested.exchange(false, std::memory_order_acq_rel) && !IsOpen()) Open();
+        if (m_previewClose.exchange(false) && IsOpen() && !ModRegistry::Instance().GetActiveCustomPage().active) Close();
         const auto logDroppedOpen = [this, gameHwnd](const char* source) {
             const ULONGLONG tick = GetTickCount64();
             if (tick - m_lastDroppedOpenTick < 5000) return;
@@ -367,7 +369,10 @@ bool Overlay::Start(HMODULE selfModule) {
             m_radialPromptAlpha > 0.001f || registry.HasToastWork() || registry.HasDialogWork() ||
             OverlayRenderer::Instance().Controller().HasDialogVisual();
         const bool compactHud = ui::CompactPerformanceOverlayEnabled();
-        const bool commandLayers = registry.HasEnabledOverlayLayers();
+        auto& capture = hook::FrameCaptureService::Instance();
+        const bool commandLayers = registry.HasEnabledOverlayLayers() ||
+            capture.HasPendingDemand(CRIMSON_CAPTURE_SOURCE_GAME_UI) ||
+            capture.HasPendingDemand(CRIMSON_CAPTURE_SOURCE_ALL_UI);
         nativeHudOnlyFrame = compactHud && !menuWork && !commandLayers;
         nativeOnlyFrame = !menuWork && !compactHud &&
                           !commandLayers && registry.HasPresentLayers();
@@ -434,7 +439,7 @@ bool Overlay::Start(HMODULE selfModule) {
         // The DirectWrite collection is gone from the loader, so the legacy collection slot stays null; mods take the family name and font bytes instead.
         oCtx.font_collection = nullptr;
         if (measureHost) QueryPerformanceCounter(&modStart);
-        ModRegistry::Instance().RenderOverlayLayers(oCtx, dc);
+        ModRegistry::Instance().RenderOverlayLayers(oCtx, dc, dc->excludedTarget);
         if (measureHost) QueryPerformanceCounter(&modEnd);
 
         // 自动透明度：菜单打开且配置启用、后端为 PRESENT 时，声明游戏帧副本需求以采样亮度。
@@ -449,7 +454,10 @@ bool Overlay::Start(HMODULE selfModule) {
         // 若菜单处于打开或关闭淡出状态，在最上层绘制模组菜单 UI
         // If the menu is open or fading out, render the Mod Menu UI on the topmost layer
         if (IsOpen() || IsClosing()) {
-            const bool keep = OverlayRenderer::Instance().RenderFrame(dc, vp, lang);
+            const auto page = ModRegistry::Instance().GetActiveCustomPage();
+            auto* canvas = page.active && page.excludeCapture ? dc->excludedTarget : dc;
+            if (!canvas) return;
+            const bool keep = OverlayRenderer::Instance().RenderFrame(canvas, vp, lang);
             if (OverlayRenderer::Instance().Controller().ConsumeRadialReturnRequest()) {
                 Close();
                 OpenRadial();
@@ -592,6 +600,7 @@ bool Overlay::Stop() {
     // 先停止渲染和附加回调，再恢复窗口线程输入；失败时保留全部仍被引用的状态。
     // Stop rendering and attach callbacks before restoring window input; retain all referenced state on failure.
     if (!hook::DxgiPresentHookEngine::Instance().Stop()) return false;
+    hook::FrameCaptureService::Instance().Shutdown();
     m_backend.store(CRIMSON_OVERLAY_BACKEND_UNKNOWN, std::memory_order_release);
     m_isOpen.store(false);
     m_isClosing.store(false);

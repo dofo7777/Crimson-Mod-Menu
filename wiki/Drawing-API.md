@@ -1,5 +1,7 @@
 # Drawing operations
 
+See [drawing on a private texture](Capture-and-Streams.md#drawing-on-a-private-texture) and [preview pages and capture exclusion](Capture-and-Streams.md#preview-pages-and-capture-exclusion).
+
 Crimson Mod Menu exposes every drawing operation through the single CrimsonModMenuApiV1 function table. This page documents the whole drawing surface once, in nine groups: layers, text with measurement and the editor handle, lines and polylines and beziers, shapes, path steps, images, state scopes, layers with filters, and font information with flush. Each group is shown in three tiers as separate fenced blocks: the latest C++ SDK, the legacy 1.1.0 C++ SDK, and the C API.
 
 Drawing uses API version 1 and registration ABI version 1. Both stay distinct from the product version and from the release date.

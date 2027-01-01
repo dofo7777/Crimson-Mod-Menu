@@ -1,6 +1,6 @@
 # Per-function API Reference
 
-Every public Crimson Mod Menu operation lives in one version 1 table. CrimsonModMenuApiV1 carries api_version, struct_size and 137 function slots, which is 1104 bytes on Windows x64. This page documents each slot once, in the order the members appear in the table, grouped into the areas listed in the [table of contents](#table-of-contents). Every section states the exact declared signature of the slot, the matching crimson:: helper, parameter limits, return and older-host behaviour, ownership rules, a short C example that calls the slot through the table, and the equivalent C++ snippet where a wrapper exists.
+Every public Crimson Mod Menu operation lives in one version 1 table. CrimsonModMenuApiV1 carries api_version, struct_size and 156 function slots, which is 1256 bytes on Windows x64. This page documents each slot once, in the order the members appear in the table, grouped into the areas listed in the [table of contents](#table-of-contents). Every section states the exact declared signature of the slot, the matching crimson:: helper, parameter limits, return and older-host behaviour, ownership rules, a short C example that calls the slot through the table, and the equivalent C++ snippet where a wrapper exists.
 
 ## How to read a section
 
@@ -2264,7 +2264,7 @@ The Present value includes [UI Hook](Rendering.md). In that mode callbacks requi
 
 Parameters: none.
 
-Crimson Mod Menu 2.2.1 returns CRIMSON_OVERLAY_BACKEND_PRESENT (1) for UI Hook and CRIMSON_OVERLAY_BACKEND_UNKNOWN (0) before selection or after release. Older hosts may also return CRIMSON_OVERLAY_BACKEND_DIRECT_COMPOSITION (2). Hosts without the slot report UNKNOWN through the wrapper.
+Crimson Mod Menu 2.2.3 returns CRIMSON_OVERLAY_BACKEND_PRESENT (1) for UI Hook and CRIMSON_OVERLAY_BACKEND_UNKNOWN (0) before selection or after release. Older hosts may also return CRIMSON_OVERLAY_BACKEND_DIRECT_COMPOSITION (2). Hosts without the slot report UNKNOWN through the wrapper.
 
 Ownership: a plain enum copy; nothing is retained. Callable from any thread while the host is loaded.
 
@@ -6022,11 +6022,55 @@ if (frame - lastFrame >= 60) { lastFrame = frame; DoPeriodicWork(); }
 
 See also: [get_overlay_frame_info](#85-get_overlay_frame_info) (retired slot this replaces for frame-number timing), [Compatible table prefixes](Versions.md#compatible-table-prefixes).
 
+### 152. request_screenshot
+
+```c
+int (*request_screenshot)(const char* mod_id, const CrimsonScreenshotRequest* request);
+```
+
+C++ wrapper: crimson::Mod::RequestScreenshot, crimson::App::RequestScreenshot
+
+Purpose: Queues a one-shot asynchronous screenshot for a registered mod. The host copies the raw GPU texture on a bounded readback queue and delivers CrimsonCapturedFrame on a background thread without blocking the game render loop. No tone mapping, scaling, or pixel format conversion is applied; the mod must inspect dxgi_format, hdr_mode (0 for SDR, 1 for scRGB FP16, 2 for HDR10 PQ), and paper_white_nits to handle HDR content.
+
+Parameters: mod_id of a registered mod, and CrimsonScreenshotRequest with struct_size set to sizeof(CrimsonScreenshotRequest), source set to CRIMSON_CAPTURE_SOURCE_NO_UI (excluding game UI, Crimson Mod Menu UI, and mod overlays), CRIMSON_CAPTURE_SOURCE_GAME_UI (game scene and game UI only), or CRIMSON_CAPTURE_SOURCE_ALL_UI (including all UI and mod overlays), and non-null on_complete.
+
+Returns: 1 when queued, or 0 when arguments are invalid, the mod is unregistered, the queue is full, or the host lacks the slot.
+
+Ownership: the pixels pointer in CrimsonCapturedFrame is valid only for the duration of on_complete. Unregistering the mod cancels pending screenshots with CRIMSON_CAPTURE_STATUS_CANCELLED.
+
+### 153. set_frame_stream
+
+```c
+int (*set_frame_stream)(const char* mod_id, const char* stream_id, const CrimsonFrameStreamConfig* config);
+```
+
+C++ wrapper: crimson::Mod::SetFrameStream, crimson::Mod::RemoveFrameStream, crimson::App::SetFrameStream, crimson::App::RemoveFrameStream
+
+Purpose: Registers, updates, or stops a named GPU-only frame stream without CPU pixel readback. The host copies the selected source into a VRAM texture ring in D3D12_RESOURCE_STATE_COMMON and signals a fence so mods can feed d3d12_resource (or shared_handle when CRIMSON_STREAM_FLAG_SHARED_HANDLE is set) directly into D3D12 Video Encode, NVENC, AMF, or D3D11 Media Foundation encoders. Mods must handle HDR according to dxgi_format, hdr_mode, and paper_white_nits.
+
+Parameters: mod_id of a registered mod, non-empty stream_id, and CrimsonFrameStreamConfig (or NULL to stop and drain that stream).
+
+Returns: 1 on success, or 0 on invalid arguments, unregistered mod, or missing slot.
+
+Ownership: d3d12_resource, d3d12_fence, shared_handle, and fence_shared_handle are owned by the host. Wait for fence_value on your own GPU or encode queue before reading, and never call CloseHandle on shared_handle or fence_shared_handle.
+
+### 154. set_page_texture
+
+Pass mod_id, texture, release_fence and a strictly increasing uint64_t value. The caller must own the active CRIMSON_PAGE_PREVIEW page. Supply a completed single sample D3D12 texture in COMMON and a dedicated ID3D12Fence for each texture. Use one mip, one slice, and the exact device, size and format of the display target. A null texture clears the page image. The call returns 1 on acceptance and 0 on an invalid page, invalid texture shape or invalid fence value. Acceptance does not guarantee a display match. After replacing or clearing the image, wait for the release value before writing the texture again. See [preview examples](Capture-and-Streams.md#preview-pages-and-capture-exclusion).
+
+### 155. set_capture_exclusion
+
+Pass mod_id, layer_id and an integer. A nonzero value draws the named command layer after capture. Zero restores normal capture order. A null layer_id selects the active preview page and its texture. Returns 1 for an owned target and 0 for an unknown target, wrong owner or incompatible page. Exclusion applies to all Crimson Mod Menu captures. See [scope and ordering](Capture-and-Streams.md#preview-pages-and-capture-exclusion).
+
+### 156. draw_to_texture_d3d11
+
+Pass mod_id, an owned D3D11 texture, commands and count. Returns 1 after recording or 0 if the owner, target, context or commands are invalid. Null target and commands with zero count release the worker cache. See [formats, worker lifetime and examples](Capture-and-Streams.md#drawing-on-a-private-texture).
+
 ## Related pages
 
 | Page | What it adds to this reference |
 | --- | --- |
-| [Reference](Reference.md) | The same 147 members in one flat table with return values |
+| [Reference](Reference.md) | The same 156 members in one flat table with return values |
 | [Versions](Versions.md#compatible-table-prefixes) | Byte offsets, size boundaries and capability checks |
 | [C++ Client and Helpers](Cpp.md) | Every `crimson::` wrapper in one place |
 | [Registration](Registration.md) | Identity, callbacks, ownership handles |

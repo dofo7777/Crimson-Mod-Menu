@@ -252,6 +252,18 @@ Api MakeTable() {
         api.update_image = Stub(api.update_image);
     if constexpr (requires { api.get_font_size_info; })
         api.get_font_size_info = Stub(api.get_font_size_info);
+    // 为截图与帧流新增槽位填充桩函数，避免离线探针空槽位校验失败
+    // Populate stub functions for the screenshot and frame-stream slots so offline probe validation passes
+    if constexpr (requires { api.request_screenshot; })
+        api.request_screenshot = Stub(api.request_screenshot);
+    if constexpr (requires { api.set_frame_stream; })
+        api.set_frame_stream = Stub(api.set_frame_stream);
+    if constexpr (requires { api.set_page_texture; })
+        api.set_page_texture = Stub(api.set_page_texture);
+    if constexpr (requires { api.set_capture_exclusion; })
+        api.set_capture_exclusion = Stub(api.set_capture_exclusion);
+    if constexpr (requires { api.draw_to_texture_d3d11; })
+        api.draw_to_texture_d3d11 = Stub(api.draw_to_texture_d3d11);
     return api;
 }
 #if defined(_MSC_VER)

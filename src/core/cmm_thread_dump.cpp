@@ -299,18 +299,42 @@ struct ThreadResumeGuard {
     }
 };
 
+#if defined(_M_X64) || defined(__x86_64__)
+// 在独立 SEH 包装函数内执行单步虚拟展开，避免损坏的线程上下文或无效栈指针触发进程崩溃。
+// Execute a single virtual unwind step inside an isolated SEH wrapper so a corrupt thread context or invalid stack pointer cannot crash the process.
+bool TryVirtualUnwindStep(CONTEXT& context, bool& hadFunctionEntry) noexcept {
+    hadFunctionEntry = false;
+    __try {
+        ULONG64 imageBase = 0;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(context.Rip, &imageBase, nullptr);
+        if (!fn) return true;
+        hadFunctionEntry = true;
+        void* handlerData = nullptr;
+        ULONG64 establisherFrame = 0;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, fn, &context, &handlerData,
+                         &establisherFrame, nullptr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+#endif
+
 void UnwindStack(CONTEXT context, std::array<std::uintptr_t, 32>& frames, std::size_t& count) noexcept {
     count = 0;
 #if defined(_M_X64) || defined(__x86_64__)
     for (std::size_t i = 0; i < frames.size() && context.Rip != 0; ++i) {
         frames[count++] = static_cast<std::uintptr_t>(context.Rip);
-        ULONG64 imageBase = 0;
-        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(context.Rip, &imageBase, nullptr);
-        if (fn) {
-            void* handlerData = nullptr;
-            ULONG64 establisherFrame = 0;
-            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, fn, &context, &handlerData,
-                             &establisherFrame, nullptr);
+        const ULONG64 prevRip = context.Rip;
+        const ULONG64 prevRsp = context.Rsp;
+        bool hadFunctionEntry = false;
+        if (!TryVirtualUnwindStep(context, hadFunctionEntry)) {
+            break;
+        }
+        if (hadFunctionEntry) {
+            if (context.Rip == prevRip && context.Rsp == prevRsp) {
+                break;
+            }
         } else {
             ULONG64 nextRip = 0;
             SIZE_T read = 0;

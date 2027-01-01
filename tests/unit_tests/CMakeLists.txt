@@ -108,6 +108,7 @@ add_executable(cmm_unit_tests
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_overlay_input.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/cmm_tsf_ime.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_gpu_compositor.cpp
+    ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_frame_capture.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_function_hooks.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_managed_hooks.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/hook/cmm_dxgi_hook.cpp

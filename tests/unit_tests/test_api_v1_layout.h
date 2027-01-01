@@ -293,7 +293,7 @@ static_assert(CRIMSON_EDITOR_FOCUSED == 8);
 // sizeof here together with the new member's offset.
 static_assert(offsetof(CrimsonModMenuApiV1, api_version) == 0);
 static_assert(offsetof(CrimsonModMenuApiV1, register_mod) == 8);
-static_assert(sizeof(CrimsonModMenuApiV1) == 1216);
+static_assert(sizeof(CrimsonModMenuApiV1) == 1256);
 static_assert(offsetof(CrimsonModMenuApiV1, get_overlay_backend) == 960);
 static_assert(offsetof(CrimsonModMenuApiV1, submit_draw_commands) == 1032);
 static_assert(offsetof(CrimsonModMenuApiV1, set_draw_layer) == 1056);
@@ -319,7 +319,12 @@ static_assert(offsetof(CrimsonModMenuApiV1, begin_scroll_area) == 1184);
 static_assert(offsetof(CrimsonModMenuApiV1, end_scroll_area) == 1192);
 static_assert(offsetof(CrimsonModMenuApiV1, update_image) == 1200);
 static_assert(offsetof(CrimsonModMenuApiV1, get_font_size_info) == 1208);
-static_assert(offsetof(CrimsonModMenuApiV1, get_font_size_info) + sizeof(CrimsonModMenuApiV1::get_font_size_info) ==
+static_assert(offsetof(CrimsonModMenuApiV1, request_screenshot) == 1216);
+static_assert(offsetof(CrimsonModMenuApiV1, set_frame_stream) == 1224);
+static_assert(offsetof(CrimsonModMenuApiV1, set_page_texture) == 1232);
+static_assert(offsetof(CrimsonModMenuApiV1, set_capture_exclusion) == 1240);
+static_assert(offsetof(CrimsonModMenuApiV1, draw_to_texture_d3d11) == 1248);
+static_assert(offsetof(CrimsonModMenuApiV1, draw_to_texture_d3d11) + sizeof(CrimsonModMenuApiV1::draw_to_texture_d3d11) ==
               sizeof(CrimsonModMenuApiV1));
 static_assert(offsetof(CrimsonModMenuApiV1, scroll_tab) == 472);
 static_assert(offsetof(CrimsonModMenuApiV1, get_tab_scroll) == 480);

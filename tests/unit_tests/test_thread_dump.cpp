@@ -274,6 +274,32 @@ int TestThreadDump() {
     }
     DUMP_CHECK(VerifyWindowWatchdog(prefix) == 0);
     DUMP_CHECK(cmm::thread_dump::Stop());
+    // 模拟栈指针与帧指针均指向未映射地址，验证虚拟展开不会引发进程崩溃。
+    // Simulate unmapped stack and frame pointers to verify virtual unwinding does not crash the process.
+    {
+        wchar_t invalidBase[MAX_PATH]{};
+        DUMP_CHECK(GetTempFileNameW(temp, L"cmm", 0, invalidBase));
+        const std::wstring invalidPath = std::wstring(invalidBase) + L"-crash-" +
+                                         std::to_wstring(GetCurrentProcessId()) + L"-first-chance.log";
+        struct InvalidCleanup {
+            const wchar_t* base;
+            const std::wstring& path;
+            ~InvalidCleanup() {
+                cmm::thread_dump::Stop();
+                DeleteFileW(path.c_str());
+                DeleteFileW(base);
+            }
+        } invalidCleanup{invalidBase, invalidPath};
+        DUMP_CHECK(cmm::thread_dump::Start(invalidBase));
+        CONTEXT invalidContext = context;
+        invalidContext.Rsp = 0x104F0770;
+        invalidContext.Rbp = 0x104F0770;
+        EXCEPTION_POINTERS invalidEp{&record, &invalidContext};
+        cmm::thread_dump::OnException(&invalidEp, false);
+        DUMP_CHECK(Until([&] {
+            return VerifyCrashReportLog(invalidPath, peerId, &invalidContext);
+        }));
+    }
     std::puts("[PASS] TestThreadDump");
     return 0;
 }

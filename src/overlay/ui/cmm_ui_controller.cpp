@@ -3361,6 +3361,9 @@ void UiController::ComputeLayout(const ViewportMetrics& vp, InputDevice dev, con
             m_model.keyguides.push_back({ kBck.first, kBck.second, lblCancel, OverlayAction::BackOrClose, {} });
         }
     } else if (const auto page = ModRegistry::Instance().GetActiveCustomPage(); page.UsesCustomCanvas()) {
+        // [GameHTML] subsettingsview.html:128-140 预览页面在捕获后绘制自己的提示栏。
+        // [GameHTML] subsettingsview.html:128-140 preview pages supply their own footer after capture.
+        if (page.flags & CRIMSON_PAGE_PREVIEW) return;
         // [GameHTML] subsettingsview.html:128-140 #OptionPresetKeyguideCloseSet：模组提示保留发布顺序，原生返回提示收尾。
         // [GameHTML] subsettingsview.html:128-140 #OptionPresetKeyguideCloseSet: keep mod hints in published order and end with the native Back guide.
         for (const auto& hint : ModRegistry::Instance().GetModKeyHints(page.mod_id)) {
@@ -4212,9 +4215,10 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
     // Prioritize save-prompt modal inputs (blocks all underlying interactions; supports L/R focus, Activate, and direct button hotkeys)
     // 第三层完全自绘页面输入转发：处理返回/关闭或将输入事件派发给 Mod
     // Forward inputs to the third-level custom page: handle Back/close or dispatch input events to the mod
-    if (ModRegistry::Instance().GetActiveCustomPage().UsesCustomCanvas()) {
+    if (const auto page = ModRegistry::Instance().GetActiveCustomPage(); page.UsesCustomCanvas()) {
         for (OverlayAction act : actions) {
             if (act == OverlayAction::BackOrClose) {
+                if (page.flags & CRIMSON_PAGE_PREVIEW) continue;
                 return CloseCustomPageForBack();
             }
             if (act == OverlayAction::ToggleOpen) {
@@ -4247,7 +4251,7 @@ bool UiController::ProcessInputsCore(const ViewportMetrics& vp, const std::vecto
             }
         }
         if (mouse.valid) {
-            if (mouse.leftClicked) {
+            if (mouse.leftClicked && !(page.flags & CRIMSON_PAGE_PREVIEW)) {
                 // 点击底部常驻返回提示直接退出第三层页面
                 // Clicking the persistent bottom Back keyguide exits the third-level page
                 for (const auto& kg : m_model.keyguides) {
@@ -5189,7 +5193,7 @@ bool UiController::RenderFrame(gfx::Surface* dc, ViewportMetrics vp,
         // 第三层页面处于激活状态：仅渲染自绘页面与底部按键提示（NO_TABBAR 时附带基础框架）
         // Third-level page is active: render custom page and bottom keyguide (plus base frame when CRIMSON_PAGE_NO_TABBAR is set)
         Widgets::RenderCustomPage(baseContext);
-        Widgets::RenderKeyguideBar(footerContext);
+        if (!(activeCustomPage.flags & CRIMSON_PAGE_PREVIEW)) Widgets::RenderKeyguideBar(footerContext);
     } else if (m_model.fileBrowser.active) {
         SyncCustomTabLifecycle(std::nullopt, {}, {});
         // 全屏原生风格文件浏览器页面：直接替换设置列表，保持与游戏设置页一致的全屏两栏视觉

@@ -1,5 +1,6 @@
 #include <atomic>
 #include "cmm_draw_scope.h"
+#include "overlay/cmm_font_stack.h"
 #include "rendering/cmm_gfx.h"
 #include "rendering/cmm_gpu_draw.h"
 #include <cmath>
@@ -16,6 +17,7 @@
 #include "overlay/hook/cmm_managed_hooks.h"
 #include "overlay/hook/cmm_function_hooks.h"
 #include "overlay/hook/cmm_dxgi_hook.h"
+#include "overlay/hook/cmm_frame_capture.h"
 #include "overlay/cmm_overlay.h"
 #include "overlay/cmm_overlay_renderer.h"
 #include "overlay/cmm_overlay_input.h"
@@ -1442,7 +1444,9 @@ const CrimsonModMenuApiV1 kApiV1 = {
     &CreateTextEditor,
     &DestroyTextEditor,
     &DefaultTextEditorStyle,
-    [](CrimsonTextEditorHandle, void*, float, float, float, float, const CrimsonTextEditorStyle*) -> uint32_t { return RetiredDraw<0>("draw_text_editor"); },
+    [](CrimsonTextEditorHandle, void*, float, float, float, float, const CrimsonTextEditorStyle*) -> uint32_t {
+        return RetiredDraw<0>("draw_text_editor");
+    },
     &GetTextEditorText,
     &SetTextEditorText,
     &FocusTextEditor,
@@ -1452,8 +1456,12 @@ const CrimsonModMenuApiV1 kApiV1 = {
     &CloseCustomPage,
     &GetVisibleItems,
     &IsMenuOpen,
-    [](void*, const char*, float, float, float, float, const CrimsonDrawTextParams*) { return RetiredDraw<1>("draw_text_utf8"); },
-    [](void*, const wchar_t*, float, float, float, float, const CrimsonDrawTextParams*) { return RetiredDraw<2>("draw_text_wide"); },
+    [](void*, const char*, float, float, float, float, const CrimsonDrawTextParams*) {
+        return RetiredDraw<1>("draw_text_utf8");
+    },
+    [](void*, const wchar_t*, float, float, float, float, const CrimsonDrawTextParams*) {
+        return RetiredDraw<2>("draw_text_wide");
+    },
     &Refresh,
     &SetItemCallbacks,
     [](const char*, const char*, const CrimsonOverlayLayer*) { return RetiredDraw<3>("set_overlay_layer"); },
@@ -1467,8 +1475,10 @@ const CrimsonModMenuApiV1 kApiV1 = {
     &CopyActiveLanguage,
     &OverlayState,
     [](wchar_t* family, uint32_t size, void** collection) {
-        if (family && size) *family = 0;
-        if (collection) *collection = nullptr;
+        if (family && size)
+            *family = 0;
+        if (collection)
+            *collection = nullptr;
         return RetiredDraw<4>("copy_game_font");
     },
     []() -> uint64_t { return RetiredDraw<5>("game_font_revision"); },
@@ -1485,8 +1495,8 @@ const CrimsonModMenuApiV1 kApiV1 = {
         return cmm::api::Guarded("SetHotkeyEnabled",0,[&] { return mod && id && cmm::ModRegistry::Instance().SetHotkeyEnabled(mod,id,enabled!=0) ? 1 : 0; });
     },
     [] { return int(cmm::audio::Available()); },
-    [](uint32_t sound,float volume) { return int(cmm::audio::Play(sound,volume)); },
-    [](const char* event,float volume) { return int(cmm::audio::PlayEvent(event,volume)); },
+    [](uint32_t sound, float volume) { return int(cmm::audio::Play(sound, volume)); },
+    [](const char* event, float volume) { return int(cmm::audio::PlayEvent(event, volume)); },
     &cmm::audio::EventName,
     [](const char* mod, CrimsonToastHandle handle, const CrimsonToast* toast) {
         return cmm::api::Guarded("UpdateToast",0,[&] { return mod && toast && cmm::ModRegistry::Instance().UpdateToast(mod,handle,toast) ? 1 : 0; });
@@ -1595,12 +1605,14 @@ const CrimsonModMenuApiV1 kApiV1 = {
             return cmm::hook::ManagedHookManager::Instance().InstallExport(mod, module_name, proc_name, request);
         });
     },
-    [](const char* mod, const CrimsonRttiVtableRequest* rtti_req, const CrimsonHookRequest* hook_req, CrimsonRttiVtableResult* out_rtti) {
+    [](const char* mod, const CrimsonRttiVtableRequest* rtti_req, const CrimsonHookRequest* hook_req,
+       CrimsonRttiVtableResult* out_rtti) {
         return cmm::api::Guarded("InstallRttiVtableHook", CrimsonHookHandle{0}, [&] {
             return cmm::hook::ManagedHookManager::Instance().InstallRttiVtable(mod, rtti_req, hook_req, out_rtti);
         });
     },
-    [](const char* mod, const CrimsonScanRequest* scan_req, const CrimsonHookRequest* hook_req, CrimsonScanResult* out_scan) {
+    [](const char* mod, const CrimsonScanRequest* scan_req, const CrimsonHookRequest* hook_req,
+       CrimsonScanResult* out_scan) {
         return cmm::api::Guarded("ScanAndInstallHook", CrimsonHookHandle{0}, [&] {
             return cmm::hook::ManagedHookManager::Instance().ScanAndInstall(mod, scan_req, hook_req, out_scan);
         });
@@ -1701,12 +1713,14 @@ const CrimsonModMenuApiV1 kApiV1 = {
     [](CrimsonIniHandle handle, char* output, uint32_t capacity) {
         return cmm::api::Guarded("IniCopyText", int64_t{-1}, [&] { return cmm::ModIniCopyText(handle, output, capacity); });
     },
-    [](const char* mod, const char* relative, const char* defaults, uint32_t bytes, CrimsonIniUpdateFn update, void* context) {
+    [](const char* mod, const char* relative, const char* defaults, uint32_t bytes, CrimsonIniUpdateFn update,
+       void* context) {
         return cmm::api::Guarded("IniUpdate", 0, [&] { return mod ? cmm::ModIniUpdate(mod, relative, defaults, bytes, update, context) : 0; });
     },
     [](const void* pointer, size_t bytes) { return cmm::scanner::IsReadableMemory(pointer, bytes) ? 1 : 0; },
     [](const void* pointer) { return cmm::scanner::IsExecutableMemory(pointer) ? 1 : 0; },
-    [](const char* mod, const char* name, uint32_t maximum, char* output, uint32_t capacity, uint32_t* bytes, uint64_t* revision) {
+    [](const char* mod, const char* name, uint32_t maximum, char* output, uint32_t capacity, uint32_t* bytes,
+       uint64_t* revision) {
         return cmm::api::Guarded("ReadModLog", 0, [&] { return cmm::ModLogStore::Instance().Read(mod, name, maximum, output, capacity, bytes, revision); });
     },
     [](const char* mod, CrimsonModLogVisitFn visitor, void* context) {
@@ -1721,8 +1735,12 @@ const CrimsonModMenuApiV1 kApiV1 = {
     [](uint32_t controller_index, CrimsonGamepadState* state) {
         return cmm::api::Guarded("ReadGamepad", 0, [&] { return cmm::OverlayInput::ReadGamepad(controller_index, state); });
     },
-    [](const void* address, CrimsonMemoryRegion* region) { return cmm::scanner::QueryMemoryRegion(address, region) ? 1 : 0; },
-    [](const void* source, void* destination, size_t bytes) { return cmm::scanner::ReadMemory(source, destination, bytes) ? 1 : 0; },
+    [](const void* address, CrimsonMemoryRegion* region) {
+        return cmm::scanner::QueryMemoryRegion(address, region) ? 1 : 0;
+    },
+    [](const void* source, void* destination, size_t bytes) {
+        return cmm::scanner::ReadMemory(source, destination, bytes) ? 1 : 0;
+    },
     [](const char* mod, int32_t hookId, void* callback, uint32_t threadId) -> void* {
         return cmm::api::Guarded("InstallWindowsHook", static_cast<void*>(nullptr), [&] {
             return mod ? cmm::hook::ManagedHookManager::Instance().InstallWindowsHook(mod, hookId, callback, threadId) : nullptr;
@@ -1760,7 +1778,8 @@ const CrimsonModMenuApiV1 kApiV1 = {
         });
     },
     [](const char* mod, uint64_t owner) { return owner ? UnregisterRegistration(mod, owner) : 0; },
-    [](const char* mod, const char* page, const CrimsonCustomPageOptions* options, const CrimsonCallbackLifetime* lifetime) {
+    [](const char* mod, const char* page, const CrimsonCustomPageOptions* options,
+       const CrimsonCallbackLifetime* lifetime) {
         return cmm::api::Guarded("OpenCustomPageOwned", 0, [&] {
             if (!mod || !page || !options || options->struct_size != sizeof(*options)) return 0;
             auto data = RetainCallbackData(options->user_data, lifetime);
@@ -1768,11 +1787,14 @@ const CrimsonModMenuApiV1 kApiV1 = {
                 mod, page, &options->callbacks, options->user_data, options->flags, std::move(data)) ? 1 : 0;
         });
     },
-    [](const char*, const char*, const CrimsonOverlayLayer*, const CrimsonCallbackLifetime*) { return RetiredDraw<6>("set_overlay_layer_owned"); },
+    [](const char*, const char*, const CrimsonOverlayLayer*, const CrimsonCallbackLifetime*) {
+        return RetiredDraw<6>("set_overlay_layer_owned");
+    },
     [](const CrimsonDrawCommand* commands, uint32_t count) {
         return cmm::api::Guarded("SubmitDrawCommands", 0, [&] { return SubmitDrawCommands(commands, count); });
     },
-    [](CrimsonTextEditorHandle editor, float x, float y, float width, float height, const CrimsonTextEditorStyle* style) {
+    [](CrimsonTextEditorHandle editor, float x, float y, float width, float height,
+       const CrimsonTextEditorStyle* style) {
         return cmm::api::Guarded("DrawEditor", uint32_t{}, [&] {
             return cmm::api::drawTarget ? cmm::ui::DrawTextEditor(editor, cmm::api::drawTarget, x, y, width, height, style) : 0u;
         });
@@ -1877,21 +1899,24 @@ const CrimsonModMenuApiV1 kApiV1 = {
             return ctrl->DrawEmbeddedKeyguide(left, top, right, bottom, options);
         });
     },
-    [](float left, float top, float right, float bottom, const CrimsonScrollbarDrawOptions* options, float* out_new_offset) -> uint32_t {
+    [](float left, float top, float right, float bottom, const CrimsonScrollbarDrawOptions* options,
+       float* out_new_offset) -> uint32_t {
         return cmm::api::Guarded("DrawScrollbar", 0u, [&] {
             auto* ctrl = cmm::ui::UiController::ActiveRenderController();
             if (!ctrl) ctrl = &cmm::OverlayRenderer::Instance().Controller();
             return ctrl->DrawEmbeddedScrollbar(left, top, right, bottom, options, out_new_offset);
         });
     },
-    [](float left, float top, float right, float bottom, const CrimsonTabBarDrawOptions* options, uint32_t* out_new_index) -> uint32_t {
+    [](float left, float top, float right, float bottom, const CrimsonTabBarDrawOptions* options,
+       uint32_t* out_new_index) -> uint32_t {
         return cmm::api::Guarded("DrawTabBar", 0u, [&] {
             auto* ctrl = cmm::ui::UiController::ActiveRenderController();
             if (!ctrl) ctrl = &cmm::OverlayRenderer::Instance().Controller();
             return ctrl->DrawEmbeddedTabBar(left, top, right, bottom, options, out_new_index);
         });
     },
-    [](float left, float top, float right, float bottom, const CrimsonSectionHeaderDrawOptions* options) -> uint32_t {
+    [](float left, float top, float right, float bottom,
+       const CrimsonSectionHeaderDrawOptions* options) -> uint32_t {
         return cmm::api::Guarded("DrawSectionHeader", 0u, [&] {
             auto* ctrl = cmm::ui::UiController::ActiveRenderController();
             if (!ctrl) ctrl = &cmm::OverlayRenderer::Instance().Controller();
@@ -1905,7 +1930,8 @@ const CrimsonModMenuApiV1 kApiV1 = {
             return ctrl->DrawEmbeddedPanelSheet(left, top, right, bottom, opacity) ? 1 : 0;
         });
     },
-    [](float left, float top, float right, float bottom, const CrimsonScrollbarDrawOptions* options, float* out_new_offset) -> int {
+    [](float left, float top, float right, float bottom, const CrimsonScrollbarDrawOptions* options,
+       float* out_new_offset) -> int {
         return cmm::api::Guarded("BeginScrollArea", 0, [&] {
             auto* ctrl = cmm::ui::UiController::ActiveRenderController();
             if (!ctrl) ctrl = &cmm::OverlayRenderer::Instance().Controller();
@@ -1932,6 +1958,118 @@ const CrimsonModMenuApiV1 kApiV1 = {
             out_info->follow_game_font_size = follow ? 1 : 0;
             out_info->game_min_font_size = gameMinSize;
             return 1;
+        });
+    },
+    [](const char* mod_id, const CrimsonScreenshotRequest* request) -> int {
+        return cmm::api::Guarded("RequestScreenshot", 0, [&] {
+            if (!mod_id || !*mod_id || !request)
+                return 0;
+            if (!cmm::ModRegistry::Instance().HasMod(mod_id))
+                return 0;
+            return cmm::hook::FrameCaptureService::Instance().RequestScreenshot(mod_id, *request) ? 1 : 0;
+        });
+    },
+    [](const char* mod_id, const char* stream_id, const CrimsonFrameStreamConfig* config) -> int {
+        return cmm::api::Guarded("SetFrameStream", 0, [&] {
+            if (!mod_id || !*mod_id || !stream_id || !*stream_id)
+                return 0;
+            if (config && !cmm::ModRegistry::Instance().HasMod(mod_id))
+                return 0;
+            return cmm::hook::FrameCaptureService::Instance().SetFrameStream(mod_id, stream_id, config) ? 1 : 0;
+        });
+    },
+    [](const char* mod, void* texture, void* fence, uint64_t value) -> int {
+        return cmm::api::Guarded("SetPageTexture", 0, [&] {
+            auto& registry = cmm::ModRegistry::Instance();
+            if (!texture)
+                return registry.SetPageTexture(mod, {}) ? 1 : 0;
+            auto* image = static_cast<ID3D12Resource*>(texture);
+            auto* release = static_cast<ID3D12Fence*>(fence);
+            if (!mod || !release || value == UINT64_MAX || release->GetCompletedValue() >= value)
+                return 0;
+            const auto d = image->GetDesc();
+            if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.MipLevels != 1 || d.DepthOrArraySize != 1 ||
+                d.SampleDesc.Count != 1)
+                return 0;
+            auto next = std::make_shared<cmm::hook::StreamPreview>();
+            next->texture = image;
+            next->release = release;
+            next->value = value;
+            if (registry.SetPageTexture(mod, next))
+                return 1;
+            next->release.Reset();
+            return 0;
+        });
+    },
+    [](const char* mod, const char* layer, int exclude) -> int {
+        return cmm::api::Guarded("SetCaptureExclusion", 0, [&] {
+            return cmm::ModRegistry::Instance().SetCaptureExclusion(mod, layer, exclude != 0) ? 1 : 0;
+        });
+    },
+    [](const char* mod, void* texture, const CrimsonDrawCommand* commands, uint32_t count) -> int {
+        return cmm::api::Guarded("DrawToTexture11", 0, [&] {
+            // 独立工作线程使用自己的字体面和图集，不与游戏线程并发栅格化同一字体面。
+            // Use worker-local faces and atlases to avoid concurrent rasterization on the game's faces.
+            struct Canvas {
+                cmm::FontStackCache fonts;
+                Microsoft::WRL::ComPtr<ID3D11Device> device;
+                cmm::rendering::GpuDrawBatch batch;
+                cmm::rendering::GpuDraw11 renderer;
+            };
+            static thread_local std::unique_ptr<Canvas> canvas;
+            if (!mod || !*mod)
+                return 0;
+            if (!texture && !commands && !count) {
+                canvas.reset();
+                return 1;
+            }
+            if (!texture || !commands || !count || count > CRIMSON_DRAW_MAX_COMMANDS || cmm::api::drawTarget ||
+                cmm::api::drawSink.append || !cmm::ModRegistry::Instance().HasMod(mod))
+                return 0;
+            for (uint32_t i = 0; i < count; ++i)
+                if (commands[i].kind == CRIMSON_DRAW_EDITOR)
+                    return 0;
+            auto* image = static_cast<ID3D11Texture2D*>(texture);
+            D3D11_TEXTURE2D_DESC desc{};
+            image->GetDesc(&desc);
+            if (desc.ArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
+                !(desc.BindFlags & D3D11_BIND_RENDER_TARGET) ||
+                (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM))
+                return 0;
+            Microsoft::WRL::ComPtr<ID3D11Device> device;
+            image->GetDevice(&device);
+            if (!canvas || canvas->device != device) {
+                auto fresh = std::make_unique<Canvas>();
+                fresh->device = device;
+                if (!fresh->renderer.Initialize(device.Get()))
+                    return 0;
+                canvas = std::move(fresh);
+            }
+            auto stack = canvas->fonts.Get(cmm::I18nManager::Instance().GetActiveLanguage());
+            if (!stack || !stack->Size())
+                return 0;
+            auto& batch = canvas->batch;
+            batch.Begin(stack->Font(0));
+            batch.SetFonts(stack.get());
+            cmm::gfx::Surface surface;
+            surface.Attach(&batch, stack.get(), desc.Width, desc.Height);
+            {
+                cmm::api::DrawScope scope(&surface);
+                if (!SubmitDrawCommands(commands, count))
+                    return 0;
+            }
+            surface.Detach();
+            if (!batch.AcceptedAll() || batch.GameFrameRequested())
+                return 0;
+            Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
+            if (FAILED(device->CreateRenderTargetView(image, nullptr, &target)))
+                return 0;
+            Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+            device->GetImmediateContext(&context);
+            context->ClearState();
+            const bool ok = canvas->renderer.Record(context.Get(), target.Get(), desc.Width, desc.Height, batch);
+            context->ClearState();
+            return ok ? 1 : 0;
         });
     },
 };

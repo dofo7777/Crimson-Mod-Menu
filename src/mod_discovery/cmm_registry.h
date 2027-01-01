@@ -29,6 +29,7 @@ inline bool operator==(const CrimsonColorRGBA& a, const CrimsonColorRGBA& b) noe
 }
 
 namespace cmm {
+namespace hook { struct StreamPreview; }
 // 宿主自身的模组 id：注册进列表的条目、托管目录、ini 与日志都按它命名
 // The host's own mod id: the entry it registers, its managed folder, ini and logs are all named after it
 inline constexpr char kHostModId[] = "CrimsonModMenu";
@@ -578,6 +579,8 @@ struct RegisteredCustomPageBinding {
 // 当前激活的第三层自定义页面
 // The currently active third-level custom page
 struct ActiveCustomPage {
+    std::shared_ptr<hook::StreamPreview> texture;
+    bool excludeCapture = false;
     std::shared_ptr<CallbackGate> callbacksGate;
     std::uint32_t flags = CRIMSON_PAGE_DEFAULT;
     std::shared_ptr<void> callbackModule;
@@ -672,6 +675,7 @@ struct RegisteredOverlayLayer {
     std::shared_ptr<CallbackGate> callbackGate;
 
     CrimsonPresentFn present = nullptr;
+    bool excludeCapture = false;
 };
 
 // 线程安全的模组注册与按需懒加载中心（单例）
@@ -735,6 +739,9 @@ public:
     // 按 mod_id 注销模组
     // Unregister a mod by mod_id
     bool UnregisterMod(const std::string& mod_id, std::uint64_t owner = 0);
+    // 查询指定 mod_id 是否已注册
+    // Return whether the given mod_id is currently registered
+    bool HasMod(const std::string& mod_id) const { return FindSaveGate(mod_id) != nullptr; }
 
     // 按需懒加载接口（在 UI 打开/切换页签/切换语言时调用）
     // Lazy-loading interface (called when the UI opens, switches tabs or changes language)
@@ -944,6 +951,8 @@ public:
     bool MoveOverlayLayerOrder(const std::string& mod_id, const std::string& layer_id, int direction);
     // 启用或禁用叠加层
     // Enable or disable an overlay layer
+    bool SetPageTexture(const char* mod, std::shared_ptr<hook::StreamPreview> texture);
+    bool SetCaptureExclusion(const char* mod, const char* layer, bool exclude);
     bool SetOverlayLayerEnabled(const std::string& mod_id, const std::string& layer_id, bool enabled);
     // 获取叠加层快照（已按 z_order 排序）
     // Get the overlay layer snapshot (sorted by z_order)
@@ -955,7 +964,7 @@ public:
     void RenderPresentLayers(const CrimsonPresentFrame& frame);
     // 渲染所有已启用的叠加层
     // Render all enabled overlay layers
-    void RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx, void* drawingTarget = nullptr);
+    void RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx, void* drawingTarget = nullptr, void* excludedTarget = nullptr);
 
     // 把设置项当前值格式化为展示字符串
     // Format an item's current value into a display string

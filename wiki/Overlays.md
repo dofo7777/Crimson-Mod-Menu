@@ -1,12 +1,14 @@
 # Drawing layers
 
+See [drawing on a private texture](Capture-and-Streams.md#drawing-on-a-private-texture) and [preview pages and capture exclusion](Capture-and-Streams.md#preview-pages-and-capture-exclusion).
+
 Crimson Mod Menu draws overlays below the menu. Overlay layers draw mod content over the game scene and can remain active while the settings menu is closed. Register the mod first, load its configuration and keep the negotiated CrimsonModMenuApiV1 alive until callbacks finish. Check each new operation with CRIMSON_API_HAS. A successful call returns 1. A failure returns 0.
 
 The examples cover three integration styles: crimson::App for new work, crimson::Client and crimson::Mod for a 1.1.0 integration, and the CrimsonModMenuApiV1 table for C. Existing registration remains compatible. See [drawing compatibility](#compatibility) for migration.
 
 ## Which backend draws my layer?
 
-Crimson Mod Menu 2.2.1 draws the menu and all registered layers through UI Hook on Direct3D 12. Existing mods keep the same registration and callbacks. The public backend value remains CRIMSON_OVERLAY_BACKEND_PRESENT for compatibility. See [Rendering](Rendering.md#drawing-command-support) for supported commands and limitations.
+Crimson Mod Menu 2.2.3 draws the menu and all registered layers through UI Hook on Direct3D 12. Existing mods keep the same registration and callbacks. The public backend value remains CRIMSON_OVERLAY_BACKEND_PRESENT for compatibility. See [Rendering](Rendering.md#drawing-command-support) for supported commands and limitations.
 
 | Result | Meaning |
 | --- | --- |

@@ -47,3 +47,4 @@
   * [35. API Reference](Reference.md)
   * [36. Per-Function API Reference](ApiReference.md)
   * [37. Rendering Backends](Rendering.md)
+  * [38. Screenshots & GPU Streams](Capture-and-Streams.md)

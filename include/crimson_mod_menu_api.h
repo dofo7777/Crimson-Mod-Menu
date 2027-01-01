@@ -1019,7 +1019,10 @@ typedef enum CrimsonCustomPageFlags {
     CRIMSON_PAGE_NO_TABBAR = 1u << 2,
     // 全屏画布模式（与第三层页面一致：占满主视口安全区域，保留底部按键提示与 ESC 返回）。
     // Fullscreen canvas mode (matches third-level pages: fills the main viewport safe area while keeping bottom keyguide and Esc back).
-    CRIMSON_PAGE_FULLSCREEN = 1u << 3
+    CRIMSON_PAGE_FULLSCREEN = 1u << 3,
+    // 取景页保留宿主光标，隐藏返回提示并忽略返回键。菜单开关键仍可退出。
+    // Preview pages keep the host cursor, hide the Back prompt and ignore Back. The menu toggle still exits.
+    CRIMSON_PAGE_PREVIEW = 1u << 4
 } CrimsonCustomPageFlags;
 typedef struct CrimsonCustomPageOptions {
     uint32_t struct_size;
@@ -2611,6 +2614,180 @@ typedef struct CrimsonSectionHeaderDrawOptions {
     uint32_t    flags;
 } CrimsonSectionHeaderDrawOptions;
 
+// 截图与帧流捕获源（用于 CrimsonScreenshotRequest / CrimsonFrameStreamConfig）
+// Screenshot and frame-stream capture source (for CrimsonScreenshotRequest / CrimsonFrameStreamConfig)
+typedef enum CrimsonCaptureSource {
+    // 无 UI：不包含游戏 UI、Crimson Mod Menu UI 与模组叠加层的纯净游戏画面（HUDless）
+    // No UI: UI-less (HUDless) game frame excluding game UI, Crimson Mod Menu UI, and mod overlays
+    CRIMSON_CAPTURE_SOURCE_NO_UI   = 0,
+    // 仅游戏 UI：包含游戏画面与游戏 UI，不包含 Crimson Mod Menu UI 与模组叠加层
+    // Game UI only: includes the game scene and game UI, excluding Crimson Mod Menu UI and mod overlays
+    CRIMSON_CAPTURE_SOURCE_GAME_UI = 1,
+    // 全部 UI：包含游戏画面、游戏 UI、Crimson Mod Menu UI 与模组叠加层的最终合成画面
+    // All UI: final composed frame including the game scene, game UI, Crimson Mod Menu UI, and mod overlays
+    CRIMSON_CAPTURE_SOURCE_ALL_UI  = 2
+} CrimsonCaptureSource;
+
+// 截图请求完成状态
+// Screenshot request completion status
+typedef enum CrimsonCaptureStatus {
+    // 捕获成功，frame 有效
+    // Capture succeeded and frame is valid
+    CRIMSON_CAPTURE_STATUS_OK          = 0,
+    // 所请求的画面源当前不可用（例如当前帧无可用的无 UI 源或渲染器未绑定）
+    // Requested capture source is currently unavailable (for example no UI-less source on this frame or renderer unbound)
+    CRIMSON_CAPTURE_STATUS_UNAVAILABLE = 1,
+    // GPU 拷贝或回读失败
+    // GPU copy or readback failed
+    CRIMSON_CAPTURE_STATUS_FAILED      = 2,
+    // 请求在完成前被取消或模组已注销
+    // Request was cancelled or the mod unregistered before completion
+    CRIMSON_CAPTURE_STATUS_CANCELLED   = 3
+} CrimsonCaptureStatus;
+
+// 已捕获的原始 CPU 像素帧（不做色调映射/缩放/格式转换；模组须按 dxgi_format 与 hdr_mode 自行处理 HDR）
+// Captured raw CPU pixel frame (no tone mapping, scaling, or format conversion; mods must handle HDR per dxgi_format and hdr_mode)
+typedef struct CrimsonCapturedFrame {
+    // 宿主设为 sizeof(CrimsonCapturedFrame)
+    // Set by the host to sizeof(CrimsonCapturedFrame)
+    uint32_t       struct_size;
+    // CrimsonCaptureSource 枚举值
+    // CrimsonCaptureSource value
+    uint32_t       source;
+    // 原始 DXGI_FORMAT（例如 87=B8G8R8A8_UNORM、28=R8G8B8A8_UNORM、24=R10G10B10A2_UNORM、10=R16G16B16A16_FLOAT）
+    // Raw DXGI_FORMAT (for example 87=B8G8R8A8_UNORM, 28=R8G8B8A8_UNORM, 24=R10G10B10A2_UNORM, 10=R16G16B16A16_FLOAT)
+    uint32_t       dxgi_format;
+    // 图像宽度（像素）
+    // Image width in pixels
+    uint32_t       width;
+    // 图像高度（像素）
+    // Image height in pixels
+    uint32_t       height;
+    // 行字节跨度（D3D12 回读行距，可能大于 width * bpp）
+    // Row stride in bytes (D3D12 readback row pitch, which may exceed width * bpp)
+    uint32_t       stride;
+    // 像素缓冲区总字节数（stride * height）
+    // Total pixel buffer size in bytes (stride * height)
+    uint32_t       byte_count;
+    // 当前输出色彩模式（0=SDR、1=scRGB FP16、2=HDR10 PQ）
+    // Active output color mode (0=SDR, 1=scRGB FP16, 2=HDR10 PQ)
+    uint32_t       hdr_mode;
+    // SDR 参考白电平亮度（nits）
+    // SDR reference paper-white luminance in nits
+    float          paper_white_nits;
+    // 宿主单调递增帧号
+    // Host monotonic frame index
+    uint64_t       frame_index;
+    // 捕获时的 QPC 时间戳
+    // QPC timestamp when captured
+    uint64_t       timestamp_qpc;
+    // 指向原始 GPU 回读像素数据（仅在回调返回前有效；若需跨回调保留请自行拷贝）
+    // Pointer to raw GPU readback pixel data (valid only until the callback returns; copy if retained)
+    const uint8_t* pixels;
+} CrimsonCapturedFrame;
+
+// 单次异步截图请求（用于 request_screenshot）
+// One-shot asynchronous screenshot request (for request_screenshot)
+typedef struct CrimsonScreenshotRequest {
+    // 调用方填入 sizeof(CrimsonScreenshotRequest)
+    // Caller sets sizeof(CrimsonScreenshotRequest)
+    uint32_t struct_size;
+    // CrimsonCaptureSource：NO_UI、GAME_UI 或 ALL_UI
+    // CrimsonCaptureSource: NO_UI, GAME_UI or ALL_UI
+    uint32_t source;
+    // 异步完成回调（在宿主回读线程触发，绝不阻塞游戏渲染线程）
+    // Asynchronous completion callback (invoked on the host readback thread, never blocking the game render thread)
+    void (*on_complete)(uint32_t status, const CrimsonCapturedFrame* frame, void* user_data);
+    // 透传给 on_complete 的模组自定义上下文指针
+    // Mod-owned context pointer forwarded to on_complete
+    void* user_data;
+} CrimsonScreenshotRequest;
+
+// GPU 帧流标志位（用于 CrimsonFrameStreamConfig::flags）
+// GPU frame-stream flags (for CrimsonFrameStreamConfig::flags)
+typedef enum CrimsonFrameStreamFlags {
+    CRIMSON_STREAM_FLAG_NONE          = 0,
+    // 同时创建跨 API / 跨队列 NT 共享句柄（shared_handle 与 fence_shared_handle），便于 D3D11、Media Foundation、NVENC/AMF 直接打开
+    // Also create NT shared handles (shared_handle and fence_shared_handle) so D3D11, Media Foundation, or NVENC/AMF can open the texture directly
+    CRIMSON_STREAM_FLAG_SHARED_HANDLE = 1u << 0
+} CrimsonFrameStreamFlags;
+
+// GPU-only 帧流交付描述（仅在回调期间借用；零 CPU 拷贝，直接对接 D3D12 Video Encode / NVENC / D3D11 共享编码）
+// GPU-only frame-stream descriptor (borrowed for the callback; zero CPU copy, ready for D3D12 Video Encode, NVENC, or D3D11 shared encoding)
+typedef struct CrimsonGpuFrame {
+    // 宿主设为 sizeof(CrimsonGpuFrame)
+    // Set by the host to sizeof(CrimsonGpuFrame)
+    uint32_t struct_size;
+    // CrimsonCaptureSource：NO_UI、GAME_UI 或 ALL_UI
+    // CrimsonCaptureSource: NO_UI, GAME_UI or ALL_UI
+    uint32_t source;
+    // 资源当前 DXGI_FORMAT（例如 BGRA8 / RGBA8 / R10G10B10A2 / R16G16B16A16_FLOAT）
+    // Active DXGI_FORMAT of d3d12_resource (for example BGRA8, RGBA8, R10G10B10A2, or R16G16B16A16_FLOAT)
+    uint32_t dxgi_format;
+    // 纹理宽度（像素）
+    // Texture width in pixels
+    uint32_t width;
+    // 纹理高度（像素）
+    // Texture height in pixels
+    uint32_t height;
+    // 当前输出色彩模式（0=SDR、1=scRGB FP16、2=HDR10 PQ）；硬编视频时模组须据此处理 HDR
+    // Active output color mode (0=SDR, 1=scRGB FP16, 2=HDR10 PQ); encoders must handle HDR accordingly
+    uint32_t hdr_mode;
+    // SDR 参考白电平亮度（nits）
+    // SDR reference paper-white luminance in nits
+    float    paper_white_nits;
+    // 宿主单调递增帧号
+    // Host monotonic frame index
+    uint64_t frame_index;
+    // 捕获时的 QPC 时间戳
+    // QPC timestamp when captured
+    uint64_t timestamp_qpc;
+    // 所属 ID3D12Device*
+    // Owning ID3D12Device*
+    void*    d3d12_device;
+    // 执行本次 GPU 拷贝的 ID3D12CommandQueue*
+    // ID3D12CommandQueue* that executed the GPU copy
+    void*    d3d12_command_queue;
+    // GPU 显存纹理 ID3D12Resource*（拷贝后处于 D3D12_RESOURCE_STATE_COMMON 状态，可直接用于视频编码队列或计算队列）
+    // GPU-resident ID3D12Resource* (in D3D12_RESOURCE_STATE_COMMON after copy, ready for video encode or compute queues)
+    void*    d3d12_resource;
+    // 用于等待本次拷贝完成的 ID3D12Fence*
+    // ID3D12Fence* signaling completion of this GPU copy
+    void*    d3d12_fence;
+    // 读取 d3d12_resource 前需等待 d3d12_fence 达到的围栏值
+    // Fence value to wait for on d3d12_fence before reading d3d12_resource
+    uint64_t fence_value;
+    // 若启用了 CRIMSON_STREAM_FLAG_SHARED_HANDLE，则为 d3d12_resource 的 NT 共享句柄（宿主拥有，模组不得 CloseHandle）
+    // NT shared handle for d3d12_resource when CRIMSON_STREAM_FLAG_SHARED_HANDLE is set (host-owned; do not CloseHandle)
+    void*    shared_handle;
+    // 若启用了 CRIMSON_STREAM_FLAG_SHARED_HANDLE，则为 d3d12_fence 的 NT 共享句柄（宿主拥有，模组不得 CloseHandle）
+    // NT shared handle for d3d12_fence when CRIMSON_STREAM_FLAG_SHARED_HANDLE is set (host-owned; do not CloseHandle)
+    void*    fence_shared_handle;
+} CrimsonGpuFrame;
+
+// GPU-only 连续帧流配置（用于 set_frame_stream；传 NULL 停止帧流）
+// GPU-only continuous frame-stream configuration (for set_frame_stream; pass NULL to stop)
+typedef struct CrimsonFrameStreamConfig {
+    // 调用方填入 sizeof(CrimsonFrameStreamConfig)
+    // Caller sets sizeof(CrimsonFrameStreamConfig)
+    uint32_t struct_size;
+    // CrimsonCaptureSource：NO_UI、GAME_UI 或 ALL_UI
+    // CrimsonCaptureSource: NO_UI, GAME_UI or ALL_UI
+    uint32_t source;
+    // CrimsonFrameStreamFlags 组合标志位
+    // Bitmask of CrimsonFrameStreamFlags
+    uint32_t flags;
+    // 可选最大帧率限制（0 表示尽量每帧交付；大于 0 时按该上限节流）
+    // Optional maximum frame rate limit (0 delivers every rendered frame; nonzero throttles to this cap)
+    uint32_t max_fps;
+    // GPU 帧就绪回调（紧随命令提交后触发；模组应在自己的队列等待 fence_value，不得阻塞游戏线程）
+    // GPU frame-ready callback (invoked right after submission; wait on fence_value on your own queue without blocking the game thread)
+    void (*on_frame)(const CrimsonGpuFrame* frame, void* user_data);
+    // 透传给 on_frame 的模组自定义上下文指针
+    // Mod-owned context pointer forwarded to on_frame
+    void* user_data;
+} CrimsonFrameStreamConfig;
+
 typedef struct CrimsonModMenuApiV1 {
     uint32_t api_version;
     uint32_t struct_size;
@@ -2942,6 +3119,21 @@ typedef struct CrimsonModMenuApiV1 {
     // 查询当前生效的最小字体大小与游戏最小字体大小设置（调用方须先填写 struct_size；返回 1 表示已填充，0 表示参数无效）。
     // Query the active minimum font size and game minimum font size setting (caller must set struct_size first; returns 1 on success, 0 on invalid arguments).
     int (*get_font_size_info)(CrimsonFontSizeInfo* out_info);
+    // 请求一次异步游戏截图（支持有 UI 与无 UI 两种捕获源；已注册模组返回 1 表示已入队，参数无效或未注册返回 0）。
+    // Request a one-shot asynchronous game screenshot (supports NO_UI, GAME_UI and ALL_UI sources; returns 1 when queued for a registered mod, 0 on invalid arguments or unregistered mod).
+    int (*request_screenshot)(const char* mod_id, const CrimsonScreenshotRequest* request);
+    // 注册、更新或停止命名帧流（config 为 NULL 时停止并排空该帧流；返回 1 表示成功，0 表示参数无效或未注册）。
+    // Register, update, or stop a named frame stream (pass NULL config to stop and drain the stream; returns 1 on success, 0 on invalid arguments or unregistered mod).
+    int (*set_frame_stream)(const char* mod_id, const char* stream_id, const CrimsonFrameStreamConfig* config);
+    // 为预览页面提供已完成的同尺寸同格式 COMMON 纹理，释放时通知独立围栏。空纹理清除预览。
+    // Supply a finished matching COMMON texture to the preview page. Signal its dedicated fence on release. Null clears.
+    int (*set_page_texture)(const char* mod_id, void* texture, void* release_fence, uint64_t value);
+    // 排除自身指定的命令层。空层名控制整个预览页及其纹理。
+    // Exclude an owned command layer. Null selects the active preview page and its texture.
+    int (*set_capture_exclusion)(const char* mod_id, const char* layer_id, int excluded);
+    // 在模组独占的 D3D11 渲染目标上执行绘图命令。传入空目标和空命令释放当前线程缓存。
+    // Draw on a mod-owned D3D11 render target. Pass a null target and no commands to release this thread's cache.
+    int (*draw_to_texture_d3d11)(const char* mod_id, void* texture, const CrimsonDrawCommand* commands, uint32_t count);
 } CrimsonModMenuApiV1;
 #undef CRIMSON_RETIRED_DRAW
 

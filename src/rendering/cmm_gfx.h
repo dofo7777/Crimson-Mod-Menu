@@ -321,6 +321,7 @@ public:
     unsigned Width() const noexcept { return width_; }
     unsigned Height() const noexcept { return height_; }
     bool Ready() const noexcept { return batch_ != nullptr; }
+    Surface* excludedTarget = nullptr;
     rendering::GpuDrawBatch* Batch() const noexcept { return batch_; }
     std::size_t ClipDepth() const noexcept { return clips_.size(); }
 

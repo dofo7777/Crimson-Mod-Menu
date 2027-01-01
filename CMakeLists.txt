@@ -107,6 +107,7 @@ set(CMM_CORE_SOURCES
     src/overlay/hook/cmm_function_hooks.cpp
     src/overlay/hook/cmm_managed_hooks.cpp
     src/overlay/hook/cmm_gpu_compositor.cpp
+    src/overlay/hook/cmm_frame_capture.cpp
     src/overlay/hook/cmm_dxgi_hook.cpp
     src/ui_hook/cmm_ui_hook.cpp
     src/overlay/hook/cmm_hook_diagnostics.cpp

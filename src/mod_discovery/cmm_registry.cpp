@@ -8,6 +8,7 @@
 #include "cmm_mod_persistence.h"
 #include "../core/cmm_mod_log.h"
 #include "../overlay/hook/cmm_managed_hooks.h"
+#include "../overlay/hook/cmm_frame_capture.h"
 #include "crimson_mod_menu.hpp"
 #include "../bridge/cmm_i18n.h"
 #include "../core/cmm_log.h"
@@ -955,6 +956,7 @@ bool ModRegistry::UnregisterMod(const std::string& mod_id, std::uint64_t owner) 
     // 先完成卸钩，失败时保留注册与回调状态以供重试。
     // Remove hooks first and retain the registration and callback state on failure for retry.
     lock.unlock();
+    cmm::hook::FrameCaptureService::Instance().CancelForMod(mod_id.c_str());
     if (!hook::ManagedHookManager::Instance().RemoveModHooks(mod_id)) return false;
     lock.lock();
     RemoveHotkeysLocked(&mod_id, released);
@@ -2836,7 +2838,8 @@ bool ModRegistry::DispatchCustomRowInput(const std::string& mod_id, const std::s
 // Open a third-level custom page; if another page is active, fire its on_exit first
 bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& page_id, const CrimsonModCustomPageCallbacks* callbacks,
                                  void* user_data, std::uint32_t flags, std::shared_ptr<void> callback_data) {
-    constexpr std::uint32_t kCanvasPageFlagMask = CRIMSON_PAGE_TRANSPARENT | CRIMSON_PAGE_NO_TABBAR | CRIMSON_PAGE_FULLSCREEN;
+    constexpr std::uint32_t kCanvasPageFlagMask = CRIMSON_PAGE_TRANSPARENT | CRIMSON_PAGE_NO_TABBAR | CRIMSON_PAGE_FULLSCREEN | CRIMSON_PAGE_PREVIEW;
+    if (flags & CRIMSON_PAGE_PREVIEW) flags |= CRIMSON_PAGE_TRANSPARENT | CRIMSON_PAGE_FULLSCREEN;
     const bool hostControls = (flags == CRIMSON_PAGE_HOST_CONTROLS);
     if (mod_id.empty() || page_id.empty() || !callbacks ||
         (!hostControls && (flags & ~kCanvasPageFlagMask) != 0u)) return false;
@@ -2862,6 +2865,8 @@ bool ModRegistry::OpenCustomPage(const std::string& mod_id, const std::string& p
             m_pending_page_exits.push_back(prev);
             prev = {};
         }
+        m_custom_page.texture.reset();
+        m_custom_page.excludeCapture = false;
         m_custom_page.active = true;
         m_custom_page.flags = flags;
         m_custom_page.mod_id = mod_id;
@@ -2893,6 +2898,8 @@ bool ModRegistry::CloseCustomPage(const std::string& mod_id) {
         if (!m_custom_page.active) return false;
         if (!mod_id.empty() && m_custom_page.mod_id != mod_id) return false;
         prev = m_custom_page;
+        if (prev.return_to_game && (prev.flags & CRIMSON_PAGE_PREVIEW))
+            Overlay::Instance().RequestPreviewClose();
         if (prev.entered && m_custom_page_thread != GetCurrentThreadId()) {
             m_pending_page_exits.push_back(prev);
             prev = {};
@@ -3059,6 +3066,8 @@ bool ModRegistry::OpenCustomPageFromBinding(const std::string& mod_id, const Reg
             m_pending_page_exits.push_back(prev);
             prev = {};
         }
+        m_custom_page.texture.reset();
+        m_custom_page.excludeCapture = false;
         m_custom_page.active = true;
         m_custom_page.flags = binding.flags;
         m_custom_page.mod_id = mod_id;
@@ -3382,6 +3391,35 @@ bool ModRegistry::MoveOverlayLayerOrder(const std::string& mod_id, const std::st
 
 // 启用/禁用叠加层
 // Enable or disable the overlay layer
+bool ModRegistry::SetPageTexture(const char* mod, std::shared_ptr<hook::StreamPreview> texture) {
+    std::lock_guard lock(m_mutex);
+    if (!mod || !m_custom_page.active || m_custom_page.mod_id != mod ||
+        !(m_custom_page.flags & CRIMSON_PAGE_PREVIEW))
+        return false;
+    m_custom_page.texture = std::move(texture);
+    return true;
+}
+
+bool ModRegistry::SetCaptureExclusion(const char* mod, const char* layer, bool exclude) {
+    if (!mod)
+        return false;
+    std::lock_guard lock(m_mutex);
+    if (!layer) {
+        if (!m_custom_page.active || m_custom_page.mod_id != mod || !(m_custom_page.flags & CRIMSON_PAGE_PREVIEW))
+            return false;
+        m_custom_page.excludeCapture = exclude;
+        return true;
+    }
+    for (auto& l : m_overlay_layers) {
+        if (l.mod_id != mod || l.layer_id != layer || !l.render_fn)
+            continue;
+        l.excludeCapture = exclude;
+        ++m_revision;
+        return true;
+    }
+    return false;
+}
+
 bool ModRegistry::SetOverlayLayerEnabled(const std::string& mod_id, const std::string& layer_id, bool enabled) {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& l : m_overlay_layers) {
@@ -3475,7 +3513,7 @@ bool ModRegistry::HasEnabledOverlayLayers() const {
 
 // 按 z_order 依次渲染所有已启用的叠加层
 // Render all enabled overlay layers in z_order
-void ModRegistry::RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx, void* drawingTarget) {
+void ModRegistry::RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx, void* drawingTarget, void* excludedTarget) {
     const auto snapshot = AcquireLayerSnapshot();
     // 命令层只接收元数据，旧图形指针仅在内部作用域使用。
     // Command layers receive metadata. Legacy graphics pointers stay within the internal draw scope.
@@ -3502,7 +3540,9 @@ void ModRegistry::RenderOverlayLayers(const CrimsonOverlayRenderContext& ctx, vo
         if (measure) QueryPerformanceCounter(&started);
         // 旧图形槽位始终保持空指针；宿主仅在内部作用域借出当前 GPU 绘制目标。
         // The legacy graphics field stays null; the host borrows the current GPU drawing target only inside this internal scope.
-        cmm::api::DrawScope drawScope(drawingTarget ? drawingTarget : ctx.d2d1_render_target);
+        if (l.excludeCapture && !excludedTarget) continue;
+        cmm::api::DrawScope drawScope(l.excludeCapture ? excludedTarget :
+            (drawingTarget ? drawingTarget : ctx.d2d1_render_target));
         cmm::api::SubmissionTagScope tagScope(l.mod_id.c_str(), l.layer_id.c_str());
         InvokeModCallback(l.mod_id, "overlay.on_render", SafeInvokeOverlayRender, l.render_fn, l.layer_id.c_str(), &frame, l.user_data);
         if (measure) {

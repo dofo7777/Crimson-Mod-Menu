@@ -44,6 +44,7 @@ public:
     // 模组从任意线程请求显示页面，实际打开在下一次 Present 上完成。
     // Mods may request a page from any thread; opening occurs on the next Present.
     void RequestOpen() noexcept { m_openRequested.store(true, std::memory_order_release); }
+    void RequestPreviewClose() noexcept { m_previewClose.store(true, std::memory_order_release); }
     // 开始关闭菜单，淡出结束后恢复游戏输入
     // Begin closing the menu and restore game input after the fade
     void Close();
@@ -67,6 +68,7 @@ public:
 
 private:
     std::atomic<bool> m_openRequested{false};
+    std::atomic<bool> m_previewClose{false};
     Overlay() = default;
     ~Overlay() { Stop(); }
 

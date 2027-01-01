@@ -1,7 +1,10 @@
 #include "rendering/cmm_gfx.h"
 #include "rendering/cmm_gpu_draw.h"
 #include "overlay/hook/cmm_dxgi_hook.h"
+#include "overlay/hook/cmm_frame_capture.h"
 #include "ui_hook/cmm_ui_hook.h"
+#include "test_api_access.h"
+#include "mod_discovery/cmm_registry.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -980,6 +983,285 @@ int CheckNativeUiSameListHandoffPixels(Target12& gpu) {
     return 0;
 }
 
+// 真实 D3D12 截图（有 UI / 无 UI）与 GPU-only 帧流（含 NT 共享句柄与 HDR 元数据）测试
+// Real D3D12 screenshot (WITH_UI / NO_UI) and GPU-only frame-stream test (including NT shared handles and HDR metadata)
+int CheckFrameCaptureAndStreamApi(Target12& gpu, Target11& offscreen) {
+    const auto& api = TestApi();
+    CMM_EXPECT_FILTER(CRIMSON_API_HAS(api, request_screenshot));
+    CMM_EXPECT_FILTER(CRIMSON_API_HAS(api, set_frame_stream));
+
+    CrimsonModRegistration reg{};
+    reg.abi_version = CRIMSON_MOD_SETTINGS_ABI_VERSION;
+    reg.struct_size = sizeof(reg);
+    reg.mod_id = "capture_api_test";
+    reg.fallback_name = "Capture API Test";
+    CMM_EXPECT_FILTER(api.register_mod(&reg) == 1);
+
+    // 通过公开表绘制红色块，验证左上像素和未被清除的绿色底图。
+    // Draw a red block through the public table and verify both its pixel and the preserved green background.
+    CMM_EXPECT_FILTER(CRIMSON_API_HAS(api, draw_to_texture_d3d11));
+    const float initialGreen[] = {0, 1, 0, 1};
+    offscreen.context->ClearRenderTargetView(offscreen.rtv.Get(), initialGreen);
+    CrimsonDrawCommand block{};
+    block.kind = CRIMSON_DRAW_FILL_RECT;
+    block.right = block.bottom = 12;
+    block.color = {255, 0, 0, 255};
+    CMM_EXPECT_FILTER(!api.draw_to_texture_d3d11("unknown", offscreen.image.Get(), &block, 1));
+    CMM_EXPECT_FILTER(api.draw_to_texture_d3d11(reg.mod_id, offscreen.image.Get(), &block, 1));
+    offscreen.context->CopyResource(offscreen.staging.Get(), offscreen.image.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    CMM_EXPECT_FILTER(SUCCEEDED(offscreen.context->Map(offscreen.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+    const auto* row = static_cast<const std::uint8_t*>(mapped.pData) + 5 * mapped.RowPitch;
+    const bool valid = row[22] > 250 && row[21] < 5 && row[81] > 250 && row[82] < 5;
+    offscreen.context->Unmap(offscreen.staging.Get(), 0);
+    CMM_EXPECT_FILTER(valid);
+    CMM_EXPECT_FILTER(api.draw_to_texture_d3d11(reg.mod_id, nullptr, nullptr, 0));
+
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC texDesc{};
+    texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    texDesc.Width = kSize;
+    texDesc.Height = kSize;
+    texDesc.DepthOrArraySize = 1;
+    texDesc.MipLevels = 1;
+    texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    texDesc.SampleDesc.Count = 1;
+    texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    texDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    const D3D12_CLEAR_VALUE clearVal{DXGI_FORMAT_B8G8R8A8_UNORM, {0.f, 0.f, 0.f, 1.f}};
+    ComPtr<ID3D12Resource> noUiTex;
+    ComPtr<ID3D12Resource> gameUiTex;
+    ComPtr<ID3D12Resource> allUiTex;
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texDesc,
+                                                                    D3D12_RESOURCE_STATE_RENDER_TARGET, &clearVal,
+                                                                    IID_PPV_ARGS(&noUiTex))));
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texDesc,
+                                                                    D3D12_RESOURCE_STATE_RENDER_TARGET, &clearVal,
+                                                                    IID_PPV_ARGS(&gameUiTex))));
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texDesc,
+                                                                    D3D12_RESOURCE_STATE_RENDER_TARGET, &clearVal,
+                                                                    IID_PPV_ARGS(&allUiTex))));
+
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc{};
+    rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    rtvHeapDesc.NumDescriptors = 3;
+    ComPtr<ID3D12DescriptorHeap> rtvHeap;
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap))));
+    const UINT stride = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    const D3D12_CPU_DESCRIPTOR_HANDLE noUiRtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE gameUiRtv = noUiRtv;
+    gameUiRtv.ptr += stride;
+    D3D12_CPU_DESCRIPTOR_HANDLE allUiRtv = gameUiRtv;
+    allUiRtv.ptr += stride;
+    gpu.device->CreateRenderTargetView(noUiTex.Get(), nullptr, noUiRtv);
+    gpu.device->CreateRenderTargetView(gameUiTex.Get(), nullptr, gameUiRtv);
+    gpu.device->CreateRenderTargetView(allUiTex.Get(), nullptr, allUiRtv);
+
+    struct ShotResult {
+        HANDLE doneEvent = nullptr;
+        uint32_t status = 999;
+        uint32_t dxgiFormat = 0;
+        uint32_t hdrMode = 999;
+        float paperWhite = 0.0f;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        uint8_t pixel[4]{};
+    };
+    ShotResult noUiShot{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ShotResult gameUiShot{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ShotResult allUiShot{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    CMM_EXPECT_FILTER(noUiShot.doneEvent && gameUiShot.doneEvent && allUiShot.doneEvent);
+
+    auto onShot = +[](uint32_t status, const CrimsonCapturedFrame* frame, void* user) {
+        auto* out = static_cast<ShotResult*>(user);
+        out->status = status;
+        if (frame && frame->pixels && frame->byte_count >= 4) {
+            out->dxgiFormat = frame->dxgi_format;
+            out->hdrMode = frame->hdr_mode;
+            out->paperWhite = frame->paper_white_nits;
+            out->width = frame->width;
+            out->height = frame->height;
+            std::memcpy(out->pixel, frame->pixels + static_cast<std::size_t>(6) * frame->stride + 6u * 4u, 4);
+        }
+        SetEvent(out->doneEvent);
+    };
+
+    struct StreamResult {
+        bool called = false;
+        uint32_t dxgiFormat = 0;
+        uint32_t hdrMode = 999;
+        float paperWhite = 0.0f;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        bool hasResource = false;
+        bool hasFence = false;
+        uint64_t fenceValue = 0;
+        bool hasSharedHandle = false;
+        bool hasFenceSharedHandle = false;
+    } streamResult;
+
+    CrimsonFrameStreamConfig streamCfg{};
+    streamCfg.struct_size = sizeof(streamCfg);
+    streamCfg.source = CRIMSON_CAPTURE_SOURCE_ALL_UI;
+    streamCfg.flags = CRIMSON_STREAM_FLAG_SHARED_HANDLE;
+    streamCfg.max_fps = 0;
+    streamCfg.on_frame = +[](const CrimsonGpuFrame* frame, void* user) {
+        auto* out = static_cast<StreamResult*>(user);
+        if (!frame)
+            return;
+        out->called = true;
+        out->dxgiFormat = frame->dxgi_format;
+        out->hdrMode = frame->hdr_mode;
+        out->paperWhite = frame->paper_white_nits;
+        out->width = frame->width;
+        out->height = frame->height;
+        out->hasResource = (frame->d3d12_resource != nullptr);
+        out->hasFence = (frame->d3d12_fence != nullptr);
+        out->fenceValue = frame->fence_value;
+        out->hasSharedHandle = (frame->shared_handle != nullptr);
+        out->hasFenceSharedHandle = (frame->fence_shared_handle != nullptr);
+    };
+    streamCfg.user_data = &streamResult;
+    CMM_EXPECT_FILTER(api.set_frame_stream("capture_api_test", "encode", &streamCfg) == 1);
+
+    CrimsonScreenshotRequest reqNoUi{};
+    reqNoUi.struct_size = sizeof(reqNoUi);
+    reqNoUi.source = CRIMSON_CAPTURE_SOURCE_NO_UI;
+    reqNoUi.on_complete = onShot;
+    reqNoUi.user_data = &noUiShot;
+    CMM_EXPECT_FILTER(api.request_screenshot("capture_api_test", &reqNoUi) == 1);
+
+    CrimsonScreenshotRequest reqGameUi{};
+    reqGameUi.struct_size = sizeof(reqGameUi);
+    reqGameUi.source = CRIMSON_CAPTURE_SOURCE_GAME_UI;
+    reqGameUi.on_complete = onShot;
+    reqGameUi.user_data = &gameUiShot;
+    CMM_EXPECT_FILTER(api.request_screenshot("capture_api_test", &reqGameUi) == 1);
+
+    CrimsonScreenshotRequest reqAllUi{};
+    reqAllUi.struct_size = sizeof(reqAllUi);
+    reqAllUi.source = CRIMSON_CAPTURE_SOURCE_ALL_UI;
+    reqAllUi.on_complete = onShot;
+    reqAllUi.user_data = &allUiShot;
+    CMM_EXPECT_FILTER(api.request_screenshot("capture_api_test", &reqAllUi) == 1);
+
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.allocator->Reset()));
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.list->Reset(gpu.allocator.Get(), nullptr)));
+    const float blue[4]{0.f, 0.f, 1.f, 1.f};
+    const float red[4]{1.f, 0.f, 0.f, 1.f};
+    const float green[4]{0.f, 1.f, 0.f, 1.f};
+    gpu.list->ClearRenderTargetView(noUiRtv, blue, 0, nullptr);
+    gpu.list->ClearRenderTargetView(gameUiRtv, red, 0, nullptr);
+    gpu.list->ClearRenderTargetView(allUiRtv, green, 0, nullptr);
+
+    auto& capture = cmm::hook::FrameCaptureService::Instance();
+    CMM_EXPECT_FILTER(capture.RecordCapture(gpu.device.Get(), gpu.list.Get(), noUiTex.Get(),
+                                            D3D12_RESOURCE_STATE_RENDER_TARGET, CRIMSON_CAPTURE_SOURCE_NO_UI, 0u,
+                                            200.0f, 100, 1000));
+    CMM_EXPECT_FILTER(capture.RecordCapture(gpu.device.Get(), gpu.list.Get(), gameUiTex.Get(),
+                                            D3D12_RESOURCE_STATE_RENDER_TARGET, CRIMSON_CAPTURE_SOURCE_GAME_UI, 1u,
+                                            250.0f, 101, 1500));
+    CMM_EXPECT_FILTER(capture.RecordCapture(gpu.device.Get(), gpu.list.Get(), allUiTex.Get(),
+                                            D3D12_RESOURCE_STATE_RENDER_TARGET, CRIMSON_CAPTURE_SOURCE_ALL_UI, 2u,
+                                            400.0f, 102, 2000));
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.list->Close()));
+
+    ID3D12CommandList* const lists[]{gpu.list.Get()};
+    gpu.queue->ExecuteCommandLists(1, lists);
+    capture.OnListExecuted(gpu.list.Get(), gpu.queue.Get());
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.queue->Signal(gpu.fence.Get(), ++gpu.fenceValue)));
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.fence->SetEventOnCompletion(gpu.fenceValue, nullptr)));
+
+    CMM_EXPECT_FILTER(streamResult.called);
+    CMM_EXPECT_FILTER(streamResult.dxgiFormat == DXGI_FORMAT_B8G8R8A8_UNORM);
+    CMM_EXPECT_FILTER(streamResult.hdrMode == 2u && streamResult.paperWhite == 400.0f);
+    CMM_EXPECT_FILTER(streamResult.width == kSize && streamResult.height == kSize);
+    CMM_EXPECT_FILTER(streamResult.hasResource && streamResult.hasFence && streamResult.fenceValue > 0);
+    CMM_EXPECT_FILTER(streamResult.hasSharedHandle && streamResult.hasFenceSharedHandle);
+    // 预览纹理与帧流独立交付，模拟在途帧保留引用，最后释放才允许重写。
+    // Retain a preview like an in-flight frame and check that only the last release enables rewriting.
+    Microsoft::WRL::ComPtr<ID3D12Fence> returned;
+    CMM_EXPECT_FILTER(SUCCEEDED(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&returned))));
+    CrimsonCustomPageOptions preview{};
+    preview.struct_size = sizeof preview;
+    preview.flags = CRIMSON_PAGE_PREVIEW;
+    CMM_EXPECT_FILTER(!api.set_page_texture("capture_api_test", allUiTex.Get(), returned.Get(), 1));
+    CMM_EXPECT_FILTER(api.open_custom_page_ex("capture_api_test", "studio", &preview));
+    CMM_EXPECT_FILTER(!api.set_capture_exclusion("other", nullptr, 1));
+    CMM_EXPECT_FILTER(api.set_capture_exclusion("capture_api_test", nullptr, 1));
+    CMM_EXPECT_FILTER(api.set_page_texture("capture_api_test", allUiTex.Get(), returned.Get(), 1));
+    auto retained = cmm::ModRegistry::Instance().GetActiveCustomPage();
+    CMM_EXPECT_FILTER(retained.texture && retained.excludeCapture);
+    CMM_EXPECT_FILTER(api.set_page_texture("capture_api_test", nullptr, nullptr, 0));
+    CMM_EXPECT_FILTER(api.close_custom_page("capture_api_test"));
+    CMM_EXPECT_FILTER(returned->GetCompletedValue() == 0);
+    retained.texture.reset();
+    CMM_EXPECT_FILTER(returned->GetCompletedValue() == 1);
+
+    CMM_EXPECT_FILTER(WaitForSingleObject(noUiShot.doneEvent, 3000) == WAIT_OBJECT_0);
+    CMM_EXPECT_FILTER(WaitForSingleObject(gameUiShot.doneEvent, 3000) == WAIT_OBJECT_0);
+    CMM_EXPECT_FILTER(WaitForSingleObject(allUiShot.doneEvent, 3000) == WAIT_OBJECT_0);
+    CMM_EXPECT_FILTER(noUiShot.status == CRIMSON_CAPTURE_STATUS_OK && noUiShot.hdrMode == 0u);
+    CMM_EXPECT_FILTER(noUiShot.dxgiFormat == DXGI_FORMAT_B8G8R8A8_UNORM);
+    CMM_EXPECT_FILTER(noUiShot.pixel[0] == 255 && noUiShot.pixel[1] == 0 && noUiShot.pixel[2] == 0 &&
+                      noUiShot.pixel[3] == 255);
+    CMM_EXPECT_FILTER(gameUiShot.status == CRIMSON_CAPTURE_STATUS_OK && gameUiShot.hdrMode == 1u);
+    CMM_EXPECT_FILTER(gameUiShot.pixel[0] == 0 && gameUiShot.pixel[1] == 0 && gameUiShot.pixel[2] == 255 &&
+                      gameUiShot.pixel[3] == 255);
+    CMM_EXPECT_FILTER(allUiShot.status == CRIMSON_CAPTURE_STATUS_OK && allUiShot.hdrMode == 2u);
+    CMM_EXPECT_FILTER(allUiShot.pixel[0] == 0 && allUiShot.pixel[1] == 255 && allUiShot.pixel[2] == 0 &&
+                      allUiShot.pixel[3] == 255);
+
+    // 三张未提交的真实列表占满帧流。第四张必须等到某张列表放弃录制后才能取得槽位。
+    // Three unsubmitted lists fill the stream ring. The fourth can record only after one list is discarded.
+    {
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocators[4];
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> pending[4];
+        auto record = [&](int i) {
+            return capture.RecordCapture(gpu.device.Get(), pending[i].Get(), allUiTex.Get(),
+                                         D3D12_RESOURCE_STATE_RENDER_TARGET, CRIMSON_CAPTURE_SOURCE_ALL_UI, 2u,
+                                         400.f, 103 + i, 3000 + i);
+        };
+        for (int i = 0; i < 4; ++i) {
+            CMM_EXPECT_FILTER(SUCCEEDED(
+                gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocators[i]))));
+            CMM_EXPECT_FILTER(SUCCEEDED(gpu.device->CreateCommandList(
+                0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators[i].Get(), nullptr, IID_PPV_ARGS(&pending[i]))));
+            CMM_EXPECT_FILTER(record(i) == (i < 3));
+        }
+        CMM_EXPECT_FILTER(SUCCEEDED(pending[1]->Close()));
+        capture.OnListReset(pending[1].Get());
+        CMM_EXPECT_FILTER(record(3));
+        for (int i : {0, 2, 3}) {
+            CMM_EXPECT_FILTER(SUCCEEDED(pending[i]->Close()));
+            capture.OnListReset(pending[i].Get());
+        }
+    }
+
+    // 验证注销模组时取消未完成截图并停止帧流
+    // Verify unregistering the mod cancels pending screenshots and stops active streams
+    ShotResult cancelledShot{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    reqNoUi.user_data = &cancelledShot;
+    CMM_EXPECT_FILTER(api.request_screenshot("capture_api_test", &reqNoUi) == 1);
+    CMM_EXPECT_FILTER(api.unregister_mod("capture_api_test") == 1);
+    CMM_EXPECT_FILTER(WaitForSingleObject(cancelledShot.doneEvent, 3000) == WAIT_OBJECT_0);
+    CMM_EXPECT_FILTER(cancelledShot.status == CRIMSON_CAPTURE_STATUS_CANCELLED);
+
+    CloseHandle(noUiShot.doneEvent);
+    CloseHandle(gameUiShot.doneEvent);
+    CloseHandle(allUiShot.doneEvent);
+    CloseHandle(cancelledShot.doneEvent);
+    capture.ReleaseGpuResources();
+    std::printf("[frame_capture_api/d3d12] no_ui_bgra=(%d,%d,%d,%d) game_ui_bgra=(%d,%d,%d,%d) "
+                "all_ui_bgra=(%d,%d,%d,%d) stream_shared=%d\n",
+                noUiShot.pixel[0], noUiShot.pixel[1], noUiShot.pixel[2], noUiShot.pixel[3], gameUiShot.pixel[0],
+                gameUiShot.pixel[1], gameUiShot.pixel[2], gameUiShot.pixel[3], allUiShot.pixel[0],
+                allUiShot.pixel[1], allUiShot.pixel[2], allUiShot.pixel[3], int(streamResult.hasSharedHandle));
+    return 0;
+}
+
 } // namespace
 
 int TestLayerFilterPixels() {
@@ -995,6 +1277,7 @@ int TestLayerFilterPixels() {
     }
     if (CheckUiBufferResize(target12)) return 1;
     if (CheckNativeUiSameListHandoffPixels(target12)) return 1;
+    if (CheckFrameCaptureAndStreamApi(target12, target11)) return 1;
     {
         GpuDrawBatch first, second;
         first.Begin(nullptr);

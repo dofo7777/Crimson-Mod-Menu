@@ -33,8 +33,9 @@ public:
     // Number of opened faces in the active stack, for diagnostics.
     std::size_t ActiveFaceCount() const;
 
-private:
     FontStackCache() = default;
+
+private:
     struct Entry {
         std::uint64_t revision = 0;
         std::string language;

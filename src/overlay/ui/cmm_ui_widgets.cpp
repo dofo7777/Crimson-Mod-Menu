@@ -2255,6 +2255,13 @@ void RenderCustomPage(const RenderContext& ctx) {
     crCtx.input_device = (ctx.device == InputDevice::Gamepad ? 1 : 0);
     crCtx.lang_code = ctx.langCode.c_str();
 
+    // [GameCSS] gamecommon.css:119,137 预览页使用完整的居中逻辑视口，保留宿主的鼠标坐标系。
+    // [GameCSS] gamecommon.css:119,137 preview pages use the centered logical viewport and host mouse coordinates.
+    if (cp.flags & CRIMSON_PAGE_PREVIEW) {
+        crCtx.left = crCtx.top = 0;
+        crCtx.right = ctx.viewport.viewW;
+        crCtx.bottom = ctx.viewport.viewH;
+    }
     ModRegistry::Instance().RenderCustomPage(crCtx, ctx.dc);
 }
 

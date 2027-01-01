@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <memory>
 
 // 本文件：GpuBackend 渲染后端声明 —— D3D12 原生命令列表合成与 GPU 绘制，覆盖 SDR/scRGB/HDR10
 // This file: declares the GpuBackend render backend — native D3D12 command-list compositing and GPU drawing, covering SDR/scRGB/HDR10.
@@ -309,6 +310,9 @@ private:
     // path submits them in one call. Same policy as m_nativeHudBatch: the batch and the drawing target are held
     // by value, and the draw objects plus the renderer facade are created on the first record only.
     rendering::GpuDrawBatch m_overlayBatch;
+    rendering::GpuDrawBatch m_excludedBatch;
+    gfx::Surface m_excludedSurface;
+    rendering::GpuDraw12 m_excludedDraw[2];
     gfx::Surface            m_overlaySurface;
     // 首次使用保护：置位后不再重复初始化渲染器门面与原生绘制对象（重绑时复位）
     // First-use guard: once set, the renderer facade and native draw objects are not initialized again (reset on rebind)
@@ -344,6 +348,7 @@ private:
     std::array<ID3D12CommandAllocator*, kFrameSlots>    m_allocators{};
     std::array<ID3D12GraphicsCommandList*, kFrameSlots> m_cmdLists{};
     std::array<UINT64, kFrameSlots>                     m_slotFenceValues{};
+    std::array<std::shared_ptr<struct StreamPreview>, kFrameSlots> m_previews{};
     ID3D12Fence*                m_fence = nullptr;
     HANDLE                      m_fenceEvent = nullptr;
     ID3D12CommandQueue*         m_lastSubmitQueue = nullptr;

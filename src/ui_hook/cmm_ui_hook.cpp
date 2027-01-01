@@ -3,6 +3,8 @@
 #include <algorithm>
 #include "core/cmm_log.h"
 #include "overlay/hook/cmm_method_hook_pool.h"
+#include "overlay/hook/cmm_frame_capture.h"
+#include "overlay/hook/cmm_dxgi_hook.h"
 
 #include <array>
 #include <bit>
@@ -259,11 +261,43 @@ void NoteAttachment(void* context) noexcept {
     NoteColor(attachment.list, attachment.color, outputSequence.fetch_add(1, std::memory_order_relaxed) + 1);
 }
 
+// 在本命令列表首次绘制游戏 UI 之前，按需录制无 UI（HUDless）捕获拷贝
+// Record a UI-less (HUDless) capture copy on demand right before the first game UI draw on this list
+void CaptureHudlessBeforeUiDraw(void* context) noexcept {
+    auto& capture = FrameCaptureService::Instance();
+    if (!capture.HasPendingDemand(CRIMSON_CAPTURE_SOURCE_NO_UI))
+        return;
+    const auto attachment = ReadAttachment(context);
+    if (!attachment.list || !attachment.color)
+        return;
+    {
+        std::lock_guard lock(metadata);
+        const auto& row = Record(attachment.list);
+        if (row.list == attachment.list && row.pass.written != 0)
+            return;
+    }
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> gfxList;
+    if (FAILED(attachment.list->QueryInterface(IID_PPV_ARGS(&gfxList))) || !gfxList)
+        return;
+    Microsoft::WRL::ComPtr<Device> device;
+    if (FAILED(gfxList->GetDevice(IID_PPV_ARGS(&device))) || !device)
+        return;
+    LARGE_INTEGER qpc{};
+    QueryPerformanceCounter(&qpc);
+    const auto& engine = DxgiPresentHookEngine::Instance();
+    capture.RecordCapture(device.Get(), gfxList.Get(), attachment.color, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                          CRIMSON_CAPTURE_SOURCE_NO_UI,
+                          static_cast<std::uint32_t>(std::max(0, engine.GetColorMode())),
+                          engine.GetPaperWhiteNits(), outputSequence.load(std::memory_order_relaxed) + 1,
+                          static_cast<std::uint64_t>(qpc.QuadPart));
+}
+
 void Playback(void* recorder, void* context, void* state, const void* data) {
     ScopedRuntimeHookCall call;
     const bool observe = Active() && !hostSubmission;
     if (observe) replayCalls.fetch_add(1, std::memory_order_relaxed);
     const bool ui = observe && ConsumePacket(recorder, data);
+    if (ui) CaptureHudlessBeforeUiDraw(context);
     replay(recorder, context, state, data);
     if (!ui || !Active()) return;
     ++replayHits;
@@ -274,6 +308,7 @@ void Render(void* self, void* context, int first, int last) {
     ScopedRuntimeHookCall call;
     const bool observe = first < last && Active() && !hostSubmission;
     const auto before = observe ? Cursor(context) : RecorderCursor{};
+    if (observe && !before.recorder) CaptureHudlessBeforeUiDraw(context);
     render(self, context, first, last);
     if (!observe || !Active()) return;
     scopes.fetch_add(1, std::memory_order_relaxed);
@@ -400,6 +435,7 @@ HRESULT STDMETHODCALLTYPE Reset(ResetFn original, List* list, ID3D12CommandAlloc
         auto& row = Record(list);
         if (row.list == list) row = {};
     }
+    FrameCaptureService::Instance().OnListReset(list);
     return hr;
 }
 
@@ -569,6 +605,9 @@ void STDMETHODCALLTYPE Execute(ExecuteFn original, Queue* queue, UINT count, ID3
             resetMethods.Notice(Method(graphics.Get(), 10));
     }
     original(queue, count, lists);
+    for (UINT i = 0; i < count; ++i) {
+        if (lists[i]) FrameCaptureService::Instance().OnListExecuted(lists[i], queue);
+    }
     if (finishBatch) {
         for (UINT i = 0; i < count; ++i)
             if (lists[i]) finishBatch(lists[i], queue);

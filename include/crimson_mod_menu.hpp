@@ -2123,8 +2123,13 @@ inline bool LoadApi(CrimsonModMenuApiV1& out, HMODULE host = detail::HostModule(
     CMM_REQUIRE_ADVERTISED(end_scroll_area);
     CMM_REQUIRE_ADVERTISED(update_image);
     CMM_REQUIRE_ADVERTISED(get_font_size_info);
+    CMM_REQUIRE_ADVERTISED(request_screenshot);
+    CMM_REQUIRE_ADVERTISED(set_frame_stream);
+    CMM_REQUIRE_ADVERTISED(set_page_texture);
+    CMM_REQUIRE_ADVERTISED(set_capture_exclusion);
+    CMM_REQUIRE_ADVERTISED(draw_to_texture_d3d11);
 #undef CMM_REQUIRE_ADVERTISED
-    static_assert(offsetof(CrimsonModMenuApiV1, get_font_size_info) + sizeof(api.get_font_size_info) == sizeof(api),
+    static_assert(offsetof(CrimsonModMenuApiV1, draw_to_texture_d3d11) + sizeof(api.draw_to_texture_d3d11) == sizeof(api),
                   "Update LoadApi validation when extending CrimsonModMenuApiV1");
     std::memset(reinterpret_cast<unsigned char*>(&api)+api.struct_size,0,sizeof(api)-api.struct_size);
     out = api;
@@ -2779,6 +2784,24 @@ public:
     // End the current scroll container clip.
     void EndScrollArea() const {
         if (CRIMSON_API_HAS(Api(), end_scroll_area)) Api().end_scroll_area();
+    }
+    // 请求一次异步截图（支持有 UI 与无 UI）。
+    // Request a one-shot asynchronous screenshot (WITH_UI or NO_UI).
+    bool RequestScreenshot(const CrimsonScreenshotRequest& request) const {
+        return CRIMSON_API_HAS(Api(), request_screenshot) &&
+               Api().request_screenshot(id_.c_str(), &request) != 0;
+    }
+    // 注册或更新命名帧流。
+    // Register or update a named frame stream.
+    bool SetFrameStream(const char* stream_id, const CrimsonFrameStreamConfig& config) const {
+        return stream_id && *stream_id && CRIMSON_API_HAS(Api(), set_frame_stream) &&
+               Api().set_frame_stream(id_.c_str(), stream_id, &config) != 0;
+    }
+    // 停止并移除命名帧流。
+    // Stop and remove a named frame stream.
+    bool RemoveFrameStream(const char* stream_id) const {
+        return stream_id && *stream_id && CRIMSON_API_HAS(Api(), set_frame_stream) &&
+               Api().set_frame_stream(id_.c_str(), stream_id, nullptr) != 0;
     }
     CrimsonDialogHandle ShowInputDialog(const CrimsonInputDialogOptions& options) const {
         return CRIMSON_API_HAS(Api(), show_input_dialog) ? Api().show_input_dialog(id_.c_str(), &options) : 0;
@@ -4595,6 +4618,21 @@ public:
     }
     void EndScrollArea() const {
         mod_.EndScrollArea();
+    }
+    // 请求一次异步截图（支持有 UI 与无 UI）。
+    // Request a one-shot asynchronous screenshot (WITH_UI or NO_UI).
+    bool RequestScreenshot(const CrimsonScreenshotRequest& request) const {
+        return mod_.RequestScreenshot(request);
+    }
+    // 注册或更新命名帧流。
+    // Register or update a named frame stream.
+    bool SetFrameStream(const char* stream_id, const CrimsonFrameStreamConfig& config) const {
+        return mod_.SetFrameStream(stream_id, config);
+    }
+    // 停止并移除命名帧流。
+    // Stop and remove a named frame stream.
+    bool RemoveFrameStream(const char* stream_id) const {
+        return mod_.RemoveFrameStream(stream_id);
     }
 
     bool SetOverlay(std::string layer_id, std::string display_name,

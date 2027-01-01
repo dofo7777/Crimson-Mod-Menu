@@ -367,6 +367,9 @@ int TestExternalTextEditorRendering() {
     EDIT_EXPECT(render()); EDIT_EXPECT(page.exits == 2);
     // 叠加确认窗不能重启底层弹窗动画或重复加深全屏遮罩。
     // A stacked confirmation must neither restart the lower modal nor compound full-screen dimming.
+    // 固定已经完成的菜单淡入，避免两次采样受实际渲染耗时影响。
+    // Finish the menu fade before comparing two samples taken at different wall times.
+    model.fadeProgress = 1.0f;
     model.search.active = true;
     EDIT_EXPECT(render());
     model.animModalStartTicks[3] = GetTickCount64() - 1000;
