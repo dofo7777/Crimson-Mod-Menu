@@ -1,4 +1,4 @@
-[size=5]Crimson Mod Menu 2.2.1[/size]
+[size=5]Crimson Mod Menu 2.2.3[/size]
 
 [b]Problem Reports[/b]
 
@@ -6,6 +6,13 @@ Report issues and feedback on GitHub Issues: [url=https://github.com/dofo7777/Cr
 Official Discord server: [url=https://discord.gg/ddgbFyhcxB]https://discord.gg/ddgbFyhcxB[/url]
 
 [size=5][b]Changelog[/b][/size]
+
+[size=4][b]2.2.3 - 2027-01-01[/b][/size]
+
+[list]
+[*]Stack unwinding in the hang and crash diagnostics now runs inside structured exception handling with non progress checks, so invalid or unmapped stack and frame pointers in GPU shader compiler threads keep the game running safely.
+[*]Improved UI Hook and overlay stability by updating output target selection when the UI list has already composited the frame, preserving compatible ExecuteCommandLists chains, and ignoring repeated menu toggle key downs until key release or timeout.
+[/list]
 
 [size=4][b]2.2.1 - 2027-01-01[/b][/size]
 
