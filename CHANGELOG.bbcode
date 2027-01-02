@@ -1,4 +1,4 @@
-[size=5]Crimson Mod Menu 2.2.5[/size]
+[size=5]Crimson Mod Menu 2.2.6[/size]
 
 [b]Problem Reports[/b]
 
@@ -6,6 +6,22 @@ Report issues and feedback on GitHub Issues: [url=https://github.com/dofo7777/Cr
 Official Discord server: [url=https://discord.gg/ddgbFyhcxB]https://discord.gg/ddgbFyhcxB[/url]
 
 [size=5][b]Changelog[/b][/size]
+
+[size=4][b]2.2.6 - 2027-01-01[/b][/size]
+
+[b]Performance[/b]
+
+[list]
+[*]Reduced the CPU cost of draw command validation from quadratic to linear in the number of commands. Mods that submit many draw commands per frame with deep clip or layer stacks no longer cause frame time spikes while the menu or overlays are rendered.
+[/list]
+
+[b]Diagnostics[/b]
+
+[list]
+[*]Removed the swap chain Present and Present1 entries from the hook diagnostics log. The native UI hook never hooks Present, so both entries were permanently reported missing or waiting and escalated routine state-change logs to warnings.
+[*]Added the missing SetCursor, ShowCursor and GetClipCursor entries to the hook diagnostics log. These input hooks were already installed but invisible in the log, so the reported IAT mask showed bits no entry explained.
+[*]Reduced the periodic native UI diagnostics logs from every 10 seconds to every 60 seconds, matching the regular performance diagnostics period and cutting routine log volume by about 83 percent.
+[/list]
 
 [size=4][b]2.2.5 - 2027-01-01[/b][/size]
 

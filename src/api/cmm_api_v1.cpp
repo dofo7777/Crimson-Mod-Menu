@@ -669,6 +669,9 @@ bool ValidLayerBegin(const CrimsonDrawCommand& c) {
 
 // 整批预演状态栈，避免后半段命令失败时前半段已经落到目标上。
 // Simulate the state stack for the whole batch so an invalid tail never leaves a partially drawn prefix.
+// 深度检查使用增量计数器而非每次扫描整个栈，把 O(n×d) 降为 O(n)，避免大批次命令在深栈下产生二次开销。
+// Depth checks use incremental counters instead of scanning the whole stack per command, reducing O(n×d) to O(n)
+// so large batches on deep stacks no longer incur quadratic cost.
 bool ValidStateSequence(const CrimsonDrawCommand* commands, uint32_t count,
                         const std::vector<ModDrawState::Kind>& initial, bool surfaceTarget,
                         unsigned surfaceClipDepth, bool gpuSink) {
@@ -697,13 +700,20 @@ bool ValidStateSequence(const CrimsonDrawCommand* commands, uint32_t count,
         return true;
     }
     auto stack = initial;
-    const auto countClipStates = [](const std::vector<ModDrawState::Kind>& values) {
-        return static_cast<unsigned>(std::count_if(values.begin(), values.end(), [](ModDrawState::Kind state) {
-            return state == ModDrawState::Kind::Clip || state == ModDrawState::Kind::EllipseClip ||
-                   state == ModDrawState::Kind::PathClip;
-        }));
-    };
-    const unsigned initialApiClipDepth = countClipStates(initial);
+    // 初始栈的各类深度只统计一次，之后随 push/pop 增量维护。
+    // Initial stack depths are counted once, then maintained incrementally on push/pop.
+    unsigned clipDepth = 0;
+    unsigned pathClipDepth = 0;
+    unsigned layerDepth = 0;
+    for (const auto state : initial) {
+        if (state == ModDrawState::Kind::Clip || state == ModDrawState::Kind::EllipseClip ||
+            state == ModDrawState::Kind::PathClip) {
+            ++clipDepth;
+            if (state == ModDrawState::Kind::PathClip) ++pathClipDepth;
+        }
+        if (state == ModDrawState::Kind::Layer) ++layerDepth;
+    }
+    const unsigned initialApiClipDepth = clipDepth;
     const unsigned baseClipDepth = surfaceClipDepth >= initialApiClipDepth
         ? surfaceClipDepth - initialApiClipDepth : 0u;
     for (uint32_t i = 0; i < count; ++i) {
@@ -716,31 +726,35 @@ bool ValidStateSequence(const CrimsonDrawCommand* commands, uint32_t count,
                 (!commands[i].path_points || commands[i].path_point_count < 3 ||
                  commands[i].path_point_count > CRIMSON_DRAW_MAX_CLIP_PATH_POINTS ||
                  commands[i].right <= commands[i].left || commands[i].bottom <= commands[i].top)) return false;
-            const int clipDepth = static_cast<int>(std::count_if(stack.begin(), stack.end(), [](ModDrawState::Kind state) {
-                return state == ModDrawState::Kind::Clip || state == ModDrawState::Kind::EllipseClip ||
-                       state == ModDrawState::Kind::PathClip;
-            }));
-            if (baseClipDepth + static_cast<unsigned>(clipDepth) >= CRIMSON_MAX_CLIP_DEPTH)
+            if (baseClipDepth + clipDepth >= CRIMSON_MAX_CLIP_DEPTH)
                 return false;
             if (kind == CRIMSON_DRAW_STATE_CLIP_PATH &&
-                std::count_if(stack.begin(), stack.end(), [](ModDrawState::Kind state) {
-                    return state == ModDrawState::Kind::PathClip;
-                }) >= static_cast<std::ptrdiff_t>(CRIMSON_MAX_CLIP_PATH_DEPTH)) return false;
-            stack.push_back(kind == CRIMSON_DRAW_STATE_CLIP_ELLIPSE ? ModDrawState::Kind::EllipseClip :
-                (kind == CRIMSON_DRAW_STATE_CLIP_PATH ? ModDrawState::Kind::PathClip : ModDrawState::Kind::Clip));
+                pathClipDepth >= static_cast<unsigned>(CRIMSON_MAX_CLIP_PATH_DEPTH)) return false;
+            const auto pushed = kind == CRIMSON_DRAW_STATE_CLIP_ELLIPSE ? ModDrawState::Kind::EllipseClip :
+                (kind == CRIMSON_DRAW_STATE_CLIP_PATH ? ModDrawState::Kind::PathClip : ModDrawState::Kind::Clip);
+            stack.push_back(pushed);
+            ++clipDepth;
+            if (pushed == ModDrawState::Kind::PathClip) ++pathClipDepth;
         }
         else if (kind == CRIMSON_DRAW_STATE_TRANSFORM) stack.push_back(ModDrawState::Kind::Transform);
         else if (kind == CRIMSON_DRAW_STATE_OPACITY) stack.push_back(ModDrawState::Kind::Opacity);
         else if (kind == CRIMSON_DRAW_LAYER_BEGIN) {
-            if (static_cast<int>(std::count(stack.begin(), stack.end(), ModDrawState::Kind::Layer)) >=
-                static_cast<int>(CRIMSON_MAX_LAYER_DEPTH)) return false;
+            if (layerDepth >= static_cast<unsigned>(CRIMSON_MAX_LAYER_DEPTH)) return false;
             stack.push_back(ModDrawState::Kind::Layer);
+            ++layerDepth;
         } else if (kind == CRIMSON_DRAW_LAYER_END) {
             if (stack.empty() || stack.back() != ModDrawState::Kind::Layer) return false;
             stack.pop_back();
+            --layerDepth;
         } else if (kind == CRIMSON_DRAW_STATE_POP) {
             if (stack.empty() || stack.back() == ModDrawState::Kind::Layer) return false;
+            const auto popped = stack.back();
             stack.pop_back();
+            if (popped == ModDrawState::Kind::Clip || popped == ModDrawState::Kind::EllipseClip ||
+                popped == ModDrawState::Kind::PathClip) {
+                --clipDepth;
+                if (popped == ModDrawState::Kind::PathClip) --pathClipDepth;
+            }
         } else if (kind == CRIMSON_DRAW_OFFSCREEN_BEGIN || kind == CRIMSON_DRAW_OFFSCREEN_END ||
                    kind == CRIMSON_DRAW_SURFACE_REGION) {
             // 网格不再在这里拒绝：直通绘制目标已有自己的三角形发射器（Surface::FillMesh），

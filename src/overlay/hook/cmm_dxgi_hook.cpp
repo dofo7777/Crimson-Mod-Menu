@@ -1662,7 +1662,7 @@ void DxgiPresentHookEngine::PollBootstrap(bool moduleLoaded) {
         static ULONGLONG nextUiReport = 0;
         const auto tick = GetTickCount64();
         if (tick >= nextUiReport) {
-            nextUiReport = tick + 10000;
+            nextUiReport = tick + native_ui::kReportIntervalMs;
             LogInfo("native_ui_selection multi=%u attachment_miss=%u window_miss=%u",
                     g_uiMultiSelected.load(), g_uiAttachmentMiss.load(), g_uiWindowMiss.load());
             LogInfo("native_ui_output frames=%u inserted=%u skipped=%u failures=%u idle=%u busy=%u",

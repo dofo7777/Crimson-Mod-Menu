@@ -74,7 +74,11 @@ struct HookDiagnosticEntry {
 
 // 与日志共用的唯一清单；新增 Hook 时只在这里补一条
 // The single catalog shared with the log; add new hooks here only
-inline constexpr std::array<HookDiagnosticEntry, 24> kHookDiagnosticsCatalog{{
+// 注意：2.2.x 原生 UI Hook 不再 hook Present，Present/Present1 两个位没有任何安装路径，恒为 missing/waiting 纯噪声，已从目录移除
+// Note: the 2.2.x native UI hook never hooks Present, so the Present/Present1 bits have no install path at all and were permanent noise; removed from the catalog
+// IAT 目录必须与 cmm_overlay_input.cpp 的 kIatDiagnosticBits 位表保持一致，否则掩码里会出现日志无法解释的位
+// The IAT catalog must stay in sync with the kIatDiagnosticBits table in cmm_overlay_input.cpp, otherwise the mask shows bits the log cannot explain
+inline constexpr std::array<HookDiagnosticEntry, 25> kHookDiagnosticsCatalog{{
     {"game_swap_chain", HookDiagnosticGroup::Runtime, HookDiagnosticMask::RuntimeSwapChain, 0x1u, false},
     {"window_subclass", HookDiagnosticGroup::Runtime, HookDiagnosticMask::RuntimeSubclass, 0x1u, true},
     {"dxgi_create_factory", HookDiagnosticGroup::DxgiFactoryExport, HookDiagnosticMask::DxgiFactoryExport, 0x1u, false},
@@ -84,8 +88,6 @@ inline constexpr std::array<HookDiagnosticEntry, 24> kHookDiagnosticsCatalog{{
     {"factory_create_swap_chain_for_hwnd", HookDiagnosticGroup::DxgiFactory, HookDiagnosticMask::DxgiFactory, 0x2u, false},
     {"factory_create_swap_chain_for_core_window", HookDiagnosticGroup::DxgiFactory, HookDiagnosticMask::DxgiFactory, 0x4u, true},
     {"factory_create_swap_chain_for_composition", HookDiagnosticGroup::DxgiFactory, HookDiagnosticMask::DxgiFactory, 0x8u, true},
-    {"swap_chain_present", HookDiagnosticGroup::DxgiSwapChain, HookDiagnosticMask::DxgiSwapChain, 0x1u, false},
-    {"swap_chain_present1", HookDiagnosticGroup::DxgiSwapChain, HookDiagnosticMask::DxgiSwapChain, 0x2u, true},
     {"swap_chain_resize_buffers", HookDiagnosticGroup::DxgiSwapChain, HookDiagnosticMask::DxgiSwapChain, 0x4u, true},
     {"swap_chain_resize_buffers1", HookDiagnosticGroup::DxgiSwapChain, HookDiagnosticMask::DxgiSwapChain, 0x8u, true},
     {"swap_chain_set_color_space1", HookDiagnosticGroup::DxgiSwapChain, HookDiagnosticMask::DxgiSwapChain, 0x10u, true},
@@ -98,6 +100,9 @@ inline constexpr std::array<HookDiagnosticEntry, 24> kHookDiagnosticsCatalog{{
     {"iat_get_cursor_pos", HookDiagnosticGroup::InputIat, HookDiagnosticMask::InputIat, 0x040u, true},
     {"iat_clip_cursor", HookDiagnosticGroup::InputIat, HookDiagnosticMask::InputIat, 0x080u, true},
     {"iat_xinput_get_state", HookDiagnosticGroup::InputIat, HookDiagnosticMask::InputIat, 0x100u, true},
+    {"iat_set_cursor", HookDiagnosticGroup::InputIat, HookDiagnosticMask::InputIat, 0x200u, true},
+    {"iat_show_cursor", HookDiagnosticGroup::InputIat, HookDiagnosticMask::InputIat, 0x400u, true},
+    {"iat_get_clip_cursor", HookDiagnosticGroup::InputIat, HookDiagnosticMask::InputIat, 0x800u, true},
     {"xinput_inline_module", HookDiagnosticGroup::XInput, HookDiagnosticMask::XInput, 0x1u, true},
 }};
 

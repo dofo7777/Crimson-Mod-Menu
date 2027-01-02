@@ -727,7 +727,7 @@ void PollDiagnostics() noexcept {
     if (!Active()) return;
     try { InstallMethods(); } catch (...) {}
     if (GetTickCount64() < nextReport) return;
-    nextReport = GetTickCount64() + 10000;
+    nextReport = GetTickCount64() + kReportIntervalMs;
     LogInfo("native_ui_close ui=%u still_rt=%u transitioned=%u bad_resource=%u multi=%u no_eligible=%u",
             closedUi.load(), stillTarget.load(), transitioned.load(), badResource.load(), multiple.load(), noEligible.load());
     LogInfo("native_ui_playback deferred=%u marked=%u missing=%u calls=%u hits=%u expired_or_changed=%u",

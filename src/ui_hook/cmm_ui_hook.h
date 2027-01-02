@@ -100,6 +100,10 @@ struct Pass {
     bool Unique() const noexcept { return finished && !(finished & (finished - 1)); }
 };
 
+// 原生 UI 诊断周期日志的输出间隔；与 diag_window 的 60 秒周期保持一致，避免每 10 秒刷屏
+// Report interval for the periodic native UI diagnostic logs; aligned with the 60 second diag_window period to avoid log spam
+inline constexpr ULONGLONG kReportIntervalMs = 60000;
+
 void Start(bool enabled, Submit submit, Finish finish, BeforeExecute beforeExecute = nullptr) noexcept;
 void Install(ID3D12CommandQueue* queue) noexcept;
 void ResetTargets() noexcept;
